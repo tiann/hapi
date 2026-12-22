@@ -637,7 +637,7 @@ export class SessionCache {
      * ratchets inside `replaceSessionTodos` — do not pass the remaining
      * message's older `createdAt` as the SSE version.
      */
-    rebuildTodosFromTranscript(sessionId: string): void {
+    rebuildTodosFromTranscript(sessionId: string, options?: { publish?: boolean }): void {
         const stored = this.store.sessions.getSession(sessionId)
         if (!stored) return
 
@@ -659,7 +659,7 @@ export class SessionCache {
             stored.namespace
         )
         this.todoBackfillAttemptedSessionIds.add(sessionId)
-        this.refreshSession(sessionId)
+        if (options?.publish !== false) this.refreshSession(sessionId)
     }
 
     refreshSession(
@@ -1586,7 +1586,8 @@ export class SessionCache {
         sessionId: string,
         signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
         boundaryAt: number = Date.now(),
-        boundaryAuthorAt: number | null = null
+        boundaryAuthorAt: number | null = null,
+        options?: { publish?: boolean }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
@@ -1743,7 +1744,7 @@ export class SessionCache {
         this.lastNotifyMessageIds.delete(sessionId)
         if (recovered) this.lastNotifySourceKeys.set(sessionId, recovered)
         if (restoredMessageId) this.lastNotifyMessageIds.set(sessionId, restoredMessageId)
-        this.applyLastNotifyToCache(session, signal)
+        if (options?.publish !== false) this.applyLastNotifyToCache(session, signal)
     }
 
     clearSessionLastNotify(sessionId: string, boundaryAt: number = Date.now()): void {

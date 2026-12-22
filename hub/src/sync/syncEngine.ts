@@ -944,7 +944,10 @@ export class SyncEngine {
      * turn, so the clear-on-new-turn transition never fires, and the next
      * refresh simply re-reads the stale columns.
      */
-    private reconcileNotifySignalAfterTruncate(sessionId: string): void {
+    private reconcileNotifySignalAfterTruncate(
+        sessionId: string,
+        options?: { publish?: boolean }
+    ): void {
         // Derive FIRST, then write the signal and its boundary together.
         //
         // Clearing and restoring as two steps made the restore fail its own
@@ -967,7 +970,8 @@ export class SyncEngine {
             sessionId,
             retained.signal,
             retained.boundaryAt ?? 0,
-            retained.authorCutoff
+            retained.authorCutoff,
+            options
         )
     }
 
@@ -985,14 +989,14 @@ export class SyncEngine {
      * its footers and its replies are directly comparable, exactly as live
      * rows are in the hub's clock. Only the one-shot re-derivation is needed.
      */
-    reconcileNotifySignalAfterImport(sessionId: string): void {
+    reconcileNotifySignalAfterImport(sessionId: string, derived?: DerivedNotifyState): void {
         if (!this.sessionCache.getSession(sessionId)) return
-        const derived = this.deriveNotifyStateFromTranscript(sessionId, null)
+        const next = derived ?? this.deriveNotifyStateFromTranscript(sessionId, null)
         this.sessionCache.replaceNotifyAfterTruncate(
             sessionId,
-            derived.signal,
-            derived.boundaryAt ?? 0,
-            derived.authorCutoff
+            next.signal,
+            next.boundaryAt ?? 0,
+            next.authorCutoff
         )
     }
 
@@ -4567,13 +4571,19 @@ export class SyncEngine {
         truncateFromLocalId: string,
         discardedThroughSeq?: number
     ): void {
+        let markerApplied = false
         try {
             this.store.runInTransaction(() => {
                 this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
                 this.scrubHistoryLocators(sessionId, namespace)
-                this.sessionCache.rebuildTodosFromTranscript(sessionId)
-                this.reconcileNotifySignalAfterTruncate(sessionId)
-                this.markClaudeRewindCutApplied(sessionId, namespace, truncateFromLocalId)
+                this.sessionCache.rebuildTodosFromTranscript(sessionId, { publish: false })
+                this.reconcileNotifySignalAfterTruncate(sessionId, { publish: false })
+                markerApplied = this.markClaudeRewindCutApplied(
+                    sessionId,
+                    namespace,
+                    truncateFromLocalId,
+                    { publish: false }
+                )
             })
         } catch (error) {
             this.sessionCache.refreshSession(sessionId)
@@ -4587,6 +4597,7 @@ export class SyncEngine {
             truncateFromLocalId
         })
         this.sessionCache.refreshSession(sessionId)
+        if (markerApplied) this.emitCliSessionMetadataUpdate(sessionId)
     }
 
     /**
@@ -4601,13 +4612,22 @@ export class SyncEngine {
      * is what lets the CLI tell the two apart - it only clears the intent once
      * the cut is confirmed, so the timeout/reconnect reconcile still finds it.
      */
-    private markClaudeRewindCutApplied(sessionId: string, namespace: string, truncateFromLocalId: string): void {
+    private markClaudeRewindCutApplied(
+        sessionId: string,
+        namespace: string,
+        truncateFromLocalId: string,
+        options?: { publish?: boolean }
+    ): boolean {
         for (let attempt = 0; attempt < 3; attempt += 1) {
             const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
-                ?? this.sessionCache.refreshSession(sessionId)
-            if (!session?.metadata) return
+                ?? (options?.publish === false
+                    ? null
+                    : this.sessionCache.refreshSession(sessionId))
+            if (!session?.metadata) return false
             const intent = asRecord(session.metadata.claudeRewind)
-            if (intent === null || intent.truncateFromLocalId !== truncateFromLocalId || intent.hubCutApplied === true) return
+            if (intent === null || intent.truncateFromLocalId !== truncateFromLocalId || intent.hubCutApplied === true) {
+                return false
+            }
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
                 { ...session.metadata, claudeRewind: { ...intent, hubCutApplied: true } },
@@ -4616,15 +4636,18 @@ export class SyncEngine {
                 { touchUpdatedAt: false }
             )
             if (result.result === 'success') {
-                this.sessionCache.refreshSession(sessionId)
-                // A CLI holding native proof clears the intent on this update;
-                // without the push it waits for its next write or a reconnect,
-                // keeping fork/rewind blocked on an already-applied cut.
-                this.emitCliSessionMetadataUpdate(sessionId)
-                return
+                if (options?.publish !== false) {
+                    this.sessionCache.refreshSession(sessionId)
+                    // A CLI holding native proof clears the intent on this update;
+                    // without the push it waits for its next write or a reconnect,
+                    // keeping fork/rewind blocked on an already-applied cut.
+                    this.emitCliSessionMetadataUpdate(sessionId)
+                }
+                return true
             }
-            if (result.result !== 'version-mismatch') return
+            if (result.result !== 'version-mismatch') return false
         }
+        return false
     }
 
     /**
@@ -4914,7 +4937,7 @@ export class SyncEngine {
                 // `truncateHubTranscriptFrom`, so it needs the same notify
                 // reconcile: a rollback starts no new turn, and the refresh
                 // below would otherwise restore the deleted footer's signal.
-                this.reconcileNotifySignalAfterTruncate(sessionId)
+                this.reconcileNotifySignalAfterTruncate(sessionId, { publish: false })
             }
             return next
             })

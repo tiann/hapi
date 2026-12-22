@@ -901,9 +901,9 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
             if (knownKeys.has(comparableKey)) {
-                // Content equality is not occurrence identity. Carry a
-                // discarded row onto a matching local id so the projection
-                // still names a surviving copy, but bind the dismissal only
+                // Content equality is not occurrence identity. A matching
+                // local id can still name a surviving copy for copied-row
+                // bookkeeping, but the projection and dismissal bind only
                 // when that id is independently verified. A Codex Desktop
                 // positional index is not occurrence identity (#2998).
                 const surviving = survivingByComparableKey.get(comparableKey)
@@ -913,9 +913,6 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                     && surviving.localId
                     && message.localId === surviving.localId
                 ) {
-                    // Projection still needs a surviving row after the
-                    // duplicate is deleted. A Codex positional id is not
-                    // enough to carry the dismissal onto that row (#2998).
                     messageIdRemap.set(message.id, surviving.id)
                     survivingAtByMessageId.set(surviving.id, surviving.createdAt)
                     if (!isCodexDesktopPositionalLocalId(message.localId)) {
@@ -994,8 +991,19 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             ackMessageIdRemap,
             survivingAtByMessageId
         )
-        const remappedMessageId = precomputedNotify.signal?.messageId
-            ? (messageIdRemap.get(precomputedNotify.signal.messageId) ?? precomputedNotify.signal.messageId)
+        const winningSourceMessageIdForProjection = precomputedNotify.signal?.messageId ?? null
+        const remappedMessageId = winningSourceMessageIdForProjection
+            ? (
+                ackMessageIdRemap.get(winningSourceMessageIdForProjection)
+                ?? (
+                    // A discarded positional row is not a verified survivor.
+                    // Keep the projection unbindable rather than naming the
+                    // other snapshot's row (#2998).
+                    messageIdRemap.has(winningSourceMessageIdForProjection)
+                        ? null
+                        : winningSourceMessageIdForProjection
+                )
+            )
             : precomputedNotify.signal?.messageId
         const survivingFooter = remappedMessageId
             ? options.store.messages.getMessageById(canonical.sessionId, remappedMessageId)

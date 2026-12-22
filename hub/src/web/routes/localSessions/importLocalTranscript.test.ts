@@ -714,4 +714,98 @@ describe('reimport refreshes reply cutoffs when the winning footer stays the sam
             store.close()
         }
     })
+
+    it('does not decode an imported transcript twice while reconciling notify state (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const { SyncEngine } = await import('../../../sync/syncEngine')
+        const { RpcRegistry } = await import('../../../socket/rpcRegistry')
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const historical = Date.now() - 86_400_000
+            const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+            const firstTranscript: LocalTranscript = {
+                flavor: 'claude',
+                id: 'reimport-scan-once',
+                title: 'Reimport scan once',
+                lastUserMessage: 'please wait',
+                cwd: '/tmp/project',
+                file: '/tmp/.claude/projects/p/reimport-scan-once.jsonl',
+                modifiedAt: historical,
+                messages: [
+                    {
+                        id: 'claude:u1',
+                        createdAt: historical,
+                        content: userContent('please wait'),
+                        anchor: 'u1'
+                    },
+                    {
+                        id: 'claude:a1',
+                        createdAt: historical + 1_000,
+                        content: {
+                            role: 'agent',
+                            content: {
+                                type: 'output',
+                                data: {
+                                    type: 'assistant',
+                                    uuid: 'a1',
+                                    message: { content: [{ type: 'text', text: footer }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' }
+                        },
+                        anchor: 'a1'
+                    }
+                ]
+            }
+            const first = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript: firstTranscript, machine: machine()
+            })
+            expect(first.action).toBe('created')
+            const sessionId = first.hapiSessionId!
+            const grown: LocalTranscript = {
+                ...firstTranscript,
+                modifiedAt: historical + 2_000,
+                messages: [
+                    ...firstTranscript.messages,
+                    {
+                        id: 'claude:u2',
+                        createdAt: historical + 2_000,
+                        content: userContent('here is the key'),
+                        anchor: 'u2'
+                    }
+                ]
+            }
+            let fullScans = 0
+            const realAll = store.messages.getAllMessages.bind(store.messages)
+            store.messages.getAllMessages = (id: string) => {
+                if (id === sessionId) fullScans += 1
+                return realAll(id)
+            }
+            const realReconcile = engine.reconcileNotifySignalAfterImport.bind(engine)
+            let reconcileScans = 0
+            engine.reconcileNotifySignalAfterImport = ((id: string, derived?: Parameters<typeof realReconcile>[1]) => {
+                const before = fullScans
+                realReconcile(id, derived)
+                reconcileScans += fullScans - before
+            }) as typeof engine.reconcileNotifySignalAfterImport
+            const second = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript: grown, machine: machine()
+            })
+            store.messages.getAllMessages = realAll
+            engine.reconcileNotifySignalAfterImport = realReconcile
+            expect(second).toMatchObject({ hapiSessionId: sessionId, action: 'updated', appended: 1 })
+            expect(reconcileScans).toBe(0)
+            // Match already decoded the pre-import rows, and persist already
+            // loaded the post-import transcript for locators. Reconciliation
+            // must reuse those reads rather than scanning again.
+            expect(fullScans).toBeLessThanOrEqual(2)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 })

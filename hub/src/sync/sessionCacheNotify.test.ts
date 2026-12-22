@@ -3435,10 +3435,136 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         })
         expect(response.status).toBe(200)
         const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
-        expect(merged?.lastNotifyMessageId).toBe(canonicalFooter.id)
-        expect(store.messages.getMessageById(canonical.id, merged?.lastNotifyMessageId ?? '')).toBeTruthy()
+        expect(merged?.lastNotifyMessageId ?? null).not.toBe(canonicalFooter.id)
         expect(merged?.blockedAckKeys ?? [])
             .not.toContain(notifyFooterOccurrenceAckKey(canonicalAt, canonicalFooter.id))
+
+        store.messages.truncateMessagesFromLocalId(canonical.id, `codex-desktop:${threadId}:2`)
+        cache.replaceNotifyAfterTruncate(canonical.id, {
+            status: 'blocked',
+            at: canonicalAt,
+            note: action,
+            messageId: canonicalFooter.id
+        })
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${canonicalAt}`)
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(notifyFooterOccurrenceAckKey(canonicalAt, canonicalFooter.id))
+        expect(cache.getSession(canonical.id)?.lastNotify?.at).toBe(canonicalAt)
+        expect(cache.getSession(canonical.id)?.blockedAck?.keys ?? [])
+            .not.toContain(`notify:${canonicalAt}`)
+        engine.stop()
+        store.close()
+    })
+
+    it('does not bind a fresh post-merge dismissal onto a Codex positional survivor (#2998)', async () => {
+        // Same positional collision as the discarded-dismissal case: source
+        // footer B shares content and a thread index with answered canonical
+        // footer A. After merge the projection must stay unbindable so a
+        // fresh dismissal of B cannot write A's occurrence key. Restoring A
+        // then has to show its badge.
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const threadId = 'codex-thread-positional-fresh'
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-nfi-positional-fresh',
+            { codexSessionId: threadId, path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-nfi-positional-fresh',
+            { codexSessionId: threadId, path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const canonicalAt = 1_700_000_000_221
+        const sourceAt = 1_700_000_000_321
+        const action = 'Waiting on acme/app#42'
+        const footerContent = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user',
+            content: { type: 'text', text: 'canonical prompt' }
+        }, `codex-desktop:${threadId}:0`, canonicalAt - 2_000)
+        const canonicalFooter = store.messages.addImportedMessage(
+            canonical.id, footerContent, `codex-desktop:${threadId}:1`, canonicalAt
+        ).message
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'user',
+            content: { type: 'text', text: 'canonical reply' }
+        }, `codex-desktop:${threadId}:2`, canonicalAt + 1_000)
+        for (let i = 0; i < 4; i += 1) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } }
+                }
+            }, `canon-positional-fresh-pad-${i}`, canonicalAt + 2_000 + i)
+        }
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'user',
+            content: { type: 'text', text: 'source prompt' }
+        }, `codex-desktop:${threadId}:0`, sourceAt - 2_000)
+        const duplicateFooter = store.messages.addImportedMessage(
+            duplicate.id, footerContent, `codex-desktop:${threadId}:1`, sourceAt
+        ).message
+        const cache = engine['sessionCache'] as SessionCache
+        cache.getOrCreateSession('dup-nfi-positional-fresh', { path: '/tmp', host: 'h' }, null, 'default')
+        cache.setSessionLastNotify(duplicate.id, {
+            status: 'blocked',
+            at: sourceAt,
+            note: action,
+            messageId: duplicateFooter.id
+        })
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+        const response = await app.request('/api/codex/merge-duplicate-sessions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionIds: [threadId] })
+        })
+        expect(response.status).toBe(200)
+        const merged = store.sessions.getSessionByNamespace(canonical.id, 'default')
+        expect(merged?.lastNotifyMessageId ?? null).not.toBe(canonicalFooter.id)
+        expect(merged?.lastNotifyAt).toBe(sourceAt)
+
+        cache.setSessionBlockedAck(
+            canonical.id,
+            'handled out of band',
+            sourceAt + 1_000,
+            `notify:${sourceAt}`,
+            cache.getSession(canonical.id)?.notifyUpdatedAt
+        )
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(notifyFooterOccurrenceAckKey(canonicalAt, canonicalFooter.id))
+        expect(store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(notifyFooterOccurrenceAckKey(sourceAt, canonicalFooter.id))
 
         store.messages.truncateMessagesFromLocalId(canonical.id, `codex-desktop:${threadId}:2`)
         cache.replaceNotifyAfterTruncate(canonical.id, {
@@ -6455,6 +6581,142 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         const stored = store.sessions.getSessionByNamespace(session.id, 'default')
         expect(stored?.lastNotifyNote).toBe('Waiting on acme/app#99')
         expect(stored?.blockedAckKeys ?? []).toContain(`notify:${at}`)
+        engine.stop()
+        store.close()
+    })
+
+    it('does not publish a Claude rewind cut that fails to commit (#2998)', () => {
+        const published: SyncEvent[] = []
+        const cliUpdates: Array<{ room: string; event: string; update: { body?: { metadata?: { value?: { claudeRewind?: { hubCutApplied?: boolean } } } } } }> = []
+        const store = new Store(':memory:')
+        const io = {
+            of: () => ({
+                to: (room: string) => ({
+                    emit: (event: string, update: { body?: { metadata?: { value?: { claudeRewind?: { hubCutApplied?: boolean } } } } }) => {
+                        cliUpdates.push({ room, event, update })
+                    }
+                })
+            })
+        }
+        const engine = new SyncEngine(
+            store,
+            io as never,
+            new RpcRegistry(),
+            { broadcast(event: SyncEvent) { published.push(event) } } as never
+        )
+        liveEngines.push(engine)
+        const session = engine.getOrCreateSession(
+            'notify-ack-rewind-commit-publish',
+            { path: '/tmp/project', host: 'localhost', flavor: 'claude' },
+            null,
+            'default'
+        )
+        const at = 1_700_000_000_551
+        const footerMessage = (action: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const cache = engine['sessionCache'] as SessionCache
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#41'), 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#41' }),
+            messageId: messageA.id
+        })
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99'), 'footer-b', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#99' }),
+            messageId: messageB.id
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
+        )
+        const storedMeta = store.sessions.getSessionByNamespace(session.id, 'default')
+        store.sessions.updateSessionMetadata(
+            session.id,
+            {
+                ...(storedMeta?.metadata ?? {}),
+                claudeRewind: {
+                    targetLocalId: 'footer-b',
+                    truncateFromLocalId: 'footer-b',
+                    keepBoundary: 'native-boundary-uuid',
+                    droppedPrompts: ['native-prompt-uuid']
+                }
+            },
+            storedMeta?.metadataVersion ?? 1,
+            'default'
+        )
+        cache.refreshSession(session.id)
+        const revisionBefore = cache.getSession(session.id)?.notifyUpdatedAt ?? 0
+        published.length = 0
+        cliUpdates.length = 0
+
+        const realTxn = store.runInTransaction.bind(store)
+        let depth = 0
+        store.runInTransaction = ((fn: () => unknown) => {
+            depth += 1
+            try {
+                return realTxn(() => {
+                    const result = fn()
+                    if (depth === 1) throw new Error('outer commit failed')
+                    return result
+                })
+            } finally {
+                depth -= 1
+            }
+        }) as typeof store.runInTransaction
+
+        expect(() => engine['truncateHubTranscriptFrom'](session.id, 'default', 'footer-b'))
+            .toThrow('outer commit failed')
+        store.runInTransaction = realTxn
+
+        const remaining = store.messages.getAllMessages(session.id)
+        expect(remaining.some((message) => message.localId === 'footer-b')).toBe(true)
+        const stored = store.sessions.getSessionByNamespace(session.id, 'default')
+        expect(stored?.lastNotifyNote).toBe('Waiting on acme/app#99')
+        expect(stored?.blockedAckKeys ?? []).toContain(`notify:${at}`)
+        expect((stored?.metadata as { claudeRewind?: { hubCutApplied?: boolean } } | null)?.claudeRewind?.hubCutApplied)
+            .not.toBe(true)
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
+        expect(cache.getSession(session.id)?.notifyUpdatedAt ?? 0).toBe(revisionBefore)
+        expect(published.some((event) =>
+            event.type === 'session-updated'
+            && event.sessionId === session.id
+            && (event.data as { lastNotify?: { note?: string | null }; notifyUpdatedAt?: number } | undefined)
+                ?.lastNotify?.note === 'Waiting on acme/app#41'
+        )).toBe(false)
+        expect(cliUpdates.some((entry) =>
+            entry.room === `session:${session.id}`
+            && entry.update.body?.metadata?.value?.claudeRewind?.hubCutApplied === true
+        )).toBe(false)
         engine.stop()
         store.close()
     })
