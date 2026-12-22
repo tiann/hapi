@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import {
+    supportsEffort,
+    supportsModelChange,
+    usesModelReasoningEffort
+} from '@hapi/protocol'
 import type { Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -1829,6 +1834,25 @@ describe('sessions routes', () => {
         ])
     })
 
+    it('applies Yolo for a Muse.ai session', async () => {
+        const session = createSession({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'museai' }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'yolo' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ ok: true })
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'yolo' }]
+        ])
+    })
+
     it('rejects Safe Yolo for Codex', async () => {
         const session = createSession({
             active: false,
@@ -3404,16 +3428,9 @@ describe('per-flavor model and effort config gates', () => {
         effort: { effort: 'high' }
     }
     const FLAVORS = [
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
+        'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor',
         'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
     ] as const
-    const MODEL_CHANGE = new Set<string | null>([
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi', null
-    ])
-    const EFFORT = new Set<string | null>([
-        'agy', 'claude', 'copilot', 'grok', 'kimi', 'pi', null
-    ])
-    const MRE = new Set<string | null>(['codex', 'opencode', 'dsh'])
     const MODEL_LOCAL_MESSAGES: Record<string, string> = {
         codex: 'Model selection can only be changed for remote Codex sessions',
         cursor: 'Model selection can only be changed for remote Cursor sessions',
@@ -3433,20 +3450,27 @@ describe('per-flavor model and effort config gates', () => {
     function expected(flavor: string | null, op: ConfigOp, state: SessionState): Expected {
         if (state === 'inactive') return { status: 409, error: 'Session is inactive' }
         const local = state === 'local'
+        // Match sessions.ts: missing flavor is treated as Claude before capability checks.
+        const resolved = flavor ?? 'claude'
         if (op === 'model') {
-            if (!MODEL_CHANGE.has(flavor)) return { status: 400, error: 'Model selection is not supported for this session' }
-            // A session without a flavor is treated as Claude, so the Claude gate applies.
-            const message = local ? MODEL_LOCAL_MESSAGES[flavor ?? 'claude'] : undefined
+            if (!supportsModelChange(resolved)) {
+                return { status: 400, error: 'Model selection is not supported for this session' }
+            }
+            const message = local ? MODEL_LOCAL_MESSAGES[resolved] : undefined
             return message ? { status: 409, error: message } : { status: 200 }
         }
         if (op === 'modelReasoningEffort') {
-            if (!MRE.has(flavor)) return { status: 400, error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }
+            if (!usesModelReasoningEffort(resolved)) {
+                return { status: 400, error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }
+            }
             return local
                 ? { status: 409, error: 'Model reasoning effort can only be changed for remote sessions' }
                 : { status: 200 }
         }
-        if (!EFFORT.has(flavor)) return { status: 400, error: 'Effort selection is not supported for this session type' }
-        const effortMessage = local ? EFFORT_LOCAL_MESSAGES[flavor ?? 'claude'] : undefined
+        if (!supportsEffort(resolved)) {
+            return { status: 400, error: 'Effort selection is not supported for this session type' }
+        }
+        const effortMessage = local ? EFFORT_LOCAL_MESSAGES[resolved] : undefined
         return effortMessage ? { status: 409, error: effortMessage } : { status: 200 }
     }
 

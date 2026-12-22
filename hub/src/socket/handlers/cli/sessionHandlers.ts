@@ -1,7 +1,7 @@
 import type { ClientToServerEvents } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import type { CopilotAgentMode } from '@hapi/protocol'
+import type { CopilotAgentMode, MuseaiOperatingMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
 import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
@@ -42,6 +42,7 @@ type SessionAlivePayload = {
     serviceTier?: string | null
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: CopilotAgentMode
+    museaiMode?: MuseaiOperatingMode
 }
 
 type SessionEndPayload = {

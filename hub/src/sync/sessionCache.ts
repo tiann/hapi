@@ -3,7 +3,7 @@ import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBin
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
-import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, MuseaiOperatingMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
@@ -40,7 +40,7 @@ const TURN_RECOVERY_WINDOW_MS = 10 * 60_000
 // snapshot. Cap retries so genuine concurrent contention still surfaces to the
 // HTTP caller as 409 instead of spinning forever.
 const METADATA_RETRY_ATTEMPTS = 5
-type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode'
+type RuntimeConfigKey = 'permissionMode' | 'model' | 'modelReasoningEffort' | 'effort' | 'serviceTier' | 'collaborationMode' | 'copilotAgentMode' | 'museaiMode'
 
 export type SessionMergeIdentityGuard = {
     plannedIdentity: NativeIdDedupIdentity
@@ -170,6 +170,10 @@ export function mergeSessionMetadataForSessionMerge(
     }
     if (typeof oldObj.preferredCopilotAgentMode === 'string' && typeof newObj.preferredCopilotAgentMode !== 'string') {
         merged.preferredCopilotAgentMode = oldObj.preferredCopilotAgentMode
+        changed = true
+    }
+    if (typeof oldObj.preferredMuseaiMode === 'string' && typeof newObj.preferredMuseaiMode !== 'string') {
+        merged.preferredMuseaiMode = oldObj.preferredMuseaiMode
         changed = true
     }
 
@@ -603,7 +607,8 @@ export class SessionCache {
             serviceTier: stored.serviceTier,
             permissionMode: existing?.permissionMode ?? metadata?.preferredPermissionMode,
             collaborationMode: existing?.collaborationMode,
-            copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode
+            copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode,
+            museaiMode: existing?.museaiMode ?? metadata?.preferredMuseaiMode ?? (metadata?.flavor === 'museai' ? 'cloud_muse' : undefined)
         }
 
         this.sessions.set(sessionId, session)
@@ -1199,6 +1204,7 @@ export class SessionCache {
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
         copilotAgentMode?: CopilotAgentMode
+        museaiMode?: MuseaiOperatingMode
     }): void {
         const t = clampAliveTime(payload.time)
         if (!t) return
@@ -1217,6 +1223,7 @@ export class SessionCache {
         const previousServiceTier = session.serviceTier
         const previousCollaborationMode = session.collaborationMode
         const previousCopilotAgentMode = session.copilotAgentMode
+        const previousMuseaiMode = session.museaiMode
         const pendingThinkingUntil = this.pendingThinkingUntilBySessionId.get(session.id) ?? 0
         const requestedThinking = Boolean(payload.thinking)
         const hubNow = Date.now()
@@ -1301,6 +1308,10 @@ export class SessionCache {
             session.copilotAgentMode = payload.copilotAgentMode
             this.persistPreferredCopilotAgentMode(session, payload.copilotAgentMode)
         }
+        if (payload.museaiMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'museaiMode', t)) {
+            session.museaiMode = payload.museaiMode
+            this.persistPreferredMuseaiMode(session, payload.museaiMode)
+        }
 
         const now = Date.now()
         const lastBroadcastAt = this.lastBroadcastAtBySessionId.get(session.id) ?? 0
@@ -1311,6 +1322,7 @@ export class SessionCache {
             || previousServiceTier !== session.serviceTier
             || previousCollaborationMode !== session.collaborationMode
             || previousCopilotAgentMode !== session.copilotAgentMode
+            || previousMuseaiMode !== session.museaiMode
         const turnBoundaryChanged = previousActiveTurnStartedAt !== session.activeTurnStartedAt
         const thinkingConfirmedChanged = previousThinkingConfirmed !== session.thinkingConfirmed
         const shouldBroadcast = (!wasActive && session.active)
@@ -1340,7 +1352,8 @@ export class SessionCache {
                     effort: session.effort,
                     serviceTier: session.serviceTier,
                     collaborationMode: session.collaborationMode,
-                    copilotAgentMode: session.copilotAgentMode
+                    copilotAgentMode: session.copilotAgentMode,
+                    museaiMode: session.museaiMode
                 } satisfies SessionPatch
             })
         }
@@ -1913,6 +1926,7 @@ export class SessionCache {
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
             copilotAgentMode?: CopilotAgentMode
+            museaiMode?: MuseaiOperatingMode
         }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
@@ -1994,6 +2008,11 @@ export class SessionCache {
             session.copilotAgentMode = config.copilotAgentMode
             this.persistPreferredCopilotAgentMode(session, config.copilotAgentMode)
             this.markRuntimeConfigUpdated(sessionId, 'copilotAgentMode', appliedAt)
+        }
+        if (config.museaiMode !== undefined) {
+            session.museaiMode = config.museaiMode
+            this.persistPreferredMuseaiMode(session, config.museaiMode)
+            this.markRuntimeConfigUpdated(sessionId, 'museaiMode', appliedAt)
         }
 
         this.publisher.emit({ type: 'session-updated', sessionId, data: session })
@@ -4173,6 +4192,34 @@ export class SessionCache {
         }
 
         const nextMetadata = { ...currentMetadata, preferredPermissionMode: permissionMode }
+        const result = this.store.sessions.updateSessionMetadata(
+            session.id,
+            nextMetadata,
+            session.metadataVersion,
+            session.namespace,
+            { touchUpdatedAt: false }
+        )
+
+        if (result.result === 'error') {
+            return
+        }
+
+        const parsed = MetadataSchema.safeParse(result.value)
+        if (!parsed.success) {
+            return
+        }
+
+        session.metadata = parsed.data
+        session.metadataVersion = result.version
+    }
+
+    private persistPreferredMuseaiMode(session: Session, museaiMode: MuseaiOperatingMode): void {
+        const currentMetadata = session.metadata
+        if (!currentMetadata || currentMetadata.preferredMuseaiMode === museaiMode) {
+            return
+        }
+
+        const nextMetadata = { ...currentMetadata, preferredMuseaiMode: museaiMode }
         const result = this.store.sessions.updateSessionMetadata(
             session.id,
             nextMetadata,

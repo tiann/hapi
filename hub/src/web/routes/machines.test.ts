@@ -869,8 +869,7 @@ describe('machines routes', () => {
 
         expect(response.status).toBe(200)
         expect(captured).not.toBeNull()
-        // startingMode is the last positional argument, after collaborationMode
-        // and copilotAgentMode.
+        // startingMode follows collaborationMode and copilotAgentMode.
         expect(captured![15]).toBe('pty')
         expect(captured![12]).toBeUndefined()
     })
@@ -906,7 +905,7 @@ describe('machines routes', () => {
                 body: JSON.stringify({ directory: '/tmp/x', ...(parentSessionId ? { parentSessionId } : {}) })
             })
             expect(response.status).toBe(200)
-            // groupLeaderId is the last positional argument, after resumeSessionAt.
+            // groupLeaderId follows resumeSessionAt; museaiMode is last.
             return captured![18]
         }
 
@@ -1004,6 +1003,38 @@ describe('machines routes', () => {
         expect(captured![15]).toBe('remote')
     })
 
+    it('accepts museai machine spawn with a launch permission mode', async () => {
+        const machine = createMachine()
+        let captured: unknown[] | null = null
+        const engine = {
+            getMachine: () => machine,
+            getMachineByNamespace: () => machine,
+            spawnSession: async (...args: unknown[]) => {
+                captured = args
+                return { type: 'success', sessionId: 's-museai' }
+            }
+        } as unknown as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+
+        const response = await app.request('/api/machines/machine-1/spawn', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                directory: '/tmp/x',
+                agent: 'museai',
+                permissionMode: 'default',
+                startingMode: 'remote'
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({ type: 'success', sessionId: 's-museai' })
+        expect(captured![2]).toBe('museai')
+        expect(captured![10]).toBe('default')
+    })
+
     it('rejects a non-remote headless-agent machine spawn', async () => {
         const machine = createMachine()
         const spawnSession = () => { throw new Error('must not spawn') }
@@ -1016,7 +1047,7 @@ describe('machines routes', () => {
         app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
         app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
 
-        for (const agent of ['agy', 'dsh']) {
+        for (const agent of ['agy', 'dsh', 'museai']) {
             for (const startingMode of ['local', 'pty']) {
                 const response = await app.request('/api/machines/machine-1/spawn', {
                     method: 'POST',

@@ -700,6 +700,8 @@ describe('SyncEngine.clearOpenCodeSession', () => {
                 undefined,
                 undefined,
                 // resumeSessionAt — Claude-only history flag (drops guard not emitted)
+                undefined,
+                // museaiMode — Muse.ai-only operating mode
                 undefined
             )
             expect(engine.getSessionByNamespace(replacementSessionId, 'default')?.metadata).toMatchObject({

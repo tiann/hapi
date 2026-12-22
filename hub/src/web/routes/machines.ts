@@ -270,7 +270,7 @@ export function createMachinesRoutes(
         // Validate startingMode against the resolved agent (hub default may be
         // AGY/DSH even when the request omitted agent).
         if (
-            (effectiveAgent === 'agy' || effectiveAgent === 'dsh')
+            (effectiveAgent === 'agy' || effectiveAgent === 'dsh' || effectiveAgent === 'museai')
             && startingMode
             && startingMode !== 'remote'
         ) {
@@ -347,7 +347,8 @@ export function createMachinesRoutes(
             startingMode,
             namespace,
             undefined, // resumeSessionAt
-            groupLeaderId
+            groupLeaderId,
+            parsed.data.museaiMode
         )
         return c.json(result)
     })

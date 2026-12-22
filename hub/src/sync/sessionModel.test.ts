@@ -3562,6 +3562,42 @@ describe('session model', () => {
         }
     })
 
+    it('uses the Muse.ai native resume target instead of stale Claude metadata', () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'local-resume-museai',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'museai',
+                    claudeSessionId: 'stale-claude-id',
+                    museaiSessionId: 'sess-105ac231c61d4374'
+                },
+                null,
+                'default'
+            )
+
+            expect(engine.resolveLocalResumeTarget(session.id, 'default')).toMatchObject({
+                type: 'success',
+                target: {
+                    flavor: 'museai',
+                    agentSessionId: 'sess-105ac231c61d4374'
+                }
+            })
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('uses the DSH native resume target instead of stale Claude metadata', () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
