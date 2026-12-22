@@ -3440,14 +3440,26 @@ export class SyncEngine {
     }
 
     /** Drop history locators that no longer have a corresponding message row. */
-    private scrubHistoryLocators(sessionId: string, namespace: string): void {
+    private scrubHistoryLocators(
+        sessionId: string,
+        namespace: string,
+        options?: { publish?: boolean }
+    ): void {
         const remainingLocalIds = new Set(
             this.store.messages.getAllMessages(sessionId)
                 .flatMap((message) => (message.localId ? [message.localId] : []))
         )
         for (let attempt = 0; attempt < 3; attempt += 1) {
-            const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
-                ?? this.sessionCache.refreshSession(sessionId)
+            const stored = options?.publish === false
+                ? this.store.sessions.getSessionByNamespace(sessionId, namespace)
+                : null
+            const parsed = stored?.metadata ? MetadataSchema.safeParse(stored.metadata) : null
+            const session = stored && parsed?.success
+                ? { metadata: parsed.data, metadataVersion: stored.metadataVersion }
+                : (this.sessionCache.getSessionByNamespace(sessionId, namespace)
+                    ?? (options?.publish === false
+                        ? null
+                        : this.sessionCache.refreshSession(sessionId)))
             if (!session?.metadata) return
 
             const nextMetadata: Record<string, unknown> = { ...session.metadata }
@@ -3523,11 +3535,11 @@ export class SyncEngine {
                 { touchUpdatedAt: false }
             )
             if (result.result === 'success') {
-                this.sessionCache.refreshSession(sessionId)
+                if (options?.publish !== false) this.sessionCache.refreshSession(sessionId)
                 return
             }
             if (result.result !== 'version-mismatch') return
-            this.sessionCache.refreshSession(sessionId)
+            if (options?.publish !== false) this.sessionCache.refreshSession(sessionId)
         }
     }
 
@@ -4575,7 +4587,7 @@ export class SyncEngine {
         try {
             this.store.runInTransaction(() => {
                 this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
-                this.scrubHistoryLocators(sessionId, namespace)
+                this.scrubHistoryLocators(sessionId, namespace, { publish: false })
                 this.sessionCache.rebuildTodosFromTranscript(sessionId, { publish: false })
                 this.reconcileNotifySignalAfterTruncate(sessionId, { publish: false })
                 markerApplied = this.markClaudeRewindCutApplied(
@@ -4619,19 +4631,19 @@ export class SyncEngine {
         options?: { publish?: boolean }
     ): boolean {
         for (let attempt = 0; attempt < 3; attempt += 1) {
-            const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
-                ?? (options?.publish === false
-                    ? null
-                    : this.sessionCache.refreshSession(sessionId))
-            if (!session?.metadata) return false
-            const intent = asRecord(session.metadata.claudeRewind)
+            const stored = this.store.sessions.getSessionByNamespace(sessionId, namespace)
+            const metadata = stored?.metadata
+                ? MetadataSchema.safeParse(stored.metadata)
+                : null
+            if (!stored || !metadata?.success) return false
+            const intent = asRecord(metadata.data.claudeRewind)
             if (intent === null || intent.truncateFromLocalId !== truncateFromLocalId || intent.hubCutApplied === true) {
                 return false
             }
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
-                { ...session.metadata, claudeRewind: { ...intent, hubCutApplied: true } },
-                session.metadataVersion,
+                { ...metadata.data, claudeRewind: { ...intent, hubCutApplied: true } },
+                stored.metadataVersion,
                 namespace,
                 { touchUpdatedAt: false }
             )

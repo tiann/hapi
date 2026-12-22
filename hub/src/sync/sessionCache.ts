@@ -795,6 +795,26 @@ export class SessionCache {
         } else {
             this.lastNotifyMessageIds.delete(sessionId)
         }
+        if (
+            stored.lastNotifyMessageId
+            && stored.lastNotifyStatus
+            && stored.lastNotifyAt != null
+            && this.store.messages.getMessageById(sessionId, stored.lastNotifyMessageId)
+        ) {
+            const recovered = this.recoverNotifySourceKeyFromMessage(
+                sessionId,
+                stored.lastNotifyMessageId,
+                {
+                    status: stored.lastNotifyStatus,
+                    at: stored.lastNotifyAt,
+                    note: stored.lastNotifyNote
+                }
+            )
+            if (recovered) this.lastNotifySourceKeys.set(sessionId, recovered)
+            else this.lastNotifySourceKeys.delete(sessionId)
+        } else {
+            this.lastNotifySourceKeys.delete(sessionId)
+        }
         this.publisher.emit({ type: existing ? 'session-updated' : 'session-added', sessionId, data: session })
         return session
     }
@@ -1592,8 +1612,9 @@ export class SessionCache {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
         const restoredMessageId = signal
-            ? (signal.messageId
-                ?? this.recoverNotifyMessageIdFromTranscript(sessionId, signal))
+            ? (signal.messageId !== undefined
+                ? signal.messageId
+                : this.recoverNotifyMessageIdFromTranscript(sessionId, signal))
             : null
         const persistedSignal = signal
             ? { ...signal, messageId: restoredMessageId }

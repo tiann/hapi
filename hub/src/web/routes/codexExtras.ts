@@ -995,14 +995,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         const remappedMessageId = winningSourceMessageIdForProjection
             ? (
                 ackMessageIdRemap.get(winningSourceMessageIdForProjection)
-                ?? (
-                    // A discarded positional row is not a verified survivor.
-                    // Keep the projection unbindable rather than naming the
-                    // other snapshot's row (#2998).
-                    messageIdRemap.has(winningSourceMessageIdForProjection)
-                        ? null
-                        : winningSourceMessageIdForProjection
-                )
+                ?? winningSourceMessageIdForProjection
             )
             : precomputedNotify.signal?.messageId
         const survivingFooter = remappedMessageId
