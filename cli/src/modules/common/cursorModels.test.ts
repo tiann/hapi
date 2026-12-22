@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
-import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -50,7 +50,9 @@ vi.mock('./cursorAcpModelProbe', () => ({
 
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import {
+    captureCursorCatalogOriginIdentity,
     readSharedCursorModelsCache,
+    readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests,
     _setCursorCatalogCaptureCapturedAtForTests,
@@ -64,6 +66,7 @@ import {
     seedCursorModelsCache
 } from './cursorModels';
 import { checkSpawnModel } from '@/runner/spawnModelPreflight';
+import { _resetAgentCliSpawnLeaseForTests } from '@hapi/protocol/agentCliSpawnLease';
 
 function installFakeCursorAgent(): { path: string; restore: () => void } {
     const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-models-'))
@@ -88,6 +91,7 @@ function installFakeCursorAgent(): { path: string; restore: () => void } {
 afterEach(() => {
     _resetCursorModelsCacheForTests()
     _resetSharedCursorModelsCacheForTests()
+    _resetAgentCliSpawnLeaseForTests(testHapiHome)
     setCursorAcpModelsSnapshot(null)
     vi.mocked(isAgentAcpTransportActive).mockReturnValue(false)
     spawnMock.mockReset()
@@ -893,6 +897,169 @@ describe('listCursorModels', () => {
             expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]')
         } finally {
             fake.restore()
+        }
+    })
+
+    test('does not stamp a replacement capture onto a leftover ACP snapshot', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        const original = readSharedCursorModelsCacheEnvelope()?.cursorExecutable
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cursorExecutable: original,
+            capturedAt: Date.now()
+        })
+        writeFileSync(fakeAgent!.path, '#!/bin/sh\nexit 0\n# upgraded\n')
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        captureCursorCatalogOriginIdentity()
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: false,
+            error: 'replacement still initializing'
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: { on: vi.fn() },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(1), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(original)
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+    })
+
+    test('does not restamp a leftover snapshot while ACP is still marked active', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        const original = readSharedCursorModelsCacheEnvelope()?.cursorExecutable
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cursorExecutable: original,
+            capturedAt: Date.now()
+        })
+        writeFileSync(fakeAgent!.path, '#!/bin/sh\nexit 0\n# upgraded\n')
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        captureCursorCatalogOriginIdentity()
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+
+        await listCursorModels()
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(original)
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+    })
+
+    test('reprobes when the shared catalog is readable but untrusted', async () => {
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true })
+        writeFileSync(join(testHapiHome, 'cache', 'cursor-models.json'), JSON.stringify({
+            version: 2,
+            capturedAt: Date.now(),
+            response: {
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            }
+        }))
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalled()
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.6[fast=false]'])
+    })
+
+    test('keeps an untrusted wire catalog when discovery only returns CLI slugs', async () => {
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true })
+        writeFileSync(join(testHapiHome, 'cache', 'cursor-models.json'), JSON.stringify({
+            version: 2,
+            capturedAt: Date.now(),
+            response: {
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            }
+        }))
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: false,
+            error: 'no acp'
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5 - Composer 2.5 (current)\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toBeNull()
+    })
+})
+
+describe('listCursorModels without a Cursor install', () => {
+    test('refuses to spawn a bare agent command when resolution fails', async () => {
+        const previousPath = process.env.PATH
+        try {
+            process.env.PATH = (previousPath ?? '')
+                .split(delimiter)
+                .filter((dir) => dir.length > 0
+                    && !existsSync(join(dir, 'agent'))
+                    && !existsSync(join(dir, 'agent.cmd'))
+                    && !existsSync(join(dir, 'agent.exe')))
+                .join(delimiter)
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: false,
+                error: 'no wires'
+            })
+
+            const result = await listCursorModels()
+
+            expect(spawnMock).not.toHaveBeenCalled()
+            expect(result.success).toBe(false)
+            expect(result.error).toContain('Cursor CLI executable could not be resolved')
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousPath
         }
     })
 })

@@ -141,6 +141,49 @@ describe('cursorModelsSharedCache', () => {
         ]);
     });
 
+    test('merges concurrent SKU additions that share a capture revision', () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]',
+            cliModelSkus: [{ modelId: 'composer-2.5', name: 'Composer 2.5' }]
+        });
+        const source = readSharedCursorModelsCacheEnvelope();
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' },
+                { modelId: 'composer-2.5-fast', name: 'Composer 2.5 Fast' }
+            ]
+        }, {
+            preserveCapture: true,
+            expectedCapturedAt: source?.capturedAt,
+            expectedRevision: source?.revision ?? 0
+        });
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' },
+                { modelId: 'gpt-5.6', name: 'GPT-5.6' }
+            ]
+        }, {
+            preserveCapture: true,
+            expectedCapturedAt: source?.capturedAt,
+            expectedRevision: source?.revision ?? 0
+        });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId).sort()).toEqual([
+            'composer-2.5',
+            'composer-2.5-fast',
+            'gpt-5.6'
+        ]);
+    });
+
     test('publishes a fresh catalog after a crashed writer leaves a stale lock', () => {
         const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
         mkdirSync(lockPath, { recursive: true });

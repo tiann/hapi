@@ -8,7 +8,7 @@ import {
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import { resolveHapiHomeDir } from '@/configuration';
 import { killProcessByChildProcess } from '@/utils/process';
-import { getCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
+import { getCursorAcpModelsSnapshot, type CursorModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 import {
@@ -251,15 +251,22 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
             reject(new Error('Cursor CLI executable could not be resolved'));
             return;
         }
-        const child = spawn(launchCommand, ['--list-models'], {
-            cwd: launchCwd,
-            env: {
-                ...process.env,
-                CURSOR_CONFIG_DIR: getCursorCatalogProfileDir()
-            },
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: process.platform === 'win32'
-        });
+        let child: ReturnType<typeof spawn>;
+        try {
+            child = spawn(launchCommand, ['--list-models'], {
+                cwd: launchCwd,
+                env: {
+                    ...process.env,
+                    CURSOR_CONFIG_DIR: getCursorCatalogProfileDir()
+                },
+                stdio: ['ignore', 'pipe', 'pipe'],
+                windowsHide: process.platform === 'win32'
+            });
+        } catch (error) {
+            releaseLeaseOnce();
+            reject(error instanceof Error ? error : new Error(String(error)));
+            return;
+        }
         let stdout = '';
         let stderr = '';
         let settled = false;
@@ -433,11 +440,52 @@ function isEnvelopeTrusted(
         && current.ino === recorded.ino;
 }
 
+function executableIdentitiesMatch(
+    left: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined,
+    right: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined
+): boolean {
+    return Boolean(
+        left
+        && right
+        && left.path === right.path
+        && left.realPath === right.realPath
+        && left.mtimeMs === right.mtimeMs
+        && left.size === right.size
+        && left.ino === right.ino
+    );
+}
+
+function snapshotResponse(acp: CursorModelsSnapshot): ListCursorModelsResponse {
+    return {
+        success: true,
+        availableModels: acp.availableModels,
+        currentModelId: acp.currentModelId,
+        ...(acp.parameterized ? { parameterized: true } : {})
+    };
+}
+
+function snapshotMatchesCurrentExecutable(acp: CursorModelsSnapshot): boolean {
+    if (!acp.cursorExecutable) {
+        return true;
+    }
+    return executableIdentitiesMatch(acp.cursorExecutable, getResolvedCursorExecutableIdentity());
+}
+
+function snapshotCanPublishLive(acp: CursorModelsSnapshot): boolean {
+    if (!snapshotMatchesCurrentExecutable(acp)) {
+        return false;
+    }
+    // Unstamped snapshots are live only while the producing ACP transport is
+    // still registered. After relaunch recaptures identity, leftover rows must
+    // not be written as a fresh capture.
+    return Boolean(acp.cursorExecutable) || isAgentAcpTransportActive();
+}
+
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
 async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsResponse> {
     const acp = getCursorAcpModelsSnapshot();
-    if (acp && acp.availableModels.length > 0) {
-        return applyInMemoryCache({ success: true, ...acp });
+    if (acp && acp.availableModels.length > 0 && snapshotMatchesCurrentExecutable(acp)) {
+        return applyInMemoryCache(snapshotResponse(acp));
     }
     // Session child writes the on-disk cache; prefer it over this process's in-memory entry.
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
@@ -461,16 +509,22 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     }
 
     const acp = getCursorAcpModelsSnapshot();
-    if (acp && acp.availableModels.length > 0) {
-        return applyInMemoryCache({ success: true, ...acp });
-    }
-
-    if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
-        return enrichCursorModelsWithCliSkus(cache.response);
+    if (acp && acp.availableModels.length > 0 && snapshotCanPublishLive(acp)) {
+        return applyInMemoryCache(snapshotResponse(acp));
     }
 
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
-    if (sharedEnvelope) {
+    const envelopeTrusted = Boolean(sharedEnvelope && isEnvelopeTrusted(sharedEnvelope));
+
+    if (
+        envelopeTrusted
+        && cache.expiresAt > Date.now()
+        && (cache.response.availableModels?.length ?? 0) > 0
+    ) {
+        return enrichCursorModelsWithCliSkus(cache.response);
+    }
+
+    if (sharedEnvelope && envelopeTrusted) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
 
@@ -497,6 +551,10 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
             // CLI `--list-models` returns slug ids without bracket params; never cache
             // those for the web picker (New Session would show only Default + current slug).
+            // A readable untrusted cache is still better picker evidence than an empty list.
+            if (sharedEnvelope) {
+                return sharedEnvelope.response;
+            }
             if (acpResponse.success) {
                 return acpResponse;
             }
@@ -505,6 +563,9 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
             }
             return probeResponse ?? acpResponse;
         } catch (error) {
+            if (sharedEnvelope) {
+                return sharedEnvelope.response;
+            }
             return {
                 success: false,
                 error: getErrorMessage(error, 'Failed to discover Cursor models')
@@ -526,8 +587,13 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
  */
 export function getCachedCursorModelIds(cwd?: string): string[] {
     const sources: (readonly CursorModelSummary[] | undefined)[] = [];
-    // Live ACP session snapshot — current by construction.
-    sources.push(getCursorAcpModelsSnapshot()?.availableModels);
+    const acpSnapshot = getCursorAcpModelsSnapshot();
+    // Live ACP session snapshot — current by construction when it still matches
+    // the executable that produced it. A leftover snapshot from a replaced
+    // backend must not reject models the new binary supports.
+    if (acpSnapshot && snapshotMatchesCurrentExecutable(acpSnapshot)) {
+        sources.push(acpSnapshot.availableModels);
+    }
 
     // Capture time dates both the in-memory entry and the file. Past the age
     // bound, or when the resolved Cursor executable no longer matches the
