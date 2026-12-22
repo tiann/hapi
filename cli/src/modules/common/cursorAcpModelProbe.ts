@@ -3,6 +3,7 @@ import { createCursorAcpBackend } from '@/cursor/utils/cursorAcpBackend';
 import { buildCursorModelsSnapshotFromAcp } from '@/cursor/utils/cursorAcpModelsSnapshot';
 import type { ListCursorModelsResponse } from './cursorModels';
 import { captureCursorCatalogOriginIdentity } from './cursorModelsSharedCache';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 
 function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
@@ -14,8 +15,8 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
  * Zed-style wire catalog. Used for New Session when no on-disk ACP cache exists.
  */
 export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorModelsResponse> {
-    const resolvedCwd = cwd?.trim() || process.cwd();
-    captureCursorCatalogOriginIdentity();
+    const resolvedCwd = cwd?.trim() || getInvokedCwd();
+    captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
     const backend = createCursorAcpBackend({ cwd: resolvedCwd });
 
     try {

@@ -37,12 +37,14 @@ export function executableCandidates(
         pathValue?: string
         pathExt?: string
         cwd?: string
+        env?: Record<string, string | undefined>
     } = {},
 ): string[] {
     const platform = options.platform ?? process.platform
     const isWindows = platform === 'win32'
     const pathApi = isWindows ? win32 : posix
     const cwd = options.cwd ?? process.cwd()
+    const env = options.env ?? process.env
     const hasPathSeparator = command.includes('/') || command.includes('\\')
     const commandPath = pathApi.isAbsolute(command)
         ? command
@@ -51,7 +53,7 @@ export function executableCandidates(
             : null
 
     const extensions = isWindows && pathApi.extname(command) === ''
-        ? (options.pathExt ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        ? (options.pathExt ?? env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
             .split(';')
             .map((entry) => entry.trim())
             .filter(Boolean)
@@ -61,12 +63,21 @@ export function executableCandidates(
         return extensions.map((extension) => commandPath + extension)
     }
 
-    const pathValue = options.pathValue ?? process.env.PATH ?? ''
+    const pathValue = options.pathValue ?? env.PATH ?? process.env.PATH ?? ''
     const pathDelimiter = isWindows ? ';' : delimiter
-    return pathValue
+    const pathCandidates = pathValue
         .split(pathDelimiter)
         .filter(Boolean)
         .flatMap((directory) => extensions.map((extension) => pathApi.join(directory, command + extension)))
+    // Cursor starts through cmd.exe on Windows, which searches `.` before PATH
+    // unless NoDefaultCurrentDirectoryInExePath is set.
+    if (isWindows && env.NoDefaultCurrentDirectoryInExePath === undefined) {
+        return [
+            ...extensions.map((extension) => pathApi.join(cwd, command + extension)),
+            ...pathCandidates,
+        ]
+    }
+    return pathCandidates
 }
 
 export function resolveExecutable(

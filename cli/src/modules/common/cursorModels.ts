@@ -9,6 +9,7 @@ import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import { resolveHapiHomeDir } from '@/configuration';
 import { killProcessByChildProcess } from '@/utils/process';
 import { getCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 import {
     captureCursorCatalogOriginIdentity,
@@ -242,6 +243,7 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
     captureCursorCatalogOriginIdentity({ replace: false });
     return await new Promise((resolve, reject) => {
         const child = spawn(getAgentLaunchCommand('cursor'), ['--list-models'], {
+            cwd: getInvokedCwd(),
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
@@ -452,7 +454,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
     inflight = (async () => {
         try {
-            captureCursorCatalogOriginIdentity();
+            captureCursorCatalogOriginIdentity({ cwd: getInvokedCwd() });
             const acpResponse = await runCursorAcpModelProbe();
             if (cursorProbeResponseHasWireCatalog(acpResponse)) {
                 return applyInMemoryCache(acpResponse);
@@ -515,7 +517,7 @@ export function getCachedCursorModelIds(cwd?: string): string[] {
     const ids = new Set<string>();
     for (const source of sources) {
         for (const entry of source ?? []) {
-            const modelId = entry.modelId.trim();
+            const modelId = typeof entry?.modelId === 'string' ? entry.modelId.trim() : '';
             if (modelId) ids.add(modelId);
         }
     }

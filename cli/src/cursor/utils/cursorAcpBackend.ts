@@ -96,6 +96,7 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
         env: filterEnv(process.env),
         flavor: 'cursor',
         textChunkMode: 'delta',
+        spawnCwd: opts.cwd,
     });
 }
 
