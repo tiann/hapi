@@ -123,6 +123,9 @@ export function discoverGitCommonDir(dir: string): string | null | undefined {
         logger.debug(`[CANONICAL-KEY] realpath failed for ${dir} before any git probe could run`);
         return undefined;
     }
+    // ACCEPTED RESIDUAL (declined on #2983): the walk below (hasGitEntryAtOrAbove)
+    // and physicalDir's realpathSync above run synchronous fs calls with no
+    // timeout; see this function's own doc comment for why.
     const gitEntry = hasGitEntryAtOrAbove(resolvedDir);
     if (gitEntry.state === 'not-found') return null;
     if (gitEntry.state === 'indeterminate') {
@@ -462,6 +465,10 @@ function hasGitEntryAtOrAbove(resolvedDir: string): GitEntrySearchResult {
         const gitEntry = lstatEntryExists(gitPath);
         if (gitEntry === 'indeterminate') return { state: 'indeterminate' };
         if (gitEntry) return { state: 'found', at: current };
+        // ACCEPTED RESIDUAL (declined on #2983): existence-only markers
+        // cannot be simultaneously immune to under-matching a damaged
+        // bare repository and over-matching an unrelated directory; see
+        // looksLikeBareRepository's own doc comment.
         if (looksLikeBareRepository(current)) return { state: 'found', at: current };
         const parent = dirname(current);
         if (parent === current) return { state: 'not-found' };

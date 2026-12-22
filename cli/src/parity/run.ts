@@ -70,6 +70,12 @@ export async function run(name: string, binary?: string) {
         // every scenario's result independent of where the box running the
         // suite keeps its temp files, the same fix already applied to this
         // repo's own unit test fixtures.
+        //
+        // KNOWN GAP (tiann/hapi#3043, declined on #2983): if `out` itself
+        // contains the platform path-list delimiter, git splits this
+        // value into unrelated fragments and the fence above doesn't
+        // actually constrain anything — harness-only, deferred, not a
+        // production risk.
         GIT_CEILING_DIRECTORIES: out
     }
     // Opt-in per scenario: most scenarios deliberately run from a plain,
