@@ -1,4 +1,4 @@
-import { getNativeIdFields, getNativeSessionIdField, type NativeSessionIdField } from '@hapi/protocol'
+import { getNativeIdFields, getNativeSessionIdField, isLiveLifecycleState, type NativeSessionIdField } from '@hapi/protocol'
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
@@ -464,6 +464,7 @@ function preserveHubArchiveOnMerged(prior: unknown, merged: unknown): unknown {
     if (prior.archiveReason !== undefined) next.archiveReason = prior.archiveReason
     else delete next.archiveReason
     if (prior.lifecycleStateSince !== undefined) next.lifecycleStateSince = prior.lifecycleStateSince
+    if (prior.archiveCleanupConfirmed === true) next.archiveCleanupConfirmed = true
     return next
 }
 
@@ -631,6 +632,18 @@ export function updateSessionMetadata(
                 && isPlainObject(merged)
             ) {
                 merged = { ...merged, archiveCleanupUnconfirmed: true }
+            }
+
+            // Any transition back to a live lifecycle state (e.g. a clean CLI
+            // reopen of a CLI-archived row) invalidates a previous archive's
+            // confirmed-cleanup marker so the next archive verifies cleanup anew.
+            if (
+                isPlainObject(merged)
+                && isLiveLifecycleState(typeof merged.lifecycleState === 'string' ? merged.lifecycleState : undefined)
+                && merged.archiveCleanupConfirmed === true
+            ) {
+                const { archiveCleanupConfirmed: _cleared, ...rest } = merged
+                merged = rest
             }
 
             const result = updateVersionedField({

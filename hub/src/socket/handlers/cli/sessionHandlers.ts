@@ -100,7 +100,8 @@ const HUB_OWNED_METADATA_KEYS = [
     'promptTitle',
     'translateInput',
     'groupLeaderId',
-    'archiveCleanupUnconfirmed'
+    'archiveCleanupUnconfirmed',
+    'archiveCleanupConfirmed'
 ] as const
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {

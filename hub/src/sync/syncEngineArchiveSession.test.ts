@@ -667,14 +667,16 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await expect(engine.archiveSession(sessionId)).rejects.toThrow(ArchiveCleanupError)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.metadata?.archiveCleanupUnconfirmed).toBe(true)
+        expect(cache().getSession(sessionId)?.metadata?.archiveCleanupConfirmed).toBeUndefined()
 
-        // Retry succeeds once Runner confirms stop: clears archiveCleanupUnconfirmed even
-        // when lifecycleState was already 'archived' from the CLI.
+        // Retry succeeds once Runner confirms stop: clears archiveCleanupUnconfirmed and
+        // records archiveCleanupConfirmed even when lifecycleState was already 'archived' from the CLI.
         setKillSessionMissingTarget()
         ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
             async () => 'stopped'
         await engine.archiveSession(sessionId)
         expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
         expect(cache().getSession(sessionId)?.metadata?.archiveCleanupUnconfirmed).toBeUndefined()
+        expect(cache().getSession(sessionId)?.metadata?.archiveCleanupConfirmed).toBe(true)
     })
 })

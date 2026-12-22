@@ -213,6 +213,34 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
         expect(metadata?.archiveReason).toBe('inactivity')
     })
 
+    it('restores archiveCleanupUnconfirmed when a direct PTY resume fails before execution', async () => {
+        const sessionId = insertSession(
+            'pty-session-direct-resume-unconfirmed',
+            baseMetadata({
+                lifecycleState: 'archived',
+                archivedBy: 'hub',
+                archiveReason: 'inactivity',
+                archiveCleanupUnconfirmed: true,
+            }),
+            { startingMode: 'pty' }
+        ).id
+        ;(engine as any).rpcGateway.spawnSession = async () => ({
+            type: 'error',
+            message: 'spawn refused before child start',
+            childStarted: false,
+        })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result).toMatchObject({ type: 'error', code: 'resume_failed' })
+        const metadata = engine.getSessionByNamespace(sessionId, NAMESPACE)?.metadata as any
+        expect(metadata?.ptyResumeAttempt).toBeUndefined()
+        expect(metadata?.lifecycleState).toBe('archived')
+        expect(metadata?.archivedBy).toBe('hub')
+        expect(metadata?.archiveReason).toBe('inactivity')
+        expect(metadata?.archiveCleanupUnconfirmed).toBe(true)
+    })
+
     it('restores archive from a persisted PTY quarantine snapshot when the child is already gone', async () => {
         const sessionId = insertSession(
             'pty-session-archive-restore-persisted',

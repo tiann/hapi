@@ -1254,16 +1254,21 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        if (parsed.data.expectedGroupLeaderId !== undefined || parsed.data.cleanupOnly === true) {
-            // A merged-away session may redirect to a surviving root or peer
-            // whose own group membership happens to match; bind guarded and
-            // cleanup-only archives strictly to the original session ID.
-            if (sessionResult.sessionId !== rawId) {
+        // A merged-away session may redirect to a surviving root or peer in
+        // another group or project; bind every archive request strictly to the
+        // original session ID so bulk and guarded archives never stop a
+        // replacement session.
+        if (sessionResult.sessionId !== rawId) {
+            if (parsed.data.expectedGroupLeaderId !== undefined || parsed.data.cleanupOnly === true) {
                 return c.json({
                     error: 'Session group membership changed',
                     code: 'group-membership-changed'
                 }, 409)
             }
+            return c.json({
+                error: 'Session replaced',
+                code: 'session-replaced'
+            }, 409)
         }
 
         if (parsed.data.expectedGroupLeaderId !== undefined) {
@@ -1281,6 +1286,8 @@ export function createSessionsRoutes(
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const archiveCleanupUnconfirmed = sessionResult.session.metadata?.archiveCleanupUnconfirmed === true
+        const archiveCleanupConfirmed = sessionResult.session.metadata?.archiveCleanupConfirmed === true
+        const codexResumePending = Boolean(sessionResult.session.metadata?.codexResumePending)
         if (parsed.data.cleanupOnly === true) {
             // A standalone cleanup retry must never stop a session that was
             // reopened in place (active, live lifecycle, or archive metadata
@@ -1298,7 +1305,14 @@ export function createSessionsRoutes(
         }
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !archiveCleanupUnconfirmed && !sessionResult.session.active && lifecycleState === 'archived') {
+        if (
+            !sessionResult.session.active
+            && !isLiveLifecycleState(lifecycleState)
+            && lifecycleState === 'archived'
+            && !archiveCleanupUnconfirmed
+            && !codexResumePending
+            && (!runnerOwned || archiveCleanupConfirmed)
+        ) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 

@@ -2037,21 +2037,34 @@ export class SessionCache {
      * `archiveSession` flow still marks the session inactive in cache via
      * `handleSessionEnd`, just without flipping the persisted lifecycle.
      */
-    setArchiveCleanupUnconfirmed(sessionId: string, unconfirmed: boolean): void {
+    setArchiveCleanupUnconfirmed(
+        sessionId: string,
+        unconfirmed: boolean,
+        options?: { confirmed?: boolean }
+    ): void {
+        const markConfirmed = !unconfirmed && options?.confirmed === true
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
             if (!session) return
             const current = session.metadata
             if (!current) return
-            if ((current.archiveCleanupUnconfirmed === true) === unconfirmed) {
+            const alreadyDesired = unconfirmed
+                ? current.archiveCleanupUnconfirmed === true && current.archiveCleanupConfirmed !== true
+                : current.archiveCleanupUnconfirmed !== true
+                    && (!markConfirmed || current.archiveCleanupConfirmed === true)
+            if (alreadyDesired) {
                 return
             }
 
             const next: Record<string, unknown> = { ...current }
             if (unconfirmed) {
                 next.archiveCleanupUnconfirmed = true
+                delete next.archiveCleanupConfirmed
             } else {
                 delete next.archiveCleanupUnconfirmed
+                if (markConfirmed) {
+                    next.archiveCleanupConfirmed = true
+                }
             }
 
             const result = this.store.sessions.updateSessionMetadata(
@@ -2087,7 +2100,11 @@ export class SessionCache {
             if (!session) return
             const current = session.metadata
             if (!current) return
-            if (current.lifecycleState === 'archived' && !current.archiveCleanupUnconfirmed) {
+            if (
+                current.lifecycleState === 'archived'
+                && !current.archiveCleanupUnconfirmed
+                && current.archiveCleanupConfirmed === true
+            ) {
                 return
             }
 
@@ -2101,6 +2118,7 @@ export class SessionCache {
                     archiveReason: reason
                 }
             delete next.archiveCleanupUnconfirmed
+            next.archiveCleanupConfirmed = true
 
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
@@ -2642,6 +2660,7 @@ export class SessionCache {
             delete next.archivedBy
             delete next.archiveReason
             delete next.archiveCleanupUnconfirmed
+            delete next.archiveCleanupConfirmed
             next.lifecycleStateSince = Date.now()
 
             let cursorSessionProtocol: 'acp' | 'stream-json' | undefined
@@ -2700,6 +2719,7 @@ export class SessionCache {
             archiveReason?: string
             lifecycleStateSince?: number
             archiveCleanupUnconfirmed?: boolean
+            archiveCleanupConfirmed?: boolean
         }
     ): Promise<void> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch. This is the
@@ -2737,6 +2757,11 @@ export class SessionCache {
                 next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
             } else {
                 delete next.archiveCleanupUnconfirmed
+            }
+            if (snapshot.archiveCleanupConfirmed !== undefined) {
+                next.archiveCleanupConfirmed = snapshot.archiveCleanupConfirmed
+            } else {
+                delete next.archiveCleanupConfirmed
             }
 
             const result = this.store.sessions.updateSessionMetadata(

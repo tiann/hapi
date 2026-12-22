@@ -5216,7 +5216,7 @@ export class SyncEngine {
         // KillSession cleanup writes archive metadata asynchronously; StopSession
         // may terminate the CLI mid-flush. If the row is still not archived,
         // hub-author the metadata so we do not leave lifecycleState=running, and
-        // always clear any `archiveCleanupUnconfirmed` marker once cleanup succeeds.
+        // always clear `archiveCleanupUnconfirmed` and record confirmed cleanup.
         const latestMeta = this.sessionCache.getSession(sessionId)?.metadata
         if (latestMeta?.lifecycleState !== 'archived') {
             this.sessionCache.markSessionArchivedFromHub(
@@ -5226,8 +5226,8 @@ export class SyncEngine {
                     : 'Archived from hub (CLI stopped before archive metadata)'
             )
             this.emitCliSessionMetadataUpdate(sessionId)
-        } else if (latestMeta.archiveCleanupUnconfirmed) {
-            this.sessionCache.setArchiveCleanupUnconfirmed(sessionId, false)
+        } else {
+            this.sessionCache.setArchiveCleanupUnconfirmed(sessionId, false, { confirmed: true })
         }
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
@@ -6843,6 +6843,7 @@ export class SyncEngine {
                         archivedBy: metadata.archivedBy,
                         archiveReason: metadata.archiveReason,
                         ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
+                        ...(metadata.archiveCleanupConfirmed === true ? { archiveCleanupConfirmed: true } : {}),
                     },
                 })
             } catch {
@@ -6912,6 +6913,7 @@ export class SyncEngine {
                         archivedBy: metadata.archivedBy,
                         archiveReason: metadata.archiveReason,
                         ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
+                        ...(metadata.archiveCleanupConfirmed === true ? { archiveCleanupConfirmed: true } : {}),
                     },
                 })
             } catch {
@@ -7338,7 +7340,8 @@ export class SyncEngine {
                 archivedBy: metadata.archivedBy,
                 archiveReason: metadata.archiveReason,
                 lifecycleStateSince: metadata.lifecycleStateSince,
-                archiveCleanupUnconfirmed: metadata.archiveCleanupUnconfirmed
+                archiveCleanupUnconfirmed: metadata.archiveCleanupUnconfirmed,
+                archiveCleanupConfirmed: metadata.archiveCleanupConfirmed
             }
 
             // #1911 M1: clear runs inside resumeSession immediately before spawn
@@ -7713,6 +7716,7 @@ export class SyncEngine {
             const current = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? this.sessionCache.refreshSession(sessionId)
             if (!current?.metadata) return
             const next = { ...current.metadata }
+            let allowClearArchiveCleanupUnconfirmed = false
             if (attempt) next.piResumeAttempt = attempt
             else {
                 const snapshot = current.metadata.piResumeAttempt?.archiveSnapshot
@@ -7726,9 +7730,23 @@ export class SyncEngine {
                     else next.archivedBy = snapshot.archivedBy
                     if (snapshot.archiveReason === undefined) delete next.archiveReason
                     else next.archiveReason = snapshot.archiveReason
+                    if (snapshot.archiveCleanupUnconfirmed === undefined) delete next.archiveCleanupUnconfirmed
+                    else next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
+                    if (snapshot.archiveCleanupConfirmed === undefined) delete next.archiveCleanupConfirmed
+                    else next.archiveCleanupConfirmed = snapshot.archiveCleanupConfirmed
+                    allowClearArchiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed !== true
                 }
             }
-            const result = this.store.sessions.updateSessionMetadata(sessionId, next, current.metadataVersion, namespace, { touchUpdatedAt: false })
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                current.metadataVersion,
+                namespace,
+                {
+                    touchUpdatedAt: false,
+                    allowClearArchiveCleanupUnconfirmed
+                }
+            )
             if (result.result === 'success') {
                 this.sessionCache.refreshSession(sessionId)
                 return
@@ -7763,6 +7781,7 @@ export class SyncEngine {
                 ?? this.sessionCache.refreshSession(sessionId)
             if (!current?.metadata) throw new Error('PTY resume attempt session metadata is unavailable')
             const next = { ...current.metadata }
+            let allowClearArchiveCleanupUnconfirmed = false
             if (attempt) next.ptyResumeAttempt = attempt
             else {
                 const snapshot = current.metadata.ptyResumeAttempt?.archiveSnapshot
@@ -7776,6 +7795,11 @@ export class SyncEngine {
                     else next.archivedBy = snapshot.archivedBy
                     if (snapshot.archiveReason === undefined) delete next.archiveReason
                     else next.archiveReason = snapshot.archiveReason
+                    if (snapshot.archiveCleanupUnconfirmed === undefined) delete next.archiveCleanupUnconfirmed
+                    else next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
+                    if (snapshot.archiveCleanupConfirmed === undefined) delete next.archiveCleanupConfirmed
+                    else next.archiveCleanupConfirmed = snapshot.archiveCleanupConfirmed
+                    allowClearArchiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed !== true
                 }
             }
             const result = this.store.sessions.updateSessionMetadata(
@@ -7783,7 +7807,10 @@ export class SyncEngine {
                 next,
                 current.metadataVersion,
                 namespace,
-                { touchUpdatedAt: false }
+                {
+                    touchUpdatedAt: false,
+                    allowClearArchiveCleanupUnconfirmed
+                }
             )
             if (result.result === 'success') {
                 this.sessionCache.refreshSession(sessionId)

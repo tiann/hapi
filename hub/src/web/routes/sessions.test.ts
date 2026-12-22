@@ -2489,6 +2489,61 @@ describe('sessions routes', () => {
             expect(calls).toEqual([])
         })
 
+        it('rejects a merged-session redirect on plain POST /sessions/:id/archive without calling archiveSession', async () => {
+            const calls: string[] = []
+            const survivorOtherProject = createSession({
+                id: 'survivor-other-project',
+                active: true,
+                metadata: { path: '/tmp/other-project', host: 'localhost', flavor: 'claude' }
+            })
+            const { app } = createApp(survivorOtherProject, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/merged-source/archive', {
+                method: 'POST',
+                headers: {
+                    'x-hapi-follow-session-redirects': '1'
+                }
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session replaced',
+                code: 'session-replaced'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('returns alreadyArchived for repeat cleanup retries once Runner cleanup was confirmed', async () => {
+            const calls: string[] = []
+            const confirmedArchived = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    machineId: 'machine-1',
+                    startedBy: 'runner',
+                    lifecycleState: 'archived',
+                    archiveCleanupConfirmed: true
+                }
+            })
+            const { app } = createApp(confirmedArchived, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true, alreadyArchived: true })
+            expect(calls).toEqual([])
+        })
+
         it('rejects a cleanupOnly retry while reopen has already cleared archive metadata for spawn', async () => {
             const calls: string[] = []
             const reopening = createSession({

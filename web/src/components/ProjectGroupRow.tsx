@@ -50,6 +50,13 @@ export function ProjectGroupRow(props: {
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
     const [confirmTargets, setConfirmTargets] = useState<ArchiveAllTarget[] | null>(null)
     const liveSessions = props.sessions.filter(isArchivable)
+    // Revalidate captured targets against the project's current rows so a row
+    // merged into another project while the dialog stays open is skipped, while
+    // keeping each surviving row's captured `cleanupOnly` guard across reopens.
+    const currentArchivableIds = new Set(liveSessions.map((s) => s.id))
+    const activeConfirmTargets = confirmTargets
+        ? confirmTargets.filter((target) => currentArchivableIds.has(target.id))
+        : null
 
     const closeMenu = () => setMenuPoint(null)
     const { menuRef, menuStyle } = useAnchoredMenu({
@@ -68,7 +75,7 @@ export function ProjectGroupRow(props: {
 
     const archiveAll = useMutation({
         mutationFn: async (targets: ArchiveAllTarget[]) => {
-            if (!api) return
+            if (!api || targets.length === 0) return
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
             const results = await Promise.allSettled(targets.map(({ id, options }) => {
@@ -181,15 +188,15 @@ export function ProjectGroupRow(props: {
                 </div>
             ) : null}
 
-            {confirmTargets ? (
+            {activeConfirmTargets ? (
                 <ConfirmDialog
                     isOpen
                     onClose={() => setConfirmTargets(null)}
                     title={t('sessions.group.archiveAll')}
-                    description={t('dialog.archiveAll.description', { n: confirmTargets.length, name: displayName })}
+                    description={t('dialog.archiveAll.description', { n: activeConfirmTargets.length, name: displayName })}
                     confirmLabel={t('dialog.archive.confirm')}
                     confirmingLabel={t('dialog.archive.confirming')}
-                    onConfirm={() => archiveAll.mutateAsync(confirmTargets)}
+                    onConfirm={() => archiveAll.mutateAsync(activeConfirmTargets)}
                     isPending={archiveAll.isPending}
                     destructive
                 />
