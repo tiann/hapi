@@ -794,7 +794,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         'Distinctive noun/phrase from transcript text. Avoid short/common substrings (trigram FTS noise).'
       ),
       sessionId: z.string().min(1).optional().describe(
-        'Optional hub session id to scope search to one conversation.'
+        'Optional full hub session id (not a prefix) to scope search to one conversation.'
       ),
       limit: z.number().int().min(1).max(100).optional().describe(
         'Max matches to return (default 50, hub max 100).'

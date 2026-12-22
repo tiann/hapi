@@ -70,7 +70,7 @@ describe('formatSearchContentMatches', () => {
 
     it('labels real empty differently from failure copy', () => {
         const text = formatSearchContentMatches(
-            { matches: [], total: 0, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { matches: [], total: 0, hasPotentiallyIncompleteResults: false, requestedLimit: 50, scopedSessionCount: null },
             { query: 'xyzzy' }
         )
         expect(text).toContain('real empty result')
@@ -79,17 +79,31 @@ describe('formatSearchContentMatches', () => {
 
     it('explains index truncation (not a scan cap) on a hasPotentiallyIncompleteResults page, with no "raise limit" advice', () => {
         const text = formatSearchContentMatches(
-            { matches: [], total: 0, hasPotentiallyIncompleteResults: true, requestedLimit: 50 },
+            { matches: [], total: 0, hasPotentiallyIncompleteResults: true, requestedLimit: 50, scopedSessionCount: null },
             { query: 'xyzzy' }
         )
         expect(text).toContain('truncated search index')
         expect(text).not.toContain('raise limit')
+        // Does not assert completeness in the same breath it's about to
+        // qualify — "real empty result" claims there is nothing more to
+        // find, which contradicts the index-truncation note that follows.
+        expect(text).not.toContain('real empty result')
+        expect(text).toContain('may not be complete')
+    })
+
+    it('still claims a real empty result when coverage is not in question', () => {
+        const text = formatSearchContentMatches(
+            { matches: [], total: 0, hasPotentiallyIncompleteResults: false, requestedLimit: 50, scopedSessionCount: null },
+            { query: 'xyzzy' }
+        )
+        expect(text).toContain('real empty result')
+        expect(text).not.toContain('may not be complete')
     })
 
     it('reserves "raise limit" advice for a genuinely full page, not index truncation', () => {
         const matches = [makeMatch()]
         const text = formatSearchContentMatches(
-            { matches, total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 1 },
+            { matches, total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 1, scopedSessionCount: null },
             { query: 'hello' }
         )
         expect(text).toContain('raise limit')
@@ -98,11 +112,45 @@ describe('formatSearchContentMatches', () => {
 
     it('does not claim a full page when matches are fewer than requestedLimit', () => {
         const text = formatSearchContentMatches(
-            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50, scopedSessionCount: null },
             { query: 'hello' }
         )
         expect(text).not.toContain('raise limit')
         expect(text).not.toContain('does not report a true total')
+    })
+
+    it('does not suggest "raise limit" when a scoped search is exhausted, not capped', () => {
+        // Scoped to exactly 3 sessions; all 3 matched. There is no 4th
+        // session this search could ever have found — filling the page
+        // means the scope ran out, not that the limit hid anything.
+        const text = formatSearchContentMatches(
+            {
+                matches: [makeMatch({ sessionId: 'a' }), makeMatch({ sessionId: 'b' }), makeMatch({ sessionId: 'c' })],
+                total: 3,
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: 3,
+                scopedSessionCount: 3
+            },
+            { query: 'hello' }
+        )
+        expect(text).not.toContain('raise limit')
+        expect(text).not.toContain('does not report a true total')
+    })
+
+    it('still suggests "raise limit" when the scope is larger than the page that came back', () => {
+        // Scoped to 10 sessions, but the page filled at a limit of 3 — the
+        // scope could genuinely hold more than what's shown.
+        const text = formatSearchContentMatches(
+            {
+                matches: [makeMatch({ sessionId: 'a' }), makeMatch({ sessionId: 'b' }), makeMatch({ sessionId: 'c' })],
+                total: 3,
+                hasPotentiallyIncompleteResults: false,
+                requestedLimit: 3,
+                scopedSessionCount: 10
+            },
+            { query: 'hello' }
+        )
+        expect(text).toContain('raise limit')
     })
 
     it('prints the full session id, not a truncated prefix, so it can be pasted into inspect_peer', () => {
@@ -112,7 +160,7 @@ describe('formatSearchContentMatches', () => {
                 matches: [makeMatch({ sessionId })],
                 total: 1,
                 hasPotentiallyIncompleteResults: false,
-                requestedLimit: 50
+                requestedLimit: 50, scopedSessionCount: null
             },
             { query: 'hello' }
         )
@@ -132,7 +180,7 @@ describe('formatSearchContentMatches', () => {
                 matches: [makeMatch({ snippet: 'before\x1b[2Jmiddle text\x07end' })],
                 total: 1,
                 hasPotentiallyIncompleteResults: false,
-                requestedLimit: 50
+                requestedLimit: 50, scopedSessionCount: null
             },
             { query: 'before' }
         )
@@ -144,7 +192,7 @@ describe('formatSearchContentMatches', () => {
 
     it('describes the count as matching sessions, not a message count', () => {
         const text = formatSearchContentMatches(
-            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50, scopedSessionCount: null },
             { query: 'hello' }
         )
         expect(text).toContain('matching session')
@@ -156,7 +204,7 @@ describe('formatSearchContentMatches', () => {
                 matches: [makeMatch({ sessionId: 'a' }), makeMatch({ sessionId: 'b' })],
                 total: 2,
                 hasPotentiallyIncompleteResults: false,
-                requestedLimit: 50
+                requestedLimit: 50, scopedSessionCount: null
             },
             { query: 'hello', maxRows: 1 }
         )
@@ -166,7 +214,7 @@ describe('formatSearchContentMatches', () => {
 
     it('does not add a shown-count qualifier when every match is listed', () => {
         const text = formatSearchContentMatches(
-            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { matches: [makeMatch()], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50, scopedSessionCount: null },
             { query: 'hello' }
         )
         expect(text).not.toContain('showing')
@@ -178,7 +226,7 @@ describe('formatSearchContentMatches', () => {
                 matches: [makeMatch({ truncated: true })],
                 total: 1,
                 hasPotentiallyIncompleteResults: false,
-                requestedLimit: 50
+                requestedLimit: 50, scopedSessionCount: null
             },
             { query: 'hello' }
         )
@@ -188,7 +236,7 @@ describe('formatSearchContentMatches', () => {
 
     it('does not mention index truncation when no match was truncated', () => {
         const text = formatSearchContentMatches(
-            { matches: [makeMatch({ truncated: false })], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50 },
+            { matches: [makeMatch({ truncated: false })], total: 1, hasPotentiallyIncompleteResults: false, requestedLimit: 50, scopedSessionCount: null },
             { query: 'hello' }
         )
         expect(text).not.toContain('[index truncated]')
@@ -303,6 +351,40 @@ describe('searchSessionContent', () => {
         // Carried through so formatSearchContentMatches can tell a full page
         // (ambiguous — hub reports no true total) from a short one.
         expect(result.requestedLimit).toBe(17)
+        // Unscoped: this search had no session-count ceiling at all.
+        expect(result.scopedSessionCount).toBeNull()
+    })
+
+    it('reports the scoped session count when sessionId/sessionIds were provided', async () => {
+        const http = {
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : { status: 200, data: { results: [] } }),
+            get: vi.fn()
+        }
+
+        const single = await searchSessionContent({
+            query: 'distinctiveterm',
+            apiUrl: 'http://hub.test',
+            accessToken: 'fake-token',
+            sessionId: '11111111-2222-3333-4444-555555555555',
+            http: http as never
+        })
+        expect(single.scopedSessionCount).toBe(1)
+
+        const multi = await searchSessionContent({
+            query: 'distinctiveterm',
+            apiUrl: 'http://hub.test',
+            accessToken: 'fake-token',
+            sessionIds: [
+                '11111111-2222-3333-4444-555555555555',
+                '22222222-3333-4444-5555-666666666666',
+                // Duplicate of the first — scope count is deduplicated.
+                '11111111-2222-3333-4444-555555555555'
+            ],
+            http: http as never
+        })
+        expect(multi.scopedSessionCount).toBe(2)
     })
 
     it('flags a full page on the default limit too, not only an explicit one — 50 of 50, no explicit limit passed', async () => {

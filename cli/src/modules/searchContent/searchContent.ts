@@ -81,6 +81,13 @@ export type SearchContentResult = {
     hasPotentiallyIncompleteResults: boolean
     /** The `limit` actually sent to the hub for this search. */
     requestedLimit: number
+    /**
+     * Unique sessionId/sessionIds count when the search was scoped; null for
+     * an unscoped (whole-namespace) search. A scoped search can never return
+     * more matches than sessions in scope — reaching that ceiling means the
+     * scope is exhausted, not that the request limit hid something.
+     */
+    scopedSessionCount: number | null
 }
 
 export type SearchContentOptions = {
@@ -213,8 +220,8 @@ function normalizeMatch(row: unknown): SearchContentMatch | null {
     }
 }
 
-/** Parses the hub response only — caller attaches requestedLimit, which the body doesn't carry. */
-function parseContentSearchBody(body: unknown): Omit<SearchContentResult, 'requestedLimit'> {
+/** Parses the hub response only — caller attaches requestedLimit/scopedSessionCount, which the body doesn't carry. */
+function parseContentSearchBody(body: unknown): Omit<SearchContentResult, 'requestedLimit' | 'scopedSessionCount'> {
     const record = asRecord(body)
     if (!record) {
         throw new SearchContentError(
@@ -362,7 +369,11 @@ export async function searchSessionContent(
         throw classifyHttpFailure(response.status, detail, apiUrl)
     }
 
-    return { ...parseContentSearchBody(response.data), requestedLimit: limit }
+    return {
+        ...parseContentSearchBody(response.data),
+        requestedLimit: limit,
+        scopedSessionCount: uniqueSessionIds.length > 0 ? uniqueSessionIds.length : null
+    }
 }
 
 export function formatSearchContentMatches(
@@ -388,8 +399,13 @@ export function formatSearchContentMatches(
     // The hub has no true "total matches" — result.total is just the
     // returned page size. When that page exactly fills requestedLimit,
     // there is no way to tell whether more sessions matched; this is the one
-    // case where "raise limit" is the right advice, not a guess.
-    const fullPage = result.matches.length === result.requestedLimit
+    // case where "raise limit" is the right advice, not a guess. BUT a
+    // scoped search can never return more matches than sessions in scope —
+    // if the scope is no larger than requestedLimit, filling the page means
+    // the scope is exhausted, not that the limit hid anything.
+    const limitCouldHideMore = result.scopedSessionCount === null
+        || result.scopedSessionCount > result.requestedLimit
+    const fullPage = result.matches.length === result.requestedLimit && limitCouldHideMore
         ? `\n(this page is full at the requested limit of ${result.requestedLimit} — ` +
           `the hub does not report a true total, so more sessions may match; raise limit if you expect more)`
         : ''
@@ -402,9 +418,15 @@ export function formatSearchContentMatches(
         ? '\n(one or more matches came from a message whose search index was truncated — a term later in that message may not have matched)'
         : ''
     if (rows.length === 0) {
+        // "Real empty" means auth/backend succeeded (not an indistinguishable
+        // failure) — it does NOT mean the search was complete. Don't assert
+        // completeness in the same breath as `incomplete` below qualifies it.
+        const emptyQualifier = result.hasPotentiallyIncompleteResults
+            ? '(Auth/backend succeeded, but the search may not be complete — see below.)'
+            : '(This is a real empty result — auth/backend succeeded.)'
         return (
             `No transcript matches for '${query}'. ` +
-            `(This is a real empty result — auth/backend succeeded.) ${TRIGRAM_HINT}` +
+            `${emptyQualifier} ${TRIGRAM_HINT}` +
             incomplete +
             fullPage
         )
