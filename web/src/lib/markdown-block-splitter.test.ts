@@ -18,7 +18,7 @@ describe('MarkdownBlockSplitter', () => {
 
     it('collects definitions, also with the destination on the next line, but not from code', () => {
         const splitter = new MarkdownBlockSplitter()
-        splitter.append('[a]: /one\n\n[b]:\n  /two\n\n```\n[c]: /three\n```\n[^d]: note\n')
+        splitter.append('[a]: /one\n\n[b]:\n  /two\n\n[x]:\n```\n[c]: /three\n```\ntext\n[^d]: note\n')
         expect(splitter.definitions).toBe('[a]: /one\n[b]: /two\n')
     })
 

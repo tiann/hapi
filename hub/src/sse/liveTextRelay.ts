@@ -16,7 +16,8 @@ type Timer = ReturnType<typeof setTimeout>
  * here touches the database. Text is kept in memory only while the session is
  * watched, so that further viewers and reconnects can catch up. When a CLI
  * loses its connection, this may be the only copy left, so it is kept until a
- * CLI writes this session again or the session ends.
+ * CLI writes this session again or the session ends. This is best effort: text
+ * of a CLI that died is never stored.
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()

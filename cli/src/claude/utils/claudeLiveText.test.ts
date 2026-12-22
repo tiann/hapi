@@ -24,10 +24,13 @@ describe('ClaudeLiveText', () => {
         live.observe(delta(3, { type: 'text_delta', text: ' summary' }))
         expect(publisher.interrupt()).toEqual([{ streamId: 'claude:msg:3', text: 'second' }])
 
-        live.observe({ type: 'result' })
-        live.observe(event({ type: 'message_start', message: { id: 'next' } }))
-        live.observe(delta(0, { type: 'text_delta', text: 'after' }))
-        expect(publisher.interrupt()).toEqual([{ streamId: 'claude:next:0', text: 'after' }])
+        for (const end of [{ type: 'result' }, { type: 'system', subtype: 'init' }]) {
+            live.observe({ type: 'system', subtype: 'status', status: 'compacting' })
+            live.observe(end)
+            live.observe(event({ type: 'message_start', message: { id: 'next' } }))
+            live.observe(delta(0, { type: 'text_delta', text: 'after' }))
+            expect(publisher.interrupt()).toEqual([{ streamId: 'claude:next:0', text: 'after' }])
+        }
     })
 
     it('drops a message that Claude restarts', () => {

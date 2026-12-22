@@ -52,6 +52,8 @@ export class MarkdownBlockSplitter {
 
     private track(line: string): void {
         const marker = FENCE.exec(line)?.[1]
+        const label = this.definitionLabel
+        this.definitionLabel = ''
         if (this.fence) {
             if (marker && marker[0] === this.fence[0] && marker.length >= this.fence.length && !line.trim().slice(marker.length)) {
                 this.fence = null
@@ -66,8 +68,8 @@ export class MarkdownBlockSplitter {
             const definition = DEFINITION.exec(line)
             // The destination may be on the next line.
             if (definition?.[1]) this.definitions += `${line}\n`
-            else if (this.definitionLabel && line.trim()) this.definitions += `${this.definitionLabel} ${line.trim()}\n`
-            this.definitionLabel = definition && !definition[1] ? line : ''
+            else if (definition) this.definitionLabel = line
+            else if (label && line.trim()) this.definitions += `${label} ${line.trim()}\n`
             if (!this.joined && FOOTNOTE.test(line)) this.join()
         }
         this.afterBlank = !line.trim() && this.open.trim() !== ''
