@@ -68,6 +68,13 @@ import {
 import { checkSpawnModel } from '@/runner/spawnModelPreflight';
 import { _resetAgentCliSpawnLeaseForTests } from '@hapi/protocol/agentCliSpawnLease';
 
+function cursorAgentIdentityPath(agentPath: string): string {
+    if (process.platform !== 'win32') {
+        return agentPath
+    }
+    return join(agentPath, '..', 'versions', '2026.01.01-aaaaaaa', 'index.js')
+}
+
 function installFakeCursorAgent(): { path: string; restore: () => void } {
     const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-models-'))
     const windows = process.platform === 'win32'
@@ -75,6 +82,11 @@ function installFakeCursorAgent(): { path: string; restore: () => void } {
     writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
     if (!windows) {
         chmodSync(path, 0o755)
+    } else {
+        const payloadDir = join(binDir, 'versions', '2026.01.01-aaaaaaa')
+        mkdirSync(payloadDir, { recursive: true })
+        writeFileSync(join(payloadDir, 'node.exe'), 'node')
+        writeFileSync(join(payloadDir, 'index.js'), 'v1')
     }
     const previousPath = process.env.PATH
     process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
@@ -616,7 +628,7 @@ describe('listCursorModels', () => {
         try {
             acpProbeMock.runCursorAcpModelProbe.mockImplementation(async () => {
                 const upgraded = new Date(Date.now() + 5_000)
-                utimesSync(fake.path, upgraded, upgraded)
+                utimesSync(cursorAgentIdentityPath(fake.path), upgraded, upgraded)
                 return {
                     success: true,
                     availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
@@ -913,7 +925,10 @@ describe('listCursorModels', () => {
             cursorExecutable: original,
             capturedAt: Date.now()
         })
-        writeFileSync(fakeAgent!.path, '#!/bin/sh\nexit 0\n# upgraded\n')
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
         if (process.platform !== 'win32') {
             chmodSync(fakeAgent!.path, 0o755)
         }
@@ -957,7 +972,10 @@ describe('listCursorModels', () => {
             cursorExecutable: original,
             capturedAt: Date.now()
         })
-        writeFileSync(fakeAgent!.path, '#!/bin/sh\nexit 0\n# upgraded\n')
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
         if (process.platform !== 'win32') {
             chmodSync(fakeAgent!.path, 0o755)
         }
@@ -970,6 +988,28 @@ describe('listCursorModels', () => {
         expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
             'composer-2.5[fast=false]'
         ])
+    })
+
+    test('serves a newer trusted disk catalog instead of stale in-memory rows', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'retired-family[fast=false]', name: 'retired-family' }],
+            currentModelId: 'retired-family[fast=false]'
+        })
+        await listCursorModels()
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(checkSpawnModel('cursor', 'retired-family').ok).toBe(false)
     })
 
     test('reprobes when the shared catalog is readable but untrusted', async () => {

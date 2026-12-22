@@ -172,6 +172,8 @@ function responseHasParameterizedWireIds(response: ListCursorModelsResponse): bo
 interface CacheEntry {
     expiresAt: number;
     response: ListCursorModelsResponse;
+    capturedAt?: number;
+    revision?: number;
 }
 
 const CACHE_TTL_MS = 60_000;
@@ -375,6 +377,7 @@ async function applyInMemoryCache(
                     expectedRevision: current.revision ?? 0,
                     expectedAvailableModelIds: catalogAvailableModelIds(current.response)
                 });
+                rememberInMemoryCacheEnvelope();
                 return merged;
             }
         }
@@ -393,8 +396,32 @@ async function applyInMemoryCache(
                 }
                 : undefined
         );
+        rememberInMemoryCacheEnvelope();
     }
     return enriched;
+}
+
+function rememberInMemoryCacheEnvelope(): void {
+    const envelope = readSharedCursorModelsCacheEnvelope();
+    cache.capturedAt = envelope?.capturedAt;
+    cache.revision = envelope?.revision;
+}
+
+function inMemoryCacheMatchesEnvelope(
+    envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>
+): boolean {
+    if (typeof cache.revision === 'number' && cache.revision !== (envelope.revision ?? 0)) {
+        return false;
+    }
+    if (
+        typeof cache.capturedAt === 'number'
+        && typeof envelope.capturedAt === 'number'
+        && cache.capturedAt !== envelope.capturedAt
+    ) {
+        return false;
+    }
+    return catalogAvailableModelIds(cache.response) === catalogAvailableModelIds(envelope.response)
+        && (cache.response.currentModelId ?? null) === (envelope.response.currentModelId ?? null);
 }
 
 function envelopeAgeMs(envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>): number | null {
@@ -518,9 +545,13 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
     if (
         envelopeTrusted
+        && sharedEnvelope
         && cache.expiresAt > Date.now()
         && (cache.response.availableModels?.length ?? 0) > 0
     ) {
+        if (!inMemoryCacheMatchesEnvelope(sharedEnvelope)) {
+            return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
+        }
         return enrichCursorModelsWithCliSkus(cache.response);
     }
 
@@ -636,6 +667,8 @@ export function seedCursorModelsCache(response: ListCursorModelsResponse): void 
 export function _resetCursorModelsCacheForTests(): void {
     cache.expiresAt = 0;
     cache.response = { success: true, availableModels: [], currentModelId: null };
+    cache.capturedAt = undefined;
+    cache.revision = undefined;
     inflight = null;
     _resetSharedCursorModelsCacheForTests();
 }

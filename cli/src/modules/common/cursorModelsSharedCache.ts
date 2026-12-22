@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
@@ -132,6 +132,94 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     }
 }
 
+const CURSOR_LAUNCHER_SHIM_EXTS = new Set(['.cmd', '.bat', '.ps1', '.com']);
+// Official Windows launcher: YYYY.MM.DD-commit, plus YYYY.MM.DD-HH-MM-SS-commit.
+const CURSOR_VERSION_DIR = /^(\d{4})\.(\d{1,2})\.(\d{1,2})(?:-(\d{2})-(\d{2})-(\d{2}))?-[a-f0-9]+$/i;
+
+function isCursorLauncherShim(filePath: string): boolean {
+    return CURSOR_LAUNCHER_SHIM_EXTS.has(extname(filePath).toLowerCase());
+}
+
+function cursorVersionSortKey(name: string): number | null {
+    const match = CURSOR_VERSION_DIR.exec(name);
+    if (!match) {
+        return null;
+    }
+    // Official Parse-VersionString compares YYYY.MM.DD only.
+    return (Number(match[1]) * 10_000) + (Number(match[2]) * 100) + Number(match[3]);
+}
+
+function cursorPayloadIndex(payloadDir: string): string | null {
+    const indexJs = join(payloadDir, 'index.js');
+    const nodeBin = [join(payloadDir, 'node.exe'), join(payloadDir, 'node')]
+        .find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+    if (existsSync(indexJs) && statSync(indexJs).isFile() && nodeBin) {
+        return indexJs;
+    }
+    return null;
+}
+
+function findCursorVersionsPayload(installRoot: string): string | null | undefined {
+    const versionsDir = join(installRoot, 'versions');
+    if (!existsSync(versionsDir) || !statSync(versionsDir).isDirectory()) {
+        return undefined;
+    }
+    const candidates = readdirSync(versionsDir)
+        .map((name) => ({ name, key: cursorVersionSortKey(name) }))
+        .filter((entry): entry is { name: string; key: number } => entry.key !== null)
+        .sort((left, right) => right.key - left.key || right.name.localeCompare(left.name));
+    if (candidates.length === 0) {
+        return undefined;
+    }
+    // Match the Windows launcher: newest version folder only. An incomplete
+    // newest payload is unverifiable, so the catalog must not stay trusted.
+    return cursorPayloadIndex(join(versionsDir, candidates[0].name));
+}
+
+function resolveCursorIdentityTarget(resolved: string): string | null {
+    const realPath = realpathSync(resolved);
+    const installRoot = dirname(realPath);
+    const shim = isCursorLauncherShim(resolved) || isCursorLauncherShim(realPath);
+    // Windows cursor-agent.ps1 prefers node.exe + index.js beside the launcher,
+    // then the newest versions\ folder. node.exe can stay put across CLI
+    // releases, so identity the index.js the launcher actually runs.
+    const adjacentPayload = cursorPayloadIndex(installRoot);
+    if (adjacentPayload && (shim || existsSync(join(installRoot, 'versions')))) {
+        return adjacentPayload;
+    }
+    const versionsPayload = findCursorVersionsPayload(installRoot);
+    if (versionsPayload) {
+        return versionsPayload;
+    }
+    if (versionsPayload === null || shim) {
+        // A launcher whose target cannot be verified cannot date the catalog.
+        return null;
+    }
+    return realPath;
+}
+
+/** Identity of a PATH-resolved Cursor launcher or the payload it runs. */
+export function cursorExecutableIdentityFromResolvedPath(
+    resolved: string
+): CursorExecutableIdentity | null {
+    try {
+        const target = resolveCursorIdentityTarget(resolved);
+        if (!target) {
+            return null;
+        }
+        const stats = statSync(target);
+        return {
+            path: resolved,
+            realPath: target,
+            mtimeMs: stats.mtimeMs,
+            size: stats.size,
+            ino: stats.ino
+        };
+    } catch {
+        return null;
+    }
+}
+
 /** Resolved Cursor binary identity, or null when it cannot be verified. */
 export function getResolvedCursorExecutableIdentity(
     _options: { cwd?: string } = {}
@@ -140,20 +228,7 @@ export function getResolvedCursorExecutableIdentity(
     if (!resolved) {
         return null;
     }
-    try {
-        const path = resolved;
-        const realPath = realpathSync(path);
-        const stats = statSync(realPath);
-        return {
-            path,
-            realPath,
-            mtimeMs: stats.mtimeMs,
-            size: stats.size,
-            ino: stats.ino
-        };
-    } catch {
-        return null;
-    }
+    return cursorExecutableIdentityFromResolvedPath(resolved);
 }
 
 export function readSharedCursorModelsCacheExecutableIdentity(): CursorExecutableIdentity | null {

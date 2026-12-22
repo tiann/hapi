@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+    cursorExecutableIdentityFromResolvedPath,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
@@ -182,6 +183,64 @@ describe('cursorModelsSharedCache', () => {
             'composer-2.5-fast',
             'gpt-5.6'
         ]);
+    });
+
+    test('identifies the versions payload behind a Windows launcher shim', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-identity-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(shim, '@echo off\r\n');
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
+            writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
+
+            const first = cursorExecutableIdentityFromResolvedPath(shim);
+            expect(first?.realPath).toBe(join(payloadDir, 'index.js'));
+
+            const upgradedDir = join(root, 'versions', '2026.02.01-bbbbbbb');
+            mkdirSync(upgradedDir, { recursive: true });
+            writeFileSync(join(upgradedDir, 'node.exe'), 'node-v2');
+            writeFileSync(join(upgradedDir, 'index.js'), 'index-v2');
+
+            const second = cursorExecutableIdentityFromResolvedPath(shim);
+            expect(second?.realPath).toBe(join(upgradedDir, 'index.js'));
+            expect(second?.realPath).not.toBe(first?.realPath);
+
+            writeFileSync(join(upgradedDir, 'index.js'), 'index-v2-rewritten');
+            const rewritten = cursorExecutableIdentityFromResolvedPath(shim);
+            expect(rewritten?.realPath).toBe(join(upgradedDir, 'index.js'));
+            expect(rewritten?.size).not.toBe(second?.size);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('keeps Unix identity on the versioned cursor-agent binary', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-identity-'));
+        try {
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            const binary = join(payloadDir, 'cursor-agent');
+            writeFileSync(binary, '#!/bin/sh\nexit 0\n');
+            writeFileSync(join(payloadDir, 'node'), 'node');
+            writeFileSync(join(payloadDir, 'index.js'), 'index');
+            const identity = cursorExecutableIdentityFromResolvedPath(binary);
+            expect(identity?.realPath).toBe(binary);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('refuses identity for a launcher shim whose payload cannot be verified', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-missing-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            writeFileSync(shim, '@echo off\r\n');
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     test('publishes a fresh catalog after a crashed writer leaves a stale lock', () => {
