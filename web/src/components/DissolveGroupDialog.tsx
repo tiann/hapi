@@ -29,7 +29,8 @@ function isGroupMembershipChangedError(error: unknown): boolean {
 const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
 const ATTEMPT_KEY_MARKER = ':attempt:'
 const PENDING_KEY_MARKER = ':pending:'
-const PENDING_STALE_MS = 2 * 60_000
+const PENDING_HEARTBEAT_MS = 30_000
+const PENDING_STALE_MS = 5 * 60_000
 const EMPTY_IDS: ReadonlySet<string> = new Set()
 
 type CachedUnconfirmedScope = {
@@ -42,13 +43,15 @@ type CachedUnconfirmedScope = {
 const unsavedAttemptsByScope = new Map<string, Map<string, string>>()
 const cachedUnconfirmedByScope = new Map<string, CachedUnconfirmedScope>()
 /**
- * Live pending dissolve attempts owned by this tab, promoted synchronously to
- * failed-retry `:attempt:` keys if the tab reloads or closes before settling.
+ * Live pending dissolve attempts owned by this tab: refreshed periodically so
+ * long-running live requests stay protected across tabs, and promoted
+ * synchronously to `:attempt:` retry keys if the tab reloads or closes.
  */
 const inFlightPendingAttempts = new Map<string, { scope: string | null; sessionId: string }>()
 const unconfirmedListeners = new Set<() => void>()
 let storageListenerAttached = false
 let unloadListenersAttached = false
+let pendingHeartbeatTimer: ReturnType<typeof setInterval> | null = null
 
 function legacyStorageKey(scope: string): string {
     return UNCONFIRMED_STORAGE_PREFIX + scope
@@ -62,32 +65,43 @@ function pendingKeyPrefix(scope: string): string {
     return `${UNCONFIRMED_STORAGE_PREFIX}${scope}${PENDING_KEY_MARKER}`
 }
 
-function encodePendingValue(sessionId: string, startedAt = Date.now()): string {
-    return JSON.stringify({ sessionId, startedAt })
+function encodePendingValue(sessionId: string, updatedAt = Date.now()): string {
+    return JSON.stringify({ sessionId, updatedAt })
 }
 
-function parsePendingValue(raw: string | null): { sessionId: string; startedAt: number } | null {
+function parsePendingValue(raw: string | null): { sessionId: string; updatedAt: number } | null {
     if (!raw) return null
     try {
         const parsed: unknown = JSON.parse(raw)
-        if (
-            parsed
-            && typeof parsed === 'object'
-            && !Array.isArray(parsed)
-            && typeof (parsed as { sessionId?: unknown }).sessionId === 'string'
-            && typeof (parsed as { startedAt?: unknown }).startedAt === 'number'
-        ) {
-            return parsed as { sessionId: string; startedAt: number }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const record = parsed as { sessionId?: unknown; updatedAt?: unknown; startedAt?: unknown }
+            const ts = typeof record.updatedAt === 'number'
+                ? record.updatedAt
+                : (typeof record.startedAt === 'number' ? record.startedAt : 0)
+            if (typeof record.sessionId === 'string') {
+                return { sessionId: record.sessionId, updatedAt: ts }
+            }
         }
     } catch { /* fall through */ }
-    return { sessionId: raw, startedAt: 0 }
+    return { sessionId: raw, updatedAt: 0 }
+}
+
+function refreshInFlightPendingHeartbeats(): void {
+    if (inFlightPendingAttempts.size === 0) return
+    const now = Date.now()
+    for (const [attemptId, { scope, sessionId }] of inFlightPendingAttempts.entries()) {
+        if (!scope) continue
+        try {
+            localStorage.setItem(pendingKeyPrefix(scope) + attemptId, encodePendingValue(sessionId, now))
+        } catch { /* ignore */ }
+    }
 }
 
 function promoteInFlightPendingOnUnload(): void {
     if (inFlightPendingAttempts.size === 0) return
     const pending = [...inFlightPendingAttempts.entries()]
     inFlightPendingAttempts.clear()
-    syncUnloadListeners()
+    syncPendingLifecycle()
     for (const [attemptId, { scope, sessionId }] of pending) {
         if (!scope) continue
         try {
@@ -101,17 +115,24 @@ function promoteInFlightPendingOnUnload(): void {
     notifyUnconfirmedChange()
 }
 
-function syncUnloadListeners(): void {
-    if (typeof window === 'undefined') return
-    const shouldAttach = inFlightPendingAttempts.size > 0
-    if (shouldAttach && !unloadListenersAttached) {
-        window.addEventListener('pagehide', promoteInFlightPendingOnUnload)
-        window.addEventListener('beforeunload', promoteInFlightPendingOnUnload)
-        unloadListenersAttached = true
-    } else if (!shouldAttach && unloadListenersAttached) {
-        window.removeEventListener('pagehide', promoteInFlightPendingOnUnload)
-        window.removeEventListener('beforeunload', promoteInFlightPendingOnUnload)
-        unloadListenersAttached = false
+function syncPendingLifecycle(): void {
+    const hasPending = inFlightPendingAttempts.size > 0
+    if (typeof window !== 'undefined') {
+        if (hasPending && !unloadListenersAttached) {
+            window.addEventListener('pagehide', promoteInFlightPendingOnUnload)
+            window.addEventListener('beforeunload', promoteInFlightPendingOnUnload)
+            unloadListenersAttached = true
+        } else if (!hasPending && unloadListenersAttached) {
+            window.removeEventListener('pagehide', promoteInFlightPendingOnUnload)
+            window.removeEventListener('beforeunload', promoteInFlightPendingOnUnload)
+            unloadListenersAttached = false
+        }
+    }
+    if (hasPending && !pendingHeartbeatTimer) {
+        pendingHeartbeatTimer = setInterval(refreshInFlightPendingHeartbeats, PENDING_HEARTBEAT_MS)
+    } else if (!hasPending && pendingHeartbeatTimer) {
+        clearInterval(pendingHeartbeatTimer)
+        pendingHeartbeatTimer = null
     }
 }
 
@@ -305,7 +326,7 @@ export function captureUnconfirmedArchiveSnapshot(
                     const attemptId = key.slice(pendingPrefix.length)
                     if (inFlightPendingAttempts.has(attemptId)) continue
                     const parsed = parsePendingValue(localStorage.getItem(key))
-                    if (parsed?.sessionId === sessionId && now - parsed.startedAt >= PENDING_STALE_MS) {
+                    if (parsed?.sessionId === sessionId && now - parsed.updatedAt >= PENDING_STALE_MS) {
                         pendingKeys.push(key)
                     }
                 }
@@ -356,7 +377,7 @@ function beginUnconfirmedArchiveAttempt(
     const snapshot = captureUnconfirmedArchiveSnapshot(scope, sessionId)
     const attemptId = randomId()
     inFlightPendingAttempts.set(attemptId, { scope, sessionId })
-    syncUnloadListeners()
+    syncPendingLifecycle()
     const stored = storeUnconfirmedRetryRecord(scope, attemptId, sessionId, 'pending')
     if (stored.key) snapshot.pendingKeys.push(stored.key)
     if (stored.unsavedId) snapshot.unsavedAttemptIds.push(stored.unsavedId)
@@ -365,13 +386,13 @@ function beginUnconfirmedArchiveAttempt(
 
 function completeUnconfirmedArchiveAttempt(attemptId: string, snapshot: UnconfirmedArchiveSnapshot): void {
     inFlightPendingAttempts.delete(attemptId)
-    syncUnloadListeners()
+    syncPendingLifecycle()
     clearCapturedUnconfirmedArchive(snapshot)
 }
 
 function failUnconfirmedArchiveAttempt(scope: string | null, attemptId: string, sessionId: string): void {
     inFlightPendingAttempts.delete(attemptId)
-    syncUnloadListeners()
+    syncPendingLifecycle()
     // Persist the failed retry under a fresh `:attempt:` key before deleting
     // `:pending:` so retry visibility never flickers off.
     storeUnconfirmedRetryRecord(scope, randomId(), sessionId, 'attempt')
@@ -380,7 +401,7 @@ function failUnconfirmedArchiveAttempt(scope: string | null, attemptId: string, 
 
 function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string): void {
     inFlightPendingAttempts.delete(attemptId)
-    syncUnloadListeners()
+    syncPendingLifecycle()
     let changed = false
     const scopeKey = scope ?? ''
     const unsaved = unsavedAttemptsByScope.get(scopeKey)

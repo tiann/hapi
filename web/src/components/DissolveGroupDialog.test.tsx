@@ -735,4 +735,71 @@ describe('DissolveGroupDialog', () => {
         clearUnconfirmedArchive('scope-1', 'member-a')
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
     })
+
+    it('keeps a live pending dissolve protected across tabs past the stale threshold via heartbeats', async () => {
+        vi.useFakeTimers()
+        try {
+            const leader = makeSummary({ id: 'leader-1' })
+            const member = makeSummary({
+                id: 'member-a',
+                metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+            })
+            let finishDissolve!: () => void
+            const dissolveArchive = vi.fn(() => new Promise<void>((resolve) => {
+                finishDissolve = resolve
+            }))
+
+            render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <DissolveGroupDialog
+                                leader={leader}
+                                members={[member]}
+                                leaderTitle="Leader"
+                                api={{
+                                    archiveSession: dissolveArchive,
+                                    getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
+                                    getReadStateScope: () => 'scope-1'
+                                } as unknown as ApiClient}
+                                onClose={vi.fn()}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(dissolveArchive).toHaveBeenCalledTimes(1)
+
+            // Advance 6 minutes (> 5-minute stale threshold): heartbeats keep the pending key fresh.
+            await vi.advanceTimersByTimeAsync(6 * 60_000)
+
+            // Simulate another tab scanning localStorage directly (bypassing Tab A's in-memory map
+            // by copying the refreshed pending key under another attempt id and running capture/clear).
+            const liveKey = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i))
+                .find((k): k is string => Boolean(k?.includes(':pending:')))
+            expect(liveKey).toBeDefined()
+            const rawValue = window.localStorage.getItem(liveKey!)!
+            const crossTabKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:other-tab-live'
+            window.localStorage.setItem(crossTabKey, rawValue)
+
+            // Another tab's standalone archive sees the fresh heartbeat timestamp and must NOT clear it.
+            clearCapturedUnconfirmedArchive(captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
+            expect(window.localStorage.getItem(crossTabKey)).not.toBeNull()
+            expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+            // Once heartbeats stop (tab crashed) for > 5 minutes, a confirmed retry can clean it up.
+            window.localStorage.removeItem(crossTabKey)
+            finishDissolve()
+            await vi.advanceTimersByTimeAsync(0)
+            window.localStorage.setItem(crossTabKey, rawValue)
+            await vi.advanceTimersByTimeAsync(6 * 60_000)
+            clearCapturedUnconfirmedArchive(captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
+            expect(window.localStorage.getItem(crossTabKey)).toBeNull()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
 })

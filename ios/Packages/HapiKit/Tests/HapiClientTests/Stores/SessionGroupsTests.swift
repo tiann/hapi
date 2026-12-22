@@ -787,4 +787,39 @@ struct SessionGroupsTests {
         store.clearCaptured(retrySnapshot)
         #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
+
+    @Test func delayedArchiveOnOlderStoreInstancePreservesNewerDissolveFailureForSameScope() async throws {
+        let suite = "session-group-dissolve-two-stores-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let oldStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
+        oldStore.markUnconfirmed(sessionId: "member-a", leaderId: "leader")
+        let oldSnapshot = oldStore.captureSnapshot(sessionId: "member-a")
+
+        // Switching hubs and returning creates another store for the same scope,
+        // which records a failed dissolve for another member (and a newer retry for member-a).
+        let newStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
+        let leader = makeSession("leader", active: true)
+        let memberB = makeSession("member-b", active: true, groupLeaderId: "leader")
+        let failRecorder = ArchiveRecorder(failIds: ["member-b"])
+        let outcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [memberB],
+            store: newStore,
+            archiveSession: { id, expected in try await failRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [leader, memberB] },
+            refreshSessions: {}
+        )
+        #expect(outcome == .membersFailed(failed: 1, total: 1))
+
+        // Delayed archive success on the original store clears only its captured token
+        // without overwriting member-b's newer persisted retry.
+        oldStore.clearCaptured(oldSnapshot)
+
+        // Simulate app restart by loading a fresh store from the same UserDefaults suite.
+        let restarted = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
+        #expect(restarted.allUnconfirmedSessionIds == ["member-b"])
+        #expect(restarted.unconfirmedIds(forLeaderId: "leader") == ["member-b"])
+    }
 }

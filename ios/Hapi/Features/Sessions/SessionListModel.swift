@@ -424,7 +424,7 @@ final class SessionListModel {
             orderPrefs: .shared,
             openGroupStore: SessionGroupOpenStore(scope: scope),
             projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
-            dissolveStore: SessionGroupDissolveStore(scope: scope),
+            dissolveStore: SessionGroupDissolveStore.shared(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
                 archiveSession: { id, expectedGroup in
                     try await api.archiveSession(id: id, expectedGroup: expectedGroup)

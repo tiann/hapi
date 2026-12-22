@@ -318,26 +318,56 @@ public enum ArchiveGroupExpectation: Equatable, Sendable {
 public final class SessionGroupDissolveStore {
     public private(set) var unconfirmedByLeader: [String: Set<String>]
 
-    private struct AttemptRecord {
+    private struct AttemptRecord: Codable, Equatable {
         var leaderId: String
         var sessionId: String
+    }
+
+    private struct PendingAttemptRecord: Codable, Equatable {
+        var leaderId: String
+        var sessionId: String
+        var launchId: String
     }
 
     /// Retry records present for a session when an archive request starts so
     /// a delayed success clears only those records (and its own attempt)
     /// without erasing retries created later after an in-place reopen.
     public struct CleanupSnapshot: Equatable, Sendable {
-        fileprivate let tokens: Set<UUID>
+        fileprivate let sessionId: String
+        fileprivate let failedTokens: Set<UUID>
+        fileprivate let abandonedPendingTokens: Set<UUID>
+        fileprivate let hadLegacyEntry: Bool
+    }
+
+    private static let currentLaunchId = UUID().uuidString
+    private static var sharedStores: [String: SessionGroupDissolveStore] = [:]
+
+    /// Returns the shared live store for `scope` on `.standard` defaults so
+    /// switching hubs and returning reuses the same live attempts and never
+    /// lets a replaced model overwrite newer persisted retries.
+    public static func shared(scope: String) -> SessionGroupDissolveStore {
+        if let existing = sharedStores[scope] {
+            return existing
+        }
+        let store = SessionGroupDissolveStore(scope: scope, defaults: .standard)
+        sharedStores[scope] = store
+        return store
     }
 
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let storageKey: String
-    /// In-flight dissolve archive attempts keyed by attempt token so completion
-    /// resolves to the attempt's current `(leaderId, sessionId)` even after
-    /// `moveLeader` migrates a reopened leader ID.
+    @ObservationIgnored private let attemptsStorageKey: String
+    @ObservationIgnored private let pendingStorageKey: String
+    /// Pre-upgrade `[leaderId: [sessionId]]` entries still stored under `storageKey`.
+    @ObservationIgnored private var legacyUnconfirmed: [String: Set<String>] = [:]
+    /// In-flight dissolve archive attempts owned by this store instance.
     @ObservationIgnored private var activeAttempts: [UUID: AttemptRecord] = [:]
-    /// Persisted or failed cleanup retries keyed by attempt token so delayed
-    /// archive successes preserve retries recorded after the request began.
+    /// Persisted in-flight dissolve attempts tagged by process launch ID so a
+    /// crash mid-dissolve survives restart while live requests stay protected.
+    @ObservationIgnored private var persistedPending: [UUID: PendingAttemptRecord] = [:]
+    /// Persisted or failed cleanup retries keyed by stable attempt token so
+    /// delayed archive successes and separate store instances never erase
+    /// retries recorded later.
     @ObservationIgnored private var failedRetries: [UUID: AttemptRecord] = [:]
 
     public static let keyPrefix = "hapi.dissolve-unconfirmed.v1:"
@@ -346,15 +376,13 @@ public final class SessionGroupDissolveStore {
     public init(scope: String, defaults: UserDefaults? = .standard) {
         self.defaults = defaults
         self.storageKey = Self.keyPrefix + scope
-        let loaded = Self.load(from: defaults, key: self.storageKey)
-        self.unconfirmedByLeader = loaded
-        var retries: [UUID: AttemptRecord] = [:]
-        for (leaderId, ids) in loaded {
-            for sessionId in ids {
-                retries[UUID()] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
-            }
-        }
-        self.failedRetries = retries
+        self.attemptsStorageKey = Self.keyPrefix + scope + ":attempts"
+        self.pendingStorageKey = Self.keyPrefix + scope + ":pending"
+        self.unconfirmedByLeader = [:]
+        self.legacyUnconfirmed = Self.loadLegacy(from: defaults, key: self.storageKey)
+        self.failedRetries = Self.loadAttempts(from: defaults, key: self.attemptsStorageKey)
+        self.persistedPending = Self.loadPending(from: defaults, key: self.pendingStorageKey)
+        rebuildUnconfirmedByLeader()
     }
 
     public var allUnconfirmedSessionIds: Set<String> {
@@ -373,61 +401,128 @@ public final class SessionGroupDissolveStore {
         unconfirmedByLeader[leaderId] ?? []
     }
 
-    /// Captures all failed retries currently present for `sessionId` when an
-    /// archive request starts, intentionally excluding other live in-flight
-    /// attempts so an overtaking archive success cannot erase a pending
-    /// dissolve that later fails after an in-place reopen.
+    /// Captures all failed retries (and any pending attempts left behind by a
+    /// prior crashed launch) currently present for `sessionId` when an archive
+    /// request starts, intentionally excluding live in-flight attempts from
+    /// this process.
     public func captureSnapshot(sessionId: String) -> CleanupSnapshot {
-        var tokens: Set<UUID> = []
+        syncFromDefaults()
+        var failedTokens: Set<UUID> = []
         for (token, record) in failedRetries where record.sessionId == sessionId {
-            tokens.insert(token)
+            failedTokens.insert(token)
         }
-        return CleanupSnapshot(tokens: tokens)
+        var abandonedPendingTokens: Set<UUID> = []
+        for (token, record) in persistedPending
+            where record.sessionId == sessionId && record.launchId != Self.currentLaunchId
+        {
+            abandonedPendingTokens.insert(token)
+        }
+        let hadLegacyEntry = legacyUnconfirmed.values.contains { $0.contains(sessionId) }
+        return CleanupSnapshot(
+            sessionId: sessionId,
+            failedTokens: failedTokens,
+            abandonedPendingTokens: abandonedPendingTokens,
+            hadLegacyEntry: hadLegacyEntry
+        )
     }
 
     @discardableResult
     public func markUnconfirmed(sessionId: String, leaderId: String) -> Bool {
+        syncFromDefaults()
         let wasPresent = unconfirmedByLeader[leaderId]?.contains(sessionId) ?? false
-        failedRetries[UUID()] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+        let token = UUID()
+        let record = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+        mutatePersistedAttempts { persisted in
+            persisted[token] = record
+        }
         rebuildUnconfirmedByLeader()
         return !wasPresent
     }
 
     public func beginAttempt(sessionId: String, leaderId: String) -> UUID {
         let token = UUID()
-        activeAttempts[token] = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+        let record = AttemptRecord(leaderId: leaderId, sessionId: sessionId)
+        activeAttempts[token] = record
+        mutatePersistedPending { pending in
+            pending[token] = PendingAttemptRecord(
+                leaderId: leaderId,
+                sessionId: sessionId,
+                launchId: Self.currentLaunchId
+            )
+        }
         rebuildUnconfirmedByLeader()
         return token
     }
 
     /// Completes an archive attempt on success, clearing only its own token and
-    /// the failed retries captured when the request started.
+    /// the failed/abandoned retries captured when the request started.
     public func completeAttempt(token: UUID, snapshot: CleanupSnapshot) {
         activeAttempts.removeValue(forKey: token)
-        failedRetries.removeValue(forKey: token)
-        for capturedToken in snapshot.tokens {
-            failedRetries.removeValue(forKey: capturedToken)
+        var pendingToRemove = snapshot.abandonedPendingTokens
+        pendingToRemove.insert(token)
+        mutatePersistedPending { pending in
+            for target in pendingToRemove {
+                pending.removeValue(forKey: target)
+            }
+        }
+        var failedToRemove = snapshot.failedTokens
+        failedToRemove.insert(token)
+        mutatePersistedAttempts { persisted in
+            for target in failedToRemove {
+                persisted.removeValue(forKey: target)
+            }
+        }
+        if snapshot.hadLegacyEntry {
+            mutateLegacyUnconfirmed { legacy in
+                Self.stripSessionId(snapshot.sessionId, from: &legacy)
+            }
         }
         rebuildUnconfirmedByLeader()
     }
 
-    /// Clears only the failed retries captured when a standalone archive request started.
+    /// Clears only the failed/abandoned retries captured when a standalone archive request started.
     public func clearCaptured(_ snapshot: CleanupSnapshot) {
-        guard !snapshot.tokens.isEmpty else { return }
-        for capturedToken in snapshot.tokens {
-            failedRetries.removeValue(forKey: capturedToken)
+        guard !snapshot.failedTokens.isEmpty || !snapshot.abandonedPendingTokens.isEmpty || snapshot.hadLegacyEntry else {
+            return
+        }
+        if !snapshot.failedTokens.isEmpty {
+            mutatePersistedAttempts { persisted in
+                for capturedToken in snapshot.failedTokens {
+                    persisted.removeValue(forKey: capturedToken)
+                }
+            }
+        }
+        if !snapshot.abandonedPendingTokens.isEmpty {
+            mutatePersistedPending { pending in
+                for capturedToken in snapshot.abandonedPendingTokens {
+                    pending.removeValue(forKey: capturedToken)
+                }
+            }
+        }
+        if snapshot.hadLegacyEntry {
+            mutateLegacyUnconfirmed { legacy in
+                Self.stripSessionId(snapshot.sessionId, from: &legacy)
+            }
         }
         rebuildUnconfirmedByLeader()
     }
 
     public func failAttempt(token: UUID) {
         guard let record = activeAttempts.removeValue(forKey: token) else { return }
-        failedRetries[token] = record
+        mutatePersistedAttempts { persisted in
+            persisted[token] = record
+        }
+        mutatePersistedPending { pending in
+            pending.removeValue(forKey: token)
+        }
         rebuildUnconfirmedByLeader()
     }
 
     public func rejectAttempt(token: UUID) {
         guard activeAttempts.removeValue(forKey: token) != nil else { return }
+        mutatePersistedPending { pending in
+            pending.removeValue(forKey: token)
+        }
         rebuildUnconfirmedByLeader()
     }
 
@@ -435,33 +530,92 @@ public final class SessionGroupDissolveStore {
         activeAttempts = activeAttempts.filter {
             !($0.value.leaderId == leaderId && $0.value.sessionId == sessionId)
         }
-        failedRetries = failedRetries.filter {
-            !($0.value.leaderId == leaderId && $0.value.sessionId == sessionId)
+        mutatePersistedPending { pending in
+            pending = pending.filter {
+                !($0.value.leaderId == leaderId && $0.value.sessionId == sessionId)
+            }
+        }
+        mutatePersistedAttempts { persisted in
+            persisted = persisted.filter {
+                !($0.value.leaderId == leaderId && $0.value.sessionId == sessionId)
+            }
+        }
+        mutateLegacyUnconfirmed { legacy in
+            if var ids = legacy[leaderId] {
+                ids.remove(sessionId)
+                if ids.isEmpty {
+                    legacy.removeValue(forKey: leaderId)
+                } else {
+                    legacy[leaderId] = ids
+                }
+            }
         }
         rebuildUnconfirmedByLeader()
     }
 
     public func clearUnconfirmed(sessionId: String) {
         activeAttempts = activeAttempts.filter { $0.value.sessionId != sessionId }
-        failedRetries = failedRetries.filter { $0.value.sessionId != sessionId }
+        mutatePersistedPending { pending in
+            pending = pending.filter { $0.value.sessionId != sessionId }
+        }
+        mutatePersistedAttempts { persisted in
+            persisted = persisted.filter { $0.value.sessionId != sessionId }
+        }
+        mutateLegacyUnconfirmed { legacy in
+            Self.stripSessionId(sessionId, from: &legacy)
+        }
         rebuildUnconfirmedByLeader()
     }
 
     public func moveLeader(from oldLeaderId: String, to newLeaderId: String) {
         guard oldLeaderId != newLeaderId else { return }
-        for token in Array(failedRetries.keys) {
-            if var record = failedRetries[token] {
-                var updated = false
-                if record.leaderId == oldLeaderId {
-                    record.leaderId = newLeaderId
-                    updated = true
+        mutatePersistedAttempts { persisted in
+            for token in Array(persisted.keys) {
+                if var record = persisted[token] {
+                    var updated = false
+                    if record.leaderId == oldLeaderId {
+                        record.leaderId = newLeaderId
+                        updated = true
+                    }
+                    if record.sessionId == oldLeaderId {
+                        record.sessionId = newLeaderId
+                        updated = true
+                    }
+                    if updated {
+                        persisted[token] = record
+                    }
                 }
-                if record.sessionId == oldLeaderId {
-                    record.sessionId = newLeaderId
-                    updated = true
+            }
+        }
+        mutatePersistedPending { pending in
+            for token in Array(pending.keys) {
+                if var record = pending[token] {
+                    var updated = false
+                    if record.leaderId == oldLeaderId {
+                        record.leaderId = newLeaderId
+                        updated = true
+                    }
+                    if record.sessionId == oldLeaderId {
+                        record.sessionId = newLeaderId
+                        updated = true
+                    }
+                    if updated {
+                        pending[token] = record
+                    }
                 }
-                if updated {
-                    failedRetries[token] = record
+            }
+        }
+        mutateLegacyUnconfirmed { legacy in
+            if var bucket = legacy.removeValue(forKey: oldLeaderId) {
+                if bucket.remove(oldLeaderId) != nil {
+                    bucket.insert(newLeaderId)
+                }
+                legacy[newLeaderId, default: []].formUnion(bucket)
+            }
+            for (leaderId, var ids) in legacy {
+                if ids.remove(oldLeaderId) != nil {
+                    ids.insert(newLeaderId)
+                    legacy[leaderId] = ids
                 }
             }
         }
@@ -484,9 +638,73 @@ public final class SessionGroupDissolveStore {
         rebuildUnconfirmedByLeader()
     }
 
+    private func syncFromDefaults() {
+        guard let defaults else { return }
+        legacyUnconfirmed = Self.loadLegacy(from: defaults, key: storageKey)
+        failedRetries = Self.loadAttempts(from: defaults, key: attemptsStorageKey)
+        persistedPending = Self.loadPending(from: defaults, key: pendingStorageKey)
+    }
+
+    private func mutatePersistedAttempts(_ body: (inout [UUID: AttemptRecord]) -> Void) {
+        if let defaults {
+            var disk = Self.loadAttempts(from: defaults, key: attemptsStorageKey)
+            let before = disk
+            body(&disk)
+            failedRetries = disk
+            if disk != before {
+                Self.saveAttempts(disk, to: defaults, key: attemptsStorageKey)
+            }
+        } else {
+            body(&failedRetries)
+        }
+    }
+
+    private func mutatePersistedPending(_ body: (inout [UUID: PendingAttemptRecord]) -> Void) {
+        if let defaults {
+            var disk = Self.loadPending(from: defaults, key: pendingStorageKey)
+            let before = disk
+            body(&disk)
+            persistedPending = disk
+            if disk != before {
+                Self.savePending(disk, to: defaults, key: pendingStorageKey)
+            }
+        } else {
+            body(&persistedPending)
+        }
+    }
+
+    private func mutateLegacyUnconfirmed(_ body: (inout [String: Set<String>]) -> Void) {
+        if let defaults {
+            var disk = Self.loadLegacy(from: defaults, key: storageKey)
+            let before = disk
+            body(&disk)
+            legacyUnconfirmed = disk
+            if disk != before {
+                Self.saveLegacy(disk, to: defaults, key: storageKey)
+            }
+        } else {
+            body(&legacyUnconfirmed)
+        }
+    }
+
+    private static func stripSessionId(_ sessionId: String, from legacy: inout [String: Set<String>]) {
+        for (leaderId, var ids) in legacy {
+            if ids.remove(sessionId) != nil {
+                if ids.isEmpty {
+                    legacy.removeValue(forKey: leaderId)
+                } else {
+                    legacy[leaderId] = ids
+                }
+            }
+        }
+    }
+
     private func rebuildUnconfirmedByLeader() {
-        var next: [String: Set<String>] = [:]
+        var next = legacyUnconfirmed
         for record in failedRetries.values {
+            next[record.leaderId, default: []].insert(record.sessionId)
+        }
+        for record in persistedPending.values {
             next[record.leaderId, default: []].insert(record.sessionId)
         }
         for record in activeAttempts.values {
@@ -494,10 +712,9 @@ public final class SessionGroupDissolveStore {
         }
         guard next != unconfirmedByLeader else { return }
         unconfirmedByLeader = next
-        persist()
     }
 
-    private static func load(from defaults: UserDefaults?, key: String) -> [String: Set<String>] {
+    private static func loadLegacy(from defaults: UserDefaults?, key: String) -> [String: Set<String>] {
         guard let data = defaults?.data(forKey: key),
               let raw = try? JSONDecoder().decode([String: [String]].self, from: data)
         else { return [:] }
@@ -508,14 +725,61 @@ public final class SessionGroupDissolveStore {
         return result
     }
 
-    private func persist() {
-        guard let defaults else { return }
-        if unconfirmedByLeader.isEmpty {
-            defaults.removeObject(forKey: storageKey)
+    private static func saveLegacy(_ legacy: [String: Set<String>], to defaults: UserDefaults, key: String) {
+        if legacy.isEmpty {
+            defaults.removeObject(forKey: key)
         } else {
-            let encodable = unconfirmedByLeader.mapValues { Array($0).sorted() }
+            let encodable = legacy.mapValues { Array($0).sorted() }
             if let data = try? JSONEncoder().encode(encodable) {
-                defaults.set(data, forKey: storageKey)
+                defaults.set(data, forKey: key)
+            }
+        }
+    }
+
+    private static func loadAttempts(from defaults: UserDefaults?, key: String) -> [UUID: AttemptRecord] {
+        guard let data = defaults?.data(forKey: key),
+              let raw = try? JSONDecoder().decode([String: AttemptRecord].self, from: data)
+        else { return [:] }
+        var result: [UUID: AttemptRecord] = [:]
+        for (rawToken, record) in raw {
+            if let token = UUID(uuidString: rawToken) {
+                result[token] = record
+            }
+        }
+        return result
+    }
+
+    private static func saveAttempts(_ attempts: [UUID: AttemptRecord], to defaults: UserDefaults, key: String) {
+        if attempts.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else {
+            let encodable = Dictionary(uniqueKeysWithValues: attempts.map { ($0.key.uuidString, $0.value) })
+            if let data = try? JSONEncoder().encode(encodable) {
+                defaults.set(data, forKey: key)
+            }
+        }
+    }
+
+    private static func loadPending(from defaults: UserDefaults?, key: String) -> [UUID: PendingAttemptRecord] {
+        guard let data = defaults?.data(forKey: key),
+              let raw = try? JSONDecoder().decode([String: PendingAttemptRecord].self, from: data)
+        else { return [:] }
+        var result: [UUID: PendingAttemptRecord] = [:]
+        for (rawToken, record) in raw {
+            if let token = UUID(uuidString: rawToken) {
+                result[token] = record
+            }
+        }
+        return result
+    }
+
+    private static func savePending(_ pending: [UUID: PendingAttemptRecord], to defaults: UserDefaults, key: String) {
+        if pending.isEmpty {
+            defaults.removeObject(forKey: key)
+        } else {
+            let encodable = Dictionary(uniqueKeysWithValues: pending.map { ($0.key.uuidString, $0.value) })
+            if let data = try? JSONEncoder().encode(encodable) {
+                defaults.set(data, forKey: key)
             }
         }
     }
