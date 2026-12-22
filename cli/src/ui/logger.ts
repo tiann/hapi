@@ -300,6 +300,9 @@ export class Logger {
         : undefined
       if (code === 'ENOENT') {
         this.bytesWrittenToFile = 0
+        // An operator may delete a capped log to reclaim space. Treat that
+        // as a fresh file so local diagnostics resume within the cap.
+        this.capSentinelWritten = false
         return true
       }
       return false

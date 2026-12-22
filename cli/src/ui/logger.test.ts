@@ -91,20 +91,47 @@ describe('Logger size cap', () => {
     it('counts multibyte UTF-8 records against the remaining budget', () => {
         scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
         const logFilePath = join(scratchDir, 'test.log')
-        const cap = 180
+        const cap = 280
         const logger = new Logger(logFilePath, cap)
 
         logger.debug('tiny')
         const sizeBefore = statSync(logFilePath).size
+        const notice = `[00:00:00.000] [LOGGER] ${cap} byte log cap reached; suppressing further writes to this file\n`
+        const remaining = cap - Buffer.byteLength(notice) - sizeBefore
 
-        // U+1F4A9 is 4 UTF-8 bytes. Fifty of them are 200 bytes, so a
-        // length-based check would treat the record as fitting in a 180-byte
-        // cap while the UTF-8 size does not.
-        logger.debug('💩'.repeat(50))
+        // U+1F4A9 is two UTF-16 code units and four UTF-8 bytes. Seventy of
+        // them make a line whose JavaScript length still fits the remaining
+        // budget while the UTF-8 byte length does not.
+        const payload = '💩'.repeat(70)
+        const line = `[00:00:00.000] ${payload} \n`
+        expect(line.length).toBeLessThanOrEqual(remaining)
+        expect(Buffer.byteLength(line)).toBeGreaterThan(remaining)
+
+        logger.debug(payload)
 
         expect(statSync(logFilePath).size).toBe(sizeBefore)
         expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
         expect(readFileSync(logFilePath, 'utf8')).not.toContain('💩')
+    })
+
+    it('recreates a deleted capped log on the next write, still within the cap', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 500
+        const logger = new Logger(logFilePath, cap)
+
+        for (let i = 0; i < 5_000; i++) {
+            logger.debug('spam line', { i })
+        }
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+        expect(readFileSync(logFilePath, 'utf8')).toContain('log cap reached')
+
+        rmSync(logFilePath)
+        logger.debug('after operator deleted the capped log')
+
+        const contents = readFileSync(logFilePath, 'utf8')
+        expect(contents).toContain('after operator deleted the capped log')
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
     })
 
     it('logs normally while under the cap', () => {
