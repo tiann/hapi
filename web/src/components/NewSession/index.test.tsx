@@ -1433,12 +1433,8 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
-    it.each([
-        // Without a model Codex resumes a conversation on the model it recorded.
-        ['keeps its own model under a family default', 'latest:terra', [], null],
-        ['takes an exact version', 'gpt-5.6-terra', [], 'gpt-5.6-terra'],
-        ['can go back to its own model after another pick', 'latest:terra', ['gpt-5.6-sol', 'auto'], null],
-    ])('imported Codex history %s', async (_case, hubModel, picks, requestModel) => {
+    /** Renders the form with a Codex history selected for import. */
+    async function chooseCodexHistory(hubModel: string) {
         savePreferredAgent('codex')
         const codexApi = {
             getCodexSessions: vi.fn().mockResolvedValue({
@@ -1459,18 +1455,53 @@ describe('NewSession launch preferences', () => {
         fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
         await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
         fireEvent.click(screen.getByTestId('select-codex-history'))
-        await waitFor(() => expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.latest'))
+        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported'))
+        return codexApi
+    }
+
+    function pickModel(model: string) {
+        mocks.nextModelValue = model
+        fireEvent.click(screen.getByTestId('model'))
+        expect(screen.getByTestId('model')).toHaveTextContent(model)
+    }
+
+    it.each([
+        // Without a model Codex resumes a conversation on the model it recorded.
+        ['keeps its own model under a family default', 'latest:terra', [], null],
+        ['takes an exact version', 'gpt-5.6-terra', [], 'gpt-5.6-terra'],
+        ['can go back to its own model after another pick', 'latest:terra', ['gpt-5.6-sol', 'auto'], null],
+    ])('imported Codex history %s', async (_case, hubModel, picks, requestModel) => {
+        const codexApi = await chooseCodexHistory(hubModel)
+        expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.latest')
         expect(screen.getByTestId('model-options')).not.toHaveTextContent('modelPolicy.followCli')
         for (const pick of picks) {
-            mocks.nextModelValue = pick
-            fireEvent.click(screen.getByTestId('model'))
-            expect(screen.getByTestId('model')).toHaveTextContent(pick)
+            pickModel(pick)
             expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported')
         }
         fireEvent.click(screen.getByTestId('create'))
 
         await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
         expect(vi.mocked(codexApi.syncCodexSession).mock.calls[0]![0]!.model).toBe(requestModel)
+    })
+
+    it('restores the new-session model once an import with another model is cleared', async () => {
+        await chooseCodexHistory('latest:terra')
+        pickModel('gpt-5.6-sol')
+        pickModel('auto')
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.clear' }))
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+    })
+
+    it('does not apply the CLI default model\'s effort and Fast mode to an imported conversation\'s own model', async () => {
+        // Sol, the catalog default, has Fast but no max effort; the conversation may be on any model.
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'max', serviceTier: 'fast' })
+        const codexApi = await chooseCodexHistory('latest:terra')
+        expect(screen.getByTestId('reasoning')).toHaveTextContent('max')
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(codexApi.syncCodexSession).toHaveBeenCalledWith(
+            expect.objectContaining({ model: null, modelReasoningEffort: 'max', serviceTier: undefined })
+        ))
     })
 
     it('imports the selected Claude history with the chosen launch settings before reopening it', async () => {

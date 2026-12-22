@@ -21,11 +21,16 @@ vi.mock('@/codex/codexAppServerClient', () => ({
 
         async connect(): Promise<void> {}
         async initialize(): Promise<void> {}
-        async listModels(): Promise<{ data: unknown[] }> {
+        async listModels(): Promise<{ data: unknown[]; nextCursor?: string }> {
             return listModelsMock();
         }
         async disconnect(): Promise<void> {}
     }
+}));
+
+// These tests are about the cache; resolveCodexLaunchModel.test.ts runs real (fake) executables.
+vi.mock('@/codex/utils/codexExecutable', () => ({
+    resolveCodexCommand: () => ({ command: '/no-such-codex', args: [] })
 }));
 
 import { listCodexModels, _resetCodexModelsCacheForTests } from './codexModels';
@@ -243,6 +248,13 @@ describe('listCodexModels cwd', () => {
 
         expect((await listCodexModels())[0]?.id).toBe('second');
         expect(constructorOptions).toHaveLength(2);
+    });
+
+    it('refuses a catalog with an unreadable page instead of using the part it could read', async () => {
+        listModelsMock
+            .mockResolvedValueOnce({ data: [{ id: 'gpt-6-astra' }], nextCursor: '2' })
+            .mockResolvedValueOnce({ data: null });
+        await expect(listCodexModels()).rejects.toThrow('unreadable model list');
     });
 
     it('does not cache empty or failed results', async () => {
