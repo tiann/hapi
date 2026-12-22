@@ -176,6 +176,8 @@ export function NewSession(props: {
     const [error, setError] = useState<string | null>(null)
     const [codexImportSessions, setCodexImportSessions] = useState<CodexLocalSessionSummary[]>([])
     const [selectedCodexImportSessionId, setSelectedCodexImportSessionId] = useState<string | null>(null)
+    // Belongs to one import, so it never replaces `model`, the new-session choice.
+    const [codexImportModel, setCodexImportModel] = useState<{ sessionId: string; model: string } | null>(null)
     const [codexImportMachineId, setCodexImportMachineId] = useState<string | null>(null)
     const [isLoadingCodexImportSessions, setIsLoadingCodexImportSessions] = useState(false)
     const [codexImportError, setCodexImportError] = useState<string | null>(null)
@@ -501,8 +503,13 @@ export function NewSession(props: {
         [selectedMachine]
     )
     const isCodexImport = selectedCodexImportSessionId !== null
-    // `model` stays what a new session would use, so clearing the import restores it.
-    const codexModelChoice = isCodexImport && isCodexModelFamilySelector(model) ? 'auto' : model
+    const codexModelChoice = !isCodexImport
+        ? model
+        : codexImportModel?.sessionId === selectedCodexImportSessionId
+            ? codexImportModel.model
+            : isCodexModelFamilySelector(model) ? 'auto' : model
+    // Which model that is stays unknown here, so no catalog entry describes its effort or Fast mode.
+    const keepsImportedCodexModel = isCodexImport && codexModelChoice === 'auto'
     const codexModelOptions = useMemo(
         () => getCodexLaunchModelOptions(codexModelsState.models, codexModelChoice, t, isCodexImport),
         [codexModelChoice, codexModelsState.models, isCodexImport, t]
@@ -512,8 +519,8 @@ export function NewSession(props: {
         [codexModelChoice, codexModelsState.models]
     )
     const codexSupportedReasoningEfforts = useMemo(
-        () => getCodexModelReasoningEfforts(codexModelsState.models, codexCatalogModel),
-        [codexModelsState.models, codexCatalogModel]
+        () => keepsImportedCodexModel ? undefined : getCodexModelReasoningEfforts(codexModelsState.models, codexCatalogModel),
+        [codexModelsState.models, codexCatalogModel, keepsImportedCodexModel]
     )
     const codexReasoningEffortOptions = useMemo(
         () => codexSupportedReasoningEfforts?.map((value) => ({ value })),
@@ -534,19 +541,21 @@ export function NewSession(props: {
 
     const showCodexFastMode = agent === 'codex'
         && !codexModelsState.error
+        && !keepsImportedCodexModel
         && codexModelAdvertisesFastTier(codexModelChoice === 'auto' ? null : codexCatalogModel, codexModelsState.models)
 
     useEffect(() => {
         // Wait for the Codex model catalog to settle before clearing Fast;
         // otherwise Browse → remount restores serviceTier: 'fast' and this
         // effect would wipe it while models are still loading.
-        if (agent === 'codex' && codexModelsState.isLoading) {
+        // An import only hides Fast, so clearing it brings the choice back.
+        if (agent === 'codex' && (codexModelsState.isLoading || keepsImportedCodexModel)) {
             return
         }
         if (!showCodexFastMode && serviceTier !== 'standard') {
             setServiceTier('standard')
         }
-    }, [agent, codexModelsState.isLoading, showCodexFastMode, serviceTier])
+    }, [agent, codexModelsState.isLoading, keepsImportedCodexModel, showCodexFastMode, serviceTier])
     const cursorModelsState = useCursorModelsForMachine({
         api: props.api,
         machineId,
@@ -2594,6 +2603,10 @@ export function NewSession(props: {
                                             ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
                                     : null}
                         onModelChange={(value) => {
+                            if (agent === 'codex' && selectedCodexImportSessionId !== null) {
+                                setCodexImportModel({ sessionId: selectedCodexImportSessionId, model: value })
+                                return
+                            }
                             editedModelRef.current = true
                             setModel(value)
                         }}

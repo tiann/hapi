@@ -64,14 +64,6 @@ export function EffortField(props: EffortFieldProps) {
             ...getPiThinkingLevelOptions(props.effort, props.piSelectedModel?.thinkingLevelMap)
         ]
     } else if (isReasoningEffort) {
-        const modelOptions = props.agent === 'codex'
-            ? (props.codexReasoningOptions?.length
-                ? getCodexComposerReasoningEffortOptions(null, props.agent, props.codexReasoningOptions).map((option) => ({
-                    value: option.value ?? 'default',
-                    label: option.label
-                }))
-                : undefined)
-            : undefined
         if (props.agent === 'opencode') {
             if (props.opencodeVariantOptions !== undefined && props.opencodeVariantOptions !== null) {
                 if (props.opencodeVariantOptions.length === 0) {
@@ -85,9 +77,9 @@ export function EffortField(props: EffortFieldProps) {
                 options = CODEX_REASONING_EFFORT_OPTIONS.filter((option) => option.value !== 'xhigh')
             }
         } else {
-            options = modelOptions ?? CODEX_REASONING_EFFORT_OPTIONS.filter(
-                (option) => option.value !== 'max'
-            )
+            // Lists the current level even when no option matches it: it still launches.
+            options = getCodexComposerReasoningEffortOptions(props.reasoningEffort, props.agent, props.codexReasoningOptions)
+                .map((option) => ({ value: option.value ?? 'default', label: option.label }))
         }
     } else {
         options = props.claudeOptions ?? CLAUDE_EFFORT_OPTIONS

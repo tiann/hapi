@@ -218,7 +218,9 @@ async function fetchCodexModelsFromAppServer(command: CodexCommand, includeHidde
         let cursor: string | undefined;
         do {
             const page = await client.listModels({ cursor, includeHidden });
-            for (const entry of Array.isArray(page.data) ? page.data : []) {
+            // Part of a catalog could resolve a family to an older version.
+            if (!Array.isArray(page.data)) throw new Error('Codex returned an unreadable model list');
+            for (const entry of page.data) {
                 const model = normalizeCodexModel(entry);
                 if (model) models.push(model);
             }

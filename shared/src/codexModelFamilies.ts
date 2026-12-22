@@ -26,14 +26,14 @@ export function isCodexModelFamilySelector(model: string | null | undefined): mo
 
 export function getCodexModelFamilyLabel(selector: string): string {
     const family = selector.trim().slice(SELECTOR_PREFIX.length)
-    return CODEX_MODEL_FAMILY_LABELS[family as CodexModelFamily] ?? family
+    return Object.hasOwn(CODEX_MODEL_FAMILY_LABELS, family) ? CODEX_MODEL_FAMILY_LABELS[family as CodexModelFamily] : family
 }
 
 function parseStableVersion(model: CatalogModel, family: string): number[] | null {
     const match = VERSIONED_ID.exec(model.id)
     if (!match || match[2] !== family) return null
-    // A name that goes on after the family ("Preview", "Mini") marks a variant its id does not show.
-    if (!model.displayName.trim().toLowerCase().endsWith(family)) return null
+    // A name that says more than the id ("GPT-7-Astra Preview") marks a variant the id does not show.
+    if (model.displayName.trim().toLowerCase().replace(/\s+/g, '-') !== model.id) return null
     return match[1]!.split('.').map(Number)
 }
 
