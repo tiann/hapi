@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
 import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 // Isolate the on-disk cursor-models cache to this file's own HAPI_HOME so
 // parallel vitest workers don't race on the shared $HAPI_HOME/cache path
@@ -67,11 +67,14 @@ import { checkSpawnModel } from '@/runner/spawnModelPreflight';
 
 function installFakeCursorAgent(): { path: string; restore: () => void } {
     const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-models-'))
-    const path = join(binDir, 'agent')
-    writeFileSync(path, '#!/bin/sh\nexit 0\n')
-    chmodSync(path, 0o755)
+    const windows = process.platform === 'win32'
+    const path = join(binDir, windows ? 'agent.cmd' : 'agent')
+    writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
+    if (!windows) {
+        chmodSync(path, 0o755)
+    }
     const previousPath = process.env.PATH
-    process.env.PATH = `${binDir}:${previousPath ?? ''}`
+    process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
     return {
         path,
         restore: () => {

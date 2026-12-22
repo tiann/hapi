@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
@@ -41,6 +41,8 @@ type SharedCacheEnvelope = {
 export type WriteSharedCursorModelsCacheOptions = {
     /** Keep the original ACP/probe capture time and executable identity. */
     preserveCapture?: boolean;
+    /** Skip the write when the on-disk snapshot is no longer this capture. */
+    expectedCapturedAt?: number;
 };
 
 export type SharedCursorModelsCacheEnvelope = {
@@ -55,6 +57,7 @@ export type SharedCursorModelsCacheEnvelope = {
  * stamp a newer on-disk binary onto a catalog from the old process.
  */
 let catalogOriginExecutable: CursorExecutableIdentity | null | undefined;
+let catalogCapturedAt: number | undefined;
 
 function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
@@ -128,15 +131,17 @@ export function captureCursorCatalogOriginIdentity(
 ): CursorExecutableIdentity | null {
     if (options.replace !== false || catalogOriginExecutable === undefined) {
         catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+        catalogCapturedAt = Date.now();
     }
     return catalogOriginExecutable;
 }
 
-function identityForLiveCatalogWrite(): CursorExecutableIdentity | null {
-    if (catalogOriginExecutable === undefined) {
+function liveCatalogCapture(): { capturedAt: number; cursorExecutable: CursorExecutableIdentity | null } {
+    if (catalogOriginExecutable === undefined || catalogCapturedAt === undefined) {
         catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+        catalogCapturedAt = Date.now();
     }
-    return catalogOriginExecutable;
+    return { capturedAt: catalogCapturedAt, cursorExecutable: catalogOriginExecutable };
 }
 
 /** Age of the on-disk catalog in ms, or null when there is no cache file. */
@@ -155,10 +160,6 @@ export function getSharedCursorModelsCacheAgeMs(): number | null {
     }
 }
 
-function availableModelIds(response: CursorModelsResponse): string {
-    return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
-}
-
 export function writeSharedCursorModelsCache(
     response: CursorModelsResponse,
     options: WriteSharedCursorModelsCacheOptions = {}
@@ -171,29 +172,53 @@ export function writeSharedCursorModelsCache(
     try {
         mkdirSync(dirname(path), { recursive: true });
         const existing = readSharedCacheEnvelope();
-        const sameRows = Boolean(
-            existing
-            && availableModelIds(existing.response) === availableModelIds(response)
-        );
-        const keepCapture = options.preserveCapture || sameRows;
-        const capturedAt = existing?.capturedAt
-            ?? (existing ? statSync(path).mtimeMs : Date.now());
+        if (
+            options.expectedCapturedAt !== undefined
+            && existing
+            && existing.capturedAt !== options.expectedCapturedAt
+        ) {
+            return;
+        }
+        const live = liveCatalogCapture();
+        const capturedAt = options.preserveCapture
+            ? (existing?.capturedAt ?? (existing ? statSync(path).mtimeMs : live.capturedAt))
+            : live.capturedAt;
+        if (
+            !options.preserveCapture
+            && typeof existing?.capturedAt === 'number'
+            && existing.capturedAt > capturedAt
+        ) {
+            // An older session must not replace a newer live capture.
+            return;
+        }
         const envelope: SharedCacheEnvelope = {
             version: SHARED_CACHE_VERSION,
-            capturedAt: keepCapture ? capturedAt : Date.now(),
-            cursorExecutable: keepCapture
+            capturedAt,
+            cursorExecutable: options.preserveCapture
                 ? (existing?.cursorExecutable ?? null)
-                : identityForLiveCatalogWrite(),
+                : live.cursorExecutable,
             response
         };
-        writeFileSync(path, JSON.stringify(envelope), 'utf8');
+        const tmp = `${path}.${process.pid}.tmp`;
+        writeFileSync(tmp, JSON.stringify(envelope), 'utf8');
+        renameSync(tmp, path);
     } catch {
         // Best effort — in-process cache still works in the session child.
     }
 }
 
+export function _resetCursorCatalogCaptureForTests(): void {
+    catalogOriginExecutable = undefined;
+    catalogCapturedAt = undefined;
+}
+
+export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): void {
+    catalogCapturedAt = capturedAt;
+}
+
 export function _resetSharedCursorModelsCacheForTests(): void {
     catalogOriginExecutable = undefined;
+    catalogCapturedAt = undefined;
     onSharedCacheReadForTests = null;
     const path = getSharedCachePath();
     if (existsSync(path)) {

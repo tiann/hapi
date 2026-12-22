@@ -339,7 +339,10 @@ async function applyInMemoryCache(
                 );
                 cache.expiresAt = Date.now() + CACHE_TTL_MS;
                 cache.response = merged;
-                writeSharedCursorModelsCache(merged, { preserveCapture: true });
+                writeSharedCursorModelsCache(merged, {
+                    preserveCapture: true,
+                    expectedCapturedAt: current.capturedAt
+                });
                 return merged;
             }
         }
@@ -347,7 +350,9 @@ async function applyInMemoryCache(
         cache.response = enriched;
         writeSharedCursorModelsCache(
             enriched,
-            persist === 'enrichment' ? { preserveCapture: true } : undefined
+            persist === 'enrichment'
+                ? { preserveCapture: true, expectedCapturedAt: sourceEnvelope?.capturedAt }
+                : undefined
         );
     }
     return enriched;

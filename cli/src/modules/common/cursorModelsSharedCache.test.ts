@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     readSharedCursorModelsCache,
+    readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
-    _resetSharedCursorModelsCacheForTests
+    _resetCursorCatalogCaptureForTests,
+    _resetSharedCursorModelsCacheForTests,
+    _setSharedCursorModelsCacheCapturedAtForTests
 } from './cursorModelsSharedCache';
 
 // Isolate the on-disk cursor-models cache to this file's own HAPI_HOME so
@@ -58,6 +61,38 @@ describe('cursorModelsSharedCache', () => {
         writeSharedCursorModelsCache(payload);
 
         expect(readSharedCursorModelsCache()?.cliModelSkus).toEqual(payload.cliModelSkus);
+    });
+
+    test('skips an enrichment write when the source capture was replaced', () => {
+        const original = {
+            success: true as const,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        };
+        writeSharedCursorModelsCache(original);
+        const sourceCapturedAt = Date.now() - 5_000;
+        _setSharedCursorModelsCacheCapturedAtForTests(sourceCapturedAt);
+        _resetCursorCatalogCaptureForTests();
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+            ],
+            currentModelId: 'gpt-5.6[fast=true]'
+        });
+
+        writeSharedCursorModelsCache(original, {
+            preserveCapture: true,
+            expectedCapturedAt: sourceCapturedAt
+        });
+
+        expect(readSharedCursorModelsCacheEnvelope()?.capturedAt).not.toBe(sourceCapturedAt);
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=true]',
+            'gpt-5.6[fast=true]'
+        ]);
     });
 
     test('ignores pre-versioned cache files that carry synthesized wire ids', () => {
