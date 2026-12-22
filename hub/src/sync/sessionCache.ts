@@ -156,6 +156,28 @@ export function decodeNotifyFooterOccurrenceAckKey(
     return { at: Number(match[1]), messageId: match[2]! }
 }
 
+/** Native identity that survives a Claude replay getting a new database row. */
+export function notifyFooterNativeIdentity(
+    message: { localId?: string | null; content: unknown } | null | undefined
+): string | null {
+    if (!message) return null
+    if (typeof message.localId === 'string' && message.localId.length > 0) {
+        return `local:${message.localId}`
+    }
+    const content = message.content
+    if (!content || typeof content !== 'object') return null
+    const wrapped = content as { content?: unknown; data?: unknown; uuid?: unknown }
+    const inner = wrapped.content && typeof wrapped.content === 'object'
+        ? wrapped.content as { data?: unknown; uuid?: unknown }
+        : wrapped
+    const data = inner.data && typeof inner.data === 'object'
+        ? inner.data as { uuid?: unknown }
+        : inner
+    return typeof data.uuid === 'string' && data.uuid.length > 0
+        ? `uuid:${data.uuid}`
+        : null
+}
+
 /** Rewrite `nfi:<at>:<oldId>` onto the surviving copied row after a duplicate merge. */
 export function remapNotifyOccurrenceAckKey(
     key: string,
@@ -900,8 +922,22 @@ export class SessionCache {
                 : null)
         let sameOccurrence = prior != null
             && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
-        if (sameOccurrence && priorMessageId && nextMessageId && priorMessageId !== nextMessageId) {
-            sameOccurrence = false
+        if (sameOccurrence && nextMessageId && priorMessageId !== nextMessageId) {
+            const priorNative = priorMessageId
+                ? notifyFooterNativeIdentity(
+                    this.store.messages.getMessageById(sessionId, priorMessageId)
+                )
+                : null
+            const nextNative = notifyFooterNativeIdentity(
+                this.store.messages.getMessageById(sessionId, nextMessageId)
+            )
+            // A new database id is a replacement unless verified native
+            // identity proves this is a replay. A missing prior row id is
+            // not evidence the incoming row is the projected occurrence
+            // (#2998).
+            if (!priorNative || !nextNative || priorNative !== nextNative) {
+                sameOccurrence = false
+            }
         }
         // Persisted nfs binding is the occurrence identity that survives
         // restart (in-memory sourceKey map is empty). Equal display notes at
@@ -935,7 +971,17 @@ export class SessionCache {
             )
         if (occurrenceBindings.length > 0 && nextMessageId) {
             if (!occurrenceBindings.some((entry) => entry.messageId === nextMessageId)) {
-                sameOccurrence = false
+                const nextNative = notifyFooterNativeIdentity(
+                    this.store.messages.getMessageById(sessionId, nextMessageId)
+                )
+                const nativeReplay = nextNative != null && occurrenceBindings.some((entry) =>
+                    notifyFooterNativeIdentity(
+                        this.store.messages.getMessageById(sessionId, entry.messageId)
+                    ) === nextNative
+                )
+                if (!nativeReplay) {
+                    sameOccurrence = false
+                }
             }
         }
         // Unchanged occurrence: skip the write + SSE fan-out. Clipped notes
@@ -1258,6 +1304,9 @@ export class SessionCache {
     } | null {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return null
+        if (key && !/^notify:\d+$/.test(key) && !key.startsWith('request:')) {
+            throw new BlockedAckMissingKeyError(sessionId)
+        }
         if (
             key?.startsWith('notify:')
             && (

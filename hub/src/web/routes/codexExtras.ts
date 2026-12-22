@@ -1020,8 +1020,10 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             }
             : null
         const sourceAckKeys = precomputedNotify.pendingAckTransfer?.sourceSnapshot.blockedAckKeys ?? []
+        const winningSourceMessageId = precomputedNotify.signal?.messageId ?? null
         const sourceDismissedWinner = winningSourceAt != null
-            && sourceAckKeys.includes(`notify:${winningSourceAt}`)
+            && winningSourceMessageId != null
+            && sourceAckKeys.includes(`nfi:${winningSourceAt}:${winningSourceMessageId}`)
         engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, {
             ...precomputedNotify,
             signal: remappedSignal,

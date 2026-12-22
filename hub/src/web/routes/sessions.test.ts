@@ -638,6 +638,26 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
     })
 
+    it('rejects a blocked-ack that supplies a hub-only occurrence key', async () => {
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: () => {
+                throw new Error('hub-only keys must not reach acknowledgeSessionBlocked')
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                reason: 'handled',
+                observedKey: 'nfi:1:forged-row',
+                observedNotifyUpdatedAt: 10
+            })
+        })
+
+        expect(response.status).toBe(400)
+    })
+
     it('rejects a notify dismissal whose projection revision is stale', async () => {
         const { app } = createApp(createSession(), {
             acknowledgeSessionBlocked: () => { throw new BlockedAckStaleProjectionError('session-1') }
