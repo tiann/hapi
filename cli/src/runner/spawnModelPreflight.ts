@@ -8,8 +8,8 @@ import { getCachedCursorModelIds } from '@/modules/common/cursorModels';
  * "unknown" and never rejects. Add a flavor here only when its ids can be read
  * without spawning a probe.
  */
-function getCachedModelCatalog(agent: AgentFlavor): string[] {
-    if (agent === 'cursor') return getCachedCursorModelIds();
+function getCachedModelCatalog(agent: AgentFlavor, cwd?: string): string[] {
+    if (agent === 'cursor') return getCachedCursorModelIds(cwd);
     return [];
 }
 
@@ -18,6 +18,10 @@ function getCachedModelCatalog(agent: AgentFlavor): string[] {
  * because the requested model does not exist (e.g. `--agent cursor --model gpt-5`),
  * leaving an archived session with no turns behind.
  */
-export function checkSpawnModel(agent: AgentFlavor, model: string | null | undefined): SpawnModelValidation {
-    return validateSpawnModelAgainstCatalog(agent, model, getCachedModelCatalog(agent));
+export function checkSpawnModel(
+    agent: AgentFlavor,
+    model: string | null | undefined,
+    options: { cwd?: string } = {}
+): SpawnModelValidation {
+    return validateSpawnModelAgainstCatalog(agent, model, getCachedModelCatalog(agent, options.cwd));
 }

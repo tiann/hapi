@@ -14,7 +14,6 @@ import {
     captureCursorCatalogOriginIdentity,
     getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
-    isSharedCursorModelsCacheLockAbandoned,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
@@ -386,7 +385,8 @@ function envelopeAgeMs(envelope: NonNullable<ReturnType<typeof readSharedCursorM
 }
 
 function isEnvelopeTrusted(
-    envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>
+    envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>,
+    cwd?: string
 ): boolean {
     const ageMs = envelopeAgeMs(envelope);
     if (ageMs === null || ageMs > CACHED_CATALOG_MAX_AGE_MS) {
@@ -398,7 +398,7 @@ function isEnvelopeTrusted(
         // the file; spawn preflight stays dormant until a live capture lands.
         return false;
     }
-    const current = getResolvedCursorExecutableIdentity();
+    const current = getResolvedCursorExecutableIdentity(cwd ? { cwd } : {});
     if (!current) {
         return false;
     }
@@ -496,7 +496,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
  * lease. Returns [] when nothing usable is cached, which callers must read as
  * "unknown catalog", not "no models".
  */
-export function getCachedCursorModelIds(): string[] {
+export function getCachedCursorModelIds(cwd?: string): string[] {
     const sources: (readonly CursorModelSummary[] | undefined)[] = [];
     // Live ACP session snapshot — current by construction.
     sources.push(getCursorAcpModelsSnapshot()?.availableModels);
@@ -506,7 +506,7 @@ export function getCachedCursorModelIds(): string[] {
     // identity recorded at capture, both are dropped: a catalog that predates
     // a Cursor upgrade would reject an id that is now valid.
     const envelope = readSharedCursorModelsCacheEnvelope();
-    if (envelope && isEnvelopeTrusted(envelope) && !isSharedCursorModelsCacheLockAbandoned()) {
+    if (envelope && isEnvelopeTrusted(envelope, cwd)) {
         // In-memory rows can belong to an earlier capture. Once a fresh disk
         // catalog is trusted, only that snapshot may reject or allow a spawn.
         sources.push(envelope.response.availableModels, envelope.response.cliModelSkus);

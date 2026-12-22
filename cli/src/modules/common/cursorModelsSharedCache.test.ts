@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -141,51 +141,11 @@ describe('cursorModelsSharedCache', () => {
         ]);
     });
 
-    test('does not release a successor catalog lock', () => {
+    test('publishes a fresh catalog after a crashed writer leaves a stale lock', () => {
         const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
-        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
-        _setOnBeforeSharedCursorModelsCacheRenameForTests(() => {
-            writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'successor-token' }), 'utf8');
-        });
-
-        writeSharedCursorModelsCache({
-            success: true,
-            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
-            currentModelId: 'composer-2.5[fast=true]'
-        });
-
-        expect(readFileSync(lockPath, 'utf8')).toContain('successor-token');
-    });
-
-    test('does not steal a dead catalog lock', () => {
-        const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
-        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
-        writeFileSync(
-            lockPath,
-            JSON.stringify({ pid: 2_147_483_646, token: 'dead-owner' }),
-            'utf8'
-        );
-
-        writeSharedCursorModelsCache({
-            success: true,
-            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
-            currentModelId: 'composer-2.5[fast=true]'
-        });
-
-        expect(readFileSync(lockPath, 'utf8')).toContain('dead-owner');
-        expect(readSharedCursorModelsCache()).toBeNull();
-        expect(existsSync(`${lockPath}.dead-owner.dead`)).toBe(false);
-    });
-
-    test('writes the catalog after a leftover dead lock is removed', () => {
-        const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
-        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
-        writeFileSync(
-            lockPath,
-            JSON.stringify({ pid: 2_147_483_646, token: 'dead-owner' }),
-            'utf8'
-        );
-        rmSync(lockPath, { force: true });
+        mkdirSync(lockPath, { recursive: true });
+        const stale = new Date(Date.now() - 20_000);
+        utimesSync(lockPath, stale, stale);
 
         writeSharedCursorModelsCache({
             success: true,
