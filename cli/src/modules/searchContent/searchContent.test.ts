@@ -305,6 +305,33 @@ describe('searchSessionContent', () => {
         expect(result.requestedLimit).toBe(17)
     })
 
+    it('flags a full page on the default limit too, not only an explicit one — 50 of 50, no explicit limit passed', async () => {
+        const fiftyResults = Array.from({ length: 50 }, (_, i) => ({
+            session: { id: `11111111-2222-3333-4444-${String(i).padStart(12, '0')}`, metadata: { name: `Peer ${i}` } },
+            match: { messageId: `m${i}`, role: 'user', seq: 1, createdAt: 1, snippet: 'distinctiveterm' }
+        }))
+        const http = {
+            post: vi.fn(async (url: string) => url.endsWith('/api/auth')
+                ? { status: 200, data: { token: 'jwt-ok' } }
+                : { status: 200, data: { results: fiftyResults } }),
+            get: vi.fn()
+        }
+
+        const result = await searchSessionContent({
+            query: 'distinctiveterm',
+            apiUrl: 'http://hub.test',
+            accessToken: 'fake-token',
+            // No `limit` — exercising the default (50), not an explicit one.
+            http: http as never
+        })
+        expect(result.matches).toHaveLength(50)
+        expect(result.requestedLimit).toBe(50)
+
+        const text = formatSearchContentMatches(result, { query: 'distinctiveterm' })
+        expect(text).toContain('raise limit')
+        expect(text).toContain('does not report a true total')
+    })
+
     it('rejects empty query before any request', async () => {
         const http = { post: vi.fn(), get: vi.fn() }
         await expect(searchSessionContent({
