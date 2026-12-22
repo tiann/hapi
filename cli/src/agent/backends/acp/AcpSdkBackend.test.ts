@@ -350,7 +350,7 @@ describe('AcpSdkBackend', () => {
             }
         });
 
-        expect(capturedRequestId).toMatch(/^tool-approve#[0-9a-f-]{36}$/);
+        expect(capturedRequestId).toMatch(/^tool-approve_[0-9a-f-]{36}$/);
     });
 
     it('uses session/set_model by default (gemini flavor)', async () => {

@@ -14,6 +14,7 @@ import {
     setControlledByUser
 } from '@/agent/runnerLifecycle'
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer'
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { requireGrokExecutable, resolveNewGrokCommand } from '@/agent/grokCommand'
@@ -59,6 +60,9 @@ export async function runGrok(opts: {
         })
     const { api, session, sessionInfo } = bootstrap
     setControlledByUser(session, startingMode)
+
+    // Session-scoped shell endpoint (local Grok has no HappyServer bridge).
+    const displayLinksLoopback = await startDisplayLinksLoopback(session)
 
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'default'
     let currentModel = opts.model ?? null
@@ -159,6 +163,7 @@ export async function runGrok(opts: {
         lifecycle.markCrash(error)
         logger.debug('[grok] Loop error:', error)
     } finally {
+        displayLinksLoopback?.stop()
         const localFailure = sessionRef.current?.localLaunchFailure
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1)

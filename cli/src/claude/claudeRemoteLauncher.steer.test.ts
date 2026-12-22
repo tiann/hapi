@@ -207,6 +207,24 @@ describe('claudeRemoteLauncher steer', () => {
         }
     })
 
+    it('keeps a non-isolated Claude command queued before checking its mode', async () => {
+        const { client, queue, steer, stop } = await startTurn()
+        try {
+            queue.push('Follow up', DEFAULT_MODE, 'before')
+            queue.push('/compact', { permissionMode: 'plan' }, 'command')
+            queue.push('Check the result', DEFAULT_MODE, 'after')
+
+            await expect(steer('command')).resolves.toEqual({
+                steered: false,
+                error: 'Control commands cannot be steered'
+            })
+            expect(queue.pendingLocalIds()).toEqual(['before', 'command', 'after'])
+            expect(client.setSteerDeliveryState).not.toHaveBeenCalled()
+        } finally {
+            await stop()
+        }
+    })
+
     it('keeps an automatic steer queued when a decision opens before dispatch', async () => {
         const { client, queue, steer, stop } = await startTurn()
         try {

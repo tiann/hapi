@@ -23,6 +23,7 @@ import {
     addAgyUsage,
     agyAcpModeForPermission,
     agyRoundSummary,
+    isAgyQuestionRequest,
     resolveAgyAcpModelId,
     resolveAgyHapiMcpAutoApproval
 } from './agyAcpRemoteLauncher';
@@ -94,8 +95,12 @@ class FakeAgyBackend {
     isTransportAlive(): boolean {
         return this.alive;
     }
+    agentVersion: string | null = null;
     getAgentVersion(): string | null {
-        return null;
+        return this.agentVersion;
+    }
+    hasMessageHandler(): boolean {
+        return false;
     }
     async flushPendingMessageBuffers(): Promise<void> {}
     supportsSessionResume(): boolean {
@@ -251,6 +256,10 @@ class FakeAgyBackend {
         listener: ((sessionId: string | null, commands: Array<{ name: string; description?: string }>) => void) | null
     ): void {
         this.availableCommandsListener = listener;
+    }
+    usageUpdateListener: ((message: AgentMessage) => void) | null = null;
+    setUsageUpdateListener(listener: ((message: AgentMessage) => void) | null): void {
+        this.usageUpdateListener = listener;
     }
     echo: ((text: string) => void) | null = null;
     setUserMessageChunkListener(listener: ((text: string) => void) | null): void {
@@ -415,7 +424,7 @@ describe('AgyAcpRemoteLauncher', () => {
             const { session, queue, client } = makeSession();
             const backend = new FakeAgyBackend();
             client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: storedUrl }));
-            backend.initialize = async () => { throw new Error('startup failed'); };
+            backend.newSessionError = new Error('startup failed');
             await expect(launch(session, [backend]).run).rejects.toThrow('startup failed');
             const metadata = client.updateMetadata.mock.calls
                 .reduce((current, [update]) => (update as (m: object) => object)(current), {}) as { hapiMcpUrl?: string };
@@ -1132,6 +1141,238 @@ describe('AgyAcpRemoteLauncher', () => {
                 agy_usage: { input_tokens: 150, output_tokens: 7, cache_read_tokens: 10, total_tokens: 157 },
                 duration_ms: expect.any(Number)
             }
+        });
+    });
+
+    it('forwards ACP context usage as zero-token token_count without duplicating or double-counting', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'done' });
+            // Realtime ACP usage_update snapshot mid-turn.
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 10_704, contextWindow: 1_048_576 });
+            // End-of-turn prompt result carrying processed usage plus the same context snapshot.
+            onUpdate({
+                type: 'usage',
+                inputTokens: 10_664,
+                outputTokens: 40,
+                thoughtTokens: 38,
+                totalTokens: 10_704,
+                contextTokens: 10_704,
+                contextWindow: 1_048_576
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as Record<string, unknown>);
+        expect(sent.map((message) => message.type)).toEqual(['message', 'token_count', 'round-summary']);
+        expect(sent[1]).toMatchObject({
+            type: 'token_count',
+            model: 'gemini-4-argon-medium',
+            info: {
+                total: { inputTokens: 0, outputTokens: 0 },
+                contextTokens: 10_704,
+                modelContextWindow: 1_048_576
+            }
+        });
+        expect(sent[2]).toMatchObject({
+            type: 'round-summary',
+            summary: {
+                provider: 'agy',
+                model: 'gemini-4-argon-medium',
+                agy_usage: { input_tokens: 10_664, output_tokens: 40, thinking_tokens: 38, total_tokens: 10_704 }
+            }
+        });
+    });
+
+    it('does not emit a zero round-summary from context-only updates or forward window-only updates', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            // Missing contextTokens: ignored so web does not fall back to inputTokens=0.
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextWindow: 1_048_576 });
+            // Explicit contextTokens=0 (e.g. fresh session or post-compaction).
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 0, contextWindow: 1_048_576 });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as Record<string, unknown>);
+        expect(sent.map((message) => message.type)).toEqual(['token_count']);
+        expect(sent[0]).toMatchObject({
+            type: 'token_count',
+            info: {
+                total: { inputTokens: 0, outputTokens: 0 },
+                contextTokens: 0,
+                modelContextWindow: 1_048_576
+            }
+        });
+    });
+
+    it('forwards out-of-turn usage_update snapshots and detaches the listener on retire', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseTurn!: () => void;
+        const turnHeld = new Promise<void>((resolve) => { releaseTurn = resolve; });
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'first' });
+            await turnHeld;
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        const launched = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        expect(backend.usageUpdateListener).not.toBeNull();
+        const listener = backend.usageUpdateListener!;
+        releaseTurn();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        listener({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 42_000, contextWindow: 1_048_576 });
+        const tokenCounts = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as Record<string, unknown>)
+            .filter((message) => message.type === 'token_count');
+        expect(tokenCounts).toHaveLength(1);
+        expect(tokenCounts[0]).toMatchObject({
+            type: 'token_count',
+            model: 'gemini-4-argon-medium',
+            info: {
+                total: { inputTokens: 0, outputTokens: 0 },
+                contextTokens: 42_000,
+                modelContextWindow: 1_048_576
+            }
+        });
+
+        queue.close();
+        await launched.run;
+        expect(backend.usageUpdateListener).toBeNull();
+        // A late notification after shutdown/retire must not emit further token_count events.
+        listener({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 99_000, contextWindow: 1_048_576 });
+        const afterRetire = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as Record<string, unknown>)
+            .filter((message) => message.type === 'token_count');
+        expect(afterRetire).toHaveLength(1);
+    });
+
+    it('forwards updated context usage from soft-steer completions', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        let releaseMain!: () => void;
+        const mainHeld = new Promise<void>((resolve) => { releaseMain = resolve; });
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'working' });
+            await mainHeld;
+            onUpdate({
+                type: 'usage',
+                inputTokens: 100,
+                outputTokens: 5,
+                contextTokens: 12_000,
+                contextWindow: 1_048_576
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('initial', REVIEW, 'a');
+        const launched = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        queue.push('steer', REVIEW, 'b');
+        const handlers = client.rpcHandlerManager.handlers as Map<string, (payload?: unknown) => Promise<unknown>>;
+        expect(await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'b' })).toEqual({ steered: true });
+        await vi.waitFor(() => expect(backend.steerCompletions).toHaveLength(1));
+
+        const steer = backend.steerCompletions[0]!;
+        steer.onUsage?.({
+            type: 'usage',
+            inputTokens: 50,
+            outputTokens: 6,
+            contextTokens: 15_500,
+            contextWindow: 1_048_576
+        });
+        steer.resolve('end_turn');
+        releaseMain();
+        queue.close();
+        await launched.run;
+
+        const tokenCounts = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type: string; info?: { contextTokens?: number; modelContextWindow?: number; total?: { inputTokens?: number; outputTokens?: number } } })
+            .filter((message) => message.type === 'token_count');
+        expect(tokenCounts.map((m) => m.info?.contextTokens)).toEqual([15_500, 12_000]);
+        for (const msg of tokenCounts) {
+            expect(msg.info?.total).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+            expect(msg.info?.modelContextWindow).toBe(1_048_576);
+        }
+        expect(roundSummaries(client)[0]!.agy_usage).toMatchObject({ input_tokens: 150, output_tokens: 11 });
+    });
+
+    it('reuses the last positive contextWindow when a used-only update arrives on the same session and model', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 10_704, contextWindow: 1_048_576 });
+            // Used-only session_info_update without size on the same session and model.
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 18_200 });
+            onUpdate({ type: 'text', text: 'done' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('hello', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const tokenCounts = client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type: string; info?: { contextTokens?: number; modelContextWindow?: number } })
+            .filter((message) => message.type === 'token_count');
+        expect(tokenCounts).toHaveLength(2);
+        expect(tokenCounts[1]!.info).toMatchObject({
+            contextTokens: 18_200,
+            modelContextWindow: 1_048_576
+        });
+    });
+
+    it('re-emits an unchanged context snapshot after a long turn so cold reopen stays within the latest page', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'usage', inputTokens: 0, outputTokens: 0, contextTokens: 24_000, contextWindow: 1_048_576 });
+            // Emit >20 persisted tool/text messages after the live snapshot.
+            for (let i = 0; i < 12; i += 1) {
+                onUpdate({ type: 'tool_call', id: `call-${i}`, name: 'read_file', input: { Path: `/f${i}` }, status: 'in_progress' });
+                onUpdate({ type: 'tool_result', id: `call-${i}`, output: 'ok', status: 'completed' });
+            }
+            onUpdate({ type: 'text', text: 'all done' });
+            // Prompt resolves with the same context snapshot attached to processed usage.
+            onUpdate({
+                type: 'usage',
+                inputTokens: 20_000,
+                outputTokens: 500,
+                totalTokens: 20_500,
+                contextTokens: 24_000,
+                contextWindow: 1_048_576
+            });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('long task', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const sent = client.sendAgentMessage.mock.calls.map(([message]) => message as { type: string; info?: { contextTokens?: number; modelContextWindow?: number } });
+        const tokenCountIndices = sent
+            .map((message, index) => (message.type === 'token_count' ? index : -1))
+            .filter((index) => index >= 0);
+        expect(tokenCountIndices).toHaveLength(2);
+        // The second snapshot sits within the latest 20 messages (right near the tail of the turn).
+        expect(sent.length - 1 - tokenCountIndices[1]!).toBeLessThan(20);
+        expect(sent[tokenCountIndices[1]!]!.info).toMatchObject({
+            contextTokens: 24_000,
+            modelContextWindow: 1_048_576
         });
     });
 
@@ -1880,14 +2121,15 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
         expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
     });
 
-    it('unpublishes its MCP URL before kill returns while ACP initialization is still waiting', async () => {
+    it('unpublishes its MCP URL before kill returns while ACP session start is still waiting', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         let failStart!: (error: Error) => void;
-        backend.initializeGate = new Promise((_resolve, reject) => { failStart = reject; });
+        const gate = new Promise<void>((_resolve, reject) => { failStart = reject; });
+        backend.newSessionGate = () => gate;
         const { run } = launch(session, [backend]);
         const stopsBefore = mcpBridgeHarness.stop.mock.calls.length;
-        await vi.waitFor(() => expect(backend.calls).toEqual(['initialize']));
+        await vi.waitFor(() => expect(backend.calls).toEqual(['initialize', 'newSession']));
         // What startHappyServer published once the bridge was listening.
         client.updateMetadata((metadata: object) => ({ ...metadata, hapiMcpUrl: 'http://127.0.0.1:0/mcp' }));
         expect(metadataOf(client).hapiMcpUrl).toBe('http://127.0.0.1:0/mcp');
@@ -2074,6 +2316,26 @@ describe('AgyAcpRemoteLauncher delivery and recovery', () => {
             .map(([update]) => (update as (state: object) => { requests?: Record<string, unknown> })({}).requests)
             .some((requests) => requests?.q1 !== undefined);
         expect(requested).toBe(true);
+    });
+
+    it('auto-approves a run_command whose title merely contains ask_question in always-proceed', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async () => {
+            backend.permissionHandler!({
+                id: 'p2', sessionId: 'agy-conv-new', toolCallId: 'call_p2',
+                title: 'grep -rn "ask_question" src', kind: 'execute',
+                rawInput: { CommandLine: 'grep -rn "ask_question" src' },
+                options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }]
+            });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        queue.push('search it', { permissionMode: 'always-proceed' }, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.permissionResponses).toEqual([{ outcome: 'selected', optionId: 'once' }]);
     });
 
     it('matches a steer echo split across chunks and spacing', async () => {
@@ -2798,6 +3060,40 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         expect(backend.disconnected).toBe(true);
     });
 
+    it('starts the turn settlement grace period after the transport disconnects', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        const disconnect = Promise.withResolvers<void>();
+        const prompt = Promise.withResolvers<void>();
+        backend.disconnectGate = disconnect.promise;
+        backend.promptScripts.push(() => prompt.promise);
+        queue.push('build it', REVIEW, 'first');
+        const { run } = launch(session, [backend], { killSettleMs: 50 });
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        vi.useFakeTimers();
+        try {
+            const settled = vi.fn();
+            const killing = session.kill().then(settled);
+            await vi.advanceTimersByTimeAsync(100);
+            expect(backend.disconnected).toBe(true);
+            expect(settled).not.toHaveBeenCalled();
+
+            disconnect.resolve();
+            await vi.advanceTimersByTimeAsync(49);
+            expect(settled).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            await killing;
+            expect(settled).toHaveBeenCalledOnce();
+        } finally {
+            disconnect.resolve();
+            prompt.resolve();
+            queue.close();
+            vi.useRealTimers();
+            await run;
+        }
+    });
+
     it('holds an open steer when the session is killed mid-turn', async () => {
         const backend = new FakeAgyBackend();
         const { session, queue, client, run, release } = await heldTurn(backend);
@@ -3141,27 +3437,35 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
     beforeEach(() => {
         mcpBridgeHarness.calls.length = 0;
         mcpBridgeHarness.stop.mockClear();
+        // Peer guidance in the prompt follows the runner's opt-out.
+        vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', '');
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
     });
 
     it('wires buildHapiMcpBridge with agy skillLookup, passes mcpServers across new/resume/relaunch, protects manual titles, and stops bridge on cleanup', async () => {
         const { session, queue, client } = makeSession();
         const backend1 = new FakeAgyBackend();
         backend1.supportsSystemPromptAppend = true;
+        backend1.agentVersion = '1.5.27';
         backend1.promptScripts.push(async () => {
             backend1.alive = false;
             throw new Error('acp crashed');
         });
         const backend2 = new FakeAgyBackend();
         backend2.supportsSystemPromptAppend = true;
+        backend2.agentVersion = '1.5.30';
 
         const { run } = launch(session, [backend1, backend2]);
-        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(backend1.newSessionConfigs).toHaveLength(1));
 
         expect(mcpBridgeHarness.calls).toHaveLength(1);
         expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
             workingDirectory: '/tmp/agy-project',
             skillLookup: { workingDirectory: '/tmp/agy-project', flavor: 'agy' },
-            enabledTools: ['change_title', 'session_job', 'skill_lookup']
+            enabledTools: ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer']
         });
 
         const expectedMcpServers = [{
@@ -3175,10 +3479,8 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('change_title');
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('skill_lookup');
         expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('Session jobs (`hapi job run`)');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"spawn_peer"');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"ping_peer"');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"inspect_peer"');
-        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('"list_peers"');
+        expect(firstMeta?.antigravity?.systemPrompt?.append).toContain('read it with inspect_peer');
+        expect(firstMeta?.antigravity?.systemPrompt?.append).not.toContain('Peer session MCP tools are not exposed');
 
         // Calling onChangeTitle locks manual title so native ACP updates cannot overwrite it.
         const bridgeOpts = mcpBridgeHarness.calls[0]?.options as { onChangeTitle?: (title: string) => void };
@@ -3211,6 +3513,90 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
     });
 
+    it('replaces the bridge with self-session tools when a relaunched agy acp is older', async () => {
+        const { session, queue } = makeSession();
+        const backend1 = new FakeAgyBackend();
+        backend1.supportsSystemPromptAppend = true;
+        backend1.agentVersion = '1.5.27';
+        backend1.promptScripts.push(async () => {
+            backend1.alive = false;
+            throw new Error('acp crashed');
+        });
+        const backend2 = new FakeAgyBackend();
+        backend2.supportsSystemPromptAppend = true;
+        backend2.agentVersion = '1.5.2';
+
+        const { run } = launch(session, [backend1, backend2]);
+        queue.push('crash turn', REVIEW, 'msg-1');
+        await vi.waitFor(() => expect(backend1.alive).toBe(false));
+        queue.push('after crash', REVIEW, 'msg-2');
+        await vi.waitFor(() => expect(backend2.resumeSessionConfigs).toHaveLength(1));
+
+        expect(mcpBridgeHarness.calls.map((call) => (call.options as { enabledTools: string[] }).enabledTools)).toEqual([
+            ['change_title', 'session_job', 'skill_lookup', 'list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            ['change_title', 'session_job', 'skill_lookup']
+        ]);
+        // The peer-enabled bridge is gone before the older runtime starts.
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
+        const meta = backend2.resumeSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
+        expect(meta?.antigravity?.systemPrompt?.append).toContain('Peer session MCP tools are not exposed');
+        expect(meta?.antigravity?.systemPrompt?.append).not.toContain('read it with inspect_peer');
+
+        queue.close();
+        await run;
+        expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([['1.5.26'], ['1.5.27-beta.1'], [null]])('keeps peer tools off agy acp %s, which is not verified to ask before MCP calls', async (version) => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.supportsSystemPromptAppend = true;
+        backend.agentVersion = version;
+        queue.close();
+        await launch(session, [backend]).run;
+
+        expect(mcpBridgeHarness.calls[0]?.options).toMatchObject({
+            enabledTools: ['change_title', 'session_job', 'skill_lookup']
+        });
+        const meta = backend.newSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
+        expect(meta?.antigravity?.systemPrompt?.append).toContain('Peer session MCP tools are not exposed');
+        expect(meta?.antigravity?.systemPrompt?.append).not.toContain('read it with inspect_peer');
+    });
+
+    it('sends a denied peer call back to agy as a rejection', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.agentVersion = '1.5.27';
+        let finish!: () => void;
+        backend.promptScripts.push(async () => {
+            backend.permissionHandler!({
+                id: 'p-peer',
+                sessionId: 'agy-conv-new',
+                toolCallId: 'call_peer',
+                title: 'MCP hapi:ping_peer',
+                kind: 'other',
+                rawInput: { ServerName: 'hapi', ToolName: 'ping_peer', Arguments: { sessionId: 'abc', message: 'hi' } },
+                options: [
+                    { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                    { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+                ]
+            });
+            await new Promise<void>((resolve) => { finish = resolve; });
+        });
+        queue.push('message a peer', REVIEW, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {})).toContain('p-peer'));
+
+        const handlers = client.rpcHandlerManager.handlers as Map<string, (payload?: unknown) => Promise<unknown>>;
+        await handlers.get(RPC_METHODS.Permission)!({ id: 'p-peer', approved: false, decision: 'denied' });
+        await vi.waitFor(() => expect(backend.permissionResponses).toContainEqual({ outcome: 'selected', optionId: 'deny' }));
+        expect(backend.permissionResponses).not.toContainEqual({ outcome: 'selected', optionId: 'allow' });
+
+        finish();
+        queue.close();
+        await run;
+    });
+
     it('omits _meta when supportsAntigravitySystemPromptAppend is false and stops happyServer if startBackend fails', async () => {
         const { session, queue } = makeSession();
         const broken = new FakeAgyBackend();
@@ -3220,6 +3606,32 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(broken.newSessionConfigs[0]?.meta).toBeUndefined();
         expect(mcpBridgeHarness.stop).toHaveBeenCalledTimes(1);
         queue.close();
+    });
+
+    it('classifies agy question requests and excludes run_command by kind or command line', () => {
+        const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' as const }];
+        // A genuine question request: agy titles its question tool "Run ask_question".
+        expect(isAgyQuestionRequest({
+            id: 'q1', sessionId: 'agy-conv-new', toolCallId: 'call_q1',
+            title: 'Run ask_question', kind: 'other', rawInput: {}, options
+        })).toBe(true);
+        expect(isAgyQuestionRequest({
+            id: 'q2', sessionId: 'agy-conv-new', toolCallId: 'call_q2',
+            title: 'Ask the user', kind: 'other',
+            rawInput: { questions: [{ question: 'Proceed?', options: [] }] }, options
+        })).toBe(true);
+        // run_command must not read as a question, by kind or by command line.
+        expect(isAgyQuestionRequest({
+            id: 'cmd1', sessionId: 'agy-conv-new', toolCallId: 'call_cmd1',
+            title: 'grep -rn "ask_question" src', kind: 'execute',
+            rawInput: { CommandLine: 'grep -rn "ask_question" src' }, options
+        })).toBe(false);
+        // ACP kind is optional on permission requests; rawInput.CommandLine still identifies run_command.
+        expect(isAgyQuestionRequest({
+            id: 'cmd2', sessionId: 'agy-conv-new', toolCallId: 'call_cmd2',
+            title: 'grep -rn "ask_question" src',
+            rawInput: { CommandLine: 'grep -rn "ask_question" src' }, options
+        })).toBe(false);
     });
 
     it('auto-approves only verified safe HAPI MCP tools in request-review while gating sensitive peer/mutation/shell tools', async () => {

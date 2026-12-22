@@ -8,7 +8,7 @@ import {
     VOICE_MAX_DURATION_MAX_SECONDS,
     VOICE_MAX_DURATION_MIN_SECONDS
 } from '@hapi/protocol/voice'
-import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, hasOpenAICompatibleCredentials, type DictationProviderPreset } from './transcriptionProviders'
+import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, type DictationProviderPreset } from './transcriptionProviders'
 
 type DictationProvider = DictationProviderPreset | 'deepgram' | 'openai-compatible'
 type AssistantProvider = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
@@ -61,6 +61,17 @@ function statusForProvider(
     return status[provider]
 }
 
+function isAbsoluteHttpUrl(value: string): boolean {
+    try {
+        const url = new URL(value)
+        // The hub appends /audio/transcriptions to the raw URL, so a query or fragment would absorb it.
+        if (url.search || url.hash || value.includes('?') || value.includes('#')) return false
+        return url.protocol === 'http:' || url.protocol === 'https:'
+    } catch {
+        return false
+    }
+}
+
 function errorMessage(err: unknown, fallback: string): string {
     if (err instanceof ApiError && err.body) {
         try {
@@ -89,15 +100,14 @@ export function TranscriptionProviderOnboard(props: {
     const [maxDurationError, setMaxDurationError] = useState<string | null>(null)
     const [maxDurationMessage, setMaxDurationMessage] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
+    // True until the first credential request settles, so seeded endpoint values cannot overwrite edits.
+    const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [message, setMessage] = useState<string | null>(null)
 
     const providers: CloudProvider[] = props.mode === 'assistant'
         ? ASSISTANT_PROVIDERS
-        : dictationOnboardProviders(
-            status?.deepgram.configured ?? false,
-            hasOpenAICompatibleCredentials(status)
-        )
+        : dictationOnboardProviders(status?.deepgram.configured ?? false)
 
     useEffect(() => {
         setProvider(props.mode === 'assistant' ? ASSISTANT_PROVIDERS[0]! : DICTATION_PROVIDER_PRESETS[0]!)
@@ -128,6 +138,8 @@ export function TranscriptionProviderOnboard(props: {
             setMaxDurationInput(String(next.elevenLabsMaxDurationSeconds?.value ?? VOICE_MAX_DURATION_DEFAULT_SECONDS))
         } catch {
             setStatus(null)
+        } finally {
+            setLoading(false)
         }
     }, [props.api])
 
@@ -184,9 +196,25 @@ export function TranscriptionProviderOnboard(props: {
     }
 
     const save = async () => {
-        setBusy(true)
         setError(null)
         setMessage(null)
+        if (provider === 'openai-compatible') {
+            // Effective value = what the form will send, else what the hub already supplies (settings or env).
+            const effectiveBaseUrl = (baseUrlEditable ? baseUrl.trim() : '') || compatible?.baseUrl || ''
+            const effectiveModel = (modelEditable ? model.trim() : '') || compatible?.model || ''
+            const missing: string[] = []
+            if (!effectiveBaseUrl) missing.push(t('settings.voice.credentials.baseUrl'))
+            if (!effectiveModel) missing.push(t('settings.voice.credentials.model'))
+            if (missing.length > 0) {
+                setError(t('settings.voice.credentials.endpointIncomplete', { fields: missing.join(', ') }))
+                return
+            }
+            if (!isAbsoluteHttpUrl(effectiveBaseUrl)) {
+                setError(t('settings.voice.credentials.baseUrlInvalid'))
+                return
+            }
+        }
+        setBusy(true)
         try {
             const next = await props.api.updateTranscriptionCredentials(buildUpdate(false))
             setStatus(next)
@@ -310,7 +338,7 @@ export function TranscriptionProviderOnboard(props: {
                             value={baseUrl}
                             onChange={(event) => setBaseUrl(event.target.value)}
                             placeholder="http://127.0.0.1:8000/v1"
-                            disabled={busy || !baseUrlEditable}
+                            disabled={busy || loading || !baseUrlEditable}
                             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
                         />
                     </label>
@@ -321,7 +349,7 @@ export function TranscriptionProviderOnboard(props: {
                             value={model}
                             onChange={(event) => setModel(event.target.value)}
                             placeholder="whisper-large-v3"
-                            disabled={busy || !modelEditable}
+                            disabled={busy || loading || !modelEditable}
                             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
                         />
                     </label>
@@ -391,7 +419,7 @@ export function TranscriptionProviderOnboard(props: {
             {message ? <p className="text-xs text-[var(--app-hint)]">{message}</p> : null}
 
             <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button type="button" size="sm" disabled={busy || selected?.editable === false} onClick={() => void save()}>
+                <Button type="button" size="sm" disabled={busy || loading || selected?.editable === false} onClick={() => void save()}>
                     {t('settings.voice.credentials.save')}
                 </Button>
                 {(() => {

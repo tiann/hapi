@@ -270,16 +270,10 @@ describe('bootstrapExistingSession', () => {
 
         session.metadata = {
             ...existingMetadata,
-            claudeSessionId: 'claude-thread-1',
             codexSessionId: 'codex-thread-1',
-            geminiSessionId: 'gemini-thread-1',
-            opencodeSessionId: 'opencode-thread-1',
-            grokSessionId: 'grok-thread-1',
             grokCommand: 'agent',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
-            piSessionId: 'pi-thread-1',
-            dshSessionId: 'dsh-thread-1',
             piResumeAttempt: {
                 state: 'resuming',
                 machineId: 'machine-1',
@@ -323,16 +317,10 @@ describe('bootstrapExistingSession', () => {
 
         expect(result.metadata).toEqual(expect.objectContaining({
             acpManualTitle: true,
-            claudeSessionId: 'claude-thread-1',
             codexSessionId: 'codex-thread-1',
-            geminiSessionId: 'gemini-thread-1',
-            opencodeSessionId: 'opencode-thread-1',
-            grokSessionId: 'grok-thread-1',
             grokCommand: 'agent',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
-            piSessionId: 'pi-thread-1',
-            dshSessionId: 'dsh-thread-1',
             piResumeAttempt: {
                 state: 'resuming',
                 machineId: 'machine-1',
@@ -363,7 +351,6 @@ describe('bootstrapExistingSession', () => {
         expect(updateHandler(session.metadata)).toEqual(expect.objectContaining({
             acpManualTitle: true,
             codexSessionId: 'codex-thread-1',
-            grokSessionId: 'grok-thread-1',
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             opencodeHistoryCheckpoint: checkpoint,
             opencodeForkPending: true
@@ -373,7 +360,6 @@ describe('bootstrapExistingSession', () => {
             expect.objectContaining({
                 acpManualTitle: true,
                 codexSessionId: 'codex-thread-1',
-                grokSessionId: 'grok-thread-1',
                 conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
             })
         )

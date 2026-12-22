@@ -16,7 +16,8 @@ import {
     buildGrokAgentArgs,
     createGrokBackend,
     formatGrokError,
-    isGrokBuildAuxiliaryQuotaError
+    isGrokBuildAuxiliaryQuotaError,
+    isGrokToolErrorDiagnostic
 } from './grokBackend'
 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -122,5 +123,23 @@ describe('isGrokBuildAuxiliaryQuotaError', () => {
             'status=402 Payment Required model_id=grok-4.5 spending-limit',
             'grok-4.5'
         )).toBe(false)
+    })
+})
+
+describe('isGrokToolErrorDiagnostic', () => {
+    it.each([
+        'ERROR tool_error file not found',
+        '2026-11-27T07:00:00.000000Z ERROR tool_error: command failed',
+        '[31mERROR[0m tool_error file not found'
+    ])('recognizes %j', (line) => {
+        expect(isGrokToolErrorDiagnostic(line)).toBe(true)
+    })
+
+    it.each([
+        'ERROR stream failed',
+        'WARN tool_error retrying',
+        'API request failed after ERROR tool_error'
+    ])('leaves %j visible', (line) => {
+        expect(isGrokToolErrorDiagnostic(line)).toBe(false)
     })
 })
