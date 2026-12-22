@@ -345,6 +345,124 @@ describe('spawnPeer', () => {
     })
 
 
+    it('spawns museai and forwards launch permission modes', async () => {
+        let spawnedBody: Record<string, unknown> | undefined
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
+                    spawnedBody = body as Record<string, unknown>
+                    return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+                }
+                if (url.endsWith(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.endsWith('/api/sessions') && !url.includes(SESSION_ID)) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: SESSION_ID,
+                                active: true,
+                                metadata: { flavor: 'museai' }
+                            }]
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${SESSION_ID}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: SESSION_ID,
+                                active: true,
+                                metadata: { flavor: 'museai' }
+                            }
+                        }
+                    }
+                }
+                if (url.includes(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return { status: 200, data: { messages: [userMessageRow('do the work')] } }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            agent: 'museai',
+            permissionMode: 'default',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null,
+            waitActiveSecs: 1,
+            now: () => nowMs,
+            sleep: async () => { nowMs += 500 }
+        })
+
+        expect(spawnedBody?.agent).toBe('museai')
+        expect(spawnedBody?.permissionMode).toBe('default')
+    })
+
+    it('does not reject museai when permissionMode is omitted (hub yolo default)', async () => {
+        let spawnedBody: Record<string, unknown> | undefined
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (url.endsWith(`/api/machines/${MACHINE_ID}/spawn`)) {
+                    spawnedBody = body as Record<string, unknown>
+                    return { status: 200, data: { type: 'success', sessionId: SESSION_ID } }
+                }
+                if (url.endsWith(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return { status: 200, data: { ok: true } }
+                }
+                throw new Error(`unexpected POST ${url}`)
+            },
+            get: (url) => {
+                if (url.includes(`/api/sessions/${SESSION_ID}/messages`)) {
+                    return { status: 200, data: { messages: [userMessageRow('do the work')] } }
+                }
+                if (url.includes('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{ id: SESSION_ID, active: true, metadata: { flavor: 'museai' } }],
+                            session: { id: SESSION_ID, active: true, metadata: { flavor: 'museai' } }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            agent: 'museai',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null,
+            waitActiveSecs: 1,
+            now: () => nowMs,
+            sleep: async () => { nowMs += 500 }
+        })
+
+        expect(spawnedBody?.agent).toBe('museai')
+        expect(spawnedBody?.permissionMode).toBe('yolo')
+    })
+
     it('omits permissionMode for pi (empty launch catalog)', async () => {
         let spawnedBody: Record<string, unknown> | undefined
         const http = createHttpMock({

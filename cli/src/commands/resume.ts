@@ -166,6 +166,18 @@ const RESUME_FLAVORS = {
             })
         }
     },
+    museai: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runMuseai } = await import('@/museai/runMuseai')
+            await runMuseai({
+                ...baseFields(target),
+                startingMode: 'remote',
+                permissionMode: storedMode(Flavors.museai, mode),
+                museaiMode: target.museaiMode
+            })
+        }
+    },
     opencode: {
         policy: HANDOFF,
         launch: async (target, mode) => {

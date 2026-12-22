@@ -96,6 +96,9 @@ const AGENT_DIRECTORIES = {
         projectCommandsDirSegments: null,
         supportsCommandPlugins: false,
     },
+    // museai-acp has no skill or slash-command filesystem of its own; the
+    // `~/.museai` convention is only a placeholder config home.
+    museai: defaultTraits('museai'),
     copilot: {
         configDirEnvVar: null,
         configDirSegments: ['.copilot'],

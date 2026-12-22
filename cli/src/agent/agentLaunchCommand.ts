@@ -12,6 +12,7 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     copilot: 'copilot',
     cursor: 'agent',
     dsh: 'dsh',
+    museai: 'museai-acp',
     gemini: 'gemini',
     grok: 'grok',
     kimi: 'kimi',
@@ -27,6 +28,7 @@ export function getAgentLaunchCommand(
     if (flavor === 'claude') return env.HAPI_CLAUDE_PATH?.trim() || DEFAULT_COMMANDS.claude
     if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
+    if (flavor === 'museai') return env.HAPI_MUSEAI_ACP_PATH?.trim() || DEFAULT_COMMANDS.museai
     return DEFAULT_COMMANDS[flavor]
 }
 

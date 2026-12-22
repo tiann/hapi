@@ -72,6 +72,19 @@ describe('parseSpawnPeerArgs', () => {
         ]).machine).toBe('5f5a87e8-25b2-4732-ba4c-aba95f695bd7')
     })
 
+    it('accepts --agent museai as a creatable first-class flavor', () => {
+        expect(parseSpawnPeerArgs([
+            '--dir', '/tmp/muse',
+            '--name', 'Jessica',
+            '--agent', 'museai',
+            '--permission-mode', 'default',
+            'hello remit'
+        ])).toMatchObject({
+            agent: 'museai',
+            permissionMode: 'default'
+        })
+    })
+
     it('parses --help', () => {
         expect(parseSpawnPeerArgs(['--help']).help).toBe(true)
     })

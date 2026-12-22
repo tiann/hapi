@@ -402,6 +402,23 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--hapi-session-id')
     })
 
+    it('builds a remote Muse.ai ACP runner command instead of falling through to Claude', () => {
+        const args = buildCliArgs('museai', {
+            directory: '/tmp',
+            existingSessionId: 'existing-hub-id',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        }, true)
+        expect(args[0]).toBe('museai')
+        expect(args).toEqual([
+            'museai',
+            '--hapi-starting-mode', 'remote',
+            '--started-by', 'runner',
+            '--existing-session-id', 'existing-hub-id',
+            '--permission-mode', 'default'
+        ])
+    })
+
     it.each(['read-only', 'default'] as const)('builds a remote DSH ACP runner command with the %s spawn-time policy flag', (permissionMode) => {
         // dsh accepts the standard permission flags since the DSH_PERMISSION_MODE
         // spawn mapping: read-only/yolo pin the server's sandbox preset.
