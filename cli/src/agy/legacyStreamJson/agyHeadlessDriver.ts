@@ -65,7 +65,7 @@ export function buildAgyHeadlessArgs(opts: {
 /**
  * Build the spawn env for the persistent agy process. Mirrors the model-probe
  * hardening (agyModels.ts): applyAgyFileTokenStorage makes agy read the saved
- * OAuth file token directly instead of the keyring.
+ * OAuth file token directly when it is needed.
  *
  * SSH handling differs from the removed PTY wrapper: the TUI path stripped
  * EVERY SSH_* var (the keyring auth path degraded on SSH sessions), but the

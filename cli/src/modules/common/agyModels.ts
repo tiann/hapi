@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
-import { applyAgyFileTokenStorage, checkAgyTokenStorages } from '@/agy/utils/agyTokenStorage'
+import { applyAgyFileTokenStorage, checkAgyTokenStorages, chooseAgyTokenStorageOnce } from '@/agy/utils/agyTokenStorage'
 import { windowsSystemTool } from '@/utils/windowsSystemTools'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
 import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
@@ -207,7 +207,7 @@ function checkOutputForAuthError(output: string): string | null {
 // the headless transport's, or the probe fails on hosts where the OS keyring is
 // flaky or locked (headless runners):
 //  - applyAgyFileTokenStorage makes agy read the saved OAuth file token directly
-//    instead of the keyring — the same hardening the headless spawn applies.
+//    when it is needed — the same hardening the headless spawn applies.
 //    Without it the probe spins for ~12 s and exits with "Please sign in to view available
 //    models" even when the user IS signed in, which surfaces as a failed fetch.
 //  - SSH_* is stripped so agy doesn't fall into a degraded SSH-session auth path.
@@ -417,6 +417,14 @@ export async function probeAgySignIn(signal: AbortSignal): Promise<'signed-in' |
         // Spawn failures do not establish the account state.
     }
     return 'inconclusive'
+}
+
+/** Settles which token storage agy uses, before its first start in this process. */
+export function chooseAgyTokenStorage(signal?: AbortSignal): Promise<void> {
+    return chooseAgyTokenStorageOnce(
+        process.env,
+        async () => (await fetchAgyCatalogFrom(false, signal)).kind === 'auth-error'
+    )
 }
 
 function startProbe(): Promise<AgyCatalogFetch> {

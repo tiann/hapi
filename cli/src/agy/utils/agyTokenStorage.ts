@@ -2,46 +2,50 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-/** Whether agy should read its token file; false once only its default storage was signed in. */
-let preferTokenFile = true;
+/** Set once agy was signed out of its default storage; the latest check wins. */
+let useTokenFile = false;
+let chosen = false;
 
-function canUseTokenFile(env: NodeJS.ProcessEnv): boolean {
+function hasTokenFile(env: NodeJS.ProcessEnv): boolean {
     return env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === undefined
         && existsSync(join(homedir(), '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified'));
 }
 
 /**
- * Make agy read its saved OAuth token file instead of a flaky keyring.
- *
  * agy 1.6 ignores GEMINI_FORCE_FILE_STORAGE and saves file logins in a new
  * unified file, which it reads only in SSH sessions or with
  * AGY_CLI_FORCE_FILE_TOKEN_STORAGE. That flag also stops it from trying the
- * keyring, so it is set only when the file exists: a login kept only in the
- * keyring must stay usable.
+ * keyring, and the file can be stale or hold another account, so the file is
+ * used only when agy is signed out of its default storage.
  */
-export function applyAgyFileTokenStorage(env: NodeJS.ProcessEnv, useTokenFile = preferTokenFile): void {
+export function applyAgyFileTokenStorage(env: NodeJS.ProcessEnv, tokenFile = useTokenFile): void {
     env.GEMINI_FORCE_FILE_STORAGE = 'true';
-    if (useTokenFile && canUseTokenFile(env)) {
+    if (tokenFile && hasTokenFile(env)) {
         env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true';
     }
 }
 
-/**
- * Run a sign-in check, and when agy is signed out, run it once more with the
- * other token storage: agy keeps a rejected token file, which would hide a
- * working keyring login. Later agy starts use the storage that was signed in.
- */
+/** Run a sign-in check on agy's default storage, then on its token file when signed out. */
 export async function checkAgyTokenStorages<T>(
     env: NodeJS.ProcessEnv,
-    check: (useTokenFile: boolean) => Promise<T>,
+    check: (tokenFile: boolean) => Promise<T>,
     status: (result: T) => 'signed-in' | 'signed-out' | 'inconclusive'
 ): Promise<T> {
-    const useTokenFile = preferTokenFile;
-    const result = await check(useTokenFile);
-    if (status(result) !== 'signed-out' || !canUseTokenFile(env)) return result;
+    const result = await check(false);
+    if (status(result) === 'signed-in') useTokenFile = false;
+    if (status(result) !== 'signed-out' || !hasTokenFile(env)) return result;
 
-    const other = await check(!useTokenFile).catch(() => result);
-    if (status(other) !== 'signed-in') return result;
-    preferTokenFile = !useTokenFile;
-    return other;
+    const fromFile = await check(true).catch(() => result);
+    useTokenFile = status(fromFile) === 'signed-in';
+    return useTokenFile ? fromFile : result;
+}
+
+/** Only the default storage is asked: a rejected file surfaces as a failed start. */
+export async function chooseAgyTokenStorageOnce(
+    env: NodeJS.ProcessEnv,
+    isDefaultSignedOut: () => Promise<boolean>
+): Promise<void> {
+    if (chosen || !hasTokenFile(env)) return;
+    useTokenFile = await isDefaultSignedOut();
+    chosen = true;
 }
