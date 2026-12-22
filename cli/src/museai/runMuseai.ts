@@ -38,17 +38,13 @@ export async function runMuseai(opts: {
         startingMode
     }
 
-    // Without existingSessionId this always bootstraps a NEW HAPI session
-    // row, and museai's nativeIdDedupPolicy is null by design (no hub
-    // dedup resolver exists for this flavor) — so a resumeSessionId here
-    // would otherwise bind a native conversation some other HAPI row
-    // already owns to a second, fresh row, splitting the transcript (the
-    // one reachable caller is `hapi museai --resume <id>` without
-    // `--existing-session-id`; `hapi resume` and runner respawns always
-    // supply existingSessionId). Reject it instead of guessing; `hapi
-    // resume` is the supported path to reopen a tracked conversation.
-    if (!opts.existingSessionId && opts.resumeSessionId) {
-        throw new Error('Use "hapi resume <session-id>" to reopen a Muse.ai conversation; --resume without --existing-session-id is not supported.')
+    // A bare native-ID resume (no existingSessionId) would otherwise
+    // bootstrap a brand new HAPI row before the unified ownership check
+    // below could reject it — wasting a row on every rejected attempt.
+    // Nothing yet to check an id against in this branch (there is no row),
+    // so reject immediately rather than after creating one.
+    if (!opts.existingSessionId && opts.resumeSessionId !== undefined) {
+        throw new Error('Use "hapi resume <session-id>" to reopen a Muse.ai conversation; --resume is not supported without an existing, already-bound session.')
     }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
@@ -86,19 +82,27 @@ export async function runMuseai(opts: {
     let boundNativeId: string | null = opts.existingSessionId
         ? (priorMetadata?.museaiSessionId ?? null)
         : null
-    // The existing row is the authority for which native conversation it
-    // owns, read before bootstrap's metadata rewrite could touch it
-    // (boundNativeId above, captured from the frozen pre-reopen snapshot).
-    // A caller-supplied resumeSessionId that disagrees would otherwise win
-    // (MuseaiSession's sessionId below prefers it over the row's own
-    // museaiSessionId), attempting to load one conversation's native ID
-    // while appending its turns to a different row's transcript — the same
-    // split-conversation risk as the bare native-ID case above, reachable
-    // here by supplying both --resume and --existing-session-id for
-    // unrelated conversations. Reject rather than letting the supplied ID
-    // override a row that already knows which conversation it owns.
-    if (boundNativeId !== null && opts.resumeSessionId !== undefined && opts.resumeSessionId !== boundNativeId) {
-        throw new Error('Supplied --resume ID does not match this Muse.ai session\'s own conversation; use "hapi resume <session-id>" to reopen it, or omit --resume.')
+    // The existing row is the sole authority for which native conversation
+    // it owns — boundNativeId above is read from the frozen pre-reopen
+    // snapshot, before bootstrap's metadata rewrite could touch it.
+    // museai's nativeIdDedupPolicy is null by design (no hub dedup
+    // resolver exists for this flavor), so there is no way to verify a
+    // caller-supplied resumeSessionId against every OTHER row; the only
+    // safe acceptance is an exact match against THIS row's own stored id.
+    // By this point existingSessionId is guaranteed present (the bare
+    // case was rejected before bootstrap above), so boundNativeId === null
+    // here means an existing row with no native id bound yet — accepting
+    // a supplied id on it would let the caller adopt a conversation some
+    // other HAPI row already owns, attempting to load its native ID while
+    // appending turns to this row's transcript (MuseaiSession's sessionId
+    // below would otherwise prefer the supplied value over the row's
+    // own). `hapi resume` and runner respawns always supply a
+    // resumeSessionId equal to the row's own stored id, so they're
+    // unaffected.
+    if (opts.resumeSessionId !== undefined && opts.resumeSessionId !== boundNativeId) {
+        throw new Error(boundNativeId === null
+            ? 'This Muse.ai session has no bound conversation yet; --resume cannot adopt one directly (no cross-session lookup exists to verify it is not already owned elsewhere).'
+            : 'Supplied --resume ID does not match this Muse.ai session\'s own conversation; use "hapi resume <session-id>" to reopen it, or omit --resume.')
     }
     const canConfirmNativeId = (confirmedId: string): boolean => {
         if (!priorEligibleForExisting) return false

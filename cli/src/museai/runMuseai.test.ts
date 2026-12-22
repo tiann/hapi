@@ -110,11 +110,30 @@ describe('runMuseai', () => {
         })
     })
 
-    it('rejects a bare native-ID resume without an existing HAPI session id', async () => {
+    it('rejects a bare native-ID resume without an existing HAPI session id, before creating one', async () => {
         await expect(runMuseai({ resumeSessionId: 'museai-native-1', workingDirectory: '/tmp/project' }))
-            .rejects.toThrow('--resume without --existing-session-id is not supported')
+            .rejects.toThrow('--resume is not supported without an existing, already-bound session')
         expect(harness.bootstrapSession).not.toHaveBeenCalled()
         expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects a supplied native ID on an existing session with no native id bound yet', async () => {
+        harness.bootstrapExistingSession.mockResolvedValue({
+            api: {},
+            session: harness.session,
+            sessionInfo: {
+                id: 'hapi-session-1',
+                metadata: { flavor: 'museai', machineId: 'm1' }
+            },
+            machineId: 'm1'
+        })
+
+        await expect(runMuseai({
+            existingSessionId: 'hapi-session-1',
+            resumeSessionId: 'museai-native-other',
+            workingDirectory: '/tmp/project'
+        })).rejects.toThrow('has no bound conversation yet')
+        expect(harness.launcherConstructor).not.toHaveBeenCalled()
     })
 
     it('rejects a supplied native ID that disagrees with the existing session\'s own conversation', async () => {
