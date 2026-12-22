@@ -7,9 +7,12 @@ import { createPortal } from 'react-dom'
  *
  * Goes on top of an existing affordance (button, link, icon). The host
  * element should be `position: relative` so this absolute child anchors
- * to it. Pulses while `pulsing` is true to draw the eye, then settles
- * to a static dot once the user has engaged with it (the parent's
- * useFue hook flips `pulsing` to false during the acknowledge window).
+ * to it. Pulses a few times while `pulsing` is true to draw the eye,
+ * then holds still; it stays a static dot once the user has engaged with
+ * it (the parent's useFue hook flips `pulsing` to false during the
+ * acknowledge window). The pulse does not loop: an unacknowledged dot can
+ * sit on screen for days, often over a blurred toolbar, and a looping
+ * pulse keeps the whole page repainting every frame for that long.
  *
  * Visual: 8px circle, defaulting to amber. Caller can override `color`
  * with any Tailwind bg-* class to match the feature's theme.
@@ -19,6 +22,8 @@ import { createPortal } from 'react-dom'
  * the wiring in ComposerButtons): user is either being onboarded OR
  * being told how many items they have stashed, never both.
  */
+export const FUE_PULSE_CYCLES = 3
+
 export function FueDot(props: {
     pulsing?: boolean
     color?: string
@@ -32,6 +37,7 @@ export function FueDot(props: {
             aria-label={props.ariaLabel}
             aria-hidden={props.ariaLabel ? undefined : true}
             className={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ${color} shadow-sm ${props.pulsing ? 'animate-pulse' : ''} ${props.className ?? ''}`.trim()}
+            style={props.pulsing ? { animationIterationCount: FUE_PULSE_CYCLES } : undefined}
         />
     )
 }

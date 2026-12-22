@@ -8,6 +8,7 @@ import { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "./sdk";
 import { formatClaudeMessageForInk } from "@/ui/messageFormatterInk";
 import { logger } from "@/ui/logger";
 import { SDKToLogConverter } from "./utils/sdkToLogConverter";
+import { ClaudeBackgroundWorkTracker } from "./utils/backgroundWork";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { claudeProcessModeKey, claudeBatchModeHash, EnhancedMode } from "./loop";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
@@ -22,6 +23,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from "@/modules/common/remote/RemoteLauncherBase";
+import { reserveQueuedSteer } from "@/modules/common/remote/reserveQueuedSteer";
 
 interface PermissionsField {
     date: number;
@@ -162,6 +164,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = permissionHandler;
 
         const toolResultImages = new ClaudeToolResultImages();
+        // SDK-converted rows (sdkToLogConverter) — do NOT pass nativeChainIds;
+        // those uuids are generated and must not look native for cold resume (#2853).
         const messageQueue = new OutgoingMessageQueue(
             (logMessage) => toolResultImages.send(session.client, logMessage)
         );
@@ -205,21 +209,12 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 if (!active || active.signal.aborted) {
                     return { steered: false, error: 'No active steerable turn' };
                 }
-                const taken = session.queue.takeByLocalId(localId);
-                if (!taken) {
-                    return { steered: false, error: 'Message not in queue' };
-                }
-                if (taken.item.isolate || parseSpecialCommand(taken.item.message).type !== null) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Control commands cannot be steered' };
-                }
-                if (taken.item.modeHash !== active.modeHash) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Queued message mode differs from the active turn' };
-                }
-                if (!session.queue.beginReservationDispatch(taken)) {
-                    return { steered: false, error: 'Steer cancelled' };
-                }
+                const reserved = reserveQueuedSteer(
+                    session.queue, localId, (item) => item.modeHash === active.modeHash,
+                    (message) => parseSpecialCommand(message).type !== null
+                );
+                if ('error' in reserved) return reserved;
+                const { reservation: taken } = reserved;
                 const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
                 if (!dispatchStatePersisted) {
                     session.queue.markReservationIndeterminate(taken);
@@ -313,6 +308,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
         let planModeToolCalls = new Set<string>();
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
+        const backgroundWork = new ClaudeBackgroundWorkTracker();
+        const handledNoticeUuids = new Set<string>();
 
         function onMessage(message: SDKMessage) {
             formatClaudeMessageForInk(message, messageBuffer);
@@ -331,6 +328,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
             }
 
             if (message.type === 'assistant') {
+                backgroundWork.observeToolUses(message);
                 let umessage = message as SDKAssistantMessage;
                 if (umessage.message.content && Array.isArray(umessage.message.content)) {
                     for (let c of umessage.message.content) {
@@ -384,8 +382,48 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 }
             }
 
-            const logMessage = sdkToLogConverter.convert(msg);
+            if (message.type === 'user' && typeof (message as SDKUserMessage).message.content === 'string') {
+                const completed = backgroundWork.completeFromNotification((message as SDKUserMessage).message.content);
+                if (completed) {
+                    const output = completed.summary || (
+                        completed.ref.terminal?.status === 'exited'
+                            ? `Background command exited with code ${completed.ref.terminal.exitCode}`
+                            : completed.failed
+                                ? 'Background command failed'
+                                : 'Background command completed'
+                    );
+                    const completion = convertAgentMessage({
+                        type: 'tool_result',
+                        id: completed.callId,
+                        output,
+                        status: completed.failed ? 'failed' : 'completed',
+                        background: completed.ref
+                    });
+                    if (completion) {
+                        messageQueue.enqueueAction(() => session.client.sendAgentMessage(completion));
+                    }
+                    // The structured completion is the only rendering of this
+                    // notification. Forwarding the raw notice would add a second
+                    // agent event for the same exit. Converting it keeps the uuid
+                    // chain, so Claude's automatic reply can be recognised below.
+                    const notice = sdkToLogConverter.convert(msg);
+                    if (notice?.uuid) handledNoticeUuids.add(notice.uuid);
+                    return;
+                }
+            }
+
+            let logMessage = sdkToLogConverter.convert(msg);
+            if (logMessage?.type === 'assistant' && logMessage.parentUuid
+                && handledNoticeUuids.has(logMessage.parentUuid)) {
+                const reply = logMessage.message?.content;
+                if (Array.isArray(reply) && reply.length === 1 && reply[0].type === 'text'
+                    && /^No response requested\.?$/.test(reply[0].text.trim())) {
+                    return;
+                }
+            }
             if (logMessage) {
+                logMessage = backgroundWork.annotateLaunch(logMessage).logMessage;
+                logMessage = backgroundWork.withSnapshotCallIds(logMessage);
                 if (logMessage.type === 'user' && logMessage.message?.content) {
                     const content = Array.isArray(logMessage.message.content)
                         ? logMessage.message.content
@@ -497,6 +535,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     messageBuffer.addMessage('Starting new Claude session...', 'status');
                     permissionHandler.reset();
                     sdkToLogConverter.resetParentChain();
+                    backgroundWork.reset();
                     logger.debug(`[remote]: New session detected (previous: ${previousSessionId}, current: ${session.sessionId})`);
                 } else {
                     messageBuffer.addMessage('Continuing Claude session...', 'status');
@@ -606,6 +645,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     session.clearSessionId();
                     permissionHandler.reset();
                     sdkToLogConverter.resetParentChain();
+                    backgroundWork.reset();
                     session.consumeOneTimeFlags();
                     session.onConversationReset?.();
                 };

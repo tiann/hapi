@@ -513,3 +513,47 @@ describe('RichComposerInput undo history', () => {
         expect(value.textContent).toBe('ab')
     })
 })
+
+describe('RichComposerInput session drop', () => {
+    function DropHarness(props: { onValue: (value: string) => void }) {
+        const [value, setValue] = useState('ab')
+        const ref = useRef<RichComposerInputHandle>(null)
+        return (
+            <RichComposerInput
+                ref={ref}
+                value={value}
+                onValueChange={(next) => { setValue(next); props.onValue(next) }}
+                onMirrorChange={() => {}}
+                onSessionMentionDrop={(mention) => ref.current?.insertSessionMention(mention, [])}
+            />
+        )
+    }
+
+    afterEach(() => {
+        Reflect.deleteProperty(document, 'caretRangeFromPoint')
+    })
+
+    it('accepts a sidebar session drag and inserts the mention at the drop point', () => {
+        const onValue = vi.fn()
+        render(<DropHarness onValue={onValue} />)
+        const editor = screen.getByTestId('rich-composer-input')
+        const text = editor.firstChild as Text
+        Object.defineProperty(document, 'caretRangeFromPoint', {
+            configurable: true,
+            value: () => {
+                const range = document.createRange()
+                range.setStart(text, 1)
+                return range
+            },
+        })
+        const dataTransfer = {
+            types: ['application/x-hapi-session-mention'],
+            getData: () => JSON.stringify({ id: 'sid-1', title: 'Fix login' }),
+        }
+
+        expect(fireEvent.dragOver(editor, { dataTransfer })).toBe(false)
+        fireEvent.drop(editor, { dataTransfer })
+
+        expect(onValue).toHaveBeenLastCalledWith('a[Fix login](/sessions/sid-1) b')
+    })
+})

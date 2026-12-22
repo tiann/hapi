@@ -12,6 +12,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    realpathSync,
     renameSync,
     rmSync,
     statSync,
@@ -19,10 +20,14 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { logger } from '@/ui/logger';
+import { resolveHapiHomeDir } from '@/configuration';
+import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
+
+export { HAPI_MCP_OVERLAY_HOME_ENV };
 
 /** Historical fixed id — prefer {@link cursorHapiMcpServerId} so concurrent sessions do not share one key. */
 export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
@@ -40,10 +45,66 @@ export function cursorHapiMcpServerId(sessionId: string): string {
     return `hapi-${trimmed}`;
 }
 
-/** Resolve the Cursor MCP config directory (override for tests; default `~/.cursor`). */
+/**
+ * Resolve the Cursor MCP config directory.
+ *
+ * Precedence: explicit `override` → `CURSOR_CONFIG_DIR` (Cursor CLI) →
+ * `HAPI_CURSOR_MCP_CONFIG_DIR` (legacy alias) → `~/.cursor`.
+ * Relocated homes (e.g. `~/.cursor` → `/var/lib/hapi/cursor`) are followed to a
+ * real directory so the overlay can write `mcp.json` on the target filesystem.
+ * Symlinked `mcp.json` files are still refused at write time.
+ *
+ * Write / `agent mcp enable` / ACP child must agree: callers that honor a
+ * non-default dir should also export `CURSOR_CONFIG_DIR` (see
+ * {@link syncCursorConfigDirEnv}).
+ */
 export function resolveCursorMcpConfigDir(override?: string): string {
-    const trimmed = override?.trim();
-    return trimmed && trimmed.length > 0 ? trimmed : join(homedir(), '.cursor');
+    // Do not `.trim()` — trailing whitespace is a real path component (same as
+    // HAPI_HOME). A first install may export the exact symlink target as
+    // CURSOR_CONFIG_DIR; a same-process reinstall must hit that same directory.
+    const fromEnv = (typeof process.env.CURSOR_CONFIG_DIR === 'string'
+        && process.env.CURSOR_CONFIG_DIR.length > 0
+        ? process.env.CURSOR_CONFIG_DIR
+        : undefined)
+        ?? (typeof process.env.HAPI_CURSOR_MCP_CONFIG_DIR === 'string'
+            && process.env.HAPI_CURSOR_MCP_CONFIG_DIR.length > 0
+            ? process.env.HAPI_CURSOR_MCP_CONFIG_DIR
+            : undefined);
+    const raw = (typeof override === 'string' && override.length > 0 ? override : undefined)
+        ?? fromEnv
+        ?? '';
+    // Always absolute: relative CURSOR_CONFIG_DIR is resolved against HAPI's cwd
+    // at install time so `agent mcp enable` (session cwd) cannot miss the overlay.
+    const candidate = resolvePath(raw.length > 0 ? raw : join(homedir(), '.cursor'));
+    const entry = lstatSync(candidate, { throwIfNoEntry: false });
+    if (!entry) {
+        return candidate;
+    }
+    if (entry.isSymbolicLink()) {
+        let real: string;
+        try {
+            real = realpathSync(candidate);
+        } catch {
+            throw new Error(`Cursor config directory symlink is dangling: ${candidate}`);
+        }
+        const realEntry = lstatSync(real, { throwIfNoEntry: false });
+        if (!realEntry?.isDirectory()) {
+            throw new Error(
+                `Cursor config directory symlink must resolve to a directory: ${candidate} -> ${real}`,
+            );
+        }
+        return real;
+    }
+    if (!entry.isDirectory()) {
+        throw new Error(`Cursor config path is not a directory: ${candidate}`);
+    }
+    return candidate;
+}
+
+/** Export Cursor's native config-dir env so enable + ACP child read the same tree we write. */
+export function syncCursorConfigDirEnv(dir: string = resolveCursorMcpConfigDir()): string {
+    process.env.CURSOR_CONFIG_DIR = dir;
+    return dir;
 }
 
 type McpServerEntry = {
@@ -54,6 +115,9 @@ type McpServerEntry = {
 
 /** Marks HAPI-owned overlay entries so a later launch can prune dead PIDs. */
 export const HAPI_MCP_OVERLAY_PID_ENV = 'HAPI_MCP_OVERLAY_PID';
+
+/** Start time of the installing CLI, so a recycled pid cannot impersonate the owner. */
+export const HAPI_MCP_OVERLAY_PID_START_ENV = 'HAPI_MCP_OVERLAY_PID_START';
 
 type CursorMcpJson = {
     mcpServers?: Record<string, McpServerEntry>;
@@ -74,16 +138,25 @@ type EnableCursorMcpResult = {
     stderr?: string | null;
 };
 
-export type EnableCursorMcp = (cwd: string, id: string) => EnableCursorMcpResult;
+export type EnableCursorMcp = (cwd: string, id: string, cursorDir: string) => EnableCursorMcpResult;
 
 const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
-function defaultEnableCursorMcp(cwd: string, id: string): EnableCursorMcpResult {
+/**
+ * Enable against the exact install path — do not re-resolve/trim
+ * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
+ * would miss the mcp.json just written).
+ */
+function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
     return spawnSync('agent', ['mcp', 'enable', id], {
         cwd,
         encoding: 'utf-8',
         timeout: 30_000,
+        env: {
+            ...process.env,
+            CURSOR_CONFIG_DIR: cursorDir,
+        },
     });
 }
 
@@ -245,7 +318,11 @@ function comparableMcpEnv(env?: Record<string, string>): string {
     // treat any other env edit as a concurrent user change that must survive cleanup.
     return JSON.stringify(
         Object.entries(env ?? {})
-            .filter(([key]) => key !== HAPI_MCP_OVERLAY_PID_ENV)
+            .filter(([key]) => (
+                key !== HAPI_MCP_OVERLAY_PID_ENV
+                && key !== HAPI_MCP_OVERLAY_PID_START_ENV
+                && key !== HAPI_MCP_OVERLAY_HOME_ENV
+            ))
             .sort(([left], [right]) => left.localeCompare(right)),
     );
 }
@@ -262,6 +339,12 @@ function sameMcpEntry(a: McpServerEntry | undefined, b: McpServerEntry | undefin
 /**
  * Merge the per-session HAPI stdio bridge into `~/.cursor/mcp.json` (or
  * `options.mcpConfigDir`) and approve it for Cursor's native MCP loader.
+ *
+ * Concurrent `hapi-*` entries stay enabled. Each Cursor HappyServer registers a
+ * per-session `hapi_<sessionId>_display_links` tool so bare-name collisions
+ * (forum 148059) cannot paint the wrong chat; `assertBoundDisplayLinksSession`
+ * remains defense-in-depth. Do not `agent mcp disable` siblings — cleanup never
+ * re-enables them, which strands a live session.
  *
  * Cleanup undoes only the exact entry this session installed under `serverId` (or restores a
  * pre-existing value for that same id). Concurrent edits to other mcpServers keys — and to
@@ -285,19 +368,28 @@ export function installCursorMcpOverlay(
         throw new Error('serverId is required for Cursor HAPI MCP overlay');
     }
 
-    const cursorDir = resolveCursorMcpConfigDir(options.mcpConfigDir);
+    // resolveCursorMcpConfigDir follows a relocated ~/.cursor symlink to a real dir.
+    const cursorDir = syncCursorConfigDirEnv(resolveCursorMcpConfigDir(options.mcpConfigDir));
     const mcpJsonPath = join(cursorDir, 'mcp.json');
     const lockPath = `${mcpJsonPath}.hapi.lock`;
-    const cursorDirEntry = lstatSync(cursorDir, { throwIfNoEntry: false });
-    if (cursorDirEntry?.isSymbolicLink()) {
-        throw new Error(`Refusing to use a symlinked Cursor config directory: ${cursorDir}`);
-    }
     mkdirSync(cursorDir, { recursive: true });
 
+    // Do not stamp HAPI_SESSION_ID / ORIGIN into mcp.json — those must come from
+    // the Cursor agent env so a sibling overlay sees the *calling* chat identity.
+    // Cursor does not forward that env to MCP children. The bridge then accepts
+    // display_links only when this pid is still this process and an ancestor.
+    const overlayStart = readProcessStartTime(process.pid);
+    // Home is configuration, not proof of the calling chat. Ancestry still
+    // decides whether this bridge may use it.
+    const overlayHome = resolveHapiHomeDir();
     const installedHapi: McpServerEntry = {
         command: bridge.command,
         args: [...bridge.args],
-        env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid) },
+        env: {
+            [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
+            ...(overlayStart ? { [HAPI_MCP_OVERLAY_PID_START_ENV]: overlayStart } : {}),
+            [HAPI_MCP_OVERLAY_HOME_ENV]: overlayHome,
+        },
     };
 
     let hadFile = false;
@@ -381,7 +473,8 @@ export function installCursorMcpOverlay(
         }
     };
 
-    const enable = (options.enableCursorMcp ?? defaultEnableCursorMcp)(cwd, serverId);
+    const enableFn = options.enableCursorMcp ?? defaultEnableCursorMcp;
+    const enable = enableFn(cwd, serverId, cursorDir);
 
     if (enable.status !== 0) {
         const detail = (enable.stderr || enable.stdout || '').trim();

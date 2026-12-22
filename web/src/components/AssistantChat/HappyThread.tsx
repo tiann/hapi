@@ -15,6 +15,7 @@ import {
 import { formatMessageTimestampTitle, formatOutlineTimestamp } from '@/chat/presentation'
 import {
     HappyChatProvider,
+    type HappyChatContextValue,
     type OlderHistoryLoadResult
 } from '@/components/AssistantChat/context'
 import { HappyAssistantMessage } from '@/components/AssistantChat/messages/AssistantMessage'
@@ -35,7 +36,7 @@ import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { resolveSessionHeaderMachineLabel } from '@/components/SessionHeader'
 import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
-import { formatRelativeTime } from '@/lib/relativeTime'
+import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { getShareTurnReasoningLabel, selectShareTurnMetadata } from '@/lib/shareTurnMetadata'
@@ -88,6 +89,32 @@ type ShareTurnSnapshot = {
     html: string
     text: string
     role?: 'user' | 'assistant'
+}
+
+type ChatCallback = (...args: never[]) => unknown
+
+type StableChatCallbacks<T extends Record<string, ChatCallback | undefined>> = {
+    [K in keyof T]: NonNullable<T[K]>
+}
+
+/** Keep wrapper identity stable and forward each call to the latest handler. */
+export function useStableChatCallbacks<T extends Record<string, ChatCallback | undefined>>(
+    callbacks: T
+): StableChatCallbacks<T> {
+    const latestRef = useRef(callbacks)
+    latestRef.current = callbacks
+    const wrappersRef = useRef<StableChatCallbacks<T> | null>(null)
+    if (!wrappersRef.current) {
+        const wrappers: Record<string, ChatCallback> = {}
+        for (const key of Object.keys(callbacks)) {
+            wrappers[key] = (...args: never[]) => {
+                const handler = latestRef.current[key] as ChatCallback | undefined
+                return handler ? handler(...args) : undefined
+            }
+        }
+        wrappersRef.current = wrappers as StableChatCallbacks<T>
+    }
+    return wrappersRef.current
 }
 
 export function isNestedScrollEvent(event: Event): boolean {
@@ -271,8 +298,17 @@ export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string |
     return parts.length > 1 ? parts[1]! : null
 }
 
-export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
+export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string | null): ScrollAnchor | null {
     const viewportRect = viewport.getBoundingClientRect()
+    const preferred = preferredId ? document.getElementById(preferredId) : null
+    if (preferred && viewport.contains(preferred) && preferred.matches(MESSAGE_ANCHOR_SELECTOR)) {
+        const rect = preferred.getBoundingClientRect()
+        // Message roots are non-overlapping flex-column rows. A row spanning
+        // the viewport's top edge is therefore still the first visible row.
+        if (rect.top <= viewportRect.top && rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
+            return { id: preferred.id, topOffset: rect.top - viewportRect.top }
+        }
+    }
     const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
     for (const message of messages) {
         const rect = message.getBoundingClientRect()
@@ -783,6 +819,7 @@ export function HappyThread(props: {
         )
         const lastActiveAt = props.session.activeAt || props.session.updatedAt || props.session.createdAt
         const lastActiveLabel = lastActiveAt > 0 ? formatRelativeTime(lastActiveAt, t) : null
+        const lastActiveAbsolute = lastActiveLabel ? formatAbsoluteDateTime(lastActiveAt) : null
         const createdAtLabel = formatSessionHeaderTimestamp(props.session.createdAt, locale)
         const updatedAtLabel = formatSessionHeaderTimestamp(props.session.updatedAt, locale)
         const worktreeBranch = props.session.metadata?.worktree?.branch?.trim() || null
@@ -797,7 +834,7 @@ export function HappyThread(props: {
             machine: machineLabel ? {
                 text: `${headerMetadata.showLabels ? `${t('session.item.machine')}: ` : ''}${machineLabel}`,
             } : undefined,
-            lastActive: lastActiveLabel ? { text: lastActiveLabel } : undefined,
+            lastActive: lastActiveLabel ? { text: lastActiveLabel, title: lastActiveAbsolute } : undefined,
             model: modelLabel ? {
                 text: `${headerMetadata.showLabels ? `${t(modelLabel.key)}: ` : ''}${modelLabel.value}`,
             } : undefined,
@@ -1382,7 +1419,12 @@ export function HappyThread(props: {
                 clientHeight: viewport.clientHeight,
                 previousScrollTop: lastScrollTopRef.current
             })
-            lastScrollTopRef.current = viewport.scrollTop
+            // Keep the high-water mark across sub-epsilon (<=1px) upward steps so
+            // gentle 120Hz trackpad or fractional Retina scrolls accumulate until
+            // they exceed MANUAL_SCROLL_EPSILON_PX.
+            if (viewport.scrollTop >= lastScrollTopRef.current || intent.isScrollingUp) {
+                lastScrollTopRef.current = viewport.scrollTop
+            }
 
             // A slow older-page request must not restore the position from
             // when it started after the user has already scrolled elsewhere.
@@ -1476,6 +1518,7 @@ export function HappyThread(props: {
                 autoScrollEnabledRef.current
                 && !searchTargetHistoryLockRef.current
                 && !intent.isScrollingUp
+                && viewport.scrollTop >= lastScrollTopRef.current
                 && !tailScrollInProgressRef.current
                 && !hasBlockingScrollRestore()
             ) {
@@ -2628,9 +2671,9 @@ export function HappyThread(props: {
         // Besides the pixel offset, keep how far into the anchored message the
         // viewport top sits: the message itself rewraps too, so a reader deep
         // inside a long reply must land at the same relative spot in it.
-        const captureReadingAnchor = (): (ScrollAnchor & { height: number }) | null => {
+        const captureReadingAnchor = (preferredId?: string | null): (ScrollAnchor & { height: number }) | null => {
             if (isFollowingTail()) return null
-            const captured = captureScrollAnchor(viewport)
+            const captured = captureScrollAnchor(viewport, preferredId)
             const element = captured ? document.getElementById(captured.id) : null
             return captured && element ? { ...captured, height: element.getBoundingClientRect().height } : null
         }
@@ -2644,7 +2687,7 @@ export function HappyThread(props: {
                 // Mid-drag, the width may already have changed again: leave the
                 // pre-reflow anchor for the observer to restore first.
                 if (content.getBoundingClientRect().width !== lastWidth) return
-                anchor = captureReadingAnchor()
+                anchor = captureReadingAnchor(anchor?.id)
             })
         }
         viewport.addEventListener('scroll', handleScroll, { passive: true })
@@ -2663,7 +2706,7 @@ export function HappyThread(props: {
                     : anchor.topOffset
                 restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
             }
-            anchor = captureReadingAnchor()
+            anchor = captureReadingAnchor(anchor?.id)
         })
         observer.observe(content)
         return () => {
@@ -2885,34 +2928,55 @@ export function HappyThread(props: {
         })
     }, [props.session])
 
+    const codexPlanProposalId = props.session.active && props.session.metadata?.capabilities?.concurrentClients
+        ? props.session.agentState?.codexPlanProposalId : null
+    const stableCallbacks = useStableChatCallbacks({
+        onRefresh: props.onRefresh,
+        onContinuePlan: props.onContinuePlan,
+        onRetryMessage: props.onRetryMessage,
+        onBranchConversation: props.onBranchConversation,
+        onForkConversation: props.onForkConversation,
+        onRewindConversation: props.onRewindConversation,
+        onShareTurn: handleShareTurn,
+        onNestedScrollFollowChange: handleNestedScrollFollowChange,
+        loadOlderMessagesPreservingScroll: loadOlderFromConsumer
+    })
+    const chatContextValue = useMemo<HappyChatContextValue>(() => ({
+        api: props.api,
+        sessionId: props.sessionId,
+        metadata: props.metadata,
+        terminalToolDisplayMode,
+        showSessionSummaryInChat,
+        inputTranslationEnabled: inputTranslation.enabled,
+        disabled: props.disabled,
+        onRefresh: stableCallbacks.onRefresh,
+        codexPlanProposalId,
+        onContinuePlan: props.onContinuePlan ? stableCallbacks.onContinuePlan : undefined,
+        onRetryMessage: props.onRetryMessage ? stableCallbacks.onRetryMessage : undefined,
+        historyActionPending: props.historyActionPending,
+        allowInactiveFork: props.allowInactiveFork,
+        onBranchConversation: props.onBranchConversation ? stableCallbacks.onBranchConversation : undefined,
+        onForkConversation: props.onForkConversation ? stableCallbacks.onForkConversation : undefined,
+        onRewindConversation: props.onRewindConversation ? stableCallbacks.onRewindConversation : undefined,
+        isLatestCompletedBoundary: props.isLatestCompletedBoundary,
+        assistantForkPoints: props.assistantForkPoints,
+        onShareTurn: stableCallbacks.onShareTurn,
+        hasMoreMessages: props.hasMoreMessages,
+        isSyncingTail: props.isSyncingTail,
+        isLoadingMoreMessages: props.isLoadingMoreMessages,
+        onNestedScrollFollowChange: stableCallbacks.onNestedScrollFollowChange,
+        loadOlderMessagesPreservingScroll: stableCallbacks.loadOlderMessagesPreservingScroll
+    }), [
+        props.api, props.sessionId, props.metadata, terminalToolDisplayMode, showSessionSummaryInChat,
+        inputTranslation.enabled, props.disabled, stableCallbacks, codexPlanProposalId,
+        Boolean(props.onContinuePlan), Boolean(props.onRetryMessage), props.historyActionPending,
+        props.allowInactiveFork, Boolean(props.onBranchConversation), Boolean(props.onForkConversation),
+        Boolean(props.onRewindConversation), props.isLatestCompletedBoundary, props.assistantForkPoints,
+        props.hasMoreMessages, props.isSyncingTail, props.isLoadingMoreMessages
+    ])
+
     return (
-        <HappyChatProvider codeWrapScroll={codeWrapScroll} value={{
-            api: props.api,
-            sessionId: props.sessionId,
-            metadata: props.metadata,
-            terminalToolDisplayMode,
-            showSessionSummaryInChat,
-            inputTranslationEnabled: inputTranslation.enabled,
-            disabled: props.disabled,
-            onRefresh: props.onRefresh,
-            codexPlanProposalId: props.session.active && props.session.metadata?.capabilities?.concurrentClients
-                ? props.session.agentState?.codexPlanProposalId : null,
-            onContinuePlan: props.onContinuePlan,
-            onRetryMessage: props.onRetryMessage,
-            historyActionPending: props.historyActionPending,
-            allowInactiveFork: props.allowInactiveFork,
-            onBranchConversation: props.onBranchConversation,
-            onForkConversation: props.onForkConversation,
-            onRewindConversation: props.onRewindConversation,
-            isLatestCompletedBoundary: props.isLatestCompletedBoundary,
-            assistantForkPoints: props.assistantForkPoints,
-            onShareTurn: handleShareTurn,
-            hasMoreMessages: props.hasMoreMessages,
-            isSyncingTail: props.isSyncingTail,
-            isLoadingMoreMessages: props.isLoadingMoreMessages,
-            onNestedScrollFollowChange: handleNestedScrollFollowChange,
-            loadOlderMessagesPreservingScroll: loadOlderFromConsumer
-        }}>
+        <HappyChatProvider codeWrapScroll={codeWrapScroll} value={chatContextValue}>
             <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col relative">
                 {hasSearchTarget ? (
                     <div

@@ -31,11 +31,11 @@ it('backfills null session_job run_id when upgrading a v36 database', () => {
         const migrated = new Store(path)
         try {
             expect(log.mock.calls).toEqual([
-                ['[Store] Migrating database schema from v36 to v39...'],
-                ['[Store] Database schema migration complete (v36 to v39).']
+                ['[Store] Migrating database schema from v36 to v42...'],
+                ['[Store] Database schema migration complete (v36 to v42).']
             ])
             const internalDb = (migrated as unknown as { db: Database }).db
-            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(39)
+            expect((internalDb.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(42)
             const job = migrated.sessionJobs.get(id, 'stale')
             expect(job?.runId).toMatch(
                 /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
