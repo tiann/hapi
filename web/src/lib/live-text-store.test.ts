@@ -24,6 +24,15 @@ describe('live text store', () => {
         unsubscribe()
     })
 
+    it('removes the old view when the message arrives in the replay after a reconnect', () => {
+        applyLiveText('s', { streamId: 'a', kind: 'text', offset: 0, text: 'Hello' })
+        vi.runOnlyPendingTimers()
+        resetLiveText('s')
+        expect(text()).toEqual(['Hello'])
+        completeLiveText('s', { id: 'm0', content: { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 'a', message: 'Hello' } } } })
+        expect(text()).toEqual([])
+    })
+
     it('keeps completed text until its message is shown, with a time limit', () => {
         applyLiveText('s', { streamId: 'a', kind: 'text', offset: 0, text: 'Hello' })
         completeLiveText('s', { id: 'm1', content: { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 'a', message: 'Hello' } } } })
