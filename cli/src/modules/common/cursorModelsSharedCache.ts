@@ -1,4 +1,5 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
@@ -34,6 +35,7 @@ export type CursorExecutableIdentity = {
 type SharedCacheEnvelope = {
     version: number;
     capturedAt?: number;
+    revision?: number;
     cursorExecutable?: CursorExecutableIdentity | null;
     response: CursorModelsResponse;
 };
@@ -43,14 +45,22 @@ export type WriteSharedCursorModelsCacheOptions = {
     preserveCapture?: boolean;
     /** Skip the write when the on-disk snapshot is no longer this capture. */
     expectedCapturedAt?: number;
+    /** Skip the write when a later live publication reused the same capture time. */
+    expectedRevision?: number;
     /** Used when a legacy envelope has no capture timestamp. */
     expectedAvailableModelIds?: string;
 };
 
 export type SharedCursorModelsCacheEnvelope = {
     capturedAt?: number;
+    revision?: number;
     cursorExecutable: CursorExecutableIdentity | null;
     response: CursorModelsResponse;
+};
+
+type SharedCacheLockOwner = {
+    pid: number;
+    token: string;
 };
 
 /**
@@ -79,6 +89,7 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
         const envelope: SharedCacheEnvelope = {
             version: SHARED_CACHE_VERSION,
             capturedAt: typeof parsed.capturedAt === 'number' ? parsed.capturedAt : undefined,
+            revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
             cursorExecutable: parsed.cursorExecutable ?? null,
             response
         };
@@ -122,6 +133,7 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
     }
     return {
         capturedAt: envelope.capturedAt,
+        revision: envelope.revision,
         cursorExecutable: envelope.cursorExecutable ?? null,
         response: envelope.response
     };
@@ -170,6 +182,9 @@ function snapshotMatchesExpected(
     existing: SharedCacheEnvelope | null,
     options: WriteSharedCursorModelsCacheOptions
 ): boolean {
+    if (options.expectedRevision !== undefined) {
+        return Boolean(existing && (existing.revision ?? 0) === options.expectedRevision);
+    }
     if (options.expectedCapturedAt !== undefined) {
         return Boolean(existing && existing.capturedAt === options.expectedCapturedAt);
     }
@@ -177,6 +192,48 @@ function snapshotMatchesExpected(
         return Boolean(existing && availableModelIds(existing.response) === options.expectedAvailableModelIds);
     }
     return true;
+}
+
+function readSharedCacheLockOwner(lockPath: string): SharedCacheLockOwner | null {
+    try {
+        const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<SharedCacheLockOwner> | null;
+        if (!parsed || typeof parsed.pid !== 'number' || typeof parsed.token !== 'string' || !parsed.token) {
+            return null;
+        }
+        return { pid: parsed.pid, token: parsed.token };
+    } catch {
+        return null;
+    }
+}
+
+function recoverDeadSharedCacheLock(lockPath: string, observed: SharedCacheLockOwner): void {
+    const current = readSharedCacheLockOwner(lockPath);
+    if (!current || current.token !== observed.token || isPidAlive(current.pid)) {
+        return;
+    }
+    const recoveryPath = `${lockPath}.${observed.token}.dead`;
+    try {
+        renameSync(lockPath, recoveryPath);
+    } catch {
+        return;
+    }
+    try {
+        const recovered = readSharedCacheLockOwner(recoveryPath);
+        if (!recovered || recovered.token !== observed.token || isPidAlive(recovered.pid)) {
+            try {
+                linkSync(recoveryPath, lockPath);
+            } catch {
+                // A successor already published a new lock.
+            }
+            return;
+        }
+    } finally {
+        try {
+            unlinkSync(recoveryPath);
+        } catch {
+            // Best effort cleanup of the recovery path.
+        }
+    }
 }
 
 function getSharedCacheLockPath(): string {
@@ -211,39 +268,53 @@ function withSharedCursorModelsCacheLock(fn: () => void): void {
 
     const lockPath = getSharedCacheLockPath();
     mkdirSync(dirname(lockPath), { recursive: true });
+    const owner: SharedCacheLockOwner = { pid: process.pid, token: randomUUID() };
+    const candidate = `${lockPath}.${owner.token}.tmp`;
     const deadline = Date.now() + 2_000;
+    let acquired = false;
     while (Date.now() < deadline) {
         try {
-            const fd = openSync(lockPath, 'wx');
+            writeFileSync(candidate, JSON.stringify(owner), { encoding: 'utf8', flag: 'wx' });
             try {
-                writeSync(fd, String(process.pid));
-                sharedCacheLockDepth = 1;
-                fn();
-            } finally {
-                sharedCacheLockDepth = 0;
-                closeSync(fd);
-                try {
-                    unlinkSync(lockPath);
-                } catch {
-                    // Best effort unlock.
+                linkSync(candidate, lockPath);
+                acquired = true;
+                break;
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException).code;
+                if (code !== 'EEXIST') {
+                    throw error;
                 }
+                const existing = readSharedCacheLockOwner(lockPath);
+                if (existing && !isPidAlive(existing.pid)) {
+                    recoverDeadSharedCacheLock(lockPath, existing);
+                    continue;
+                }
+            } finally {
+                rmSync(candidate, { force: true });
             }
-            return;
         } catch (error) {
+            rmSync(candidate, { force: true });
             const code = (error as NodeJS.ErrnoException).code;
             if (code !== 'EEXIST') {
                 throw error;
             }
-            try {
-                const owner = Number(readFileSync(lockPath, 'utf8'));
-                if (!Number.isFinite(owner) || !isPidAlive(owner)) {
-                    unlinkSync(lockPath);
-                    continue;
-                }
-            } catch {
-                // Lock disappeared between EEXIST and the owner read.
+        }
+        sleepMs(10);
+    }
+    if (!acquired) {
+        return;
+    }
+    sharedCacheLockDepth = 1;
+    try {
+        fn();
+    } finally {
+        sharedCacheLockDepth = 0;
+        try {
+            if (readSharedCacheLockOwner(lockPath)?.token === owner.token) {
+                unlinkSync(lockPath);
             }
-            sleepMs(10);
+        } catch {
+            // Best effort unlock.
         }
     }
 }
@@ -276,9 +347,13 @@ export function writeSharedCursorModelsCache(
                 // An older session must not replace a newer live capture.
                 return;
             }
+            const revision = options.preserveCapture
+                ? (existing?.revision ?? 0)
+                : ((existing?.revision ?? 0) + 1);
             const envelope: SharedCacheEnvelope = {
                 version: SHARED_CACHE_VERSION,
                 capturedAt,
+                revision,
                 cursorExecutable: options.preserveCapture
                     ? (existing?.cursorExecutable ?? null)
                     : live.cursorExecutable,

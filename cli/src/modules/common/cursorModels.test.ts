@@ -551,6 +551,50 @@ describe('listCursorModels', () => {
         ]);
     });
 
+    test('does not let SKU enrichment restore currentModelId from the same capture', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+            ],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' }
+            ]
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [
+                                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                            ],
+                            currentModelId: 'gpt-5.6[fast=false]'
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]');
+    });
+
     test('does not relabel an older ACP catalog with a later SKU probe identity', async () => {
         const fake = installFakeCursorAgent()
         try {

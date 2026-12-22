@@ -304,15 +304,25 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
  * the spawn preflight can reject models added since that capture.
  */
 function catalogSnapshotWasReplaced(
-    source: { capturedAt?: number; response: ListCursorModelsResponse },
-    current: { capturedAt?: number; response: ListCursorModelsResponse }
+    source: { capturedAt?: number; revision?: number; response: ListCursorModelsResponse },
+    current: { capturedAt?: number; revision?: number; response: ListCursorModelsResponse }
 ): boolean {
+    if (
+        typeof current.revision === 'number'
+        && typeof source.revision === 'number'
+        && current.revision !== source.revision
+    ) {
+        return current.revision > source.revision;
+    }
     if (
         typeof current.capturedAt === 'number'
         && typeof source.capturedAt === 'number'
         && current.capturedAt !== source.capturedAt
     ) {
         return current.capturedAt > source.capturedAt;
+    }
+    if ((source.response.currentModelId ?? null) !== (current.response.currentModelId ?? null)) {
+        return true;
     }
     const sourceIds = (source.response.availableModels ?? []).map((row) => row.modelId).join('\0');
     const currentIds = (current.response.availableModels ?? []).map((row) => row.modelId).join('\0');
@@ -342,6 +352,7 @@ async function applyInMemoryCache(
                 writeSharedCursorModelsCache(merged, {
                     preserveCapture: true,
                     expectedCapturedAt: current.capturedAt,
+                    expectedRevision: current.revision ?? 0,
                     expectedAvailableModelIds: catalogAvailableModelIds(current.response)
                 });
                 return merged;
@@ -355,6 +366,7 @@ async function applyInMemoryCache(
                 ? {
                     preserveCapture: true,
                     expectedCapturedAt: sourceEnvelope?.capturedAt,
+                    expectedRevision: sourceEnvelope ? (sourceEnvelope.revision ?? 0) : undefined,
                     expectedAvailableModelIds: sourceEnvelope
                         ? catalogAvailableModelIds(sourceEnvelope.response)
                         : undefined
