@@ -13,11 +13,10 @@ type Timer = ReturnType<typeof setTimeout>
 
 /**
  * Passes live text from a CLI to the clients looking at its session. Nothing
- * here touches the database. Text is kept in memory only while the session is
- * watched, so that further viewers and reconnects can catch up. When a CLI
- * loses its connection, this may be the only copy left, so it is kept until a
- * CLI writes this session again or the session ends. This is best effort: text
- * of a CLI that died is never stored.
+ * here touches the database. The CLI sends only while the session is watched.
+ * Open streams stay in memory for viewers that join or return, until the stream
+ * completes, another connection writes the session, or the session ends. After
+ * a CLI died this is the only copy: best effort, never stored.
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()
@@ -28,8 +27,7 @@ export class LiveTextRelay {
 
     constructor(
         private readonly sse: SSEManager,
-        private readonly sendWatch: (sessionId: string, active: boolean) => void,
-        private readonly isConnected: (producer: string) => boolean
+        private readonly sendWatch: (sessionId: string, active: boolean) => void
     ) {
         sse.setLiveSource({
             onViewersChanged: (sessionId, viewers) => this.handleViewers(sessionId, viewers),
@@ -102,8 +100,6 @@ export class LiveTextRelay {
         const timer = setTimeout(() => {
             this.unwatchTimers.delete(sessionId)
             this.watched.delete(sessionId)
-            const producer = this.producers.get(sessionId)
-            if (producer !== undefined && this.isConnected(producer)) this.clear(sessionId)
             this.sendWatch(sessionId, false)
         }, UNWATCH_DELAY_MS)
         timer.unref?.()
