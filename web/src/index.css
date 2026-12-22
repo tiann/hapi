@@ -695,17 +695,18 @@ html:has(.chat-scroll-y) #root {
 
 /*
  * Explains the mark above via a hover target, separately from it, so the
- * mark itself can stay `pointer-events: none`. Positioned assuming a 10px
- * reserved scrollbar gutter plus the session list's own `pl-1.5` (6px)
- * padding — dead space before any row's actual content starts. An overlay
- * scrollbar reserves none of that, so this only captures pointer events
- * where a hover-capable pointer device confirms (below) the component has
- * also measured real gutter space there; otherwise it stays
- * `pointer-events: none` and sits harmlessly under real content.
+ * mark itself can stay `pointer-events: none`. `left` is set inline from the
+ * component's own measurement of the scrollbar's actual reserved width, so
+ * it sits in the session list's `pl-1.5` (6px) padding right after the real
+ * gutter — dead space before any row's actual content starts — regardless of
+ * how wide that gutter actually is. An overlay scrollbar reserves none of
+ * it, so this only captures pointer events where a hover-capable pointer
+ * device confirms (below) the component has also measured real gutter
+ * space; otherwise it stays `pointer-events: none` and sits harmlessly
+ * under real content.
  */
 .session-list-open-tick-hint {
     position: absolute;
-    left: 10px;
     z-index: 10;
     width: 6px;
     height: 6px;

@@ -7,10 +7,10 @@ import {
     collectOffscreenBlockers,
     computeEffectiveViewportTop,
     computeOpenSessionTickRatio,
+    computeTickHintGutterPx,
     deduplicateSessionsByAgentId,
     isSessionRowFullyVisible,
     isSessionRowInsideCollapsedPanel,
-    isTickHintGutterReserved,
     expandSelectedSessionCollapseOverrides,
     groupSessionsByDirectory,
     filterActiveSessionsOnly,
@@ -1902,17 +1902,19 @@ describe('computeEffectiveViewportTop', () => {
     })
 })
 
-describe('isTickHintGutterReserved', () => {
-    it('is true when the container reserves at least the hint\'s required gutter width', () => {
-        expect(isTickHintGutterReserved(416, 400)).toBe(true)
-        expect(isTickHintGutterReserved(420, 400)).toBe(true)
+describe('computeTickHintGutterPx', () => {
+    it('returns the real reserved width for a classic scrollbar, whatever its actual width is', () => {
+        // The documented assumption (10px) and a wider one (17px, roughly
+        // Windows' default) both measure correctly — nothing is hardcoded.
+        expect(computeTickHintGutterPx(410, 400)).toBe(10)
+        expect(computeTickHintGutterPx(417, 400)).toBe(17)
     })
 
-    it('is false for an overlay scrollbar, which reserves no layout width at all', () => {
-        expect(isTickHintGutterReserved(400, 400)).toBe(false)
+    it('is zero for an overlay scrollbar, which reserves no layout width at all', () => {
+        expect(computeTickHintGutterPx(400, 400)).toBe(0)
     })
 
-    it('is false when some width is reserved but less than the hint needs', () => {
-        expect(isTickHintGutterReserved(405, 400)).toBe(false)
+    it('never goes negative', () => {
+        expect(computeTickHintGutterPx(395, 400)).toBe(0)
     })
 })

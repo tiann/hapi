@@ -59,6 +59,10 @@ describe('session-list open-tick: markup and stylesheet must not drift apart', (
         // gutter for it to safely sit on, so it must not block clicks there
         // until the component confirms real gutter space exists.
         expect(baseBody).toMatch(/pointer-events:\s*none/)
+        // `left` must come from the component's own measurement, not a fixed
+        // guess here — a hardcoded value either leaves the hint unreachable
+        // on a narrower classic scrollbar or inside a wider one's track.
+        expect(baseBody).not.toMatch(/left:/)
     })
 
     it('only makes the hover hint interactive for a hover-capable pointer, and only once the component confirms real gutter space', () => {
