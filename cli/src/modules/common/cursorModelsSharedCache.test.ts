@@ -304,6 +304,35 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('refuses identity when a shim invokes another install PowerShell launcher', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-external-ps1-'));
+        const other = mkdtempSync(join(tmpdir(), 'hapi-cursor-external-real-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const unusedPayload = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(unusedPayload, { recursive: true });
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# unused adjacent launcher\n');
+            writeFileSync(join(unusedPayload, 'node.exe'), 'node-unused');
+            writeFileSync(join(unusedPayload, 'index.js'), 'unused-v1');
+
+            const otherPs1 = join(other, 'cursor-agent.ps1');
+            const otherPayload = join(other, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(otherPayload, { recursive: true });
+            writeFileSync(otherPs1, '# real launcher\n');
+            writeFileSync(join(otherPayload, 'node.exe'), 'node-real');
+            writeFileSync(join(otherPayload, 'index.js'), 'real-v1');
+            writeFileSync(shim, `@echo off\r\npowershell -File "${otherPs1}" %*\r\n`);
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+
+            writeFileSync(join(unusedPayload, 'index.js'), 'unused-v2');
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+            rmSync(other, { recursive: true, force: true });
+        }
+    });
+
     test('publishes a fresh catalog after a crashed writer leaves a stale lock', () => {
         const lockPath = join(testHapiHome, 'cache', 'cursor-models.json.lock');
         mkdirSync(lockPath, { recursive: true });

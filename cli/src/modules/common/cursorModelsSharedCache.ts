@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, resolve, win32 } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import {
@@ -210,20 +210,36 @@ function readLauncherText(filePath: string): string | null {
     }
 }
 
-function officialCursorPowerShellLauncher(launcherPath: string): string | null {
-    const root = dirname(realpathSync(launcherPath));
-    for (const name of ['cursor-agent.ps1', 'agent.ps1']) {
-        const candidate = join(root, name);
-        if (existsSync(candidate) && statSync(candidate).isFile()) {
-            return candidate;
-        }
-    }
-    return null;
-}
-
-function shimInvokesOfficialCursorLauncher(shimPath: string): boolean {
+function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | null {
     const text = readLauncherText(shimPath) ?? readLauncherText(realpathSync(shimPath));
-    return Boolean(text && /(?:cursor-agent|agent)\.ps1/i.test(text));
+    if (!text) {
+        return null;
+    }
+    const match = text.match(/-File\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i);
+    const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+    if (!raw) {
+        return null;
+    }
+    const shimDir = dirname(realpathSync(shimPath));
+    const hadDirToken = /%~dp0|%SCRIPT_DIR%/i.test(raw);
+    const stripped = raw.replace(/%~dp0/gi, '').replace(/%SCRIPT_DIR%[\\/]?/gi, '');
+    const resolved = hadDirToken || (!isAbsolute(stripped) && !win32.isAbsolute(stripped))
+        ? join(shimDir, stripped.replace(/^[\\/]+/, ''))
+        : stripped;
+    if (!existsSync(resolved) || !statSync(resolved).isFile()) {
+        return null;
+    }
+    const real = realpathSync(resolved);
+    const name = basename(real).toLowerCase();
+    if (name !== 'cursor-agent.ps1' && name !== 'agent.ps1') {
+        return null;
+    }
+    // Official shims invoke the sibling launcher. An absolute -File path to
+    // another install is unverifiable while unused adjacent files stay put.
+    if (dirname(real) !== shimDir) {
+        return null;
+    }
+    return real;
 }
 
 function officialWindowsCursorPayload(installRoot: string): string | null {
@@ -245,10 +261,8 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
     if (isCursorLauncherShim(resolved) || isCursorLauncherShim(realPath)) {
         // Layout alone is not enough: a custom .cmd can sit beside an unused
         // versions tree while launching a different install.
-        if (!shimInvokesOfficialCursorLauncher(resolved) && !shimInvokesOfficialCursorLauncher(realPath)) {
-            return null;
-        }
-        const ps1 = officialCursorPowerShellLauncher(realPath);
+        const ps1 = invokedOfficialCursorPowerShellLauncher(resolved)
+            ?? invokedOfficialCursorPowerShellLauncher(realPath);
         if (!ps1) {
             return null;
         }

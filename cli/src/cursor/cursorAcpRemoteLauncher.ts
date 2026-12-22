@@ -42,8 +42,9 @@ import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecia
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import {
     captureCursorCatalogOriginIdentity,
-    getResolvedCursorExecutableIdentity,
-    readSharedCursorModelsCache
+    readSharedCursorModelsCache,
+    snapshotLiveCatalogCapture,
+    type CursorCatalogCapture
 } from '@/modules/common/cursorModelsSharedCache';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
@@ -111,6 +112,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly titleSync: ReturnType<typeof createAcpSessionTitleSync>;
     private readonly exhaustedRetrySteerWaitTimeoutMs: number;
     private backend: ReturnType<typeof createCursorAcpBackend> | null = null;
+    /** Identity captured for the backend that is about to produce catalog rows. */
+    private launchedCatalogCapture: CursorCatalogCapture | null = null;
     private shutdownRequested = false;
     private replacementBackend: AcpSdkBackend | null = null;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
@@ -330,6 +333,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             }
 
             captureCursorCatalogOriginIdentity({ cwd: session.path });
+            this.launchedCatalogCapture = snapshotLiveCatalogCapture();
             backend = createCursorAcpBackend({
                 cwd: session.path,
                 model: spawnModel,
@@ -446,6 +450,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
                         captureCursorCatalogOriginIdentity({ cwd: session.path });
+                        this.launchedCatalogCapture = snapshotLiveCatalogCapture();
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -505,6 +510,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
                         captureCursorCatalogOriginIdentity({ cwd: session.path });
+                        this.launchedCatalogCapture = snapshotLiveCatalogCapture();
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -566,7 +572,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
 
         session.client.emitSessionReady();
 
-        syncCursorModelsFromAcp(backend, acpSessionId);
+        syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
 
         const initialMetadata = backend.getSessionModelsMetadata(acpSessionId);
         this.currentBackendModel = initialMetadata?.currentModelId ?? session.model ?? null;
@@ -2441,7 +2447,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             const liveBackend = this.backend;
             const liveSessionId = this.acpSessionId;
             if (liveBackend && liveSessionId) {
-                syncCursorModelsFromAcp(liveBackend, liveSessionId);
+                syncCursorModelsFromAcp(liveBackend, liveSessionId, this.launchedCatalogCapture);
             }
             return CURSOR_AUTO_MODEL_ID;
         }
@@ -2475,7 +2481,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 previousSetModel(previousModel);
                 this.session.pushKeepAlive();
             }
-            syncCursorModelsFromAcp(backend, acpSessionId);
+            syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
 
             if (options.throwOnFailure) {
                 throw new Error(message);
@@ -2495,7 +2501,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.pushModelStatusLine(sessionWire);
         }
         this.session.pushKeepAlive();
-        syncCursorModelsFromAcp(backend, acpSessionId);
+        syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
         return sessionWire;
     }
 
@@ -2599,6 +2605,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     }): Promise<void> {
         const session = this.session;
         captureCursorCatalogOriginIdentity({ cwd: session.path });
+        this.launchedCatalogCapture = snapshotLiveCatalogCapture();
         const backend = createCursorAcpBackend({
             cwd: session.path,
             model: args.spawnModel,
@@ -2706,7 +2713,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // backend was null during relaunch still take effect (slash if needed).
         const modeAfterLoad = session.getPermissionMode() as PermissionMode;
         await applyCursorAcpMode(backend, acpSessionId, modeAfterLoad);
-        syncCursorModelsFromAcp(backend, acpSessionId);
+        syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
         this.applyDisplayMode(modeAfterLoad);
         this.maybeQueueAutoReviewSlash(modeAfterLoad);
     }
@@ -3046,7 +3053,11 @@ function formatAcpLoadError(error: unknown): Record<string, unknown> {
     return { message: String(error) };
 }
 
-function syncCursorModelsFromAcp(backend: AcpSdkBackend, acpSessionId: string): void {
+function syncCursorModelsFromAcp(
+    backend: AcpSdkBackend,
+    acpSessionId: string,
+    capture: CursorCatalogCapture | null
+): void {
     const snapshot = buildCursorModelsSnapshotFromAcp(backend, acpSessionId);
     if (!snapshot) {
         return;
@@ -3055,10 +3066,10 @@ function syncCursorModelsFromAcp(backend: AcpSdkBackend, acpSessionId: string): 
     const payload = buildCursorModelsSeedPayload(snapshot, readSharedCursorModelsCache());
     setCursorAcpModelsSnapshot({
         ...snapshot,
-        cursorExecutable: getResolvedCursorExecutableIdentity(),
-        capturedAt: Date.now()
+        cursorExecutable: capture?.cursorExecutable ?? null,
+        capturedAt: capture?.capturedAt ?? Date.now()
     });
-    seedCursorModelsCache(payload);
+    seedCursorModelsCache(payload, capture ?? undefined);
 }
 
 export async function cursorAcpRemoteLauncher(
