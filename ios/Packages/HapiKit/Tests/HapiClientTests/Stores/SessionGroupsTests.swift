@@ -788,38 +788,39 @@ struct SessionGroupsTests {
         #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
 
-    @Test func delayedArchiveOnOlderStoreInstancePreservesNewerDissolveFailureForSameScope() async throws {
-        let suite = "session-group-dissolve-two-stores-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        let oldStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
-        oldStore.markUnconfirmed(sessionId: "member-a", leaderId: "leader")
-        let oldSnapshot = oldStore.captureSnapshot(sessionId: "member-a")
-
-        // Switching hubs and returning creates another store for the same scope,
-        // which records a failed dissolve for another member (and a newer retry for member-a).
-        let newStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
+    @Test func hubUnconfirmedMarkerDrivesRetryAndBlocksLeaderDissolveWithoutLocalState() async {
         let leader = makeSession("leader", active: true)
-        let memberB = makeSession("member-b", active: true, groupLeaderId: "leader")
-        let failRecorder = ArchiveRecorder(failIds: ["member-b"])
-        let outcome = await GroupDissolver.dissolve(
+        var hubUnconfirmedMember = archived(makeSession("member-a", groupLeaderId: "leader"))
+        hubUnconfirmedMember.metadata?.archiveCleanupUnconfirmed = true
+        let activeMember = makeSession("member-b", active: true, groupLeaderId: "leader")
+
+        let store = SessionGroupDissolveStore(scope: "hub:ns", defaults: nil)
+        let firstRecorder = ArchiveRecorder()
+        let blockedOutcome = await GroupDissolver.dissolve(
             leader: leader,
-            allMembers: [memberB],
-            store: newStore,
-            archiveSession: { id, expected in try await failRecorder.archive(id, expectedGroup: expected) },
-            fetchSessions: { [leader, memberB] },
+            allMembers: [activeMember],
+            store: store,
+            archiveSession: { id, expected in try await firstRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [leader, hubUnconfirmedMember, self.archived(activeMember)] },
             refreshSessions: {}
         )
-        #expect(outcome == .membersFailed(failed: 1, total: 1))
+        #expect(blockedOutcome == .membersRunning(count: 1))
+        #expect(await firstRecorder.attempted == ["member-b"])
 
-        // Delayed archive success on the original store clears only its captured token
-        // without overwriting member-b's newer persisted retry.
-        oldStore.clearCaptured(oldSnapshot)
-
-        // Simulate app restart by loading a fresh store from the same UserDefaults suite.
-        let restarted = SessionGroupDissolveStore(scope: "hub:ns", defaults: defaults)
-        #expect(restarted.allUnconfirmedSessionIds == ["member-b"])
-        #expect(restarted.unconfirmedIds(forLeaderId: "leader") == ["member-b"])
+        // Next dissolve retries the archived-looking hub-unconfirmed member and then stops the leader.
+        let retryRecorder = ArchiveRecorder()
+        var confirmedMember = hubUnconfirmedMember
+        confirmedMember.metadata?.archiveCleanupUnconfirmed = nil
+        let retryOutcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [hubUnconfirmedMember],
+            store: store,
+            archiveSession: { id, expected in try await retryRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [leader, confirmedMember] },
+            refreshSessions: {}
+        )
+        #expect(retryOutcome == .succeeded)
+        #expect(await retryRecorder.attempted == ["member-a", "leader"])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
 }

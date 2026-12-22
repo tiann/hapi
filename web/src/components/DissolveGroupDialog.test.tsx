@@ -309,6 +309,7 @@ describe('DissolveGroupDialog', () => {
         const staleArchive = vi.fn(() => new Promise<void>((_, reject) => {
             rejectStaleAttempt = reject
         }))
+        const onStaleClose = vi.fn()
 
         // 1. Old tab starts dissolving old-leader; request stays in flight.
         const staleRender = render(
@@ -324,7 +325,7 @@ describe('DissolveGroupDialog', () => {
                                 getSessions: vi.fn(async () => ({ sessions: [oldLeader, staleMember] })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
-                            onClose={vi.fn()}
+                            onClose={onStaleClose}
                         />
                     </I18nProvider>
                 </ToastProvider>
@@ -333,13 +334,13 @@ describe('DissolveGroupDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(staleArchive).toHaveBeenCalledTimes(1))
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-        const staleAttemptKeys = Object.keys(window.localStorage)
-        expect(staleAttemptKeys).toHaveLength(1)
+        expect(window.localStorage.length).toBe(0)
 
         // 2. While stale request is in flight, new tab dissolves heir and fails to confirm cleanup.
         const newArchiveFail = vi.fn(async () => {
             throw new Error('cleanup not confirmed')
         })
+        const onNewClose = vi.fn()
         const newRender = render(
             <QueryClientProvider client={new QueryClient()}>
                 <ToastProvider>
@@ -353,22 +354,23 @@ describe('DissolveGroupDialog', () => {
                                 getSessions: vi.fn(async () => ({ sessions: [heir, movedMember] })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
-                            onClose={vi.fn()}
+                            onClose={onNewClose}
                         />
                     </I18nProvider>
                 </ToastProvider>
             </QueryClientProvider>
         )
         const archiveButtons = screen.getAllByRole('button', { name: 'Archive' })
-        fireEvent.click(archiveButtons[archiveButtons.length - 1])
-        await waitFor(() => expect(newArchiveFail).toHaveBeenCalledTimes(1))
-        expect(window.localStorage.length).toBe(2)
+        fireEvent.click(archiveButtons[archiveButtons.length - 1]!)
+        await waitFor(() => expect(onNewClose).toHaveBeenCalledTimes(1))
+        expect(newArchiveFail).toHaveBeenCalledTimes(1)
+        expect(window.localStorage.length).toBe(0)
 
-        // 3. Old tab's request returns 409: only old tab's attempt key is removed; heir's retry stays intact.
+        // 3. Old tab's request returns 409: only old tab's in-flight token is removed; heir's fallback retry stays intact.
         rejectStaleAttempt(new ApiError('Session group membership changed', 409, 'group-membership-changed'))
-        await waitFor(() => expect(window.localStorage.length).toBe(1))
-        expect(window.localStorage.getItem(staleAttemptKeys[0]!)).toBeNull()
+        await waitFor(() => expect(onStaleClose).toHaveBeenCalledTimes(1))
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+        expect(window.localStorage.length).toBe(0)
         staleRender.unmount()
         newRender.unmount()
 
@@ -411,20 +413,22 @@ describe('DissolveGroupDialog', () => {
         expect(window.localStorage.length).toBe(0)
     })
 
-    it('preserves a sibling unconfirmed cleanup retry across concurrent tabs without shared key overwrites', async () => {
+    it('preserves a sibling unconfirmed cleanup retry when a rejected stale dissolve returns 409', async () => {
         const leader = makeSummary({ id: 'leader-1' })
         const member = makeSummary({
             id: 'member-a',
             metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
         })
 
-        // Simulate two independent tabs starting concurrently without reading each
-        // other's retry map first: each writes its own unique attempt key.
-        const getItemSpy = vi.spyOn(Storage.prototype, 'getItem')
+        // Pre-upgrade legacy retry record already stored for member-a.
+        const legacyKey = 'hapi.dissolve-unconfirmed.v1:scope-1'
+        window.localStorage.setItem(legacyKey, JSON.stringify({ 'leader-1': ['member-a'] }))
+
         let rejectFirstAttempt!: (err: Error) => void
         const firstArchive = vi.fn(() => new Promise<void>((_, reject) => {
             rejectFirstAttempt = reject
         }))
+        const onFirstClose = vi.fn()
 
         const firstRender = render(
             <QueryClientProvider client={new QueryClient()}>
@@ -439,40 +443,31 @@ describe('DissolveGroupDialog', () => {
                                 getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
-                            onClose={vi.fn()}
+                            onClose={onFirstClose}
                         />
                     </I18nProvider>
                 </ToastProvider>
             </QueryClientProvider>
         )
 
-        // Independent tab B writes its own attempt key before tab A writes,
-        // and tab B's archive leaves Runner cleanup unconfirmed.
-        const tabBKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:tab-b-attempt'
-        window.localStorage.setItem(tabBKey, 'member-a')
-        getItemSpy.mockClear()
-
-        // Tab A starts dissolving the same leader; recording its attempt must not
-        // rely on read-modify-write of any shared key and must preserve tab B's key.
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(firstArchive).toHaveBeenCalledTimes(1))
-        expect(window.localStorage.getItem(tabBKey)).toBe('member-a')
-        expect(window.localStorage.length).toBe(2)
+        // Dissolve keeps in-flight state in memory without writing new localStorage keys.
+        expect(window.localStorage.length).toBe(1)
 
-        // Member detaches before Tab A's delayed request arrives; Tab A gets 409
-        // and deletes only its own attempt key, keeping Tab B's retry intact.
+        // Member detaches before delayed request arrives; 409 clears only its in-flight token,
+        // leaving the pre-existing retry intact.
         rejectFirstAttempt(new ApiError('Session group membership changed', 409, 'group-membership-changed'))
-        await waitFor(() => expect(window.localStorage.length).toBe(1))
-        expect(window.localStorage.getItem(tabBKey)).toBe('member-a')
+        await waitFor(() => expect(onFirstClose).toHaveBeenCalledTimes(1))
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+        expect(window.localStorage.getItem(legacyKey)).toBe(JSON.stringify({ 'leader-1': ['member-a'] }))
 
         firstRender.unmount()
-        getItemSpy.mockRestore()
 
-        // Confirmed standalone retry clears Tab B's surviving attempt key cleanly.
-        await clearUnconfirmedArchive('scope-1', 'member-a')
+        // Confirmed standalone retry clears the surviving legacy retry cleanly.
+        clearUnconfirmedArchive('scope-1', 'member-a')
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
-        expect(window.localStorage.length).toBe(0)
+        expect(JSON.parse(window.localStorage.getItem(legacyKey) ?? '{}')).toEqual({})
     })
 
     it('only re-renders rows whose own unconfirmed archive retry state changes', async () => {
@@ -538,9 +533,9 @@ describe('DissolveGroupDialog', () => {
             metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
         })
 
-        // Pre-existing retry key from before the delayed archive started.
-        const olderKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:older-attempt'
-        window.localStorage.setItem(olderKey, 'member-a')
+        // Pre-existing legacy retry before the delayed archive started.
+        const legacyKey = 'hapi.dissolve-unconfirmed.v1:scope-1'
+        window.localStorage.setItem(legacyKey, JSON.stringify({ 'leader-1': ['member-a'] }))
 
         let finishDelayedArchive!: () => void
         const archiveSession = vi.fn(() => new Promise<void>((resolve) => {
@@ -570,65 +565,10 @@ describe('DissolveGroupDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(1))
 
-        // While Tab 1's HTTP response is delayed, Tab 2 reopens member-a in place and
-        // later leaves a new unconfirmed cleanup attempt key for the reopened process.
-        const reopenedAttemptKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:reopened-attempt'
-        window.localStorage.setItem(reopenedAttemptKey, 'member-a')
-
-        // Tab 1's delayed success arrives: clears olderKey and its own key, NOT reopenedAttemptKey.
-        finishDelayedArchive()
-        await waitFor(() => expect(window.localStorage.getItem(olderKey)).toBeNull())
-        expect(window.localStorage.getItem(reopenedAttemptKey)).toBe('member-a')
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-        view.unmount()
-
-        // Standalone archive snapshot clearing also preserves keys recorded after capture.
-        const standaloneSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-        const evenLaterKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:even-later'
-        window.localStorage.setItem(evenLaterKey, 'member-a')
-        await clearCapturedUnconfirmedArchive(standaloneSnapshot)
-        expect(window.localStorage.getItem(reopenedAttemptKey)).toBeNull()
-        expect(window.localStorage.getItem(evenLaterKey)).toBe('member-a')
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-    })
-
-    it('re-reads storage after rows unmount and remount even when another tab replaces a retry key with the same key count', () => {
-        function RowProbe(props: { sessionId: string }) {
-            const hasRetry = useHasUnconfirmedArchive('scope-1', props.sessionId)
-            return <div data-testid={`remount-probe-${props.sessionId}`}>{hasRetry ? 'retry' : 'none'}</div>
-        }
-
-        const oldKey = 'hapi.dissolve-unconfirmed.v1:scope-1:attempt:old-peer'
-        window.localStorage.setItem(oldKey, 'member-a')
-
-        // Mount row for member-b while member-a has the only retry key (localStorage.length === 1).
-        const firstMount = render(<RowProbe sessionId="member-b" />)
-        expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('none')
-        firstMount.unmount()
-
-        // While no rows are subscribed, another tab removes member-a's key and adds member-b's key
-        // (same key count === 1 and same legacyRaw === null).
-        window.localStorage.removeItem(oldKey)
-        window.localStorage.setItem('hapi.dissolve-unconfirmed.v1:scope-1:attempt:new-peer', 'member-b')
-
-        render(<RowProbe sessionId="member-b" />)
-        expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('retry')
-    })
-
-    it('preserves a pending dissolve failure retry when a standalone archive overtakes it before an in-place reopen', async () => {
-        const leader = makeSummary({ id: 'leader-1' })
-        const member = makeSummary({
-            id: 'member-a',
-            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
-        })
-
-        let failDissolve!: (error: Error) => void
-        const dissolveArchive = vi.fn(() => new Promise<void>((_resolve, reject) => {
-            failDissolve = reject
-        }))
-
-        render(
+        // While the first response is delayed, member-a reopens in place and a second dissolve
+        // fails cleanup (recording a fresh in-memory fallback token for a pre-marker hub).
+        const onFailClose = vi.fn()
+        const failingView = render(
             <QueryClientProvider client={new QueryClient()}>
                 <ToastProvider>
                     <I18nProvider>
@@ -637,77 +577,90 @@ describe('DissolveGroupDialog', () => {
                             members={[member]}
                             leaderTitle="Leader"
                             api={{
-                                archiveSession: dissolveArchive,
+                                archiveSession: vi.fn(async () => { throw new Error('Runner cleanup unconfirmed') }),
                                 getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
-                            onClose={vi.fn()}
+                            onClose={onFailClose}
                         />
                     </I18nProvider>
                 </ToastProvider>
             </QueryClientProvider>
         )
+        const archiveButtons = screen.getAllByRole('button', { name: 'Archive' })
+        fireEvent.click(archiveButtons[archiveButtons.length - 1]!)
+        await waitFor(() => expect(onFailClose).toHaveBeenCalledTimes(1))
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+        failingView.unmount()
 
-        // 1. Dissolve starts and records its in-flight attempt key before reaching the hub.
-        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-        await waitFor(() => expect(dissolveArchive).toHaveBeenCalledTimes(1))
+        // First archive's delayed success clears the older legacy entry but preserves the newer fallback retry.
+        finishDelayedArchive()
+        await waitFor(() => expect(JSON.parse(window.localStorage.getItem(legacyKey) ?? '{}')).toEqual({}))
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
-        // 2a. Same-tab standalone archive overtakes and finishes first: snapshot skips live in-flight attempt.
-        const sameTabSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-        await clearCapturedUnconfirmedArchive(sameTabSnapshot)
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+        view.unmount()
 
-        // 2b. Even if a second tab's standalone archive cleared the old key in localStorage
-        // before an in-place reopen, the delayed dissolve's failure writes a fresh retry key.
-        window.localStorage.clear()
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
-
-        // 3. Reopened member fails cleanup when the delayed dissolve finally arrives at the hub.
-        failDissolve(new Error('Runner cleanup unconfirmed'))
-        await waitFor(() => expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true))
-
-        // 4. Subsequent confirmed standalone archive clears the failed retry cleanly.
-        await clearUnconfirmedArchive('scope-1', 'member-a')
+        // Standalone snapshot clearing clears the surviving fallback retry cleanly.
+        const standaloneSnapshot = captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
+        clearCapturedUnconfirmedArchive(standaloneSnapshot)
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
     })
 
-    it('preserves a live same-tab pending dissolve across reload and retires an abandoned crashed HTTP tab pending key after a confirmed retry so the leader can dissolve', async () => {
+    it('re-reads legacy storage after rows unmount and remount when another tab updates the legacy map', () => {
+        function RowProbe(props: { sessionId: string }) {
+            const hasRetry = useHasUnconfirmedArchive('scope-1', props.sessionId)
+            return <div data-testid={`remount-probe-${props.sessionId}`}>{hasRetry ? 'retry' : 'none'}</div>
+        }
+
+        const legacyKey = 'hapi.dissolve-unconfirmed.v1:scope-1'
+        window.localStorage.setItem(legacyKey, JSON.stringify({ leader: ['member-a'] }))
+
+        const firstMount = render(<RowProbe sessionId="member-b" />)
+        expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('none')
+        firstMount.unmount()
+
+        // Another tab replaces member-a with member-b in the legacy key while unsubscribed.
+        window.localStorage.setItem(legacyKey, JSON.stringify({ leader: ['member-b'] }))
+
+        render(<RowProbe sessionId="member-b" />)
+        expect(screen.getByTestId('remount-probe-member-b')).toHaveTextContent('retry')
+    })
+
+    it('uses hub metadata.archiveCleanupUnconfirmed to retry archived-looking members and block premature leader dissolve without local storage state', async () => {
         const leader = makeSummary({ id: 'leader-1' })
-        const member = makeSummary({
+        const hubUnconfirmedMember = makeSummary({
             id: 'member-a',
-            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+            active: false,
+            metadata: {
+                path: '/work/app',
+                name: 'Member A',
+                groupLeaderId: 'leader-1',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const activeMember = makeSummary({
+            id: 'member-b',
+            metadata: { path: '/work/app', name: 'Member B', groupLeaderId: 'leader-1' }
         })
 
-        // 1. Simulate Tab A crashing mid-dissolve on plain HTTP (no Web Locks, no pagehide):
-        // an abandoned `:pending:` key remains in shared localStorage while the member looks archived.
-        const crashedHttpPendingKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:crashed-http-tab'
-        window.localStorage.setItem(
-            crashedHttpPendingKey,
-            JSON.stringify({ sessionId: 'member-a', updatedAt: Date.now(), lockOwned: false })
-        )
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-        // 2. A fresh dissolve retry confirms the member's archive on the hub, retires the
-        // crashed HTTP tab's abandoned pending key, and dissolves the leader cleanly.
-        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
-        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
-            archiveCalls.push([id, opts])
-        })
-        const retryRender = render(
+        // 1. Pre-leader check blocks stopping the leader when getSessions reports archiveCleanupUnconfirmed on a member.
+        const firstArchive = vi.fn(async () => {})
+        const firstView = render(
             <QueryClientProvider client={new QueryClient()}>
                 <ToastProvider>
                     <I18nProvider>
                         <DissolveGroupDialog
                             leader={leader}
-                            members={[{ ...member, active: false, metadata: { ...member.metadata!, lifecycleState: 'archived' } }]}
+                            members={[activeMember]}
                             leaderTitle="Leader"
                             api={{
-                                archiveSession: retryArchive,
+                                archiveSession: firstArchive,
                                 getSessions: vi.fn(async () => ({
                                     sessions: [
                                         leader,
-                                        { ...member, active: false, metadata: { ...member.metadata!, lifecycleState: 'archived' } }
+                                        hubUnconfirmedMember,
+                                        { ...activeMember, active: false, metadata: { ...activeMember.metadata!, lifecycleState: 'archived' } }
                                     ]
                                 })),
                                 getReadStateScope: () => 'scope-1'
@@ -720,28 +673,33 @@ describe('DissolveGroupDialog', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-        await waitFor(() => expect(archiveCalls).toEqual([
-            ['member-a', { expectedGroupLeaderId: 'leader-1' }],
-            ['leader-1', { expectedGroupLeaderId: null }]
-        ]))
-        expect(window.localStorage.getItem(crashedHttpPendingKey)).toBeNull()
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
-        retryRender.unmount()
+        await waitFor(() => expect(firstArchive).toHaveBeenCalledTimes(1))
+        expect(firstArchive).toHaveBeenCalledWith('member-b', { expectedGroupLeaderId: 'leader-1' })
+        expect(firstArchive).not.toHaveBeenCalledWith('leader-1', expect.anything())
+        firstView.unmount()
 
-        // 3. Same-tab live pending attempt is skipped by an overtaking archive and promoted
-        // to `:attempt:` on `pagehide` so a reload keeps retry visibility.
-        const pendingDissolve = vi.fn(() => new Promise<void>(() => {}))
+        // 2. Subsequent dissolve includes the archived-looking hub-unconfirmed member, confirms cleanup,
+        // and proceeds cleanly to archive the leader with zero localStorage writes.
+        const retryCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
+        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+            retryCalls.push([id, opts])
+        })
         render(
             <QueryClientProvider client={new QueryClient()}>
                 <ToastProvider>
                     <I18nProvider>
                         <DissolveGroupDialog
                             leader={leader}
-                            members={[member]}
+                            members={[hubUnconfirmedMember]}
                             leaderTitle="Leader"
                             api={{
-                                archiveSession: pendingDissolve,
-                                getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
+                                archiveSession: retryArchive,
+                                getSessions: vi.fn(async () => ({
+                                    sessions: [
+                                        leader,
+                                        { ...hubUnconfirmedMember, metadata: { ...hubUnconfirmedMember.metadata!, archiveCleanupUnconfirmed: undefined } }
+                                    ]
+                                })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
                             onClose={vi.fn()}
@@ -752,281 +710,10 @@ describe('DissolveGroupDialog', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-        await waitFor(() => expect(pendingDissolve).toHaveBeenCalledTimes(1))
-
-        // Overtaking standalone archive does not clear the live same-tab `:pending:` key.
-        await clearCapturedUnconfirmedArchive(await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-        // Tab reloads before the delayed dissolve response arrives.
-        window.dispatchEvent(new Event('pagehide'))
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-        // After reload, a confirmed retry captures the promoted `:attempt:` key and clears it cleanly.
-        await clearUnconfirmedArchive('scope-1', 'member-a')
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
-    })
-
-    it('preserves another tab pending retry when its heartbeat renews before cleanup runs, and blocks leader dissolve when the hub marks archiveCleanupUnconfirmed', async () => {
-        vi.useFakeTimers()
-        try {
-            const leader = makeSummary({ id: 'leader-1' })
-            const member = makeSummary({
-                id: 'member-a',
-                metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
-            })
-            let finishMemberDissolve!: () => void
-            let finishLeaderDissolve!: () => void
-            const dissolveArchive = vi.fn((sessionId: string) => new Promise<void>((resolve) => {
-                if (sessionId === 'member-a') finishMemberDissolve = resolve
-                else finishLeaderDissolve = resolve
-            }))
-
-            const firstView = render(
-                <QueryClientProvider client={new QueryClient()}>
-                    <ToastProvider>
-                        <I18nProvider>
-                            <DissolveGroupDialog
-                                leader={leader}
-                                members={[member]}
-                                leaderTitle="Leader"
-                                api={{
-                                    archiveSession: dissolveArchive,
-                                    getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
-                                    getReadStateScope: () => 'scope-1'
-                                } as unknown as ApiClient}
-                                onClose={vi.fn()}
-                            />
-                        </I18nProvider>
-                    </ToastProvider>
-                </QueryClientProvider>
-            )
-
-            fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-            await vi.advanceTimersByTimeAsync(0)
-            expect(dissolveArchive).toHaveBeenCalledTimes(1)
-
-            // Capture another tab's HTTP pending key before its next heartbeat fires.
-            const liveKey = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i))
-                .find((k): k is string => Boolean(k?.includes(':pending:')))
-            expect(liveKey).toBeDefined()
-            const crossTabKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:other-tab-live'
-            const initialRaw = window.localStorage.getItem(liveKey!)!
-            window.localStorage.setItem(crossTabKey, initialRaw)
-
-            const tabBSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-            expect(tabBSnapshot.pendingKeys).toHaveLength(1)
-
-            // Tab A heartbeats while Tab B's archive is in flight -> Tab B's cleanup preserves it.
-            await vi.advanceTimersByTimeAsync(30_000)
-            window.localStorage.setItem(crossTabKey, window.localStorage.getItem(liveKey!)!)
-            await clearCapturedUnconfirmedArchive(tabBSnapshot)
-            expect(window.localStorage.getItem(crossTabKey)).not.toBeNull()
-            expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-            // Clean up first dissolve.
-            window.localStorage.removeItem(crossTabKey)
-            finishMemberDissolve()
-            await vi.advanceTimersByTimeAsync(0)
-            finishLeaderDissolve()
-            await vi.advanceTimersByTimeAsync(0)
-            firstView.unmount()
-
-            // Even if a suspended HTTP tab's local pending key was cleared earlier, a delayed
-            // archive leaving `metadata.archiveCleanupUnconfirmed === true` on the hub still
-            // prevents another dissolve from skipping the member and stopping the leader.
-            const hubUnconfirmedMember = makeSummary({
-                id: 'member-a',
-                active: false,
-                metadata: {
-                    path: '/work/app',
-                    name: 'Member A',
-                    groupLeaderId: 'leader-1',
-                    lifecycleState: 'archived',
-                    archiveCleanupUnconfirmed: true
-                }
-            })
-            const secondArchive = vi.fn(async () => {})
-            render(
-                <QueryClientProvider client={new QueryClient()}>
-                    <ToastProvider>
-                        <I18nProvider>
-                            <DissolveGroupDialog
-                                leader={leader}
-                                members={[makeSummary({
-                                    id: 'member-b',
-                                    metadata: { path: '/work/app', name: 'Member B', groupLeaderId: 'leader-1' }
-                                })]}
-                                leaderTitle="Leader"
-                                api={{
-                                    archiveSession: secondArchive,
-                                    getSessions: vi.fn(async () => ({
-                                        sessions: [
-                                            leader,
-                                            hubUnconfirmedMember,
-                                            { ...member, id: 'member-b', active: false }
-                                        ]
-                                    })),
-                                    getReadStateScope: () => 'scope-1'
-                                } as unknown as ApiClient}
-                                onClose={vi.fn()}
-                            />
-                        </I18nProvider>
-                    </ToastProvider>
-                </QueryClientProvider>
-            )
-
-            fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-            await vi.advanceTimersByTimeAsync(0)
-            expect(secondArchive).toHaveBeenCalledTimes(1)
-            expect(secondArchive).toHaveBeenCalledWith('member-b', { expectedGroupLeaderId: 'leader-1' })
-            expect(secondArchive).not.toHaveBeenCalledWith('leader-1', expect.anything())
-        } finally {
-            vi.useRealTimers()
-        }
-    })
-
-    it('keeps a lock-owned pending retry protected across a long freeze until the lock is released', async () => {
-        const heldLocks = new Set<string>()
-        const mockLocks = {
-            request: vi.fn(async (
-                name: string,
-                optionsOrCallback: LockOptions | ((lock: Lock | null) => unknown),
-                maybeCallback?: (lock: Lock | null) => unknown
-            ) => {
-                const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
-                const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!
-                if (heldLocks.has(name)) {
-                    if (options.ifAvailable) return await callback(null)
-                    throw new Error(`Unexpected blocking lock request for ${name}`)
-                }
-                heldLocks.add(name)
-                try {
-                    return await callback({ name, mode: 'exclusive' } as Lock)
-                } finally {
-                    heldLocks.delete(name)
-                }
-            })
-        }
-        const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
-        Object.defineProperty(navigator, 'locks', { value: mockLocks, configurable: true })
-
-        try {
-            const key = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-locked'
-            const t0 = 1_000_000
-            window.localStorage.setItem(key, JSON.stringify({
-                sessionId: 'member-a',
-                updatedAt: t0,
-                lockOwned: true
-            }))
-            // Tab A still holds its Web Lock even after being frozen for 15 minutes with no heartbeat.
-            heldLocks.add(key)
-
-            const whileHeld = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-            expect(whileHeld.pendingKeys).toEqual([])
-            await clearCapturedUnconfirmedArchive(whileHeld)
-            expect(window.localStorage.getItem(key)).not.toBeNull()
-
-            // Even a snapshot captured before lock re-acquisition cannot clear while the lock is held.
-            await clearCapturedUnconfirmedArchive({
-                scope: 'scope-1',
-                sessionId: 'member-a',
-                attemptKeys: [],
-                pendingKeys: [{ key, updatedAt: t0, lockOwned: true }],
-                unsavedAttemptIds: [],
-                hadLegacyEntry: false
-            })
-            expect(window.localStorage.getItem(key)).not.toBeNull()
-
-            // Once Tab A crashes and the browser releases the Web Lock, Tab B verifies abandonment and clears it.
-            heldLocks.delete(key)
-            const afterCrash = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-            expect(afterCrash.pendingKeys).toHaveLength(1)
-            await clearCapturedUnconfirmedArchive(afterCrash)
-            expect(window.localStorage.getItem(key)).toBeNull()
-            expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
-        } finally {
-            if (originalLocks) {
-                Object.defineProperty(navigator, 'locks', originalLocks)
-            } else {
-                Reflect.deleteProperty(navigator, 'locks')
-            }
-        }
-    })
-
-    it('removes a heartbeat-persisted pending key on archive success even when the initial storage write failed', async () => {
-        vi.useFakeTimers()
-        try {
-            const leader = makeSummary({ id: 'leader-1' })
-            const member = makeSummary({
-                id: 'member-a',
-                metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
-            })
-            let finishMemberArchive!: () => void
-            let finishLeaderArchive!: () => void
-            const archiveSession = vi.fn((sessionId: string) => new Promise<void>((resolve) => {
-                if (sessionId === 'member-a') finishMemberArchive = resolve
-                else finishLeaderArchive = resolve
-            }))
-
-            let quotaFull = true
-            const origSetItem = Storage.prototype.setItem
-            const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
-                if (quotaFull && k.includes(':pending:')) {
-                    throw new DOMException('QuotaExceededError', 'QuotaExceededError')
-                }
-                origSetItem.call(this, k, v)
-            })
-
-            try {
-                render(
-                    <QueryClientProvider client={new QueryClient()}>
-                        <ToastProvider>
-                            <I18nProvider>
-                                <DissolveGroupDialog
-                                    leader={leader}
-                                    members={[member]}
-                                    leaderTitle="Leader"
-                                    api={{
-                                        archiveSession,
-                                        getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
-                                        getReadStateScope: () => 'scope-1'
-                                    } as unknown as ApiClient}
-                                    onClose={vi.fn()}
-                                />
-                            </I18nProvider>
-                        </ToastProvider>
-                    </QueryClientProvider>
-                )
-
-                // Initial pending write hits quota -> falls back to in-memory tracking.
-                fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
-                await vi.advanceTimersByTimeAsync(0)
-                expect(archiveSession).toHaveBeenCalledWith('member-a', { expectedGroupLeaderId: 'leader-1' })
-                expect(window.localStorage.length).toBe(0)
-                expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-                // Space frees up while archive is in flight -> heartbeat persists the `:pending:` key.
-                quotaFull = false
-                await vi.advanceTimersByTimeAsync(30_000)
-                expect(window.localStorage.length).toBe(1)
-
-                // Member archive succeeds -> clears BOTH in-memory fallback and the heartbeat-written `:pending:` key,
-                // allowing the dissolve to proceed cleanly to archiving the leader.
-                finishMemberArchive()
-                await vi.advanceTimersByTimeAsync(0)
-                expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
-                expect(archiveSession).toHaveBeenCalledWith('leader-1', { expectedGroupLeaderId: null })
-
-                finishLeaderArchive()
-                await vi.advanceTimersByTimeAsync(0)
-                expect(hasUnconfirmedArchive('scope-1', 'leader-1')).toBe(false)
-                expect(window.localStorage.length).toBe(0)
-            } finally {
-                setItemSpy.mockRestore()
-            }
-        } finally {
-            vi.useRealTimers()
-        }
+        await waitFor(() => expect(retryCalls).toEqual([
+            ['member-a', { expectedGroupLeaderId: 'leader-1' }],
+            ['leader-1', { expectedGroupLeaderId: null }]
+        ]))
+        expect(window.localStorage.length).toBe(0)
     })
 })

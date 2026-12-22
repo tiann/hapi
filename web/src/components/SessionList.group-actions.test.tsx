@@ -103,10 +103,6 @@ describe('group member actions', () => {
     })
 
     it('binds a standalone cleanup retry to the archived row expected membership and cleanupOnly guard so merged or reopened targets stay running', async () => {
-        window.localStorage.setItem(
-            'hapi.dissolve-unconfirmed.v1:scope-1:attempt:retry-1',
-            'merged-archived'
-        )
         const queryClient = new QueryClient()
         const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
         const survivorArchived = vi.fn()
@@ -123,7 +119,12 @@ describe('group member actions', () => {
         const mergedArchived = makeSession({
             id: 'merged-archived',
             active: false,
-            metadata: { path: '/work/app', name: 'Merged archived', lifecycleState: 'archived' }
+            metadata: {
+                path: '/work/app',
+                name: 'Merged archived',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
         })
         render(
             <QueryClientProvider client={queryClient}>
