@@ -4,6 +4,7 @@ import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 
 function getHapiHomeDir(): string {
     return resolveHapiHomeDir();
@@ -13,11 +14,24 @@ function getSharedCachePath(): string {
     return join(getHapiHomeDir(), 'cache', 'cursor-models.json');
 }
 
+function hasUsableModelId(entry: unknown): boolean {
+    if (!entry || typeof entry !== 'object') {
+        return false;
+    }
+    const modelId = (entry as { modelId?: unknown }).modelId;
+    return typeof modelId === 'string' && modelId.trim().length > 0;
+}
+
 function isUsableModelsResponse(response: CursorModelsResponse | null): response is CursorModelsResponse {
-    return Boolean(
-        response?.success
-        && (response.availableModels?.length ?? 0) > 0
-    );
+    const models = response?.availableModels;
+    if (!response?.success || !Array.isArray(models) || models.length === 0) {
+        return false;
+    }
+    if (!models.every(hasUsableModelId)) {
+        return false;
+    }
+    const skus = response.cliModelSkus;
+    return skus === undefined || (Array.isArray(skus) && skus.every(hasUsableModelId));
 }
 
 /**
@@ -99,7 +113,7 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
 export function getResolvedCursorExecutableIdentity(
     options: { cwd?: string } = {}
 ): CursorExecutableIdentity | null {
-    const cwd = options.cwd ?? process.cwd();
+    const cwd = options.cwd ?? getInvokedCwd();
     const resolved = resolveExecutable(getAgentLaunchCommand('cursor'), { cwd });
     if (!resolved) {
         return null;
@@ -140,10 +154,12 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
 
 /** Record the Cursor binary that is about to produce a catalog. */
 export function captureCursorCatalogOriginIdentity(
-    options: { replace?: boolean } = {}
+    options: { replace?: boolean; cwd?: string } = {}
 ): CursorExecutableIdentity | null {
     if (options.replace !== false || catalogOriginExecutable === undefined) {
-        catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+        catalogOriginExecutable = getResolvedCursorExecutableIdentity(
+            options.cwd ? { cwd: options.cwd } : {}
+        );
         catalogCapturedAt = Date.now();
     }
     return catalogOriginExecutable;

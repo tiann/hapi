@@ -31,11 +31,26 @@ describe('agent executable resolution', () => {
             platform: 'win32',
             pathValue: 'C:\\Tools;D:\\Bin',
             pathExt: '.EXE;.CMD',
+            cwd: 'C:\\Work',
         })).toEqual([
+            'C:\\Work\\agent.EXE',
+            'C:\\Work\\agent.CMD',
             'C:\\Tools\\agent.EXE',
             'C:\\Tools\\agent.CMD',
             'D:\\Bin\\agent.EXE',
             'D:\\Bin\\agent.CMD',
+        ])
+    })
+
+    it('skips the Windows current-directory search when NoDefaultCurrentDirectoryInExePath is set', () => {
+        expect(executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: 'C:\\Tools',
+            pathExt: '.CMD',
+            cwd: 'C:\\Work',
+            env: { NoDefaultCurrentDirectoryInExePath: '1' },
+        })).toEqual([
+            'C:\\Tools\\agent.CMD',
         ])
     })
 

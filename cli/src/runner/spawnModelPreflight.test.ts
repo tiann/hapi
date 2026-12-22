@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
@@ -415,5 +415,66 @@ describe('checkSpawnModel', () => {
         });
 
         expect(checkSpawnModel('cursor', undefined)).toEqual({ ok: true });
+    });
+
+    it('treats a malformed cached catalog as unknown instead of throwing', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            const cachePath = join(testHapiHome, 'cache', 'cursor-models.json');
+            const envelope = JSON.parse(readFileSync(cachePath, 'utf8')) as {
+                response: { availableModels: unknown[] };
+            };
+            envelope.response.availableModels = [{}];
+            writeFileSync(cachePath, JSON.stringify(envelope));
+
+            expect(checkSpawnModel('cursor', undefined)).toEqual({ ok: true });
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('captures Cursor identity against the invoked workspace when process cwd differs', () => {
+        const projectRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-source-root-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-source-workspace-'));
+        const previousCwd = process.cwd();
+        const previousPath = process.env.PATH;
+        const previousInvoked = process.env.HAPI_INVOKED_CWD;
+        try {
+            mkdirSync(join(projectRoot, 'bin'), { recursive: true });
+            mkdirSync(join(workspace, 'bin'), { recursive: true });
+            const projectAgent = join(projectRoot, 'bin', 'agent');
+            const workspaceAgent = join(workspace, 'bin', 'agent');
+            writeFileSync(projectAgent, '#!/bin/sh\nexit 0\n');
+            writeFileSync(workspaceAgent, '#!/bin/sh\nexit 0\n');
+            chmodSync(projectAgent, 0o755);
+            chmodSync(workspaceAgent, 0o755);
+            process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
+            process.env.HAPI_INVOKED_CWD = workspace;
+            process.chdir(projectRoot);
+
+            const identity = captureCursorCatalogOriginIdentity();
+            expect(identity?.path).toBe(workspaceAgent);
+
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: workspace }).ok).toBe(false);
+        } finally {
+            process.chdir(previousCwd);
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            if (previousInvoked === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvoked;
+            rmSync(projectRoot, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
     });
 });

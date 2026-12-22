@@ -322,7 +322,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(`[MODEL:${spawnModel}]`, 'system');
             }
 
-            captureCursorCatalogOriginIdentity();
+            captureCursorCatalogOriginIdentity({ cwd: session.path });
             backend = createCursorAcpBackend({
                 cwd: session.path,
                 model: spawnModel,
@@ -438,7 +438,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
-                        captureCursorCatalogOriginIdentity();
+                        captureCursorCatalogOriginIdentity({ cwd: session.path });
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -497,7 +497,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
-                        captureCursorCatalogOriginIdentity();
+                        captureCursorCatalogOriginIdentity({ cwd: session.path });
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -2554,7 +2554,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         resumeSessionId: string;
     }): Promise<void> {
         const session = this.session;
-        captureCursorCatalogOriginIdentity();
+        captureCursorCatalogOriginIdentity({ cwd: session.path });
         const backend = createCursorAcpBackend({
             cwd: session.path,
             model: args.spawnModel,

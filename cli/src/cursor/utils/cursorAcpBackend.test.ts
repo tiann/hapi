@@ -18,6 +18,15 @@ describe('createCursorAcpBackend', () => {
         expect(internal).toBeTruthy();
     });
 
+    it('spawns Cursor in the session workspace cwd', () => {
+        const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+        const internal = backend as unknown as { options?: { spawnCwd?: string } };
+        // Source-mode HAPI runs with bun --cwd at the CLI project root. Cursor
+        // must still inherit the session workspace so PATH lookup matches
+        // catalog identity and spawn preflight.
+        expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+    });
+
     it('passes --model before acp when a concrete model is requested', () => {
         expect(
             buildCursorAcpArgs({

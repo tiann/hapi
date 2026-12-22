@@ -53,6 +53,7 @@ function hasResolvableCommand(spec: AgentLaunchSpec, env: LaunchEnvironment): bo
     const executable = resolveExecutable(spec.command, {
         pathValue: env.PATH,
         pathExt: env.PATHEXT,
+        env,
     })
     if (!executable) return false
 
