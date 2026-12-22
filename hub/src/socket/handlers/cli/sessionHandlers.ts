@@ -99,7 +99,8 @@ const HUB_OWNED_METADATA_KEYS = [
     'jobKeyRedirects',
     'promptTitle',
     'translateInput',
-    'groupLeaderId'
+    'groupLeaderId',
+    'archiveCleanupUnconfirmed'
 ] as const
 
 function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown {

@@ -286,6 +286,7 @@ export const MetadataSchema = z.object({
             lifecycleStateSince: z.number().optional(),
             archivedBy: z.string().optional(),
             archiveReason: z.string().optional(),
+            archiveCleanupUnconfirmed: z.boolean().optional(),
         }).optional(),
     }).optional(),
     ptyResumeAttempt: z.object({
@@ -299,6 +300,7 @@ export const MetadataSchema = z.object({
             lifecycleStateSince: z.number().optional(),
             archivedBy: z.string().optional(),
             archiveReason: z.string().optional(),
+            archiveCleanupUnconfirmed: z.boolean().optional(),
         }).optional(),
     }).optional(),
     tools: z.array(z.string()).optional(),
@@ -337,6 +339,10 @@ export const MetadataSchema = z.object({
     }).nullable().optional(),
     archivedBy: z.string().optional(),
     archiveReason: z.string().optional(),
+    // Hub-owned: set before killing a runner-backed session during archive and
+    // cleared only once the Runner confirms process exit (or on reopen). Keeps
+    // unconfirmed archive cleanup visible across tabs, reloads, crashes, and devices.
+    archiveCleanupUnconfirmed: z.boolean().optional(),
     // Set only after a completed fresh-session clear. The source row remains
     // archived; web clients use this durable link to follow the replacement.
     supersededBySessionId: z.string().optional(),

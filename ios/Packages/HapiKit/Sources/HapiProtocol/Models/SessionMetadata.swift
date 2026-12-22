@@ -115,6 +115,8 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     public var startingMode: SessionStartingMode?
     /// Free-form lifecycle marker (e.g. `running`, `archived`).
     public var lifecycleState: String?
+    /// Hub-owned: runner-backed archive cleanup has not yet been confirmed.
+    public var archiveCleanupUnconfirmed: Bool?
     /// Durable link to the session that replaced this one after a
     /// clear/reopen; used to follow superseding sessions.
     public var supersededBySessionId: String?
@@ -164,6 +166,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         flavor: String? = nil,
         startingMode: SessionStartingMode? = nil,
         lifecycleState: String? = nil,
+        archiveCleanupUnconfirmed: Bool? = nil,
         supersededBySessionId: String? = nil,
         worktree: WorktreeMetadata? = nil,
         groupLeaderId: String? = nil,
@@ -197,6 +200,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.flavor = flavor
         self.startingMode = startingMode
         self.lifecycleState = lifecycleState
+        self.archiveCleanupUnconfirmed = archiveCleanupUnconfirmed
         self.supersededBySessionId = supersededBySessionId
         self.worktree = worktree
         self.groupLeaderId = groupLeaderId

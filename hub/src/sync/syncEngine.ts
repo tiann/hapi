@@ -5114,6 +5114,17 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
+        // Persist unconfirmed cleanup state on runner-backed sessions BEFORE
+        // sending KillSession so that even if the CLI disconnects and marks
+        // itself archived while Runner stop fails (or a client crashes/suspends),
+        // every client sees the session still requires cleanup confirmation.
+        const preMeta = this.sessionCache.getSession(sessionId)?.metadata
+        const preMachineId = preMeta?.codexResumePending?.machineId ?? preMeta?.machineId
+        const preRunnerSpawned = Boolean(preMeta?.codexResumePending) || preMeta?.startedBy === 'runner'
+            || preMeta?.startedFromRunner === true
+        if (preMachineId && preRunnerSpawned && !preMeta?.archiveCleanupUnconfirmed) {
+            this.sessionCache.setArchiveCleanupUnconfirmed(sessionId, true)
+        }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,
         // mid-reconnect, id rotation on resume). Always fall through to the
@@ -5204,9 +5215,10 @@ export class SyncEngine {
 
         // KillSession cleanup writes archive metadata asynchronously; StopSession
         // may terminate the CLI mid-flush. If the row is still not archived,
-        // hub-author the metadata so we do not leave lifecycleState=running.
-        const lifecycleState = this.sessionCache.getSession(sessionId)?.metadata?.lifecycleState
-        if (lifecycleState !== 'archived') {
+        // hub-author the metadata so we do not leave lifecycleState=running, and
+        // always clear any `archiveCleanupUnconfirmed` marker once cleanup succeeds.
+        const latestMeta = this.sessionCache.getSession(sessionId)?.metadata
+        if (latestMeta?.lifecycleState !== 'archived') {
             this.sessionCache.markSessionArchivedFromHub(
                 sessionId,
                 cliUnreachable
@@ -5214,6 +5226,8 @@ export class SyncEngine {
                     : 'Archived from hub (CLI stopped before archive metadata)'
             )
             this.emitCliSessionMetadataUpdate(sessionId)
+        } else if (latestMeta.archiveCleanupUnconfirmed) {
+            this.sessionCache.setArchiveCleanupUnconfirmed(sessionId, false)
         }
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
@@ -6828,6 +6842,7 @@ export class SyncEngine {
                         lifecycleStateSince: metadata.lifecycleStateSince,
                         archivedBy: metadata.archivedBy,
                         archiveReason: metadata.archiveReason,
+                        ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
                     },
                 })
             } catch {
@@ -6896,6 +6911,7 @@ export class SyncEngine {
                         lifecycleStateSince: metadata.lifecycleStateSince,
                         archivedBy: metadata.archivedBy,
                         archiveReason: metadata.archiveReason,
+                        ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
                     },
                 })
             } catch {
@@ -7321,7 +7337,8 @@ export class SyncEngine {
                 lifecycleState: metadata.lifecycleState,
                 archivedBy: metadata.archivedBy,
                 archiveReason: metadata.archiveReason,
-                lifecycleStateSince: metadata.lifecycleStateSince
+                lifecycleStateSince: metadata.lifecycleStateSince,
+                archiveCleanupUnconfirmed: metadata.archiveCleanupUnconfirmed
             }
 
             // #1911 M1: clear runs inside resumeSession immediately before spawn

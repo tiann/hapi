@@ -639,4 +639,42 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await expect(engine.archiveSession(sessionId)).rejects.toThrow()
         expect(cache().getSession(sessionId)?.active).toBe(true)
     })
+
+    it('persists archiveCleanupUnconfirmed across CLI archive metadata until Runner stop confirms exit', async () => {
+        const sessionId = insertActiveSession('sess-unconfirmed-cleanup', 'machine-x', 4321)
+        ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession = async () => {
+            // Confirm hub marked unconfirmed cleanup BEFORE calling killSession,
+            // and simulate the CLI self-archiving while Runner stop still fails.
+            expect(cache().getSession(sessionId)?.metadata?.archiveCleanupUnconfirmed).toBe(true)
+            const current = store.sessions.getSession(sessionId)!
+            store.sessions.updateSessionMetadata(
+                sessionId,
+                {
+                    ...(current.metadata as Record<string, unknown>),
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveCleanupUnconfirmed: undefined
+                },
+                current.metadataVersion,
+                NAMESPACE
+            )
+            cache().refreshSession(sessionId)
+            return { pid: 4321, processStartMarker: 'marker-1' }
+        }
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'still_alive'
+
+        await expect(engine.archiveSession(sessionId)).rejects.toThrow(ArchiveCleanupError)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.archiveCleanupUnconfirmed).toBe(true)
+
+        // Retry succeeds once Runner confirms stop: clears archiveCleanupUnconfirmed even
+        // when lifecycleState was already 'archived' from the CLI.
+        setKillSessionMissingTarget()
+        ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+            async () => 'stopped'
+        await engine.archiveSession(sessionId)
+        expect(cache().getSession(sessionId)?.metadata?.lifecycleState).toBe('archived')
+        expect(cache().getSession(sessionId)?.metadata?.archiveCleanupUnconfirmed).toBeUndefined()
+    })
 })

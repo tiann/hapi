@@ -672,33 +672,64 @@ describe('DissolveGroupDialog', () => {
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
     })
 
-    it('preserves another tab pending dissolve key across an overtaking standalone archive and reload before response', async () => {
+    it('preserves a live same-tab pending dissolve across reload and retires an abandoned crashed HTTP tab pending key after a confirmed retry so the leader can dissolve', async () => {
         const leader = makeSummary({ id: 'leader-1' })
         const member = makeSummary({
             id: 'member-a',
             metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
         })
 
-        // 1. Simulate Tab A having a live pending dissolve key written to shared localStorage
-        // (not in Tab B's in-memory in-flight map).
-        const tabAPendingKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-live'
+        // 1. Simulate Tab A crashing mid-dissolve on plain HTTP (no Web Locks, no pagehide):
+        // an abandoned `:pending:` key remains in shared localStorage while the member looks archived.
+        const crashedHttpPendingKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:crashed-http-tab'
         window.localStorage.setItem(
-            tabAPendingKey,
-            JSON.stringify({ sessionId: 'member-a', startedAt: Date.now() })
+            crashedHttpPendingKey,
+            JSON.stringify({ sessionId: 'member-a', updatedAt: Date.now(), lockOwned: false })
         )
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
-        // 2. Tab B runs a standalone archive that overtakes Tab A and finishes first:
-        // its snapshot skips Tab A's fresh `:pending:` key so the key stays in localStorage.
-        const tabBSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-        await clearCapturedUnconfirmedArchive(tabBSnapshot)
-        expect(window.localStorage.getItem(tabAPendingKey)).not.toBeNull()
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+        // 2. A fresh dissolve retry confirms the member's archive on the hub, retires the
+        // crashed HTTP tab's abandoned pending key, and dissolves the leader cleanly.
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
+        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+            archiveCalls.push([id, opts])
+        })
+        const retryRender = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[{ ...member, active: false, metadata: { ...member.metadata!, lifecycleState: 'archived' } }]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: retryArchive,
+                                getSessions: vi.fn(async () => ({
+                                    sessions: [
+                                        leader,
+                                        { ...member, active: false, metadata: { ...member.metadata!, lifecycleState: 'archived' } }
+                                    ]
+                                })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
 
-        // 3. Even if Tab A started in this tab and reloads (firing pagehide) before its response
-        // arrives after an overtaking standalone archive, pagehide promotes `:pending:` to `:attempt:`
-        // so the reloaded tab still sees the retry and can clear it on confirmed cleanup.
-        window.localStorage.removeItem(tabAPendingKey)
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(archiveCalls).toEqual([
+            ['member-a', { expectedGroupLeaderId: 'leader-1' }],
+            ['leader-1', { expectedGroupLeaderId: null }]
+        ]))
+        expect(window.localStorage.getItem(crashedHttpPendingKey)).toBeNull()
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
+        retryRender.unmount()
+
+        // 3. Same-tab live pending attempt is skipped by an overtaking archive and promoted
+        // to `:attempt:` on `pagehide` so a reload keeps retry visibility.
         const pendingDissolve = vi.fn(() => new Promise<void>(() => {}))
         render(
             <QueryClientProvider client={new QueryClient()}>
@@ -723,7 +754,7 @@ describe('DissolveGroupDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(pendingDissolve).toHaveBeenCalledTimes(1))
 
-        // Overtaking standalone archive does not clear the live `:pending:` key.
+        // Overtaking standalone archive does not clear the live same-tab `:pending:` key.
         await clearCapturedUnconfirmedArchive(await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
@@ -736,7 +767,7 @@ describe('DissolveGroupDialog', () => {
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
     })
 
-    it('keeps a live pending dissolve protected across tabs past the stale threshold via heartbeats', async () => {
+    it('preserves another tab pending retry when its heartbeat renews before cleanup runs, and blocks leader dissolve when the hub marks archiveCleanupUnconfirmed', async () => {
         vi.useFakeTimers()
         try {
             const leader = makeSummary({ id: 'leader-1' })
@@ -751,7 +782,7 @@ describe('DissolveGroupDialog', () => {
                 else finishLeaderDissolve = resolve
             }))
 
-            render(
+            const firstView = render(
                 <QueryClientProvider client={new QueryClient()}>
                     <ToastProvider>
                         <I18nProvider>
@@ -775,70 +806,84 @@ describe('DissolveGroupDialog', () => {
             await vi.advanceTimersByTimeAsync(0)
             expect(dissolveArchive).toHaveBeenCalledTimes(1)
 
-            // Advance 6 minutes (> 5-minute stale threshold): heartbeats keep the pending key fresh.
-            await vi.advanceTimersByTimeAsync(6 * 60_000)
-
-            // Simulate another tab scanning localStorage directly (bypassing Tab A's in-memory map
-            // by copying the refreshed pending key under another attempt id and running capture/clear).
+            // Capture another tab's HTTP pending key before its next heartbeat fires.
             const liveKey = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i))
                 .find((k): k is string => Boolean(k?.includes(':pending:')))
             expect(liveKey).toBeDefined()
-            const rawValue = window.localStorage.getItem(liveKey!)!
             const crossTabKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:other-tab-live'
-            window.localStorage.setItem(crossTabKey, rawValue)
+            const initialRaw = window.localStorage.getItem(liveKey!)!
+            window.localStorage.setItem(crossTabKey, initialRaw)
 
-            // Another tab's standalone archive must NOT clear a pending key whose ownership
-            // cannot be verified (no Web Locks on plain HTTP).
-            await clearCapturedUnconfirmedArchive(await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
+            const tabBSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
+            expect(tabBSnapshot.pendingKeys).toHaveLength(1)
+
+            // Tab A heartbeats while Tab B's archive is in flight -> Tab B's cleanup preserves it.
+            await vi.advanceTimersByTimeAsync(30_000)
+            window.localStorage.setItem(crossTabKey, window.localStorage.getItem(liveKey!)!)
+            await clearCapturedUnconfirmedArchive(tabBSnapshot)
             expect(window.localStorage.getItem(crossTabKey)).not.toBeNull()
             expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
-            // Even after heartbeats stop for > 5 minutes (e.g. a suspended tab on plain HTTP),
-            // another tab's archive still preserves the unverified pending key.
+            // Clean up first dissolve.
             window.localStorage.removeItem(crossTabKey)
             finishMemberDissolve()
             await vi.advanceTimersByTimeAsync(0)
             finishLeaderDissolve()
             await vi.advanceTimersByTimeAsync(0)
-            window.localStorage.setItem(crossTabKey, rawValue)
-            await vi.advanceTimersByTimeAsync(6 * 60_000)
-            await clearCapturedUnconfirmedArchive(await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
-            expect(window.localStorage.getItem(crossTabKey)).not.toBeNull()
-            expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+            firstView.unmount()
+
+            // Even if a suspended HTTP tab's local pending key was cleared earlier, a delayed
+            // archive leaving `metadata.archiveCleanupUnconfirmed === true` on the hub still
+            // prevents another dissolve from skipping the member and stopping the leader.
+            const hubUnconfirmedMember = makeSummary({
+                id: 'member-a',
+                active: false,
+                metadata: {
+                    path: '/work/app',
+                    name: 'Member A',
+                    groupLeaderId: 'leader-1',
+                    lifecycleState: 'archived',
+                    archiveCleanupUnconfirmed: true
+                }
+            })
+            const secondArchive = vi.fn(async () => {})
+            render(
+                <QueryClientProvider client={new QueryClient()}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <DissolveGroupDialog
+                                leader={leader}
+                                members={[makeSummary({
+                                    id: 'member-b',
+                                    metadata: { path: '/work/app', name: 'Member B', groupLeaderId: 'leader-1' }
+                                })]}
+                                leaderTitle="Leader"
+                                api={{
+                                    archiveSession: secondArchive,
+                                    getSessions: vi.fn(async () => ({
+                                        sessions: [
+                                            leader,
+                                            hubUnconfirmedMember,
+                                            { ...member, id: 'member-b', active: false }
+                                        ]
+                                    })),
+                                    getReadStateScope: () => 'scope-1'
+                                } as unknown as ApiClient}
+                                onClose={vi.fn()}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+            await vi.advanceTimersByTimeAsync(0)
+            expect(secondArchive).toHaveBeenCalledTimes(1)
+            expect(secondArchive).toHaveBeenCalledWith('member-b', { expectedGroupLeaderId: 'leader-1' })
+            expect(secondArchive).not.toHaveBeenCalledWith('leader-1', expect.anything())
         } finally {
             vi.useRealTimers()
         }
-    })
-
-    it('preserves another tab pending retry when that tab is suspended without Web Locks and its heartbeat stays stale during cleanup', async () => {
-        const key = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-suspended-http'
-        const staleTime = Date.now() - 10 * 60_000
-
-        // Tab A wrote a non-lock-owned pending retry (HTTP tailnet) and remained suspended
-        // with a stale heartbeat throughout Tab B's standalone archive.
-        window.localStorage.setItem(key, JSON.stringify({
-            sessionId: 'member-a',
-            updatedAt: staleTime,
-            lockOwned: false
-        }))
-
-        const tabBSnapshot = await captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
-        expect(tabBSnapshot.pendingKeys).toEqual([])
-        await clearCapturedUnconfirmedArchive(tabBSnapshot)
-        expect(window.localStorage.getItem(key)).not.toBeNull()
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
-
-        // Even if a pre-populated snapshot references an unverified pending key, clearing skips it.
-        await clearCapturedUnconfirmedArchive({
-            scope: 'scope-1',
-            sessionId: 'member-a',
-            attemptKeys: [],
-            pendingKeys: [{ key, updatedAt: staleTime, lockOwned: false }],
-            unsavedAttemptIds: [],
-            hadLegacyEntry: false
-        })
-        expect(window.localStorage.getItem(key)).not.toBeNull()
-        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
     })
 
     it('keeps a lock-owned pending retry protected across a long freeze until the lock is released', async () => {

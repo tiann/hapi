@@ -2432,6 +2432,33 @@ describe('sessions routes', () => {
             expect(calls).toEqual([])
         })
 
+        it('allows retrying archive on an inactive row with archiveCleanupUnconfirmed set', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    lifecycleState: 'archived',
+                    archiveCleanupUnconfirmed: true
+                }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
+
         it('returns 409 session-archive-in-progress when regrouping conflicts with an in-flight archive', async () => {
             const session = createSession({
                 active: true,

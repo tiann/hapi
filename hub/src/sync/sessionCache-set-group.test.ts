@@ -298,4 +298,22 @@ describe('setSessionGroup', () => {
         expect(leaderOf(leaderB.id)).toBe(memberFromA.id)
         expect(leaderOf(siblingOfB.id)).toBe(memberFromA.id)
     })
+
+    it('throws SessionGroupMembershipConflictError when expectedGroupLeaderId is supplied after the member already left', () => {
+        const { cache, make } = setup()
+        const leader = make('leader')
+        const member = make('member', leader.id)
+
+        cache.setSessionGroup(member.id, 'leave')
+
+        // Stale regroup carrying the former leader ID reports membership conflict (409 group-membership-changed)
+        // rather than generic ungrouped error.
+        expect(() => cache.setSessionGroup(member.id, 'lead', { expectedGroupLeaderId: leader.id }))
+            .toThrow(SessionGroupMembershipConflictError)
+        expect(() => cache.setSessionGroup(member.id, 'leave', { expectedGroupLeaderId: leader.id }))
+            .toThrow(SessionGroupMembershipConflictError)
+        // Without an expectation, an ungrouped session still reports the generic error.
+        expect(() => cache.setSessionGroup(member.id, 'leave'))
+            .toThrow('Session is not in a group')
+    })
 })

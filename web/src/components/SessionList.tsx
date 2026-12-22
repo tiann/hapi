@@ -2305,9 +2305,21 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // Subscribe only to this session's cleanup retry boolean so retry updates
     // for unrelated sessions do not re-render every mounted row.
     const hasPendingArchiveRetry = useHasUnconfirmedArchive(api?.getReadStateScope?.() ?? null, s.id)
+    const isHubUnconfirmedArchive = s.metadata?.archiveCleanupUnconfirmed === true
+    const isCleanupRetryOnly = !s.active
+        && !isLiveLifecycleState(s.metadata?.lifecycleState)
+        && (isHubUnconfirmedArchive || hasPendingArchiveRetry)
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
-    const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState) || hasPendingArchiveRetry
+    const canArchive = s.active
+        || isLiveLifecycleState(s.metadata?.lifecycleState)
+        || isHubUnconfirmedArchive
+        || hasPendingArchiveRetry
+    const handleArchiveSession = () => archiveSession(
+        isCleanupRetryOnly
+            ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null }
+            : undefined
+    )
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
@@ -2317,7 +2329,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
             return
         }
         try {
-            await archiveSession()
+            await handleArchiveSession()
             addToast({
                 title: t('session.archived.title'),
                 body: getSessionTitle(s),
@@ -2738,7 +2750,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                     sessionId={s.id}
                     sessionName={sessionName}
                     active={s.active}
-                    onConfirm={archiveSession}
+                    onConfirm={handleArchiveSession}
                     isPending={isPending}
                 />
             ) : null}

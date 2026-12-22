@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
@@ -92,7 +92,7 @@ describe('group member actions', () => {
         fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
 
-        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('member'))
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('member', { expectedGroupLeaderId: null }))
         await waitFor(() => {
             expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
         })
@@ -100,6 +100,65 @@ describe('group member actions', () => {
         // Once cleanup is confirmed, Archive is no longer shown on the archived standalone row.
         openMenu('member')
         expect(screen.queryByRole('menuitem', { name: 'Archive' })).toBeNull()
+    })
+
+    it('binds a standalone cleanup retry to the archived row expected membership so a merged-away row leaves an active survivor running', async () => {
+        window.localStorage.setItem(
+            'hapi.dissolve-unconfirmed.v1:scope-1:attempt:retry-1',
+            'merged-archived'
+        )
+        const queryClient = new QueryClient()
+        const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+        const survivorArchived = vi.fn()
+        const archiveSession = vi.fn(async (sessionId: string, options?: { expectedGroupLeaderId?: string | null }) => {
+            // Simulate hub rejecting a merged-session redirect when expectedGroupLeaderId is supplied,
+            // while an unguarded archive would have redirected and archived the active survivor.
+            if (sessionId === 'merged-archived') {
+                if (options?.expectedGroupLeaderId !== undefined) {
+                    throw new ApiError('Session group membership changed', 409, 'group-membership-changed')
+                }
+                survivorArchived('active-survivor')
+            }
+        })
+        const mergedArchived = makeSession({
+            id: 'merged-archived',
+            active: false,
+            metadata: { path: '/work/app', name: 'Merged archived', lifecycleState: 'archived' }
+        })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[mergedArchived]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={{
+                                archiveSession,
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByTitle('/work/app'))
+        openMenu('merged-archived')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+        await waitFor(() => {
+            expect(archiveSession).toHaveBeenCalledWith('merged-archived', { expectedGroupLeaderId: null })
+        })
+        expect(survivorArchived).not.toHaveBeenCalled()
+        await waitFor(() => {
+            expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] })
+        })
     })
 
     it('invalidates the session list query when regrouping fails with a stale membership conflict', async () => {

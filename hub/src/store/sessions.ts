@@ -580,6 +580,8 @@ export function updateSessionMetadata(
         allowTitleUpdate?: boolean
         /** Keep machine-spawn stub tag so adoptPreallocatedSession can still bind. */
         preservePreallocation?: boolean
+        /** Hub-authorized clear of `metadata.archiveCleanupUnconfirmed` after Runner confirms exit or on reopen. */
+        allowClearArchiveCleanupUnconfirmed?: boolean
         titleLocked?: boolean
         inheritTitleLockFrom?: string
     }
@@ -620,6 +622,15 @@ export function updateSessionMetadata(
                 && !allowUnarchive
             ) {
                 merged = preserveHubArchiveOnMerged(prior, merged)
+            }
+
+            if (
+                isPlainObject(prior)
+                && prior.archiveCleanupUnconfirmed === true
+                && !options?.allowClearArchiveCleanupUnconfirmed
+                && isPlainObject(merged)
+            ) {
+                merged = { ...merged, archiveCleanupUnconfirmed: true }
             }
 
             const result = updateVersionedField({
@@ -729,14 +740,14 @@ export function setSessionGroup(
             throw new Error('Session not found')
         }
         const oldLeader = groupLeaderOfMetadata(target.metadata)
-        if (!oldLeader) {
-            throw new Error('Session is not in a group')
-        }
         if (
             options?.expectedGroupLeaderId !== undefined
             && oldLeader !== options.expectedGroupLeaderId
         ) {
             throw new SessionGroupMembershipConflictError()
+        }
+        if (!oldLeader) {
+            throw new Error('Session is not in a group')
         }
         // A failed pre-exec machine spawn deletes an unadopted stub row; never
         // let other group members point at a stub the hub may still delete.

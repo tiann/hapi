@@ -83,6 +83,7 @@ export class SessionStore {
             allowUnarchive?: boolean
             allowTitleUpdate?: boolean
             preservePreallocation?: boolean
+            allowClearArchiveCleanupUnconfirmed?: boolean
             titleLocked?: boolean
             inheritTitleLockFrom?: string
         }

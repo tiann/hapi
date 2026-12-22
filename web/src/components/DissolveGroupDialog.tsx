@@ -431,6 +431,14 @@ export async function captureUnconfirmedArchiveSnapshot(
             if (record.lockOwned && hasWebLocks) {
                 if (await isPendingLockHeld(key)) continue
                 pendingKeys.push({ key, updatedAt: record.updatedAt, lockOwned: true })
+            } else {
+                // Plain HTTP without Web Locks: capture the observed timestamp
+                // so a hub-confirmed retry can retire an abandoned crashed-tab
+                // record while still preserving any live tab that renews its
+                // heartbeat; suspended tabs whose delayed archive later fails
+                // Runner cleanup remain protected server-side by the hub's
+                // persisted `metadata.archiveCleanupUnconfirmed` flag.
+                pendingKeys.push({ key, updatedAt: record.updatedAt, lockOwned: false })
             }
         }
     }
@@ -550,19 +558,26 @@ export async function clearCapturedUnconfirmedArchive(
                 }
             }
             for (const { key, updatedAt, lockOwned } of snapshot.pendingKeys) {
-                if (!lockOwned || !locks) continue
                 const attemptId = key.slice(pendingPrefix.length)
                 if (inFlightPendingAttempts.has(attemptId)) continue
-                try {
-                    await locks.request(key, { ifAvailable: true }, (lock) => {
-                        if (!lock) return
-                        const latest = parsePendingValue(localStorage.getItem(key))
-                        if (latest?.sessionId === sessionId && latest.updatedAt === updatedAt) {
-                            localStorage.removeItem(key)
-                            changed = true
-                        }
-                    })
-                } catch { /* ignore */ }
+                if (lockOwned && locks) {
+                    try {
+                        await locks.request(key, { ifAvailable: true }, (lock) => {
+                            if (!lock) return
+                            const latest = parsePendingValue(localStorage.getItem(key))
+                            if (latest?.sessionId === sessionId && latest.updatedAt === updatedAt) {
+                                localStorage.removeItem(key)
+                                changed = true
+                            }
+                        })
+                    } catch { /* ignore */ }
+                } else {
+                    const latest = parsePendingValue(localStorage.getItem(key))
+                    if (latest?.sessionId === sessionId && latest.updatedAt === updatedAt) {
+                        localStorage.removeItem(key)
+                        changed = true
+                    }
+                }
             }
 
             if (snapshot.hadLegacyEntry) {

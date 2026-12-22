@@ -11,6 +11,7 @@ const ARCHIVED_LIFECYCLE_KEYS = [
     'archivedBy',
     'archiveReason',
     'lifecycleStateSince',
+    'archiveCleanupUnconfirmed',
 ] as const
 
 /**
@@ -40,12 +41,13 @@ export function stripIncomingArchivedLifecycle(
  */
 export function withoutArchivedLifecycleFields<T extends Record<string, unknown>>(
     metadata: T,
-): Omit<T, 'lifecycleState' | 'archivedBy' | 'archiveReason' | 'lifecycleStateSince'> {
+): Omit<T, 'lifecycleState' | 'archivedBy' | 'archiveReason' | 'lifecycleStateSince' | 'archiveCleanupUnconfirmed'> {
     const {
         lifecycleState: _lifecycleState,
         archivedBy: _archivedBy,
         archiveReason: _archiveReason,
         lifecycleStateSince: _lifecycleStateSince,
+        archiveCleanupUnconfirmed: _archiveCleanupUnconfirmed,
         ...rest
     } = metadata
     return rest

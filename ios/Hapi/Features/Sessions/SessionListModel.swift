@@ -1315,8 +1315,9 @@ final class SessionListModel {
         let store = sessionStore
         let dissolveStore = self.dissolveStore
         let retrySnapshot = dissolveStore.captureSnapshot(sessionId: sessionId)
-        let retryOnly = store.sessions.first { $0.id == sessionId }?.active == false
-            && dissolveStore.isUnconfirmed(sessionId)
+        let targetSession = store.sessions.first { $0.id == sessionId }
+        let retryOnly = targetSession?.active == false
+            && (targetSession?.metadata?.archiveCleanupUnconfirmed == true || dissolveStore.isUnconfirmed(sessionId))
         Task {
             do {
                 if retryOnly {

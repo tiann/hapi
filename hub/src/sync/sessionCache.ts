@@ -2037,22 +2037,21 @@ export class SessionCache {
      * `archiveSession` flow still marks the session inactive in cache via
      * `handleSessionEnd`, just without flipping the persisted lifecycle.
      */
-    markSessionArchivedFromHub(sessionId: string, reason: string): void {
+    setArchiveCleanupUnconfirmed(sessionId: string, unconfirmed: boolean): void {
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
             if (!session) return
             const current = session.metadata
             if (!current) return
-            if (current.lifecycleState === 'archived') {
+            if ((current.archiveCleanupUnconfirmed === true) === unconfirmed) {
                 return
             }
 
-            const next: Record<string, unknown> = {
-                ...current,
-                lifecycleState: 'archived',
-                lifecycleStateSince: Date.now(),
-                archivedBy: 'hub',
-                archiveReason: reason
+            const next: Record<string, unknown> = { ...current }
+            if (unconfirmed) {
+                next.archiveCleanupUnconfirmed = true
+            } else {
+                delete next.archiveCleanupUnconfirmed
             }
 
             const result = this.store.sessions.updateSessionMetadata(
@@ -2060,7 +2059,55 @@ export class SessionCache {
                 next,
                 session.metadataVersion,
                 session.namespace,
-                { touchUpdatedAt: false }
+                {
+                    touchUpdatedAt: false,
+                    preservePreallocation: true,
+                    ...(unconfirmed ? {} : { allowClearArchiveCleanupUnconfirmed: true })
+                }
+            )
+
+            if (result.result === 'error') {
+                throw new Error('Failed to update archive cleanup state')
+            }
+
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        throw new Error('Session was modified concurrently while updating archive cleanup state')
+    }
+
+    markSessionArchivedFromHub(sessionId: string, reason: string): void {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) return
+            const current = session.metadata
+            if (!current) return
+            if (current.lifecycleState === 'archived' && !current.archiveCleanupUnconfirmed) {
+                return
+            }
+
+            const next: Record<string, unknown> = current.lifecycleState === 'archived'
+                ? { ...current }
+                : {
+                    ...current,
+                    lifecycleState: 'archived',
+                    lifecycleStateSince: Date.now(),
+                    archivedBy: 'hub',
+                    archiveReason: reason
+                }
+            delete next.archiveCleanupUnconfirmed
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false, allowClearArchiveCleanupUnconfirmed: true }
             )
 
             if (result.result === 'error') {
@@ -2594,6 +2641,7 @@ export class SessionCache {
             delete next.lifecycleState
             delete next.archivedBy
             delete next.archiveReason
+            delete next.archiveCleanupUnconfirmed
             next.lifecycleStateSince = Date.now()
 
             let cursorSessionProtocol: 'acp' | 'stream-json' | undefined
@@ -2614,7 +2662,7 @@ export class SessionCache {
                 session.metadataVersion,
                 session.namespace,
                 // #1911 M1: store rejects un-archive unless hub reopen opts in.
-                { touchUpdatedAt: false, allowUnarchive: true }
+                { touchUpdatedAt: false, allowUnarchive: true, allowClearArchiveCleanupUnconfirmed: true }
             )
 
             if (result.result === 'error') {
@@ -2651,6 +2699,7 @@ export class SessionCache {
             archivedBy?: string
             archiveReason?: string
             lifecycleStateSince?: number
+            archiveCleanupUnconfirmed?: boolean
         }
     ): Promise<void> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch. This is the
@@ -2684,13 +2733,21 @@ export class SessionCache {
             } else {
                 delete next.lifecycleStateSince
             }
+            if (snapshot.archiveCleanupUnconfirmed !== undefined) {
+                next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
+            } else {
+                delete next.archiveCleanupUnconfirmed
+            }
 
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
                 next,
                 session.metadataVersion,
                 session.namespace,
-                { touchUpdatedAt: false }
+                {
+                    touchUpdatedAt: false,
+                    allowClearArchiveCleanupUnconfirmed: snapshot.archiveCleanupUnconfirmed !== true
+                }
             )
 
             if (result.result === 'error') {

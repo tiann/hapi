@@ -1277,9 +1277,10 @@ export function createSessionsRoutes(
         }
 
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
+        const archiveCleanupUnconfirmed = sessionResult.session.metadata?.archiveCleanupUnconfirmed === true
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+        if (!runnerOwned && !archiveCleanupUnconfirmed && !sessionResult.session.active && lifecycleState === 'archived') {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
@@ -1287,7 +1288,8 @@ export function createSessionsRoutes(
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
         if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
-            && !(runnerOwned && lifecycleState === 'archived')) {
+            && !(runnerOwned && lifecycleState === 'archived')
+            && !archiveCleanupUnconfirmed) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
 

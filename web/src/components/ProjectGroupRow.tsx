@@ -14,9 +14,12 @@ import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
-// Same liveness the hub archive route accepts.
+// Same liveness the hub archive route accepts, including hub-persisted
+// unconfirmed Runner archive cleanup so no client skips a pending retry.
 export function isArchivable(session: SessionSummary): boolean {
-    return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
+    return session.active
+        || isLiveLifecycleState(session.metadata?.lifecycleState)
+        || session.metadata?.archiveCleanupUnconfirmed === true
 }
 
 /**
@@ -65,9 +68,12 @@ export function ProjectGroupRow(props: {
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
             const results = await Promise.allSettled(liveSessions.map((s) => {
+                const cleanupRetryOnly = !s.active && !isLiveLifecycleState(s.metadata?.lifecycleState)
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(s.id),
-                    mutationFn: () => api.archiveSession(s.id)
+                    mutationFn: () => cleanupRetryOnly
+                        ? api.archiveSession(s.id, { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null })
+                        : api.archiveSession(s.id)
                 })
                 // Detach once settled so the mutation can be garbage-collected.
                 return observer.mutate().finally(() => observer.reset())
