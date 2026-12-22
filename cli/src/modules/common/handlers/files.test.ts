@@ -511,6 +511,9 @@ describe('file RPC handlers', () => {
     })
 
     it.each([
+        { location: 'unresolved alias', maxBytes: undefined },
+        { location: 'direct via configured alias', maxBytes: undefined },
+        { location: 'direct via configured alias', maxBytes: 1024 },
         { location: 'relative', maxBytes: undefined },
         { location: 'relative', maxBytes: 1024 },
         { location: 'absolute', maxBytes: undefined },
@@ -522,11 +525,23 @@ describe('file RPC handlers', () => {
         await mkdir(nested)
         await writeFile(join(nested, 'notes.md'), 'slow')
         const canonicalFile = await realpath(join(nested, 'notes.md'))
-        const requested = location === 'absolute' ? join(nested, 'notes.md') : location === 'relative' ? join('shared', 'notes.md') : 'notes.md'
+        const configured = location.endsWith('alias') ? join(fixtureDir, 'alias') : nested
+        if (configured !== nested) await symlink(nested, configured, process.platform === 'win32' ? 'junction' : 'dir')
+        const requested = location === 'absolute' ? join(nested, 'notes.md')
+            : location === 'producing root' ? 'notes.md' : join('shared', 'notes.md')
         await mkdir(join(readRoot, 'shared'))
-        await writeFile(join(readRoot, location === 'relative' ? requested : 'notes.md'), 'fallback')
-        vi.stubEnv('HAPI_READ_ROOTS', [nested, readRoot].join(delimiter))
+        await writeFile(join(readRoot, location === 'absolute' ? 'notes.md' : requested), 'fallback')
+        vi.stubEnv('HAPI_READ_ROOTS', [configured, readRoot].join(delimiter))
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let probing!: () => void
+        const probeStarted = new Promise<void>(resolve => { probing = resolve })
+        if (location === 'unresolved alias') {
+            vi.mocked(realpath).mockImplementation((path, options) => {
+                if (String(path) !== configured) return fs.realpath(path, options)
+                probing()
+                return new Promise(() => {})
+            })
+        }
         let start!: () => void
         let release!: () => void
         const started = new Promise<void>(resolve => { start = resolve })
@@ -537,6 +552,10 @@ describe('file RPC handlers', () => {
         vi.useFakeTimers()
         let settled = false
         const response = read(requested, maxBytes).then(result => { settled = true; return result })
+        if (location === 'unresolved alias') {
+            await probeStarted
+            await vi.advanceTimersByTimeAsync(5000)
+        }
         await started
         try {
             await vi.advanceTimersByTimeAsync(5000)
@@ -713,6 +732,85 @@ describe('file RPC handlers', () => {
         expect(vi.getTimerCount()).toBe(0)
     })
 
+    it.each(['relative', 'outside'])('reports a producing directory timeout only for a relevant %s lookup', async mode => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        await writeFile(join(readRoot, 'image.png'), 'original')
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        const directory = await realpath(readRoot)
+        let start!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        vi.mocked(stat).mockImplementation((path, options) => {
+            if (String(path) !== directory) return fs.stat(path, options)
+            start()
+            return new Promise(() => {})
+        })
+        if (mode === 'outside') {
+            await writeFile(join(fixtureDir, 'outside.png'), 'private')
+            await symlink(join(fixtureDir, 'outside.png'), join(rootDir, 'image.png'), 'file')
+        }
+        vi.useFakeTimers()
+        const response = read('image.png', 1024)
+        await started
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(await response).toMatchObject({
+            success: false, reason: mode === 'relative' ? 'read-failed' : 'outside-workspace'
+        })
+        expect(open).not.toHaveBeenCalled()
+    })
+
+    it.each(['retry', 'fallback', 'invalid'])('checks directory metadata before reading a linked image (%s)', async mode => {
+        const alias = join(fixtureDir, 'alias')
+        const fallback = join(fixtureDir, 'fallback')
+        await symlink(readRoot, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        await symlink(readRoot, join(rootDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir')
+        const requested = join('linked', 'image.png')
+        const image = join(readRoot, 'image.png')
+        await writeFile(image, 'original')
+        await mkdir(join(fallback, 'linked'), { recursive: true })
+        if (mode === 'fallback') await writeFile(join(fallback, requested), 'copy')
+        vi.stubEnv('HAPI_READ_ROOTS', [alias, fallback].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        const directory = await realpath(readRoot)
+        let start!: () => void
+        let release!: () => void
+        const started = new Promise<void>(resolve => { start = resolve })
+        vi.mocked(stat).mockImplementation((path, options) => {
+            if (String(path) !== directory) return fs.stat(path, options)
+            if (mode === 'invalid') return fs.stat(image, options)
+            return new Promise(resolve => {
+                start()
+                release = () => { void fs.stat(path, options).then(resolve) }
+            })
+        })
+        vi.useFakeTimers()
+        const response = read(requested, 1024)
+        if (mode !== 'invalid') {
+            await started
+            await vi.advanceTimersByTimeAsync(5000)
+        }
+        try {
+            expect(await response).toMatchObject(mode === 'fallback'
+                ? { success: true, content: Buffer.from('copy').toString('base64') }
+                : { success: false, reason: mode === 'retry' ? 'read-failed' : 'outside-workspace' })
+            expect(open).not.toHaveBeenCalledWith(image, expect.anything())
+        } finally {
+            release?.()
+            vi.mocked(stat).mockReset()
+        }
+        if (mode === 'retry') {
+            await vi.waitFor(async () => expect(await read(requested, 1024)).toMatchObject({
+                success: true, content: Buffer.from('original').toString('base64')
+            }))
+        }
+    })
+
+    it('classifies a missing absolute target through a workspace link inside a configured root', async () => {
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        const link = join(rootDir, 'linked')
+        await symlink(readRoot, link, process.platform === 'win32' ? 'junction' : 'dir')
+        expect(await read(join(link, 'missing.png'), 1024)).toMatchObject({ success: false, reason: 'not-found' })
+    })
+
     it('does not restore a timed-out root grant when its probe finishes late', async () => {
         const slowRoot = join(fixtureDir, 'slow-root')
         await mkdir(slowRoot)
@@ -752,7 +850,7 @@ describe('file RPC handlers', () => {
         finishSlow(slowCanonical)
         await vi.advanceTimersByTimeAsync(0)
         finishHealthy(readCanonical)
-        expect(await response).toMatchObject({ success: false, error: expect.stringContaining('resolved path is outside') })
+        expect(await response).toMatchObject({ success: false, reason: 'read-failed', error: expect.stringContaining('ETIMEDOUT') })
         expect(readFile).not.toHaveBeenCalled()
         expect(open).not.toHaveBeenCalled()
         expect(vi.getTimerCount()).toBe(0)
