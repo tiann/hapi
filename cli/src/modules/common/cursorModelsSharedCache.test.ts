@@ -145,7 +145,10 @@ describe('cursorModelsSharedCache', () => {
     test('merges concurrent SKU additions that share a capture revision', () => {
         writeSharedCursorModelsCache({
             success: true,
-            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            availableModels: [
+                { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+            ],
             currentModelId: 'composer-2.5[fast=true]',
             cliModelSkus: [{ modelId: 'composer-2.5', name: 'Composer 2.5' }]
         });
@@ -153,7 +156,10 @@ describe('cursorModelsSharedCache', () => {
 
         writeSharedCursorModelsCache({
             success: true,
-            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            availableModels: [
+                { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+            ],
             currentModelId: 'composer-2.5[fast=true]',
             cliModelSkus: [
                 { modelId: 'composer-2.5', name: 'Composer 2.5' },
@@ -166,7 +172,10 @@ describe('cursorModelsSharedCache', () => {
         });
         writeSharedCursorModelsCache({
             success: true,
-            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            availableModels: [
+                { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }
+            ],
             currentModelId: 'composer-2.5[fast=true]',
             cliModelSkus: [
                 { modelId: 'composer-2.5', name: 'Composer 2.5' },
@@ -211,6 +220,29 @@ describe('cursorModelsSharedCache', () => {
             const rewritten = cursorExecutableIdentityFromResolvedPath(shim);
             expect(rewritten?.realPath).toBe(join(upgradedDir, 'index.js'));
             expect(rewritten?.size).not.toBe(second?.size);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('changes identity when a launcher shim is rewritten in place', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-retarget-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(shim, '@echo off\r\nrem old\r\n');
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# old launcher\n');
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
+            writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
+
+            const first = cursorExecutableIdentityFromResolvedPath(shim);
+            expect(first).not.toBeNull();
+
+            writeFileSync(shim, '@echo off\r\nrem retargeted\r\n');
+            const second = cursorExecutableIdentityFromResolvedPath(shim);
+            expect(second).not.toBeNull();
+            expect(second).not.toEqual(first);
         } finally {
             rmSync(root, { recursive: true, force: true });
         }

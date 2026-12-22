@@ -123,6 +123,37 @@ describe('checkSpawnModel', () => {
         }
     });
 
+    it('rejects a retired SKU family after a fresh capture drops that family', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[thinking]' },
+                    { modelId: 'retired-family[thinking]' }
+                ],
+                currentModelId: 'composer-2.5[thinking]',
+                cliModelSkus: [
+                    { modelId: 'composer-2.5', name: 'Composer 2.5' },
+                    { modelId: 'retired-family', name: 'Retired Family' }
+                ]
+            });
+            expect(checkSpawnModel('cursor', 'retired-family').ok).toBe(true);
+
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+
+            expect(readSharedCursorModelsCacheEnvelope()?.response.cliModelSkus?.map((row) => row.modelId) ?? [])
+                .not.toContain('retired-family');
+            expect(checkSpawnModel('cursor', 'retired-family').ok).toBe(false);
+        } finally {
+            fake.restore();
+        }
+    });
+
     it('allows a missing model when a fresh version 2 cache has no executable identity', () => {
         mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
         writeFileSync(
@@ -504,6 +535,9 @@ describe('checkSpawnModel', () => {
     });
 
     it('allows a missing model after a Cursor symlink switches to a same-mtime target', () => {
+        if (process.platform === 'win32') {
+            return;
+        }
         const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-bin-'));
         const versions = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-ver-'));
         const previousPath = process.env.PATH;
@@ -517,7 +551,7 @@ describe('checkSpawnModel', () => {
             const stamp = new Date('2026-01-01T00:00:00Z');
             utimesSync(first, stamp, stamp);
             utimesSync(second, stamp, stamp);
-            const link = join(binDir, process.platform === 'win32' ? 'agent.cmd' : 'agent');
+            const link = join(binDir, 'agent');
             symlinkSync(first, link);
             process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
             seedCursorModelsCache({
@@ -535,6 +569,34 @@ describe('checkSpawnModel', () => {
             else process.env.PATH = previousPath;
             rmSync(binDir, { recursive: true, force: true });
             rmSync(versions, { recursive: true, force: true });
+        }
+    });
+
+    it('allows a missing model after a Windows launcher payload switches versions', () => {
+        if (process.platform !== 'win32') {
+            return;
+        }
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-win-payload-'));
+        const previousPath = process.env.PATH;
+        try {
+            writeCursorAgentFixture(binDir);
+            process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            const upgradedDir = join(binDir, 'versions', '2026.02.01-bbbbbbb');
+            mkdirSync(upgradedDir, { recursive: true });
+            writeFileSync(join(upgradedDir, 'node.exe'), 'node');
+            writeFileSync(join(upgradedDir, 'index.js'), 'v2');
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(binDir, { recursive: true, force: true });
         }
     });
 

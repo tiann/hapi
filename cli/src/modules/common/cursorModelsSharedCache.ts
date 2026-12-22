@@ -3,6 +3,11 @@ import { homedir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
+import {
+    cursorCliSkuBaseId,
+    cursorModelBaseId,
+    cursorModelBaseMatches
+} from '@hapi/protocol';
 import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
 import { isBunCompiled, projectPath } from '@/projectPath';
@@ -21,6 +26,19 @@ function hasUsableModelId(entry: unknown): boolean {
     }
     const modelId = (entry as { modelId?: unknown }).modelId;
     return typeof modelId === 'string' && modelId.trim().length > 0;
+}
+
+function filterCliSkusToAvailableFamilies(
+    skus: readonly { modelId: string; name?: string }[],
+    availableModels: readonly { modelId: string }[] | undefined
+): { modelId: string; name?: string }[] {
+    const bases = (availableModels ?? [])
+        .map((entry) => cursorModelBaseId(entry.modelId))
+        .filter((base) => base.length > 0);
+    return skus.filter((entry) => {
+        const skuBase = cursorCliSkuBaseId(entry.modelId);
+        return bases.some((base) => cursorModelBaseMatches(skuBase, base));
+    });
 }
 
 function mergeCliModelSkuLists(
@@ -198,6 +216,33 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
     return realPath;
 }
 
+function uniqueExistingFiles(paths: string[]): string[] {
+    const seen = new Set<string>();
+    const files: string[] = [];
+    for (const candidate of paths) {
+        if (!candidate || !existsSync(candidate) || !statSync(candidate).isFile()) {
+            continue;
+        }
+        const real = realpathSync(candidate);
+        if (seen.has(real)) {
+            continue;
+        }
+        seen.add(real);
+        files.push(real);
+    }
+    return files;
+}
+
+function cursorLauncherSidecarFiles(resolved: string): string[] {
+    const realPath = realpathSync(resolved);
+    if (!isCursorLauncherShim(resolved) && !isCursorLauncherShim(realPath)) {
+        return [];
+    }
+    const root = dirname(realPath);
+    return ['cursor-agent.ps1', 'agent.ps1', 'cursor-agent.cmd', 'agent.cmd']
+        .map((name) => join(root, name));
+}
+
 /** Identity of a PATH-resolved Cursor launcher or the payload it runs. */
 export function cursorExecutableIdentityFromResolvedPath(
     resolved: string
@@ -207,13 +252,30 @@ export function cursorExecutableIdentityFromResolvedPath(
         if (!target) {
             return null;
         }
-        const stats = statSync(target);
+        const files = uniqueExistingFiles([
+            resolved,
+            realpathSync(resolved),
+            ...cursorLauncherSidecarFiles(resolved),
+            target
+        ]);
+        if (files.length === 0) {
+            return null;
+        }
+        let mtimeMs = 0;
+        let size = 0;
+        let ino = 0;
+        for (const file of files) {
+            const stats = statSync(file);
+            mtimeMs = Math.max(mtimeMs, stats.mtimeMs);
+            size += stats.size;
+            ino ^= stats.ino;
+        }
         return {
             path: resolved,
             realPath: target,
-            mtimeMs: stats.mtimeMs,
-            size: stats.size,
-            ino: stats.ino
+            mtimeMs,
+            size,
+            ino
         };
     } catch {
         return null;
@@ -458,15 +520,24 @@ export function writeSharedCursorModelsCache(
             // Enrichment writes the whole response. Two processes can share a
             // revision, add different SKUs, and the later write would drop the
             // earlier additions unless the lock unions them first.
-            let responseToWrite = response;
+            const liveSkus = filterCliSkusToAvailableFamilies(
+                response.cliModelSkus ?? [],
+                response.availableModels
+            );
+            let responseToWrite: CursorModelsResponse = liveSkus.length > 0
+                ? { ...response, cliModelSkus: liveSkus }
+                : { ...response, cliModelSkus: undefined };
             if (options.preserveCapture && existing) {
-                const mergedSkus = mergeCliModelSkuLists(
-                    existing.response.cliModelSkus,
-                    response.cliModelSkus
+                const mergedSkus = filterCliSkusToAvailableFamilies(
+                    mergeCliModelSkuLists(
+                        existing.response.cliModelSkus,
+                        response.cliModelSkus
+                    ),
+                    existing.response.availableModels
                 );
                 responseToWrite = mergedSkus.length > 0
                     ? { ...response, cliModelSkus: mergedSkus }
-                    : response;
+                    : { ...response, cliModelSkus: undefined };
             }
             const capturedAt = options.preserveCapture
                 ? (existing?.capturedAt ?? (existing ? statSync(path).mtimeMs : live.capturedAt))

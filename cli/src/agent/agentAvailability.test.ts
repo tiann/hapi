@@ -63,13 +63,16 @@ describe('agent executable resolution', () => {
         const trustedAgent = await makeExecutable(join(trusted, 'bin'), 'agent')
         await makeExecutable(join(workspace, 'bin'), 'agent')
 
+        const pathExt = process.platform === 'win32' ? '.cmd' : undefined
         expect(resolveExecutable('agent', {
             pathValue: 'bin',
             cwd: trusted,
+            pathExt,
         })).toBe(trustedAgent)
         expect(resolveExecutable('agent', {
             pathValue: 'bin',
             cwd: workspace,
+            pathExt,
         })).not.toBe(trustedAgent)
     })
 
