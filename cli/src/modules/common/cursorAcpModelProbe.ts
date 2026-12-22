@@ -17,9 +17,10 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
 export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorModelsResponse> {
     const resolvedCwd = cwd?.trim() || getInvokedCwd();
     captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
-    const backend = createCursorAcpBackend({ cwd: resolvedCwd });
+    let backend: ReturnType<typeof createCursorAcpBackend> | undefined;
 
     try {
+        backend = createCursorAcpBackend({ cwd: resolvedCwd });
         await backend.initialize();
         const sessionId = await backend.newSession({
             cwd: resolvedCwd,
@@ -46,7 +47,7 @@ export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorMo
             error: getErrorMessage(error, 'Failed to discover Cursor models via ACP')
         };
     } finally {
-        await backend.disconnect().catch(() => undefined);
+        await backend?.disconnect().catch(() => undefined);
     }
 }
 

@@ -294,6 +294,97 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('refuses identity when the official Unix launch stanza is only comments', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-comment-wrapper-'));
+        try {
+            const wrapper = join(root, 'agent');
+            writeFileSync(
+                wrapper,
+                [
+                    '#!/bin/sh',
+                    '# SCRIPT_DIR="$(dirname "$0")"',
+                    '# NODE_BIN="$SCRIPT_DIR/node"',
+                    '# exec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"',
+                    'exec /opt/other/agent "$@"',
+                    ''
+                ].join('\n')
+            );
+            writeFileSync(join(root, 'node'), 'node');
+            writeFileSync(join(root, 'index.js'), 'unused-payload');
+            expect(cursorExecutableIdentityFromResolvedPath(wrapper)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('refuses identity when a Unix wrapper can fall back to another install', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-fallback-wrapper-'));
+        try {
+            const wrapper = join(root, 'agent');
+            writeFileSync(
+                wrapper,
+                [
+                    '#!/bin/sh',
+                    'SCRIPT_DIR="$(dirname "$0")"',
+                    'NODE_BIN="$SCRIPT_DIR/node"',
+                    'if [ ! -x "$NODE_BIN" ]; then',
+                    '  exec /opt/other/agent "$@"',
+                    'fi',
+                    'exec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"',
+                    ''
+                ].join('\n')
+            );
+            writeFileSync(join(root, 'node'), 'node');
+            writeFileSync(join(root, 'index.js'), 'unused-payload');
+            expect(cursorExecutableIdentityFromResolvedPath(wrapper)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('dates Unix identity from a realpath launcher that execs its sibling payload', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-realpath-'));
+        try {
+            const launcher = join(root, 'cursor-agent');
+            const payload = join(root, 'index.js');
+            writeFileSync(
+                launcher,
+                [
+                    '#!/usr/bin/env bash',
+                    'if command -v realpath >/dev/null 2>&1; then',
+                    '  SCRIPT_DIR="$(dirname "$(realpath "$0")")"',
+                    'else',
+                    '  SCRIPT_DIR="$(dirname "$(readlink "$0" || echo "$0")")"',
+                    'fi',
+                    'NODE_BIN="$SCRIPT_DIR/node"',
+                    'NODE_FLAGS="--disable-sigusr1"',
+                    'if [ -n "$NODE_FLAGS" ] && "$NODE_BIN" $NODE_FLAGS --version >/dev/null 2>&1; then',
+                    '  exec -a "$0" "$NODE_BIN" $NODE_FLAGS "$SCRIPT_DIR/index.js" "$@"',
+                    'fi',
+                    'exec -a "$0" "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"',
+                    ''
+                ].join('\n')
+            );
+            writeFileSync(join(root, 'node'), 'node');
+            writeFileSync(payload, 'payload');
+            expect(cursorExecutableIdentityFromResolvedPath(launcher)?.realPath).toBe(payload);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('keeps identity on a native Cursor binary that has no shebang', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-native-binary-'));
+        try {
+            const binary = join(root, 'cursor-agent');
+            writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+            const identity = cursorExecutableIdentityFromResolvedPath(binary);
+            expect(identity?.realPath).toBe(binary);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('dates Unix identity from the payload when the launcher script stays put', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-payload-'));
         try {

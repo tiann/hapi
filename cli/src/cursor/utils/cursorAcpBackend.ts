@@ -1,11 +1,11 @@
-import { basename, join, resolve } from 'node:path';
+import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { SAFE_WORKTREE_NAME } from '@hapi/protocol/apiTypes';
 import type { WorktreeMetadata } from '@hapi/protocol/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getCursorPathOverride, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -91,10 +91,15 @@ export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
-    // Resolve before the child cwd becomes the workspace. A bare `agent` fallback
-    // would let Windows cmd search that workspace for a planted binary.
-    const command = resolveCursorLaunchCommand()
-        ?? resolve(getCursorResolveCwd(), '.hapi-cursor-agent-missing');
+    // Resolve before the child cwd becomes the workspace. A missing binary
+    // must fail here: a sentinel path can still be spawned if that file exists.
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        const override = getCursorPathOverride();
+        throw new Error(override.kind === 'relative'
+            ? 'HAPI_CURSOR_PATH must be an absolute path'
+            : 'Cursor Agent CLI could not be resolved');
+    }
     return new AcpSdkBackend({
         command,
         args: buildCursorAcpArgs(opts),
