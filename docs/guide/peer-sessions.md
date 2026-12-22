@@ -94,7 +94,7 @@ What the caller is told is the same as with `waitForReply`: a quote of the peer'
 | `name` | `--name` | Session title. Optional for MCP, required for the shell command. |
 | `machine` | `--machine` | Runner UUID or hostname. Defaults to this machine. |
 | `agent` | `--agent` | Agent to run. Defaults to the hub's peer spawn default, otherwise Claude. |
-| `model`, `effort` | `--model`, `--effort` | Overrides for the resolved agent. |
+| `model`, `effort` | `--model`, `--effort` | Overrides for the resolved agent. `model` also accepts a [Codex family](#default-models), such as `latest:astra`. |
 | `sessionType` | `--session-type` | `simple` (default) uses the directory as is; `worktree` creates a new git worktree from it, so the directory must be a git repository. |
 | `permissionMode` | `--permission-mode` | Defaults to the hub's peer spawn default (stock: yolo, mapped to each agent's auto-approve equivalent). Agents are told not to copy their own mode, only to tighten it or use one you name. |
 | `waitForReply` | — | See [Waiting for a reply](#waiting-for-a-reply). |
@@ -142,6 +142,20 @@ The leader needs the peer tools, so the skill does not work on a runner with `HA
 ### Spawn defaults
 
 **Settings → General → Agents** in the web app sets hub-wide defaults used by both New Session and peer spawns when the caller omits them: default agent, default permission mode, and a default model per agent. Without settings, peers start as Claude with the `sonnet` model in yolo mode. These settings are web-only.
+
+#### Default models
+
+Each agent has one dropdown. For Claude and Codex it separates three choices:
+
+| Choice | Claude | Codex |
+|--------|--------|-------|
+| **Follow CLI** | Starts without a model, so the CLI's own default applies. | Same. |
+| **Latest** in a family | The CLI's own alias (`opus`, `sonnet`, …), which Claude Code resolves. | `latest:astra`, `latest:sol`, `latest:terra`, or `latest:luna`. The runner that starts the session picks the highest stable version in its own Codex model list. |
+| **Pinned** version | A full id such as `claude-opus-4-7`. | A full id such as `gpt-6.2-astra`. |
+
+For Claude, **HAPI default** clears the setting and goes back to HAPI's stock `sonnet` alias. The dropdown shows the version a family resolves to on one machine and names that machine; another machine can resolve it differently.
+
+A Codex family never resolves to a preview, a specialized variant, or another family. If the runner has no match or cannot read its model list, the session does not start and the error says why. A runner that predates Codex families must be upgraded first. Existing version ids stay pinned, and running or resumed sessions keep their model.
 
 ## Which agents get the tools
 

@@ -227,7 +227,7 @@ Settings page; the hub writes them to `settings.json`.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `peerSpawnDefaults` | `{ "agent": "claude", "permissionMode": "yolo", "models": { "claude": "sonnet" } }` | Defaults for `spawn_peer` and `hapi spawn-peer`. Each field is optional. |
+| `peerSpawnDefaults` | `{ "agent": "claude", "permissionMode": "yolo", "models": { "claude": "sonnet" } }` | Defaults for `spawn_peer` and `hapi spawn-peer`. Each field is optional. A Codex model can be a family, such as `latest:astra`; see [Default models](./peer-sessions.md#default-models). |
 | `sessionSummaryContract` | `false` | Ask supported agents to end turns with an `AGENT_NOTIFY_SUMMARY` line used by notifications. |
 | `sessionSummaryInChat` | `false` | Show that summary line as a compact row in chat instead of hiding it. |
 | `autoBridgeTransientModelErrors` | `false` | After a transient model error, Cursor sessions automatically queue one retry. |

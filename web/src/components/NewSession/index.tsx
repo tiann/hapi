@@ -30,6 +30,7 @@ import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
+import { getCodexLaunchModelOptions, resolveCodexLaunchChoice } from '@/lib/codexModelOptions'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -499,22 +500,17 @@ export function NewSession(props: {
         () => formatRunnerSpawnError(selectedMachine),
         [selectedMachine]
     )
-    const codexModelOptions = useMemo(() => {
-        const options = [{ value: 'auto', label: 'Default' }]
-        for (const codexModel of codexModelsState.models) {
-            options.push({
-                value: codexModel.id,
-                label: codexModel.displayName
-            })
-        }
-        if (model !== 'auto' && !options.some((option) => option.value === model)) {
-            options.splice(1, 0, { value: model, label: model })
-        }
-        return options
-    }, [codexModelsState.models, model])
-    const codexSupportedReasoningEfforts = useMemo(
-        () => getCodexModelReasoningEfforts(codexModelsState.models, model),
+    const codexModelOptions = useMemo(
+        () => getCodexLaunchModelOptions(codexModelsState.models, model, t),
+        [codexModelsState.models, model, t]
+    )
+    const codexCatalogModel = useMemo(
+        () => resolveCodexLaunchChoice(model, codexModelsState.models),
         [codexModelsState.models, model]
+    )
+    const codexSupportedReasoningEfforts = useMemo(
+        () => getCodexModelReasoningEfforts(codexModelsState.models, codexCatalogModel),
+        [codexModelsState.models, codexCatalogModel]
     )
     const codexReasoningEffortOptions = useMemo(
         () => codexSupportedReasoningEfforts?.map((value) => ({ value })),
@@ -533,23 +529,9 @@ export function NewSession(props: {
         setModelReasoningEffort('default')
     }, [agent, codexSupportedReasoningEfforts, modelReasoningEffort])
 
-
-    useEffect(() => {
-        if (
-            agent !== 'codex'
-            || model === 'auto'
-            || codexModelsState.isLoading
-            || codexModelsState.error
-        ) {
-            return
-        }
-        if (!codexModelsState.models.some((candidate) => candidate.id === model)) {
-            setModel('auto')
-        }
-    }, [agent, codexModelsState.error, codexModelsState.isLoading, codexModelsState.models, model])
     const showCodexFastMode = agent === 'codex'
         && !codexModelsState.error
-        && codexModelAdvertisesFastTier(model === 'auto' ? null : model, codexModelsState.models)
+        && codexModelAdvertisesFastTier(model === 'auto' ? null : codexCatalogModel, codexModelsState.models)
 
     useEffect(() => {
         // Wait for the Codex model catalog to settle before clearing Fast;
@@ -896,7 +878,7 @@ export function NewSession(props: {
     })
     const claudeModelOptions = useMemo(() => (
         agent === 'claude'
-            ? getClaudeLaunchModelOptions(claudeModelsState.availableModels, model, t('newSession.claudeModel.notListed'), t('misc.otherModels'))
+            ? getClaudeLaunchModelOptions(claudeModelsState.availableModels, model, t)
             : undefined
     ), [agent, claudeModelsState.availableModels, model, t])
     const claudeEffortOptions = useMemo(() => {

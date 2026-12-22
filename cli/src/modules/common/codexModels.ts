@@ -93,8 +93,9 @@ interface CacheEntry {
 }
 
 // A model lookup starts a fresh app-server. Keep successful discovery for a
-// day, but discard it as soon as local auth, config, or the configured model
-// catalog changes. File checks happen only when discovery is requested.
+// day, but discard it as soon as local auth, config, the configured model
+// catalog, or the set of models Codex itself has cached changes. File checks
+// happen only when discovery is requested.
 const CACHE_TTL_MS = 24 * 60 * 60_000;
 const cache = new Map<boolean, CacheEntry>();
 const inflight = new Map<boolean, { fingerprint: string; promise: Promise<CodexModelSummary[]> }>();
@@ -105,6 +106,22 @@ async function readOptionalFile(path: string): Promise<Buffer | null> {
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
+    }
+}
+
+/**
+ * Which models Codex last cached for itself. Only the ids and visibility count:
+ * Codex rewrites the file every few minutes without changing them.
+ */
+async function readCodexCachedModelIds(home: string): Promise<string | null> {
+    const raw = await readOptionalFile(join(home, 'models_cache.json'));
+    if (!raw) return null;
+    try {
+        const { models } = JSON.parse(raw.toString('utf8')) as { models: Array<{ slug: unknown; visibility?: unknown }> };
+        return JSON.stringify(models.map(({ slug, visibility }) => [slug, visibility]));
+    } catch {
+        // Another program's file, possibly read mid-write: it only decides when to look again.
+        return null;
     }
 }
 
@@ -122,8 +139,9 @@ async function catalogFingerprint(): Promise<string> {
         catalogPath = rawPath.startsWith('"') ? JSON.parse(rawPath) as string : rawPath.slice(1, -1);
     }
     const catalog = catalogPath ? await readOptionalFile(resolve(home, catalogPath)) : null;
+    const cachedModelIds = await readCodexCachedModelIds(home);
     const hash = createHash('sha256');
-    for (const value of [home, config, auth, catalogPath, catalog]) {
+    for (const value of [home, config, auth, catalogPath, catalog, cachedModelIds]) {
         hash.update(value === null || value === undefined ? 'missing' : value);
         hash.update('\0');
     }
