@@ -1,5 +1,5 @@
 import { logger } from '@/ui/logger'
-import { readFile, realpath, stat, writeFile } from 'fs/promises'
+import { readFile, readlink, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
 import { basename, delimiter, dirname, isAbsolute, resolve, sep } from 'path'
 import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
@@ -71,13 +71,24 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     if (!(await stat(realCwd)).isDirectory()) {
         throw new Error('Working directory is not a directory (ENOTDIR)')
     }
-    type ReadRoot = { path: string; realPath?: string | null; timeout?: { canonical?: string } }
+    type ReadRoot = {
+        path: string
+        realPath?: string | null
+        pending?: Promise<string | null>
+        timeout?: { canonical?: string; link?: string }
+    }
     const roots: ReadRoot[] = [...new Set([cwd, ...extraRoots.map(root => resolve(cwd, root))])]
         .map(path => ({ path, realPath: path === cwd ? realCwd : undefined }))
 
     // Resolve optional directories only when needed.
-    async function resolveRoot(root: typeof roots[number]): Promise<string | null> {
-        if (root.realPath !== undefined) return root.realPath
+    function resolveRoot(root: ReadRoot, checkLink = false): Promise<string | null> {
+        if (root.realPath !== undefined) return Promise.resolve(root.realPath)
+        // A fallback must share any probe already started by a slow workspace read.
+        return root.pending ??= probeRoot(root, checkLink)
+    }
+
+    async function probeRoot(root: ReadRoot, checkLink: boolean): Promise<string | null> {
+        let link: string | undefined
         let timeout: ReturnType<typeof setTimeout> | undefined
         const controller = new AbortController()
         let probePath = pendingOptionalOperations.get(root.path)?.canonicalRoot
@@ -86,6 +97,12 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             // for later roots without changing their lookup order.
             root.realPath = await Promise.race([
                 optionalOperation(root.path, async operation => {
+                    if (checkLink) {
+                        // A direct link can identify a slow mount even if realpath stalls.
+                        // This hint affects deadlines only, never authorization.
+                        link = await readlink(root.path).catch(() => undefined)
+                        controller.signal.throwIfAborted()
+                    }
                     const canonical = await realpath(root.path)
                     operation.canonicalRoot = canonical
                     probePath = canonical
@@ -100,7 +117,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 })
             ])
         } catch (error) {
-            if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') root.timeout = { canonical: probePath }
+            if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') root.timeout = { canonical: probePath, link }
             root.realPath = null
         } finally {
             clearTimeout(timeout)
@@ -110,10 +127,21 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
 
     const contains = (rootPath: string, target: string): boolean => target === rootPath
         || target.startsWith(rootPath.endsWith(sep) ? rootPath : rootPath + sep)
+    // Keep workspace I/O running during discovery. Only evidence of a
+    // nested mount can displace this already authorized read.
+    async function matchesNestedAlias(root: ReadRoot, file: string): Promise<boolean> {
+        const canonical = await resolveRoot(root, true)
+        const link = root.timeout?.link
+        const directory = canonical ?? root.timeout?.canonical ?? (link && resolve(dirname(root.path), link))
+        return !!directory && !contains(directory, realCwd) && contains(directory, file)
+    }
+
     const rootTimeout = () => new FileReadFailureError('read-failed', 'Optional read root timed out (ETIMEDOUT)')
     // A timed-out directory can explain a denial, but never grants access.
     function denied(target: string, resolved: boolean): FileReadFailureError {
-        if (roots.some(root => root.timeout && contains(resolved ? root.timeout.canonical ?? root.path : root.path, target))) {
+        if (roots.some(root => root.timeout && (resolved
+            ? !root.timeout.canonical || contains(root.timeout.canonical, target)
+            : contains(root.path, target)))) {
             return rootTimeout()
         }
         return new FileReadFailureError('outside-workspace', resolved
@@ -128,7 +156,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     }
     let lookupError: unknown
     let fileTypeError: FileReadFailureError | undefined
-    let checkDestination: (() => Promise<string | null>) | undefined
+    const destinationChecks: Array<() => Promise<string | null>> = []
 
     for (const root of isAbsolute(path) ? [roots[0]] : roots) {
         if (!await resolveRoot(root)) continue
@@ -156,17 +184,19 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 && validatePath(candidate, allowedRoot.path).valid) ?? operationRoot
         }
         let remainingCandidateMs = roots.length > 1 ? OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1) : undefined
+        let nestedWorkspaceFile: string | undefined
         const candidateController = new AbortController()
         async function probeCandidate<T>(probe: () => Promise<T>): Promise<T> {
             if (remainingCandidateMs === undefined) return probe()
             const timeoutError = () => Object.assign(new Error('Optional read candidate timed out (ETIMEDOUT)'), { code: 'ETIMEDOUT' })
-            if (remainingCandidateMs <= 0) throw timeoutError()
+            if (remainingCandidateMs <= 0 && !nestedWorkspaceFile) throw timeoutError()
             const started = Date.now()
+            const timeoutMs = Math.max(0, remainingCandidateMs)
             let timer: ReturnType<typeof setTimeout> | undefined
             try {
                 return await Promise.race([
                     optionalOperation(
-                        operationRoot === roots[0] ? candidate : operationRoot.path,
+                        operationRoot === roots[0] ? nestedWorkspaceFile ?? candidate : operationRoot.path,
                         operation => {
                             if (operationRoot !== roots[0] && operationRoot.realPath) operation.canonicalRoot = operationRoot.realPath
                             return probe()
@@ -175,14 +205,25 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                     ),
                     new Promise<never>((_resolve, reject) => {
                         timer = setTimeout(() => {
-                            candidateController.abort()
-                            reject(timeoutError())
-                        }, remainingCandidateMs)
+                            const expire = () => {
+                                if (timer === undefined) return
+                                candidateController.abort()
+                                reject(timeoutError())
+                            }
+                            const file = nestedWorkspaceFile
+                            if (!file) return expire()
+                            for (const alias of roots.slice(1)) {
+                                void matchesNestedAlias(alias, file).then(matches => {
+                                    if (matches) expire()
+                                })
+                            }
+                        }, timeoutMs)
                     })
                 ])
             } finally {
                 remainingCandidateMs -= Date.now() - started
                 clearTimeout(timer)
+                timer = undefined
             }
         }
         let resolvingCandidate = true
@@ -202,9 +243,6 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             const directories = realPath.split(sep).slice(0, -1)
             const remaining = roots.filter(root => !matchingOptionalRoots.includes(root))
             const unresolved = remaining.filter(root => root.realPath === undefined)
-            // A configured alias may point at a nested directory even for a
-            // direct path. Top-level files cannot be under a nested directory.
-            const checkAliases = inWorkspace && operationRoot === roots[0] && dirname(realPath) !== realCwd
             for (const allowedRoot of [
                 ...matchingOptionalRoots,
                 ...remaining.filter(root => root.realPath !== undefined),
@@ -217,7 +255,6 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 if (canonicalRoot && contains(canonicalRoot, realPath)) {
                     if (allowedRoot !== roots[0] && inWorkspace && contains(canonicalRoot, realCwd)) continue
                     canonicalRootAllowed = true
-                    if (allowedRoot === roots[0] && checkAliases) continue
                     if (allowedRoot !== roots[0]) {
                         if (root === roots[0]) operationRoot = allowedRoot
                         remainingCandidateMs ??= OPTIONAL_ROOT_PROBE_BUDGET_MS / (roots.length - 1)
@@ -240,9 +277,10 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 lookupError ??= new Error('Optional read root has pending I/O (ETIMEDOUT)')
                 continue
             }
-            // An unresolved alias may still point at this nested mount.
-            const unknownAlias = checkAliases && roots.some(root => root.timeout && !root.timeout.canonical)
-            if (operationRoot === roots[0] && !unknownAlias) remainingCandidateMs = undefined
+            if (operationRoot === roots[0]) {
+                if (dirname(realPath) !== realCwd && unresolved.length) nestedWorkspaceFile = realPath
+                else remainingCandidateMs = undefined
+            }
             const stats = await probeCandidate(() => stat(realPath))
             if (!stats.isFile()) {
                 fileTypeError ??= new FileReadFailureError('not-regular-file',
@@ -262,9 +300,9 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code
             const missing = isNotFoundError(error) || isNotDirectoryError(error)
-            if (resolvingCandidate && root === roots[0] && (missing || isPermissionError(error))) {
-                // Only classify a missing or blocked workspace link if all fallbacks fail.
-                checkDestination = () => probeCandidate(() => resolveThroughDanglingLinks(candidate)).catch(() => null)
+            if (resolvingCandidate && (missing || isPermissionError(error))) {
+                // Only classify missing or blocked links if all fallbacks fail.
+                destinationChecks.push(() => probeCandidate(() => resolveThroughDanglingLinks(candidate)).catch(() => null))
             }
             if (missing) continue
             const optionalIO = operationRoot !== roots[0] || (resolvingCandidate && roots.length > 1 && !isAbsolute(path))
@@ -276,8 +314,9 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             throw fail(error)
         }
     }
-    const destination = await checkDestination?.()
-    if (destination && !contains(realCwd, destination)) {
+    for (const check of destinationChecks) {
+        const destination = await check()
+        if (!destination || contains(realCwd, destination)) continue
         let allowed = false
         for (const root of roots.slice(1)) {
             const directory = await resolveRoot(root)

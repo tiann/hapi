@@ -83,6 +83,48 @@ describe('file RPC handlers', () => {
         expect(await read('notes.md')).toMatchObject({ success: true, content: Buffer.from('first root').toString('base64') })
     })
 
+    it.each([undefined, 1024])('keeps nested workspace priority past an unrelated stalled root with maxBytes=%s', async maxBytes => {
+        const slowRoot = join(fixtureDir, 'slow-root')
+        const requested = join('docs', 'notes.md')
+        const local = join(rootDir, requested)
+        await mkdir(join(rootDir, 'docs'))
+        await mkdir(join(readRoot, 'docs'))
+        await writeFile(local, 'workspace')
+        await writeFile(join(readRoot, requested), 'copy')
+        vi.stubEnv('HAPI_READ_ROOTS', [slowRoot, readRoot].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        vi.mocked(realpath).mockImplementation((path, options) =>
+            String(path) === slowRoot ? new Promise(() => {}) : fs.realpath(path, options))
+        let release!: () => void
+        const blocked = new Promise<void>(resolve => { release = resolve })
+        vi.mocked(stat).mockImplementation(async (path, options) => {
+            if (String(path) === local) await blocked
+            return fs.stat(path, options)
+        })
+        vi.useFakeTimers()
+        const response = read(requested, maxBytes)
+        try {
+            await expect.poll(() => vi.mocked(stat).mock.calls.some(([path]) => path === local), { timeout: 500 }).toBe(true)
+            expect(realpath).not.toHaveBeenCalledWith(slowRoot)
+            await vi.advanceTimersByTimeAsync(5000)
+            await expect.poll(() => vi.mocked(realpath).mock.calls.some(([path]) => path === slowRoot)).toBe(true)
+            await vi.advanceTimersByTimeAsync(5000)
+        } finally {
+            release()
+        }
+        expect(await response).toMatchObject({ success: true, content: Buffer.from('workspace').toString('base64') })
+    })
+
+    it.each([undefined, 1024])('classifies a dangling optional link only after later roots miss with maxBytes=%s', async maxBytes => {
+        const later = join(fixtureDir, 'later')
+        await mkdir(later)
+        vi.stubEnv('HAPI_READ_ROOTS', [readRoot, later].join(delimiter))
+        await symlink(join(fixtureDir, 'outside.png'), join(readRoot, 'image.png'), 'file')
+        expect(await read('image.png', maxBytes)).toMatchObject({ success: false, reason: 'outside-workspace' })
+        await writeFile(join(later, 'image.png'), 'copy')
+        expect(await read('image.png', maxBytes)).toMatchObject({ success: true, content: Buffer.from('copy').toString('base64') })
+    })
+
     it.each(['workspace', 'read-root'])('does not resolve unused optional roots after a %s match', async location => {
         const slowRoot = join(fixtureDir, 'slow-root')
         vi.stubEnv('HAPI_READ_ROOTS', (location === 'workspace' ? [slowRoot] : [readRoot, slowRoot]).join(delimiter))
@@ -533,13 +575,15 @@ describe('file RPC handlers', () => {
         await writeFile(join(readRoot, location === 'absolute' ? 'notes.md' : requested), 'fallback')
         vi.stubEnv('HAPI_READ_ROOTS', [configured, readRoot].join(delimiter))
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
-        let probing!: () => void
-        const probeStarted = new Promise<void>(resolve => { probing = resolve })
+        let ready!: () => void
+        const fallbackReady = new Promise<void>(resolve => { ready = resolve })
         if (location === 'unresolved alias') {
-            vi.mocked(realpath).mockImplementation((path, options) => {
-                if (String(path) !== configured) return fs.realpath(path, options)
-                probing()
-                return new Promise(() => {})
+            vi.mocked(realpath).mockImplementation((path, options) =>
+                String(path) === configured ? new Promise(() => {}) : fs.realpath(path, options))
+            vi.mocked(stat).mockImplementation(async (path, options) => {
+                const stats = await fs.stat(path, options)
+                if (String(path) === readRoot) ready()
+                return stats
             })
         }
         let start!: () => void
@@ -552,13 +596,16 @@ describe('file RPC handlers', () => {
         vi.useFakeTimers()
         let settled = false
         const response = read(requested, maxBytes).then(result => { settled = true; return result })
-        if (location === 'unresolved alias') {
-            await probeStarted
-            await vi.advanceTimersByTimeAsync(5000)
-        }
         await started
         try {
             await vi.advanceTimersByTimeAsync(5000)
+            if (location === 'unresolved alias') {
+                // Both probes start at the candidate deadline. Let the healthy
+                // directory finish before expiring the stalled alias.
+                await fallbackReady
+                await expect.poll(() => vi.mocked(realpath).mock.calls.some(([path]) => path === configured)).toBe(true)
+                await vi.advanceTimersByTimeAsync(5000)
+            }
             await vi.waitFor(() => expect(settled).toBe(true), { timeout: 100 })
             expect(await response).toMatchObject(location === 'absolute'
                 ? { success: false, error: expect.stringContaining('ETIMEDOUT') }
@@ -758,7 +805,7 @@ describe('file RPC handlers', () => {
         expect(open).not.toHaveBeenCalled()
     })
 
-    it.each(['retry', 'fallback', 'invalid'])('checks directory metadata before reading a linked image (%s)', async mode => {
+    it.each(['retry', 'alias timeout', 'fallback', 'invalid'])('checks directory metadata before reading a linked image (%s)', async mode => {
         const alias = join(fixtureDir, 'alias')
         const fallback = join(fixtureDir, 'fallback')
         await symlink(readRoot, alias, process.platform === 'win32' ? 'junction' : 'dir')
@@ -774,14 +821,22 @@ describe('file RPC handlers', () => {
         let start!: () => void
         let release!: () => void
         const started = new Promise<void>(resolve => { start = resolve })
-        vi.mocked(stat).mockImplementation((path, options) => {
-            if (String(path) !== directory) return fs.stat(path, options)
-            if (mode === 'invalid') return fs.stat(image, options)
-            return new Promise(resolve => {
+        if (mode === 'alias timeout') {
+            vi.mocked(realpath).mockImplementation((path, options) => {
+                if (String(path) !== alias) return fs.realpath(path, options)
                 start()
-                release = () => { void fs.stat(path, options).then(resolve) }
+                return new Promise(resolve => { release = () => resolve(directory) })
             })
-        })
+        } else {
+            vi.mocked(stat).mockImplementation((path, options) => {
+                if (String(path) !== directory) return fs.stat(path, options)
+                if (mode === 'invalid') return fs.stat(image, options)
+                return new Promise(resolve => {
+                    start()
+                    release = () => { void fs.stat(path, options).then(resolve) }
+                })
+            })
+        }
         vi.useFakeTimers()
         const response = read(requested, 1024)
         if (mode !== 'invalid') {
@@ -791,13 +846,14 @@ describe('file RPC handlers', () => {
         try {
             expect(await response).toMatchObject(mode === 'fallback'
                 ? { success: true, content: Buffer.from('copy').toString('base64') }
-                : { success: false, reason: mode === 'retry' ? 'read-failed' : 'outside-workspace' })
+                : { success: false, reason: mode === 'invalid' ? 'outside-workspace' : 'read-failed' })
             expect(open).not.toHaveBeenCalledWith(image, expect.anything())
         } finally {
             release?.()
             vi.mocked(stat).mockReset()
         }
-        if (mode === 'retry') {
+        if (mode === 'retry' || mode === 'alias timeout') {
+            vi.mocked(realpath).mockReset()
             await vi.waitFor(async () => expect(await read(requested, 1024)).toMatchObject({
                 success: true, content: Buffer.from('original').toString('base64')
             }))
