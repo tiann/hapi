@@ -94,7 +94,15 @@ export type SearchContentOptions = {
     query: string
     /** Optional single-session scope (hub `sessionId` query / body). */
     sessionId?: string
-    /** Optional multi-session scope. */
+    /**
+     * Optional multi-session scope. No shipped caller (CLI command or either
+     * MCP tool schema) passes this today — only the singular `sessionId`
+     * above is wired up. An explicit `[]` here is indistinguishable from
+     * omitted once it reaches the request (see below): a future caller that
+     * passes `[]` to mean "scope to zero sessions" will get an unscoped,
+     * namespace-wide search instead. Fix at the call site below if this
+     * ever gets a real caller.
+     */
     sessionIds?: string[]
     limit?: number
     apiUrl?: string
@@ -349,6 +357,9 @@ export async function searchSessionContent(
             {
                 query,
                 limit,
+                // An explicit sessionIds: [] collapses to this same omitted
+                // branch as "not scoped at all" — see the doc comment on
+                // SearchContentOptions.sessionIds above.
                 ...(uniqueSessionIds.length > 0 ? { sessionIds: uniqueSessionIds } : {})
             },
             {
