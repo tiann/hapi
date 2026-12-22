@@ -1,8 +1,12 @@
 import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { extractUserText, TITLE_SUGGESTION_MAX_TITLE_CHARS } from './titleSuggestion'
 
-/** An inline `@path` reference to an upload; upload filenames contain no whitespace. */
-const ATTACHMENT_REFERENCE = /^@\S*[\\/]hapi-blobs[\\/]/
+/**
+ * An inline `@path` reference to an upload: an absolute path ending in
+ * `hapi-blobs/<directory>/<file>`. The temp directory before it may contain
+ * spaces; the generated directory and file names never do.
+ */
+const ATTACHMENT_REFERENCE = /(?<!\S)@(?:[A-Za-z]:)?[\\/][^@\r\n]*?[\\/]hapi-blobs[\\/][^\s\\/]+[\\/][^\s\\/]+(?!\S)/g
 
 /**
  * Provisional session title from a user prompt, like a chat app's untitled
@@ -13,9 +17,8 @@ export function createPromptTitle(content: unknown): string | null {
     const record = unwrapRoleWrappedRecordEnvelope(content)
     if (record?.role !== 'user') return null
     const text = extractUserText(record.content)
-        ?.split(/\s+/)
-        .filter((part) => !ATTACHMENT_REFERENCE.test(part))
-        .join(' ')
+        ?.replace(ATTACHMENT_REFERENCE, '')
+        .replace(/\s+/g, ' ')
         .trim()
     if (!text || text.startsWith('/')) return null
     if (text.length <= TITLE_SUGGESTION_MAX_TITLE_CHARS) return text

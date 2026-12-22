@@ -32,6 +32,10 @@ describe('createPromptTitle', () => {
         expect(createPromptTitle(userText(`@${blob}`))).toBeNull()
         expect(createPromptTitle(userText(`@${blob} /compact`))).toBeNull()
         expect(createPromptTitle(userText('@src/login.ts fix the redirect'))).toBe('@src/login.ts fix the redirect')
+        expect(createPromptTitle(userText('@src/hapi-blobs/index.ts'))).toBe('@src/hapi-blobs/index.ts')
+
+        const spacedBlob = 'C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\hapi-blobs\\5225a255\\1797710039985-image.png'
+        expect(createPromptTitle(userText(`@${spacedBlob} @${spacedBlob}\n\nFix the login redirect`))).toBe('Fix the login redirect')
     })
 })
 
