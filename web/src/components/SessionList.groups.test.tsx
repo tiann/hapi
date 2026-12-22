@@ -693,7 +693,42 @@ describe('SessionList dissolve group', () => {
         await confirmDissolve()
         expect(hasUnconfirmedArchive('test-tab-sync', 'member-a')).toBe(true)
 
-        // Tab B completes cleanup for member-a; SSE/refetch delivers confirmed cleanup to Tab A.
+        // Open the leader menu while member-a is still pending cleanup in Tab A (members read as archived).
+        const archivedUnconfirmedMemberA: SessionSummary = {
+            ...archived(memberA!),
+            metadataVersion: (memberA!.metadataVersion ?? 0) + 1,
+            metadata: {
+                ...archived(memberA!).metadata!,
+            },
+        }
+        const archivedMemberB: SessionSummary = {
+            ...archived(memberB!),
+            metadataVersion: (memberB!.metadataVersion ?? 0) + 1,
+        }
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[leader!, archivedUnconfirmedMemberA, archivedMemberB]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+
+        // While the leader menu stays open, Tab B completes cleanup for member-a;
+        // SSE/refetch delivers confirmed cleanup to Tab A and the open menu removes Dissolve group.
         const confirmedMemberA: SessionSummary = {
             ...archived(memberA!),
             metadataVersion: (memberA!.metadataVersion ?? 0) + 2,
@@ -730,9 +765,10 @@ describe('SessionList dissolve group', () => {
         )
 
         await vi.waitFor(() => expect(hasUnconfirmedArchive('test-tab-sync', 'member-a')).toBe(false))
-        openLeaderMenu()
         expect(screen.getByRole('menu')).toBeInTheDocument()
-        expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+        await vi.waitFor(() => {
+            expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+        })
     })
 
     it('offers nothing to dissolve once the whole group is archived', () => {

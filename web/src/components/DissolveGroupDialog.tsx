@@ -445,6 +445,28 @@ export function canDissolveGroup(
     return isArchivable(leader) && members.some(member => isStarting(member, now))
 }
 
+const subscribeNoop = () => () => {}
+
+/**
+ * Subscribes to `canDissolveGroup` only while a leader's action menu is open
+ * so cross-tab cleanup reconciliation clearing a member's retry updates the
+ * open menu immediately without adding subscriptions to closed rows.
+ */
+export function useCanDissolveGroup(
+    enabled: boolean,
+    leader: SessionSummary,
+    members: readonly SessionSummary[] | undefined,
+    scope: string | null,
+    now: number
+): boolean {
+    const active = enabled && Boolean(members && members.length > 0)
+    return useSyncExternalStore(
+        active ? subscribeUnconfirmedChange : subscribeNoop,
+        () => (active && members ? canDissolveGroup(leader, members, scope, now) : false),
+        () => false
+    )
+}
+
 /**
  * Confirms and runs dissolving a session group: archives its members, then
  * its leader. The group is only the spawn relationship, so nothing else has

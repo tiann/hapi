@@ -6,9 +6,9 @@ import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import {
-    canDissolveGroup,
     DissolveGroupDialog,
     reconcileConfirmedArchiveCleanups,
+    useCanDissolveGroup,
     useHasUnconfirmedArchive
 } from '@/components/DissolveGroupDialog'
 import {
@@ -2404,10 +2404,15 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         onSelect(s.id, undefined, undefined, pendingRequestId)
     }
     const sessionName = getSessionTitle(s)
-    // Read only while the menu is open: it consults the unconfirmed-archive store.
-    const canDissolve = menuOpen && api && groupMembers && groupMembers.length > 0
-        ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
-        : false
+    // Subscribe to member retry changes only while the leader's menu is open so
+    // cross-tab cleanup reconciliation updates an already-open menu immediately.
+    const canDissolve = useCanDissolveGroup(
+        Boolean(menuOpen && api),
+        s,
+        groupMembers,
+        api?.getReadStateScope?.() ?? null,
+        api?.hubClock?.now() ?? Date.now()
+    )
     // A member can leave its group or take it over, without archiving anything.
     const groupLeaderId = s.metadata?.groupLeaderId
     const queryClient = useQueryClient()

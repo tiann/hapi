@@ -382,6 +382,57 @@ public final class SessionGroupDissolveStore {
         unconfirmedByLeader.values.contains { $0.contains(sessionId) }
     }
 
+    private static func isConfirmedArchived(_ session: SessionSummary) -> Bool {
+        !session.active
+            && !SessionLifecycle.isLive(session.metadata?.lifecycleState)
+            && session.metadata?.lifecycleState == SessionLifecycle.archived
+            && session.metadata?.archiveCleanupUnconfirmed != true
+            && session.metadata?.archiveCleanupConfirmed == true
+    }
+
+    private static func isConfirmedForAttempt(_ session: SessionSummary, record: AttemptRecord) -> Bool {
+        session.metadataVersion > record.baseMetadataVersion
+            || (session.metadataVersion == record.baseMetadataVersion && !record.baseHadConfirmedCleanup)
+    }
+
+    /// Pure reconciled view of pending local retries against the latest
+    /// `sessions` summaries (including SSE updates delivered before a refresh).
+    /// Preserves in-flight requests and retries recorded for later attempts.
+    public func unconfirmedSessionIds(reconciling sessions: [SessionSummary]) -> Set<String> {
+        guard !unconfirmedByLeader.isEmpty else { return [] }
+        var confirmedById: [String: SessionSummary] = [:]
+        for session in sessions where Self.isConfirmedArchived(session) {
+            confirmedById[session.id] = session
+        }
+        guard !confirmedById.isEmpty else { return allUnconfirmedSessionIds }
+
+        let inFlightIds = Set(activeAttempts.values.map(\.sessionId))
+        var result = inFlightIds
+        for record in fallbackRetries.values {
+            if inFlightIds.contains(record.sessionId) {
+                continue
+            }
+            if let confirmed = confirmedById[record.sessionId],
+               Self.isConfirmedForAttempt(confirmed, record: record) {
+                continue
+            }
+            result.insert(record.sessionId)
+        }
+        for ids in legacyUnconfirmed.values {
+            for id in ids {
+                if inFlightIds.contains(id) || confirmedById[id] == nil {
+                    result.insert(id)
+                }
+            }
+        }
+        return result
+    }
+
+    public func isUnconfirmed(_ sessionId: String, reconciling sessions: [SessionSummary]) -> Bool {
+        guard isUnconfirmed(sessionId) else { return false }
+        return unconfirmedSessionIds(reconciling: sessions).contains(sessionId)
+    }
+
     public func unconfirmedIds(forLeaderId leaderId: String) -> Set<String> {
         unconfirmedByLeader[leaderId] ?? []
     }
@@ -481,19 +532,12 @@ public final class SessionGroupDissolveStore {
         var changed = false
 
         for session in sessions {
-            let isConfirmedArchived = !session.active
-                && !SessionLifecycle.isLive(session.metadata?.lifecycleState)
-                && session.metadata?.lifecycleState == SessionLifecycle.archived
-                && session.metadata?.archiveCleanupUnconfirmed != true
-                && session.metadata?.archiveCleanupConfirmed == true
-            guard isConfirmedArchived else { continue }
+            guard Self.isConfirmedArchived(session) else { continue }
             guard !inFlightIds.contains(session.id) else { continue }
 
             let matchingTokens = fallbackRetries.compactMap { token, record -> UUID? in
                 guard record.sessionId == session.id else { return nil }
-                let confirmedForAttempt = session.metadataVersion > record.baseMetadataVersion
-                    || (session.metadataVersion == record.baseMetadataVersion && !record.baseHadConfirmedCleanup)
-                return confirmedForAttempt ? token : nil
+                return Self.isConfirmedForAttempt(session, record: record) ? token : nil
             }
             for token in matchingTokens {
                 fallbackRetries.removeValue(forKey: token)
@@ -706,6 +750,7 @@ public enum GroupDissolver {
         refreshSessions: @escaping @MainActor () async -> Void,
         nowMs: @escaping @MainActor () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
     ) async -> Outcome {
+        store.reconcileConfirmedCleanups([leader] + allMembers)
         let targets = SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,

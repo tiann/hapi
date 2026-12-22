@@ -558,4 +558,54 @@ final class SessionGroupListTests: XCTestCase {
         XCTAssertEqual(sessions.retriedCleanupIds, ["s1"])
         XCTAssertEqual(sessions.sessions.map(\.id), ["s1"])
     }
+
+    func testSSEConfirmedCleanupClearsLocalRetryVisibilityWithoutRefresh() async {
+        var rows = groupFixture()
+        // Leader is archived with confirmed cleanup; member-b is already archived;
+        // member-a is active and fails cleanup during local dissolve.
+        rows[0].active = false
+        rows[0].metadata?.lifecycleState = SessionLifecycle.archived
+        rows[0].metadata?.archiveCleanupConfirmed = true
+        rows[2].active = false
+        rows[2].metadata?.lifecycleState = SessionLifecycle.archived
+        rows[2].metadata?.archiveCleanupConfirmed = true
+        let sessions = HomeFilterTestSessions(rows)
+        let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let ops = SessionGroupDissolveOperations(
+            archiveSession: { @MainActor id, _, _ in
+                if id == "member-a" {
+                    throw APIError(status: 503, code: "archive-cleanup-unavailable")
+                }
+            },
+            fetchSessions: { @MainActor in sessions.sessions },
+            refreshSessions: {}
+        )
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: dissolveStore,
+            dissolveOps: ops,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        model.dissolveGroup(leaderId: "leader")
+        await waitUntil { !model.dissolvingLeaderIds.contains("leader") && model.actionError != nil }
+        XCTAssertTrue(model.hasUnconfirmedArchive(sessionId: "member-a"))
+        XCTAssertTrue(model.canDissolveGroup(leaderId: "leader"))
+        XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), true)
+
+        // Another client confirms cleanup and SSE updates member-a in place (no model.refresh()).
+        sessions.sessions[1].active = false
+        sessions.sessions[1].metadataVersion += 2
+        sessions.sessions[1].metadata?.lifecycleState = SessionLifecycle.archived
+        sessions.sessions[1].metadata?.archiveCleanupUnconfirmed = nil
+        sessions.sessions[1].metadata?.archiveCleanupConfirmed = true
+
+        XCTAssertFalse(model.hasUnconfirmedArchive(sessionId: "member-a"))
+        XCTAssertFalse(model.canDissolveGroup(leaderId: "leader"))
+        XCTAssertEqual(rowCanDissolve(in: model.listSnapshot, sessionId: "leader"), false)
+        XCTAssertNil(model.dissolvePrompt(forLeaderId: "leader"))
+    }
 }

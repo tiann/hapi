@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import type { Session } from '@hapi/protocol/types'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcGateway } from './rpcGateway'
 import { SyncEngine } from './syncEngine'
 
 /**
@@ -297,6 +298,96 @@ describe('SyncEngine reopen/resume PTY session id preservation', () => {
         const metadata = engine.getSessionByNamespace(sessionId, NAMESPACE)?.metadata as any
         // Must stay unarchived so a late-booting child is not refused by bootstrapExistingSession.
         expect(metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('restores archive metadata on Reopen when Runner spawn handler is missing before dispatch, but preserves fail-closed on ack timeout', async () => {
+        // 1. Missing handler in RpcRegistry throws RpcTargetMissingError before emitWithAck ->
+        // RpcGateway reports childStarted: false so Reopen restores archived + archiveCleanupUnconfirmed.
+        const missingStore = new Store(':memory:')
+        const missingRegistry = new RpcRegistry()
+        const missingEngine = new SyncEngine(
+            missingStore,
+            { of: () => ({ sockets: new Map() }) } as never,
+            missingRegistry,
+            { broadcast() {} } as never
+        )
+        try {
+            ;(missingEngine as any).machineCache = fakeMachineCache()
+            const cache = (missingEngine as any).sessionCache as import('./sessionCache').SessionCache
+            const missingSession = cache.getOrCreateSession(
+                'claude-reopen-missing-handler',
+                baseMetadata({
+                    flavor: 'claude',
+                    agySessionId: undefined,
+                    claudeSessionId: 'claude-native-missing',
+                    lifecycleState: 'archived',
+                    archivedBy: 'hub',
+                    archiveReason: 'inactivity',
+                    archiveCleanupUnconfirmed: true,
+                }),
+                { startingMode: 'remote' },
+                NAMESPACE
+            )
+
+            const missingResult = await missingEngine.reopenSession(missingSession.id, NAMESPACE)
+            expect(missingResult).toMatchObject({ type: 'error', code: 'resume_failed' })
+            const restored = missingEngine.getSessionByNamespace(missingSession.id, NAMESPACE)?.metadata as any
+            expect(restored?.lifecycleState).toBe('archived')
+            expect(restored?.archivedBy).toBe('hub')
+            expect(restored?.archiveReason).toBe('inactivity')
+            expect(restored?.archiveCleanupUnconfirmed).toBe(true)
+        } finally {
+            missingEngine.stop()
+        }
+
+        // 2. Registered handler whose emitWithAck times out is ambiguous ->
+        // RpcGateway omits childStarted: false so Reopen stays fail-closed (unarchived).
+        const timeoutStore = new Store(':memory:')
+        const timeoutRegistry = new RpcRegistry()
+        timeoutRegistry.register({ id: 'sock-runner-1' } as never, 'machine-x:spawn-happy-session')
+        const timeoutIo = {
+            of: () => ({
+                sockets: new Map([
+                    ['sock-runner-1', {
+                        timeout: () => ({
+                            emitWithAck: async () => { throw new Error('operation has timed out') }
+                        })
+                    }]
+                ])
+            })
+        }
+        const timeoutEngine = new SyncEngine(
+            timeoutStore,
+            timeoutIo as never,
+            timeoutRegistry,
+            { broadcast() {} } as never
+        )
+        try {
+            ;(timeoutEngine as any).machineCache = fakeMachineCache()
+            const cache = (timeoutEngine as any).sessionCache as import('./sessionCache').SessionCache
+            const timeoutSession = cache.getOrCreateSession(
+                'claude-reopen-ack-timeout',
+                baseMetadata({
+                    flavor: 'claude',
+                    agySessionId: undefined,
+                    claudeSessionId: 'claude-native-ack-timeout',
+                    lifecycleState: 'archived',
+                    archivedBy: 'hub',
+                    archiveReason: 'inactivity',
+                    archiveCleanupUnconfirmed: true,
+                }),
+                { startingMode: 'remote' },
+                NAMESPACE
+            )
+            expect((timeoutEngine as any).rpcGateway).toBeInstanceOf(RpcGateway)
+
+            const timeoutResult = await timeoutEngine.reopenSession(timeoutSession.id, NAMESPACE)
+            expect(timeoutResult).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
+            const afterTimeout = timeoutEngine.getSessionByNamespace(timeoutSession.id, NAMESPACE)?.metadata as any
+            expect(afterTimeout?.lifecycleState).not.toBe('archived')
+        } finally {
+            timeoutEngine.stop()
+        }
     })
 
     it('restores archive from a persisted PTY quarantine snapshot when the child is already gone', async () => {

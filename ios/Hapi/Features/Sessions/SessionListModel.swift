@@ -897,6 +897,7 @@ final class SessionListModel {
 
         let layout = SessionGroups.layout(known: statusSessions, visible: visible)
         let allMembersByLeader = SessionGroups.collectMembers(from: allKnown)
+        let reconciledUnconfirmed = dissolveStore.unconfirmedSessionIds(reconciling: allKnown)
 
         let orderedTopLevel: [SessionSummary]
         if let rawSearchIndex {
@@ -935,7 +936,7 @@ final class SessionListModel {
                 canDissolve = !SessionGroups.dissolveTargets(
                     leader: summary,
                     allMembers: allMembers,
-                    unconfirmed: dissolveStore.allUnconfirmedSessionIds
+                    unconfirmed: reconciledUnconfirmed
                 ).live.isEmpty
             }
 
@@ -1135,33 +1136,36 @@ final class SessionListModel {
     }
 
     func hasUnconfirmedArchive(sessionId: String) -> Bool {
-        if dissolveStore.isUnconfirmed(sessionId) {
+        let sessions = sessionStore.sessions
+        if dissolveStore.isUnconfirmed(sessionId, reconciling: sessions) {
             return true
         }
-        return sessionStore.sessions.first { $0.id == sessionId }?.metadata?.archiveCleanupUnconfirmed == true
+        return sessions.first { $0.id == sessionId }?.metadata?.archiveCleanupUnconfirmed == true
     }
 
     func canDissolveGroup(leaderId: String) -> Bool {
-        guard let leader = sessionStore.sessions.first(where: { $0.id == leaderId }) else { return false }
+        let sessions = sessionStore.sessions
+        guard let leader = sessions.first(where: { $0.id == leaderId }) else { return false }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return false }
         return !SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,
-            unconfirmed: dissolveStore.allUnconfirmedSessionIds
+            unconfirmed: dissolveStore.unconfirmedSessionIds(reconciling: sessions)
         ).live.isEmpty
     }
 
     func dissolvePrompt(forLeaderId leaderId: String) -> GroupDissolvePrompt? {
+        let sessions = sessionStore.sessions
         guard !dissolvingLeaderIds.contains(leaderId),
-              let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
+              let leader = sessions.first(where: { $0.id == leaderId })
         else { return nil }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return nil }
         let targets = SessionGroups.dissolveTargets(
             leader: leader,
             allMembers: allMembers,
-            unconfirmed: dissolveStore.allUnconfirmedSessionIds
+            unconfirmed: dissolveStore.unconfirmedSessionIds(reconciling: sessions)
         )
         guard !targets.live.isEmpty else { return nil }
         let title = Self.sessionTitle(leader)
@@ -1184,6 +1188,7 @@ final class SessionListModel {
 
     func dissolveGroup(leaderId: String, cleanupOnlySessionIds: Set<String>? = nil) {
         interactionVersion += 1
+        dissolveStore.reconcileConfirmedCleanups(sessionStore.sessions)
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
         else { return }
@@ -1338,6 +1343,7 @@ final class SessionListModel {
         interactionVersion += 1
         let store = sessionStore
         let dissolveStore = self.dissolveStore
+        dissolveStore.reconcileConfirmedCleanups(store.sessions)
         let retrySnapshot = dissolveStore.captureSnapshot(sessionId: sessionId)
         let targetSession = store.sessions.first { $0.id == sessionId }
         let retryOnly = cleanupOnly ?? (
