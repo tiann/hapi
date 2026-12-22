@@ -341,7 +341,8 @@ async function applyInMemoryCache(
                 cache.response = merged;
                 writeSharedCursorModelsCache(merged, {
                     preserveCapture: true,
-                    expectedCapturedAt: current.capturedAt
+                    expectedCapturedAt: current.capturedAt,
+                    expectedAvailableModelIds: catalogAvailableModelIds(current.response)
                 });
                 return merged;
             }
@@ -351,7 +352,13 @@ async function applyInMemoryCache(
         writeSharedCursorModelsCache(
             enriched,
             persist === 'enrichment'
-                ? { preserveCapture: true, expectedCapturedAt: sourceEnvelope?.capturedAt }
+                ? {
+                    preserveCapture: true,
+                    expectedCapturedAt: sourceEnvelope?.capturedAt,
+                    expectedAvailableModelIds: sourceEnvelope
+                        ? catalogAvailableModelIds(sourceEnvelope.response)
+                        : undefined
+                }
                 : undefined
         );
     }
@@ -487,7 +494,8 @@ export function getCachedCursorModelIds(): string[] {
     // a Cursor upgrade would reject an id that is now valid.
     const envelope = readSharedCursorModelsCacheEnvelope();
     if (envelope && isEnvelopeTrusted(envelope)) {
-        sources.push(cache.response.availableModels, cache.response.cliModelSkus);
+        // In-memory rows can belong to an earlier capture. Once a fresh disk
+        // catalog is trusted, only that snapshot may reject or allow a spawn.
         sources.push(envelope.response.availableModels, envelope.response.cliModelSkus);
     }
 

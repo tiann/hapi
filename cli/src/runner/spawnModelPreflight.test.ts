@@ -302,6 +302,33 @@ describe('checkSpawnModel', () => {
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
 
+    it('does not keep retired in-memory rows after a fresh disk catalog lands', async () => {
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[thinking]' },
+                    { modelId: 'retired-family[thinking]' }
+                ],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            await listCursorModels();
+            expect(checkSpawnModel('cursor', 'retired-family')).toEqual({ ok: true });
+
+            _resetCursorCatalogCaptureForTests();
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+
+            expect(checkSpawnModel('cursor', 'retired-family').ok).toBe(false);
+        } finally {
+            fake.restore();
+        }
+    });
+
     it('allows any model when no catalog is cached', () => {
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
