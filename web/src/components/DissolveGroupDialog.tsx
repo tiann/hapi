@@ -16,51 +16,46 @@ function isGroupMembershipChangedError(error: unknown): boolean {
 
 /**
  * Sessions of a group whose archive was requested and not yet confirmed by
- * the hub, stored as the existing `{ [leaderId]: sessionIds[] }` map per hub
- * and namespace so upgrades preserve in-flight retries. Overlapping attempts
- * for the same `(leaderId, sessionId)` append separate entries so a rejected
- * 409 removes only its own record while preserving any sibling attempt's
- * unconfirmed retry; confirmed success removes all entries across every bucket.
- * Lookups flatten all buckets through a per-scope cache so mounted rows only
- * re-render when their own retry state flips.
+ * the hub, kept per hub and namespace in the browser so a reload does not lose
+ * a cleanup retry. Each dissolve attempt writes its own unique key under
+ * `hapi.dissolve-unconfirmed.v1:<scope>:attempt:<id>` so concurrent tabs never
+ * read-modify-write or overwrite one another; a rejected 409 deletes only its
+ * own attempt key while confirmed archive success removes all attempt keys for
+ * that session (and strips it from any pre-upgrade legacy map). Lookups flatten
+ * all entries through a per-scope cache so mounted rows only re-render when
+ * their own retry state flips.
  */
 const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
-const EMPTY_BUCKETS: Readonly<Record<string, readonly string[]>> = Object.freeze({})
+const ATTEMPT_KEY_MARKER = ':attempt:'
 const EMPTY_IDS: ReadonlySet<string> = new Set()
 
 type CachedUnconfirmedScope = {
-    raw: string | null
-    buckets: Record<string, string[]>
+    storageLength: number
+    legacyRaw: string | null
     ids: Set<string>
 }
 
-/** Latest state per scope that could not be written to storage. */
-const unsavedUnconfirmed = new Map<string, CachedUnconfirmedScope>()
+/** In-memory fallback per scope (`attemptId -> sessionId`) when storage is unavailable. */
+const unsavedAttemptsByScope = new Map<string, Map<string, string>>()
 const cachedUnconfirmedByScope = new Map<string, CachedUnconfirmedScope>()
-const confirmedClearEpochs = new Map<string, number>()
 const unconfirmedListeners = new Set<() => void>()
-let activeDissolveAttempts = 0
 let storageListenerAttached = false
+let attemptCounter = 0
 
-function buildIdsSet(buckets: Record<string, string[]>): Set<string> {
-    const ids = new Set<string>()
-    for (const list of Object.values(buckets)) {
-        for (const id of list) ids.add(id)
+function legacyStorageKey(scope: string): string {
+    return UNCONFIRMED_STORAGE_PREFIX + scope
+}
+
+function attemptKeyPrefix(scope: string): string {
+    return `${UNCONFIRMED_STORAGE_PREFIX}${scope}${ATTEMPT_KEY_MARKER}`
+}
+
+function nextAttemptId(): string {
+    attemptCounter += 1
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID()
     }
-    return ids
-}
-
-function clearEpochKey(scope: string | null, sessionId: string): string {
-    return `${scope ?? ''}\0${sessionId}`
-}
-
-function getClearEpoch(scope: string | null, sessionId: string): number {
-    return confirmedClearEpochs.get(clearEpochKey(scope, sessionId)) ?? 0
-}
-
-function bumpClearEpoch(scope: string | null, sessionId: string): void {
-    const key = clearEpochKey(scope, sessionId)
-    confirmedClearEpochs.set(key, (confirmedClearEpochs.get(key) ?? 0) + 1)
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${attemptCounter}`
 }
 
 function notifyUnconfirmedChange(): void {
@@ -71,29 +66,21 @@ function notifyUnconfirmedChange(): void {
 
 function handleStorageEvent(event: StorageEvent): void {
     if (event.key === null) {
-        for (const [scope, cached] of cachedUnconfirmedByScope) {
-            for (const id of cached.ids) bumpClearEpoch(scope, id)
-        }
         cachedUnconfirmedByScope.clear()
         notifyUnconfirmedChange()
         return
     }
     if (!event.key.startsWith(UNCONFIRMED_STORAGE_PREFIX)) return
-    const scope = event.key.slice(UNCONFIRMED_STORAGE_PREFIX.length)
-    const prev = cachedUnconfirmedByScope.get(scope)
+    const rest = event.key.slice(UNCONFIRMED_STORAGE_PREFIX.length)
+    const markerIdx = rest.indexOf(ATTEMPT_KEY_MARKER)
+    const scope = markerIdx >= 0 ? rest.slice(0, markerIdx) : rest
     cachedUnconfirmedByScope.delete(scope)
-    const next = readCachedScope(scope)
-    if (prev) {
-        for (const id of prev.ids) {
-            if (!next.ids.has(id)) bumpClearEpoch(scope, id)
-        }
-    }
     notifyUnconfirmedChange()
 }
 
 function syncStorageListener(): void {
     if (typeof window === 'undefined') return
-    const shouldAttach = unconfirmedListeners.size > 0 || activeDissolveAttempts > 0
+    const shouldAttach = unconfirmedListeners.size > 0
     if (shouldAttach && !storageListenerAttached) {
         window.addEventListener('storage', handleStorageEvent)
         storageListenerAttached = true
@@ -112,7 +99,7 @@ function subscribeUnconfirmedChange(listener: () => void): () => void {
     }
 }
 
-function parseUnconfirmedRaw(raw: string | null): Record<string, string[]> {
+function parseLegacyBuckets(raw: string | null): Record<string, string[]> {
     if (!raw) return {}
     try {
         const stored: unknown = JSON.parse(raw)
@@ -127,52 +114,55 @@ function parseUnconfirmedRaw(raw: string | null): Record<string, string[]> {
     } catch { return {} }
 }
 
-function readCachedScope(scope: string | null): { buckets: Readonly<Record<string, readonly string[]>>; ids: ReadonlySet<string> } {
-    const unsaved = unsavedUnconfirmed.get(scope ?? '')
-    if (unsaved) return unsaved
-    if (!scope) return { buckets: EMPTY_BUCKETS, ids: EMPTY_IDS }
-    let raw: string | null
+function scanScopeIds(scope: string | null): ReadonlySet<string> {
+    const unsaved = unsavedAttemptsByScope.get(scope ?? '')
+    if (!scope) {
+        if (!unsaved || unsaved.size === 0) return EMPTY_IDS
+        return new Set(unsaved.values())
+    }
+
+    let storageLength: number
+    let legacyRaw: string | null
     try {
-        raw = localStorage.getItem(UNCONFIRMED_STORAGE_PREFIX + scope)
+        storageLength = localStorage.length
+        legacyRaw = localStorage.getItem(legacyStorageKey(scope))
     } catch {
-        return { buckets: EMPTY_BUCKETS, ids: EMPTY_IDS }
+        return unsaved && unsaved.size > 0 ? new Set(unsaved.values()) : EMPTY_IDS
     }
+
     const cached = cachedUnconfirmedByScope.get(scope)
-    if (cached && cached.raw === raw) return cached
-    const buckets = parseUnconfirmedRaw(raw)
-    const entry: CachedUnconfirmedScope = { raw, buckets, ids: buildIdsSet(buckets) }
-    cachedUnconfirmedByScope.set(scope, entry)
-    return entry
+    if (cached && cached.storageLength === storageLength && cached.legacyRaw === legacyRaw) {
+        return cached.ids
+    }
+
+    const ids = new Set<string>()
+    if (unsaved) {
+        for (const sessionId of unsaved.values()) ids.add(sessionId)
+    }
+    const legacy = parseLegacyBuckets(legacyRaw)
+    for (const bucket of Object.values(legacy)) {
+        for (const id of bucket) ids.add(id)
+    }
+    const prefix = attemptKeyPrefix(scope)
+    try {
+        for (let i = 0; i < localStorage.length; i += 1) {
+            const key = localStorage.key(i)
+            if (!key || !key.startsWith(prefix)) continue
+            const value = localStorage.getItem(key)
+            if (value) ids.add(value)
+        }
+    } catch { /* ignore storage read failure */ }
+
+    cachedUnconfirmedByScope.set(scope, { storageLength, legacyRaw, ids })
+    return ids
 }
 
-function readAllUnconfirmed(scope: string | null): Record<string, string[]> {
-    const { buckets } = readCachedScope(scope)
-    const copy: Record<string, string[]> = {}
-    for (const [leaderId, ids] of Object.entries(buckets)) {
-        copy[leaderId] = [...ids]
-    }
-    return copy
-}
-
-function writeAllUnconfirmed(scope: string | null, all: Record<string, string[]>): void {
-    const ids = buildIdsSet(all)
-    if (scope) {
-        try {
-            const raw = JSON.stringify(all)
-            localStorage.setItem(UNCONFIRMED_STORAGE_PREFIX + scope, raw)
-            unsavedUnconfirmed.delete(scope)
-            cachedUnconfirmedByScope.set(scope, { raw, buckets: all, ids })
-            notifyUnconfirmedChange()
-            return
-        } catch { /* e.g. quota: keep the retry for this page at least */ }
-    }
-    unsavedUnconfirmed.set(scope ?? '', { raw: null, buckets: all, ids })
+function invalidateScopeCache(scope: string | null): void {
     if (scope) cachedUnconfirmedByScope.delete(scope)
-    notifyUnconfirmedChange()
 }
 
 function readAllUnconfirmedIds(scope: string | null): ReadonlySet<string> {
-    return readCachedScope(scope).ids
+    return scanScopeIds(scope)
 }
 
 export function hasUnconfirmedArchive(scope: string | null, sessionId: string): boolean {
@@ -191,49 +181,102 @@ export function useHasUnconfirmedArchive(scope: string | null, sessionId: string
     )
 }
 
-function addUnconfirmedArchiveAttempt(scope: string | null, leaderId: string, sessionId: string): number {
-    const startClearEpoch = getClearEpoch(scope, sessionId)
-    const all = readAllUnconfirmed(scope)
-    all[leaderId] = [...(all[leaderId] ?? []), sessionId]
-    writeAllUnconfirmed(scope, all)
-    return startClearEpoch
+function recordUnconfirmedArchiveAttempt(scope: string | null, sessionId: string): string {
+    const attemptId = nextAttemptId()
+    if (scope) {
+        try {
+            localStorage.setItem(attemptKeyPrefix(scope) + attemptId, sessionId)
+            invalidateScopeCache(scope)
+            notifyUnconfirmedChange()
+            return attemptId
+        } catch { /* e.g. quota: keep the retry for this page at least */ }
+    }
+    const scopeKey = scope ?? ''
+    let map = unsavedAttemptsByScope.get(scopeKey)
+    if (!map) {
+        map = new Map()
+        unsavedAttemptsByScope.set(scopeKey, map)
+    }
+    map.set(attemptId, sessionId)
+    invalidateScopeCache(scope)
+    notifyUnconfirmedChange()
+    return attemptId
 }
 
-function removeRejectedUnconfirmedArchiveAttempt(
-    scope: string | null,
-    leaderId: string,
-    sessionId: string,
-    startClearEpoch: number
-): void {
-    // A confirmed clear already superseded this attempt's record; do not touch
-    // any retry recorded by a later attempt.
-    if (getClearEpoch(scope, sessionId) !== startClearEpoch) return
-    const current = readAllUnconfirmed(scope)
-    const existing = current[leaderId]
-    if (!existing) return
-    const idx = existing.indexOf(sessionId)
-    if (idx < 0) return
-    const remaining = [...existing.slice(0, idx), ...existing.slice(idx + 1)]
-    if (remaining.length > 0) {
-        current[leaderId] = remaining
-    } else {
-        delete current[leaderId]
+function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string): void {
+    let changed = false
+    const scopeKey = scope ?? ''
+    const unsaved = unsavedAttemptsByScope.get(scopeKey)
+    if (unsaved?.delete(attemptId)) {
+        changed = true
+        if (unsaved.size === 0) unsavedAttemptsByScope.delete(scopeKey)
     }
-    writeAllUnconfirmed(scope, current)
+    if (scope) {
+        const key = attemptKeyPrefix(scope) + attemptId
+        try {
+            if (localStorage.getItem(key) !== null) {
+                localStorage.removeItem(key)
+                changed = true
+            }
+        } catch { /* ignore */ }
+    }
+    if (!changed) return
+    invalidateScopeCache(scope)
+    notifyUnconfirmedChange()
 }
 
 export function clearUnconfirmedArchive(scope: string | null, sessionId: string): void {
-    bumpClearEpoch(scope, sessionId)
-    const current = readAllUnconfirmed(scope)
     let changed = false
-    const next: Record<string, string[]> = {}
-    for (const [leaderId, ids] of Object.entries(current)) {
-        const filtered = ids.filter(id => id !== sessionId)
-        if (filtered.length !== ids.length) changed = true
-        if (filtered.length > 0) next[leaderId] = filtered
+    const scopeKey = scope ?? ''
+    const unsaved = unsavedAttemptsByScope.get(scopeKey)
+    if (unsaved) {
+        for (const [attemptId, sid] of [...unsaved.entries()]) {
+            if (sid === sessionId) {
+                unsaved.delete(attemptId)
+                changed = true
+            }
+        }
+        if (unsaved.size === 0) unsavedAttemptsByScope.delete(scopeKey)
     }
+
+    if (scope) {
+        const prefix = attemptKeyPrefix(scope)
+        try {
+            const keysToRemove: string[] = []
+            for (let i = 0; i < localStorage.length; i += 1) {
+                const key = localStorage.key(i)
+                if (!key || !key.startsWith(prefix)) continue
+                if (localStorage.getItem(key) === sessionId) {
+                    keysToRemove.push(key)
+                }
+            }
+            for (const key of keysToRemove) {
+                localStorage.removeItem(key)
+                changed = true
+            }
+
+            const lKey = legacyStorageKey(scope)
+            const legacyRaw = localStorage.getItem(lKey)
+            if (legacyRaw !== null) {
+                const current = parseLegacyBuckets(legacyRaw)
+                let legacyChanged = false
+                const next: Record<string, string[]> = {}
+                for (const [leaderId, ids] of Object.entries(current)) {
+                    const filtered = ids.filter(id => id !== sessionId)
+                    if (filtered.length !== ids.length) legacyChanged = true
+                    if (filtered.length > 0) next[leaderId] = filtered
+                }
+                if (legacyChanged) {
+                    localStorage.setItem(lKey, JSON.stringify(next))
+                    changed = true
+                }
+            }
+        } catch { /* ignore */ }
+    }
+
     if (!changed) return
-    writeAllUnconfirmed(scope, next)
+    invalidateScopeCache(scope)
+    notifyUnconfirmedChange()
 }
 
 /** A spawned session the hub has created whose agent has not connected yet. */
@@ -304,13 +347,12 @@ export function DissolveGroupDialog(props: {
             const report = (body: string) => addToast({ title: t('dialog.archive.error'), body, sessionId: '', url: '' })
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
-            // Recorded per attempt before the request and cleared across all
-            // buckets on success, or removing only this attempt's entry when
-            // rejected for a membership mismatch.
+            // Recorded under a unique per-attempt key before the request so
+            // concurrent tabs never overwrite each other; confirmed success
+            // clears every key for that session while a 409 deletes only this
+            // attempt's key.
             const archive = async (session: SessionSummary, expectedGroupLeaderId: string | null) => {
-                activeDissolveAttempts += 1
-                syncStorageListener()
-                const startClearEpoch = addUnconfirmedArchiveAttempt(scope, leader.id, session.id)
+                const attemptId = recordUnconfirmedArchiveAttempt(scope, session.id)
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
                     mutationFn: () => api.archiveSession(session.id, { expectedGroupLeaderId })
@@ -320,13 +362,11 @@ export function DissolveGroupDialog(props: {
                     clearUnconfirmedArchive(scope, session.id)
                 } catch (error) {
                     if (isGroupMembershipChangedError(error)) {
-                        removeRejectedUnconfirmedArchiveAttempt(scope, leader.id, session.id, startClearEpoch)
+                        removeUnconfirmedArchiveAttempt(scope, attemptId)
                     }
                     throw error
                 } finally {
                     observer.reset()
-                    activeDissolveAttempts -= 1
-                    syncStorageListener()
                 }
             }
             // Members first. A member that could not be stopped may still be

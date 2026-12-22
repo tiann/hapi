@@ -5,6 +5,7 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
+import { hasUnconfirmedArchive } from './DissolveGroupDialog'
 
 const PROJECT_PATH = '/work/proj'
 
@@ -568,7 +569,7 @@ describe('SessionList dissolve group', () => {
             if (id === 'leader') throw new Error('cleanup not confirmed')
         })
         await confirmDissolve()
-        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual({ leader: ['leader'] })
+        expect(hasUnconfirmedArchive('test', 'leader')).toBe(true)
 
         // The whole group now reads as archived, yet the leader is still owed a retry.
         view.unmount()

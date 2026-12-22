@@ -508,6 +508,42 @@ struct SessionGroupsTests {
         #expect(store.unconfirmedByLeader.isEmpty)
     }
 
+    @Test func rejectedAttemptClearsMovedEntryAfterLeaderReopensUnderNewId() async {
+        let oldLeader = makeSession("old-leader", active: false, lifecycleState: SessionLifecycle.archived)
+        let member = makeSession("member-a", active: true, groupLeaderId: "old-leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let gate = OverlapGate()
+        let rejectedRecorder = ArchiveRecorder(membershipChangedIds: ["member-a"])
+
+        let task = Task {
+            await GroupDissolver.dissolve(
+                leader: oldLeader,
+                allMembers: [member],
+                store: store,
+                archiveSession: { id, expected in
+                    await gate.pauseOldAttempt()
+                    try await rejectedRecorder.archive(id, expectedGroup: expected)
+                },
+                fetchSessions: { [oldLeader, member] },
+                refreshSessions: {}
+            )
+        }
+        await gate.waitUntilOldStarted()
+        #expect(store.unconfirmedIds(forLeaderId: "old-leader") == ["member-a"])
+
+        // Leader reopens under a superseding ID while the member archive is in flight.
+        store.moveLeader(from: "old-leader", to: "reopened-leader")
+        #expect(store.unconfirmedIds(forLeaderId: "old-leader").isEmpty)
+        #expect(store.unconfirmedIds(forLeaderId: "reopened-leader") == ["member-a"])
+
+        // Hub rejects the delayed request with 409: token lookup must clear the moved entry.
+        await gate.releaseOld()
+        let outcome = await task.value
+        #expect(outcome == .membershipChanged)
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+        #expect(store.unconfirmedByLeader.isEmpty)
+    }
+
     @Test func keepsLeaderRunningWhenMemberJoinedReopenedOrIsStarting() async {
         let leader = makeSession("leader", active: true)
         let memberA = makeSession("member-a", active: true, groupLeaderId: "leader")
