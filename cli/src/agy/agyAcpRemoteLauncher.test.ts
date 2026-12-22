@@ -4504,6 +4504,79 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         queue.close();
         await run;
     });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'does not spend unseen entries from an unreadable turn on historical matching rows after read recovery',
+        async () => {
+            // Historical conversation already contains matching `alpha` and `beta` user rows.
+            writeSteps([userInput('alpha'), userInput('beta'), modelStep()]);
+            const transcriptPath = join(logsDir, 'transcript.jsonl');
+            chmodSync(logsDir, 0o000);
+            try {
+                const { session, queue, client } = makeSession();
+                const backend = new FakeAgyBackend();
+                const releases: Array<() => void> = [];
+                backend.promptScripts.push(
+                    async (onUpdate) => {
+                        onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+                        await new Promise<void>((resolve) => { releases.push(resolve); });
+                    },
+                    async (onUpdate) => {
+                        onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                        await new Promise<void>((resolve) => { releases.push(resolve); });
+                    }
+                );
+
+                // Turn 1 starts while transcript is unreadable, takes steers `alpha` and `beta`,
+                // and finishes before agy flushes their rows.
+                queue.push('turn 1 prompt', REVIEW, 'turn-1');
+                const { run } = launch(session, [backend], { brainDir });
+                await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+                queue.push('alpha', REVIEW, 'steer-t1-alpha');
+                queue.push('beta', REVIEW, 'steer-t1-beta');
+                expect(await steer(client, 'steer-t1-alpha')).toEqual({ steered: true });
+                expect(await steer(client, 'steer-t1-beta')).toEqual({ steered: true });
+
+                releases[0]!();
+                backend.steerCompletions[0]!.resolve('end_turn');
+                backend.steerCompletions[1]!.resolve('end_turn');
+                await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+                // Transcript becomes readable again before Turn 2 starts.
+                chmodSync(logsDir, 0o700);
+                chmodSync(transcriptPath, 0o600);
+
+                // Turn 2 sends prompt `alpha` and dispatches steer `beta` before Turn 1's delayed rows flush.
+                queue.push('alpha', REVIEW, 'turn-2');
+                await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+                queue.push('beta', REVIEW, 'steer-t2-beta');
+                expect(await steer(client, 'steer-t2-beta')).toEqual({ steered: true });
+
+                // Turn 1's delayed `alpha` and `beta` rows flush ahead of Turn 2's rows.
+                writeSteps([userInput('alpha'), userInput('beta')]);
+                await new Promise((resolve) => setTimeout(resolve, 1_500));
+                expect(consumedSteer(client, 'steer-t2-beta')).toBe(0);
+
+                // Stop drops Turn 2's steer before agy records it: must stay indeterminate.
+                backend.onCancel = () => {
+                    backend.steerCompletions[2]!.resolve('cancelled');
+                    releases[1]!();
+                };
+                await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+                await vi.waitFor(() => expect(
+                    sessionEvents(client).filter((e) => (e as { type?: string }).type === 'ready')
+                ).toHaveLength(2));
+                expect(consumedSteer(client, 'steer-t2-beta')).toBe(0);
+                expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-t2-beta']);
+                queue.close();
+                await run;
+            } finally {
+                chmodSync(logsDir, 0o700);
+                chmodSync(transcriptPath, 0o600);
+            }
+        }
+    );
 });
 
 describe('AgyAcpRemoteLauncher questions (agy ask_question)', () => {

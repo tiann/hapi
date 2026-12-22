@@ -582,10 +582,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private acpSessionId: string | null = null;
     private lastTranscriptStepIndex = -1;
     // User-input rows from completed turns in this session that had not yet
-    // appeared in transcript.jsonl when the turn ended (so a late flush ahead
-    // of the next turn's prompt cannot spoof the next turn's prompt or steer).
-    private readonly priorTurnUnseenUserTexts = new Map<string, number>();
-    private priorTurnUnseenUnknownCount = 0;
+    // appeared in transcript.jsonl when the turn ended, each tagged with its
+    // verified pre-dispatch transcript boundary (or null when unreadable) so a
+    // historical row after read recovery can never clear a later turn's entry.
+    private priorTurnUnseenEntries: Array<{
+        text: string | null;
+        afterStepIndex: number | null;
+    }> = [];
     private readonly priorTurnTruncatedStepIndices = new Set<number>();
     private readonly priorTurnIngestedStepIndices = new Set<number>();
     private lastUnseenScanStepIndex = -1;
@@ -2390,15 +2393,75 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    private consumePriorTurnUnseenRow(request: string): boolean {
-        if (this.priorTurnUnseenUserTexts.size === 0) return false;
-        const partition = partitionTranscriptRequest(request, this.priorTurnUnseenUserTexts);
+    private priorTurnUnseenTextCounts(stepIndex: number, allowUnknownBoundary: boolean): Map<string, number> {
+        const counts = new Map<string, number>();
+        for (const entry of this.priorTurnUnseenEntries) {
+            if (entry.text === null) continue;
+            if (entry.afterStepIndex === null) {
+                if (!allowUnknownBoundary) continue;
+            } else if (entry.afterStepIndex >= stepIndex) {
+                continue;
+            }
+            counts.set(entry.text, (counts.get(entry.text) ?? 0) + 1);
+        }
+        return counts;
+    }
+
+    private hasPriorTurnUnseenUnknown(stepIndex: number, allowUnknownBoundary: boolean): boolean {
+        return this.priorTurnUnseenEntries.some((entry) =>
+            entry.text === null
+            && (entry.afterStepIndex === null ? allowUnknownBoundary : entry.afterStepIndex < stepIndex)
+        );
+    }
+
+    private consumePriorTurnUnseenUnknown(stepIndex: number, allowUnknownBoundary: boolean): boolean {
+        let bestIdx = -1;
+        let bestBoundary = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < this.priorTurnUnseenEntries.length; i += 1) {
+            const entry = this.priorTurnUnseenEntries[i]!;
+            if (entry.text !== null) continue;
+            if (entry.afterStepIndex === null) {
+                if (!allowUnknownBoundary) continue;
+                if (bestIdx === -1) bestIdx = i;
+            } else if (entry.afterStepIndex < stepIndex && entry.afterStepIndex < bestBoundary) {
+                bestBoundary = entry.afterStepIndex;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx < 0) return false;
+        this.priorTurnUnseenEntries.splice(bestIdx, 1);
+        return true;
+    }
+
+    private consumePriorTurnUnseenRow(
+        request: string,
+        stepIndex: number,
+        allowUnknownBoundary: boolean
+    ): boolean {
+        const counts = this.priorTurnUnseenTextCounts(stepIndex, allowUnknownBoundary);
+        if (counts.size === 0) return false;
+        const partition = partitionTranscriptRequest(request, counts);
         if (partition.kind === 'none') return false;
         if (partition.kind === 'unique') {
             for (const [text, used] of partition.counts) {
-                const left = (this.priorTurnUnseenUserTexts.get(text) ?? 0) - used;
-                if (left > 0) this.priorTurnUnseenUserTexts.set(text, left);
-                else this.priorTurnUnseenUserTexts.delete(text);
+                for (let k = 0; k < used; k += 1) {
+                    let bestIdx = -1;
+                    let bestBoundary = Number.POSITIVE_INFINITY;
+                    for (let i = 0; i < this.priorTurnUnseenEntries.length; i += 1) {
+                        const entry = this.priorTurnUnseenEntries[i]!;
+                        if (entry.text !== text) continue;
+                        if (entry.afterStepIndex === null) {
+                            if (!allowUnknownBoundary) continue;
+                            if (bestIdx === -1) bestIdx = i;
+                        } else if (entry.afterStepIndex < stepIndex && entry.afterStepIndex < bestBoundary) {
+                            bestBoundary = entry.afterStepIndex;
+                            bestIdx = i;
+                        }
+                    }
+                    if (bestIdx >= 0) {
+                        this.priorTurnUnseenEntries.splice(bestIdx, 1);
+                    }
+                }
             }
         }
         return true;
@@ -2418,17 +2481,33 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private clearPriorTurnUnseenState(): void {
-        this.priorTurnUnseenUserTexts.clear();
-        this.priorTurnUnseenUnknownCount = 0;
+        this.priorTurnUnseenEntries = [];
         this.priorTurnTruncatedStepIndices.clear();
         this.priorTurnIngestedStepIndices.clear();
     }
 
     private reconcilePriorUnseenBeforeTurn(acpSessionId: string, freshBoundary: number | null): void {
         if (freshBoundary === null) return;
-        if (this.priorTurnUnseenUserTexts.size === 0 && this.priorTurnUnseenUnknownCount === 0) {
+        if (this.priorTurnUnseenEntries.length === 0) {
             this.clearPriorTurnUnseenState();
             this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
+            return;
+        }
+        // Only entries with a verified pre-dispatch boundary below `freshBoundary`
+        // can be reconciled against pre-turn steps: entries whose boundary was
+        // unknown (e.g. transcript read failure) must NOT be spent on historical
+        // rows after recovery.
+        const hasBoundedPrior = this.priorTurnUnseenEntries.some(
+            (entry) => entry.afterStepIndex !== null && entry.afterStepIndex < freshBoundary
+        );
+        if (!hasBoundedPrior) {
+            this.priorTurnTruncatedStepIndices.clear();
+            this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
+            for (const stepIndex of this.priorTurnIngestedStepIndices) {
+                if (stepIndex <= this.lastUnseenScanStepIndex) {
+                    this.priorTurnIngestedStepIndices.delete(stepIndex);
+                }
+            }
             return;
         }
         // Re-check any unresolved truncated prior steps alongside steps newly
@@ -2454,17 +2533,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 continue;
             }
             if (isTruncatedUserInputContent(step)) {
-                this.priorTurnTruncatedStepIndices.add(step.step_index);
+                const couldMatchBoundedEntry = this.priorTurnUnseenEntries.some(
+                    (entry) => entry.afterStepIndex !== null && entry.afterStepIndex < step.step_index
+                );
+                if (couldMatchBoundedEntry) {
+                    this.priorTurnTruncatedStepIndices.add(step.step_index);
+                } else {
+                    this.priorTurnTruncatedStepIndices.delete(step.step_index);
+                }
                 continue;
             }
             this.priorTurnTruncatedStepIndices.delete(step.step_index);
             const parsed = parseAgyUserRequest(step.content);
             if (parsed.kind === 'invalid') continue;
             if (parsed.kind === 'empty') {
-                if (this.priorTurnUnseenUnknownCount > 0) this.priorTurnUnseenUnknownCount -= 1;
+                this.consumePriorTurnUnseenUnknown(step.step_index, false);
                 continue;
             }
-            this.consumePriorTurnUnseenRow(parsed.text);
+            this.consumePriorTurnUnseenRow(parsed.text, step.step_index, false);
         }
         this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
         for (const stepIndex of this.priorTurnIngestedStepIndices) {
@@ -2472,7 +2558,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.priorTurnIngestedStepIndices.delete(stepIndex);
             }
         }
-        if (this.priorTurnUnseenUserTexts.size === 0 && this.priorTurnUnseenUnknownCount === 0) {
+        if (this.priorTurnUnseenEntries.length === 0) {
             this.clearPriorTurnUnseenState();
         }
     }
@@ -2509,8 +2595,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (isTruncatedUserInputContent(step)) {
                         if (
                             !blocked
-                            && this.priorTurnUnseenUserTexts.size === 0
-                            && this.priorTurnUnseenUnknownCount === 0
+                            && this.priorTurnUnseenEntries.length === 0
                             && !this.couldAnySteerOwnStep(turn, step.step_index)
                         ) {
                             turn.promptStepIndex = step.step_index;
@@ -2528,7 +2613,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             parsed.kind === 'text'
                             && turn.promptTranscriptText.length > 0
                             && parsed.text === turn.promptTranscriptText
-                            && partitionTranscriptRequest(parsed.text, this.priorTurnUnseenUserTexts).kind === 'none'
+                            && partitionTranscriptRequest(
+                                parsed.text,
+                                this.priorTurnUnseenTextCounts(step.step_index, true)
+                            ).kind === 'none'
                         ) {
                             turn.promptStepIndex = step.step_index;
                             this.clearPriorTurnUnseenState();
@@ -2538,7 +2626,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         if (
                             !blockedByInTurnTruncated
                             && parsed.kind === 'empty'
-                            && this.priorTurnUnseenUnknownCount === 0
+                            && !this.hasPriorTurnUnseenUnknown(step.step_index, true)
                             && turn.promptTranscriptText.length === 0
                             && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                         ) {
@@ -2550,8 +2638,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         continue;
                     }
                     if (parsed.kind === 'empty') {
-                        if (this.priorTurnUnseenUnknownCount > 0) {
-                            this.priorTurnUnseenUnknownCount -= 1;
+                        if (this.consumePriorTurnUnseenUnknown(step.step_index, true)) {
                             if (
                                 turn.ambiguousPromptStepIndex === null
                                 && turn.promptTranscriptText.length === 0
@@ -2574,7 +2661,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         }
                         continue;
                     }
-                    if (this.consumePriorTurnUnseenRow(parsed.text)) {
+                    if (this.consumePriorTurnUnseenRow(parsed.text, step.step_index, true)) {
                         if (
                             turn.ambiguousPromptStepIndex === null
                             && turn.promptTranscriptText.length > 0
@@ -2589,8 +2676,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         (turn.promptTranscriptText.length > 0 && parsed.text === turn.promptTranscriptText)
                         || (
                             turn.promptTranscriptText.length === 0
-                            && this.priorTurnUnseenUserTexts.size === 0
-                            && this.priorTurnUnseenUnknownCount === 0
+                            && this.priorTurnUnseenEntries.length === 0
                             && !this.couldAnySteerOwnStep(turn, step.step_index)
                         )
                     ) {
@@ -2611,14 +2697,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // next turn) still cannot falsely confirm a dropped same-text steer,
         // while any distinct steer or prompt resolves the ambiguity immediately.
         if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null) {
-            if (turn.promptTranscriptText) {
-                this.priorTurnUnseenUserTexts.set(
-                    turn.promptTranscriptText,
-                    (this.priorTurnUnseenUserTexts.get(turn.promptTranscriptText) ?? 0) + 1
-                );
-            } else {
-                this.priorTurnUnseenUnknownCount += 1;
-            }
+            this.priorTurnUnseenEntries.push({
+                text: turn.promptTranscriptText || null,
+                afterStepIndex: turn.promptAfterStepIndex
+            });
         }
         if (
             turn.promptStepIndex !== null
@@ -2676,12 +2758,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         for (const entry of turn.steerSignals) {
             if (entry.recorded) continue;
             if (entry.transcriptText) {
-                this.priorTurnUnseenUserTexts.set(
-                    entry.transcriptText,
-                    (this.priorTurnUnseenUserTexts.get(entry.transcriptText) ?? 0) + 1
-                );
+                this.priorTurnUnseenEntries.push({
+                    text: entry.transcriptText,
+                    afterStepIndex: entry.afterStepIndex
+                });
             } else if (!matchedImageSteers.has(entry)) {
-                this.priorTurnUnseenUnknownCount += 1;
+                this.priorTurnUnseenEntries.push({
+                    text: null,
+                    afterStepIndex: entry.afterStepIndex
+                });
             }
         }
         this.lastUnseenScanStepIndex = Math.max(
@@ -2767,8 +2852,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // own prompt row, so later complete steer rows can settle.
                     if (
                         !isBlocked()
-                        && this.priorTurnUnseenUserTexts.size === 0
-                        && this.priorTurnUnseenUnknownCount === 0
+                        && this.priorTurnUnseenEntries.length === 0
                         && !this.couldAnySteerOwnStep(turn, step.step_index)
                     ) {
                         turn.promptStepIndex = step.step_index;
@@ -2802,7 +2886,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         parsed.kind === 'text'
                         && turn.promptTranscriptText.length > 0
                         && parsed.text === turn.promptTranscriptText
-                        && partitionTranscriptRequest(parsed.text, this.priorTurnUnseenUserTexts).kind === 'none'
+                        && partitionTranscriptRequest(
+                            parsed.text,
+                            this.priorTurnUnseenTextCounts(step.step_index, true)
+                        ).kind === 'none'
                     ) {
                         turn.promptStepIndex = step.step_index;
                         this.clearPriorTurnUnseenState();
@@ -2812,7 +2899,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     } else if (
                         !blockedByInTurnTruncatedStep
                         && parsed.kind === 'empty'
-                        && this.priorTurnUnseenUnknownCount === 0
+                        && !this.hasPriorTurnUnseenUnknown(step.step_index, true)
                         && turn.promptTranscriptText.length === 0
                         && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                     ) {
@@ -2830,8 +2917,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     continue;
                 }
                 if (parsed.kind === 'empty') {
-                    if (this.priorTurnUnseenUnknownCount > 0) {
-                        this.priorTurnUnseenUnknownCount -= 1;
+                    if (this.consumePriorTurnUnseenUnknown(step.step_index, true)) {
                         if (
                             turn.ambiguousPromptStepIndex === null
                             && turn.promptTranscriptText.length === 0
@@ -2844,7 +2930,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                     ) {
                         // Only prior image/unknown rows (not non-empty text rows in
-                        // priorTurnUnseenUserTexts) can produce an empty row.
+                        // priorTurnUnseenEntries) can produce an empty row.
                         turn.promptStepIndex = step.step_index;
                         turn.ambiguousPromptStepIndex = null;
                         this.clearPriorTurnUnseenState();
@@ -2856,7 +2942,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 // unresolved prior-turn row and this turn's prompt stays
                 // eligible as `ambiguousPromptStepIndex` until a second prompt
                 // row or unambiguous current-turn steer evidence resolves it.
-                if (this.consumePriorTurnUnseenRow(parsed.text)) {
+                if (this.consumePriorTurnUnseenRow(parsed.text, step.step_index, true)) {
                     if (
                         turn.ambiguousPromptStepIndex === null
                         && turn.promptTranscriptText.length > 0
@@ -2870,8 +2956,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     (turn.promptTranscriptText.length > 0 && parsed.text === turn.promptTranscriptText)
                     || (
                         turn.promptTranscriptText.length === 0
-                        && this.priorTurnUnseenUserTexts.size === 0
-                        && this.priorTurnUnseenUnknownCount === 0
+                        && this.priorTurnUnseenEntries.length === 0
                         && !this.couldAnySteerOwnStep(turn, step.step_index)
                     )
                 ) {
@@ -2882,7 +2967,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
                 if (
                     turn.ambiguousPromptStepIndex !== null
-                    && this.priorTurnUnseenUnknownCount === 0
+                    && !this.hasPriorTurnUnseenUnknown(step.step_index, true)
                     && partitionTranscriptRequest(
                         parsed.text,
                         this.eligibleTranscriptCounts(turn, step.step_index)
