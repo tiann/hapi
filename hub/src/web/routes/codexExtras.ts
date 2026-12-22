@@ -6,6 +6,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Store, StoredMessage } from '../../store'
 import { truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { SyncEngine } from '../../sync/syncEngine'
+import { remapNotifyOccurrenceAckKey } from '../../sync/sessionCache'
 import { collectImportCandidates, type ImportCandidate } from './localSessions/matchContentPrefix'
 
 // The canonical candidate collection lives with the generic matcher; the
@@ -837,6 +838,11 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     }
 
     const knownKeys = new Set(canonical.comparableKeys)
+    const canonicalIdByComparableKey = new Map<string, string>()
+    for (const message of canonical.storedMessages) {
+        canonicalIdByComparableKey.set(getComparableStoredMessageKey(message), message.id)
+    }
+    const messageIdRemap = new Map<string, string>()
     const removedSessionIds: string[] = []
     let latestActivity = canonical.updatedAt
 
@@ -883,6 +889,8 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
             if (knownKeys.has(comparableKey)) {
+                const survivingId = canonicalIdByComparableKey.get(comparableKey)
+                if (survivingId) messageIdRemap.set(message.id, survivingId)
                 continue
             }
 
@@ -901,6 +909,8 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 agentDelivered: message.agentDelivered
             })
             knownKeys.add(comparableKey)
+            canonicalIdByComparableKey.set(comparableKey, copied.id)
+            messageIdRemap.set(message.id, copied.id)
             appendedMessages.push(copied)
             latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
         }
@@ -946,7 +956,35 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     // per-source replay makes it the final word rather than something a
     // replay can clobber.
     if (engine && precomputedNotify) {
-        engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, precomputedNotify)
+        const remapKey = (key: string) => remapNotifyOccurrenceAckKey(key, messageIdRemap)
+        const remappedSignal = precomputedNotify.signal
+            ? {
+                ...precomputedNotify.signal,
+                messageId: precomputedNotify.signal.messageId
+                    ? (messageIdRemap.get(precomputedNotify.signal.messageId) ?? precomputedNotify.signal.messageId)
+                    : precomputedNotify.signal.messageId
+            }
+            : null
+        engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, {
+            ...precomputedNotify,
+            signal: remappedSignal,
+            pendingCanonicalAckEdit: precomputedNotify.pendingCanonicalAckEdit?.kind === 'set'
+                ? {
+                    ...precomputedNotify.pendingCanonicalAckEdit,
+                    keys: precomputedNotify.pendingCanonicalAckEdit.keys.map(remapKey)
+                }
+                : precomputedNotify.pendingCanonicalAckEdit,
+            pendingAckTransfer: precomputedNotify.pendingAckTransfer
+                ? {
+                    ...precomputedNotify.pendingAckTransfer,
+                    sourceSnapshot: {
+                        ...precomputedNotify.pendingAckTransfer.sourceSnapshot,
+                        blockedAckKeys: precomputedNotify.pendingAckTransfer.sourceSnapshot.blockedAckKeys
+                            ?.map(remapKey) ?? null
+                    }
+                }
+                : precomputedNotify.pendingAckTransfer
+        })
         // The per-source refresh above already fired with the pre-correction
         // notify state; re-fire once more so a client that rendered off that
         // refresh is not left showing it.

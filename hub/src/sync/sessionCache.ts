@@ -111,6 +111,17 @@ export function decodeNotifyFooterOccurrenceAckKey(
     return { at: Number(match[1]), messageId: match[2]! }
 }
 
+/** Rewrite `nfi:<at>:<oldId>` onto the surviving copied row after a duplicate merge. */
+export function remapNotifyOccurrenceAckKey(
+    key: string,
+    messageIdRemap: ReadonlyMap<string, string>
+): string {
+    const decoded = decodeNotifyFooterOccurrenceAckKey(key)
+    if (!decoded) return key
+    const nextId = messageIdRemap.get(decoded.messageId)
+    return nextId ? notifyFooterOccurrenceAckKey(decoded.at, nextId) : key
+}
+
 /**
  * True when `next` is the same footer occurrence as `prior` for ack retention.
  *
@@ -806,6 +817,13 @@ export class SessionCache {
         if (clearedAuthorAt !== null && signal.at <= clearedAuthorAt) {
             return
         }
+        // Store rejects a strictly older footer. Recovering occurrence
+        // identity before that check made stale imported events decode the
+        // whole transcript (#2998).
+        const currentAt = stored?.lastNotifyAt ?? session.lastNotify?.at ?? null
+        if (currentAt !== null && signal.at < currentAt) {
+            return
+        }
         const prior = session.lastNotify
         let priorSourceKey = this.lastNotifySourceKeys.get(sessionId) ?? null
         // After restart the in-memory map is empty — recover from transcript
@@ -909,7 +927,14 @@ export class SessionCache {
             if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
             else this.lastNotifyMessageIds.delete(sessionId)
             if (sameAtReplacement) {
-                this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
+                // Drop only the shared timestamp key so the replacement
+                // surfaces. Keep occurrence bindings for earlier same-`at`
+                // rows that still exist in the transcript (#2998).
+                this.dropBlockedAckKey(
+                    sessionId,
+                    notifyBlockerKey(signal.at),
+                    { retainOccurrenceBindings: true }
+                )
             }
         }
     }
@@ -994,14 +1019,23 @@ export class SessionCache {
      * Remove one acknowledgement key without clearing unrelated dismissals.
      * Used when a same-`at` footer replacement must not inherit a prior clear.
      */
-    private dropBlockedAckKey(sessionId: string, key: string): void {
+    private dropBlockedAckKey(
+        sessionId: string,
+        key: string,
+        options?: { retainOccurrenceBindings?: boolean }
+    ): void {
         const session = this.sessions.get(sessionId)
         if (!session) return
         const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
         const existing = stored?.blockedAckKeys ?? []
         const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
-        const bindingPrefix = notifyAt != null ? notifyFooterAckBindingPrefix(Number(notifyAt)) : null
-        const occurrencePrefix = notifyAt != null ? notifyFooterOccurrenceAckPrefix(Number(notifyAt)) : null
+        const retainBindings = options?.retainOccurrenceBindings === true
+        const bindingPrefix = !retainBindings && notifyAt != null
+            ? notifyFooterAckBindingPrefix(Number(notifyAt))
+            : null
+        const occurrencePrefix = !retainBindings && notifyAt != null
+            ? notifyFooterOccurrenceAckPrefix(Number(notifyAt))
+            : null
         const next = existing.filter((entry) => {
             if (entry === key) return false
             if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
@@ -1045,6 +1079,56 @@ export class SessionCache {
                 }
                 : null
         }
+        session.notifyUpdatedAt = this.readNotifyRevision(session)
+        this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
+    }
+
+    /**
+     * Put `notify:<at>` back when rewind restores a row whose occurrence
+     * binding survived a same-timestamp replacement (#2998).
+     */
+    private restoreBlockedAckKey(sessionId: string, key: string): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+        if (stored?.blockedAckAt == null) return
+        const existing = stored.blockedAckKeys ?? []
+        if (existing.includes(key)) return
+        const keys = Array.from(new Set([...existing, key]))
+        const livePendingKeys = new Set<string>()
+        if (session.lastNotify) {
+            livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
+            const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
+            const liveOccurrencePrefix = notifyFooterOccurrenceAckPrefix(session.lastNotify.at)
+            for (const entry of keys) {
+                if (entry.startsWith(livePrefix) || entry.startsWith(liveOccurrencePrefix)) {
+                    livePendingKeys.add(entry)
+                }
+            }
+        }
+        for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
+            livePendingKeys.add(requestBlockerKey(requestId))
+        }
+        if (!this.store.sessions.setSessionBlockedAck(
+            sessionId,
+            {
+                at: stored.blockedAckAt,
+                reason: stored.blockedAckReason ?? '',
+                keys,
+                livePendingKeys
+            },
+            session.namespace
+        )) {
+            return
+        }
+        const refreshed = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+        session.blockedAck = refreshed?.blockedAckAt != null
+            ? {
+                at: refreshed.blockedAckAt,
+                reason: refreshed.blockedAckReason ?? '',
+                keys: refreshed.blockedAckKeys ?? null
+            }
+            : null
         session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
     }
@@ -1281,12 +1365,18 @@ export class SessionCache {
                     at: signal.at,
                     note: signal.note
                 })
-                if (storedKeys.includes(key)) {
-                    const occurrenceBindings = storedKeys
-                        .map(decodeNotifyFooterOccurrenceAckKey)
-                        .filter((entry): entry is { at: number; messageId: string } =>
-                            entry != null && entry.at === signal.at
-                        )
+                const occurrenceBindings = storedKeys
+                    .map(decodeNotifyFooterOccurrenceAckKey)
+                    .filter((entry): entry is { at: number; messageId: string } =>
+                        entry != null && entry.at === signal.at
+                    )
+                if (
+                    !storedKeys.includes(key)
+                    && restoredMessageId != null
+                    && occurrenceBindings.some((entry) => entry.messageId === restoredMessageId)
+                ) {
+                    this.restoreBlockedAckKey(sessionId, key)
+                } else if (storedKeys.includes(key)) {
                     const bindings = storedKeys
                         .map(decodeNotifyFooterAckBindingKey)
                         .filter((entry): entry is { at: number; fingerprint: string } =>

@@ -1198,7 +1198,7 @@ export class SyncEngine {
         canonicalSessionId: string,
         namespace: string
     ): {
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null
         boundaryAt: number | null
         authorCutoff: number | null
         /** Computed but not yet applied — see `applyReconciledNotifyState`
