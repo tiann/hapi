@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
+import spawn from 'cross-spawn';
+import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import type { CursorModelsResponse, CursorModelSummary } from '@hapi/protocol/apiTypes';
 import {
     releaseAgentCliSpawnLeaseSync,
@@ -14,6 +14,7 @@ import { getErrorMessage } from './rpcResponses';
 import {
     captureCursorCatalogOriginIdentity,
     getCursorCatalogProfileDir,
+    getCursorSessionChildCwd,
     getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
     readSharedCursorModelsCache,
@@ -244,12 +245,16 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
     captureCursorCatalogOriginIdentity({ replace: false });
     return await new Promise((resolve, reject) => {
         const launchCwd = getInvokedCwd();
-        const launchCommand = getAgentLaunchCommand('cursor');
-        const child = spawn(resolveExecutable(launchCommand, { cwd: launchCwd }) ?? launchCommand, ['--list-models'], {
+        const launchCommand = resolveCursorLaunchCommand();
+        if (!launchCommand) {
+            releaseLeaseOnce();
+            reject(new Error('Cursor CLI executable could not be resolved'));
+            return;
+        }
+        const child = spawn(launchCommand, ['--list-models'], {
             cwd: launchCwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
-            shell: process.platform === 'win32',
             windowsHide: process.platform === 'win32'
         });
         let stdout = '';
@@ -410,10 +415,11 @@ function isEnvelopeTrusted(
         // the file; spawn preflight stays dormant until a live capture lands.
         return false;
     }
-    if (!envelope.cursorProfile || envelope.cursorProfile !== getCursorCatalogProfileDir()) {
+    const profileCwd = cwd ? getCursorSessionChildCwd(cwd) : process.cwd();
+    if (!envelope.cursorProfile || envelope.cursorProfile !== getCursorCatalogProfileDir({ cwd: profileCwd })) {
         return false;
     }
-    const current = getResolvedCursorExecutableIdentity(cwd ? { cwd } : {});
+    const current = getResolvedCursorExecutableIdentity();
     if (!current) {
         return false;
     }

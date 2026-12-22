@@ -892,6 +892,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
+        extraEnv = {
+          ...extraEnv,
+          // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
+          HAPI_CURSOR_RESOLVE_CWD: process.cwd()
+        };
+
         const args = buildCliArgs(agent, options, yolo);
 
         // sessionId reserved for future use

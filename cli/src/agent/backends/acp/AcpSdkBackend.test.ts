@@ -308,7 +308,7 @@ describe('AcpSdkBackend', () => {
         expect(buildAcpStdioSpawnOptions({ TEST_ENV: '1' })).toMatchObject({
             env: { TEST_ENV: '1' },
             stdio: ['pipe', 'pipe', 'pipe'],
-            shell: true,
+            shell: false,
             windowsHide: true
         });
     });

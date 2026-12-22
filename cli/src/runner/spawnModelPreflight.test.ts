@@ -131,7 +131,7 @@ describe('checkSpawnModel', () => {
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
 
-    it('allows a missing model when a relative PATH resolves a different Cursor binary in the spawn cwd', () => {
+    it('keeps catalog rejection when a workspace-relative PATH points at a different Cursor binary', () => {
         const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-runner-cwd-'));
         const spawnRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-spawn-cwd-'));
         const previousCwd = process.cwd();
@@ -157,7 +157,7 @@ describe('checkSpawnModel', () => {
             const upgraded = new Date(Date.now() + 5_000);
             utimesSync(spawnAgent, upgraded, upgraded);
 
-            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: spawnRoot })).toEqual({ ok: true });
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: spawnRoot }).ok).toBe(false);
         } finally {
             process.chdir(previousCwd);
             if (previousPath === undefined) delete process.env.PATH;
@@ -167,7 +167,7 @@ describe('checkSpawnModel', () => {
         }
     });
 
-    it('allows a missing model when only the spawn cwd has the relative PATH Cursor binary', () => {
+    it('keeps catalog rejection when only the workspace has a relative PATH Cursor binary', () => {
         const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-runner-fallback-'));
         const spawnRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-spawn-relpath-'));
         const fallbackRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-fallback-bin-'));
@@ -190,7 +190,7 @@ describe('checkSpawnModel', () => {
             });
             expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
 
-            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: spawnRoot })).toEqual({ ok: true });
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: spawnRoot }).ok).toBe(false);
         } finally {
             process.chdir(previousCwd);
             if (previousPath === undefined) delete process.env.PATH;
@@ -439,27 +439,29 @@ describe('checkSpawnModel', () => {
         }
     });
 
-    it('captures Cursor identity against the invoked workspace when process cwd differs', () => {
-        const projectRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-source-root-'));
-        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-source-workspace-'));
+    it('does not let a workspace-relative PATH binary satisfy Cursor catalog identity', () => {
+        const trusted = mkdtempSync(join(tmpdir(), 'hapi-cursor-trusted-identity-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-workspace-identity-'));
         const previousCwd = process.cwd();
         const previousPath = process.env.PATH;
         const previousInvoked = process.env.HAPI_INVOKED_CWD;
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
         try {
-            mkdirSync(join(projectRoot, 'bin'), { recursive: true });
+            mkdirSync(join(trusted, 'bin'), { recursive: true });
             mkdirSync(join(workspace, 'bin'), { recursive: true });
-            const projectAgent = join(projectRoot, 'bin', 'agent');
+            const trustedAgent = join(trusted, 'bin', 'agent');
             const workspaceAgent = join(workspace, 'bin', 'agent');
-            writeFileSync(projectAgent, '#!/bin/sh\nexit 0\n');
+            writeFileSync(trustedAgent, '#!/bin/sh\nexit 0\n');
             writeFileSync(workspaceAgent, '#!/bin/sh\nexit 0\n');
-            chmodSync(projectAgent, 0o755);
+            chmodSync(trustedAgent, 0o755);
             chmodSync(workspaceAgent, 0o755);
             process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
             process.env.HAPI_INVOKED_CWD = workspace;
-            process.chdir(projectRoot);
+            process.env.HAPI_CURSOR_RESOLVE_CWD = trusted;
+            process.chdir(trusted);
 
             const identity = captureCursorCatalogOriginIdentity();
-            expect(identity?.path).toBe(workspaceAgent);
+            expect(identity?.path).toBe(trustedAgent);
 
             seedCursorModelsCache({
                 success: true,
@@ -473,7 +475,9 @@ describe('checkSpawnModel', () => {
             else process.env.PATH = previousPath;
             if (previousInvoked === undefined) delete process.env.HAPI_INVOKED_CWD;
             else process.env.HAPI_INVOKED_CWD = previousInvoked;
-            rmSync(projectRoot, { recursive: true, force: true });
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(trusted, { recursive: true, force: true });
             rmSync(workspace, { recursive: true, force: true });
         }
     });
@@ -532,6 +536,33 @@ describe('checkSpawnModel', () => {
             else process.env.CURSOR_CONFIG_DIR = previousConfig;
             fake.restore();
             rmSync(otherProfile, { recursive: true, force: true });
+        }
+    });
+
+    it('allows a missing model when a relative Cursor profile would resolve differently in the session child', () => {
+        const fake = installFakeCursorAgent();
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-runner-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-workspace-'));
+        const previousCwd = process.cwd();
+        const previousConfig = process.env.CURSOR_CONFIG_DIR;
+        try {
+            mkdirSync(join(runnerCwd, 'cursor-profile'), { recursive: true });
+            process.chdir(runnerCwd);
+            process.env.CURSOR_CONFIG_DIR = 'cursor-profile';
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: workspace })).toEqual({ ok: true });
+        } finally {
+            process.chdir(previousCwd);
+            if (previousConfig === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfig;
+            fake.restore();
+            rmSync(runnerCwd, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
         }
     });
 });

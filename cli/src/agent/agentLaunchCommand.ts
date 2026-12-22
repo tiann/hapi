@@ -1,6 +1,6 @@
 import { accessSync, existsSync, statSync } from 'node:fs'
 import { constants } from 'node:fs'
-import { delimiter, posix, win32 } from 'node:path'
+import { delimiter, isAbsolute, posix, win32 } from 'node:path'
 import type { AgentFlavor } from '@hapi/protocol'
 
 type LaunchEnvironment = Record<string, string | undefined>
@@ -28,6 +28,36 @@ export function getAgentLaunchCommand(
     if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
     return DEFAULT_COMMANDS[flavor]
+}
+
+/** Runner children inherit this so relative PATH lookup stays on the runner cwd. */
+export const HAPI_CURSOR_RESOLVE_CWD_ENV = 'HAPI_CURSOR_RESOLVE_CWD'
+
+/**
+ * Directory used to resolve Cursor and relative PATH entries.
+ * Matches availability (`process.cwd()`), unless the runner pinned its own cwd
+ * before the session child switched into the workspace.
+ */
+export function getCursorResolveCwd(
+    env: LaunchEnvironment = process.env,
+): string {
+    const fromEnv = env[HAPI_CURSOR_RESOLVE_CWD_ENV]?.trim()
+    if (fromEnv && (isAbsolute(fromEnv) || win32.isAbsolute(fromEnv))) {
+        return fromEnv
+    }
+    return process.cwd()
+}
+
+/** PATH-resolved absolute Cursor binary, or null when it cannot be verified. */
+export function resolveCursorLaunchCommand(
+    env: LaunchEnvironment = process.env,
+): string | null {
+    return resolveExecutable(getAgentLaunchCommand('cursor', env), {
+        cwd: getCursorResolveCwd(env),
+        pathValue: env.PATH,
+        pathExt: env.PATHEXT,
+        env,
+    })
 }
 
 export function executableCandidates(

@@ -51,6 +51,24 @@ describe('agent executable resolution', () => {
         ])
     })
 
+    it('resolves a relative PATH entry against the trusted launch cwd', async () => {
+        const trusted = await mkdtemp(join(tmpdir(), 'hapi-agent-trusted-'))
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-agent-workspace-'))
+        await mkdir(join(trusted, 'bin'), { recursive: true })
+        await mkdir(join(workspace, 'bin'), { recursive: true })
+        const trustedAgent = await makeExecutable(join(trusted, 'bin'), 'agent')
+        await makeExecutable(join(workspace, 'bin'), 'agent')
+
+        expect(resolveExecutable('agent', {
+            pathValue: 'bin',
+            cwd: trusted,
+        })).toBe(trustedAgent)
+        expect(resolveExecutable('agent', {
+            pathValue: 'bin',
+            cwd: workspace,
+        })).not.toBe(trustedAgent)
+    })
+
     it('reports missing executables without invoking them', () => {
         expect(getAgentAvailability('grok', { PATH: '' })).toEqual({
             agent: 'grok',

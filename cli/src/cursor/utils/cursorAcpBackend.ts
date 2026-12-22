@@ -1,8 +1,8 @@
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
+import { getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     const result: Record<string, string> = {};
@@ -75,9 +75,12 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
-    const launchCommand = getAgentLaunchCommand('cursor');
+    // Resolve before the child cwd becomes the workspace. A bare `agent` fallback
+    // would let Windows cmd search that workspace for a planted binary.
+    const command = resolveCursorLaunchCommand()
+        ?? resolve(getCursorResolveCwd(), '.hapi-cursor-agent-missing');
     return new AcpSdkBackend({
-        command: resolveExecutable(launchCommand, { cwd: opts.cwd }) ?? launchCommand,
+        command,
         args: buildCursorAcpArgs(opts),
         env: filterEnv(process.env),
         flavor: 'cursor',

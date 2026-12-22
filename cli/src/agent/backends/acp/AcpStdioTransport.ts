@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import spawn from 'cross-spawn';
+import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { basename } from 'node:path';
 import {
     acquireAgentCliSpawnLease,
@@ -83,7 +84,8 @@ export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: st
         env,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
+        // cross-spawn quotes Windows .cmd paths; shell:true splits on spaces.
+        shell: false,
         windowsHide: process.platform === 'win32'
     };
 }
