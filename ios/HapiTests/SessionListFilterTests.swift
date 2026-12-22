@@ -455,7 +455,9 @@ final class HomeFilterTestSessions: SessionListStoring {
         sessions[index].globalPinned = mode == .global
         sessions = sortSessionSummaries(sessions)
     }
+    var retriedCleanupIds: [String] = []
     func archiveSession(sessionId: String) async throws { sessions.removeAll { $0.id == sessionId } }
+    func retryArchiveCleanup(sessionId: String) async throws { retriedCleanupIds.append(sessionId) }
     func renameSession(sessionId: String, name: String) async throws {
         guard let index = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
         sessions[index].metadata?.name = name

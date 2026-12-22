@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import HapiClient
 import HapiProtocol
 import Testing
@@ -50,6 +53,50 @@ struct SessionListStoreTests {
         try await store.refresh()
         #expect(store.sessions.map(\.id) == ["a", "b"])
         #expect(store.sessions.first?.lastUserMessageAt == 300)
+    }
+
+    @Test func delayedRefreshSnapshotDoesNotRestoreOldGroupAfterDetach() async throws {
+        let (performer, store) = try makeStore()
+        var preDetach = storeSummary("m1", active: true, updatedAt: 100, metadataVersion: 1)
+        preDetach.metadata = SessionSummaryMetadata(path: "/repo", groupLeaderId: "leader")
+        let staleSnapshot = try sessionsResponseJSON(preDetach)
+
+        await performer.enqueue(json: staleSnapshot)
+        try await store.refresh()
+        #expect(store.sessions.first?.metadata?.groupLeaderId == "leader")
+
+        var detached = storeSession("m1", updatedAt: 200, active: true, metadataVersion: 2)
+        detached.metadata = SessionMetadata(path: "/repo", host: "test")
+        store.applySessionEvent(try sessionUpdatedEvent("m1", dataJSON: fullSessionJSON(detached)))
+        #expect(store.sessions.first?.metadata?.groupLeaderId == nil)
+        #expect(store.sessions.first?.metadataVersion == 2)
+
+        // A delayed REST refresh captured before detach must keep the newer metadata.
+        await performer.enqueue(json: staleSnapshot)
+        try await store.refresh()
+        #expect(store.sessions.first?.metadata?.groupLeaderId == nil)
+        #expect(store.sessions.first?.metadataVersion == 2)
+    }
+
+    @Test func delayedFullSSESnapshotAndDetailFetchDoNotRestoreOldGroupAfterDetach() async throws {
+        let (performer, store) = try makeStore()
+        var detached = storeSession("m1", updatedAt: 200, active: true, metadataVersion: 2)
+        detached.metadata = SessionMetadata(path: "/repo", host: "test")
+        store.applySessionEvent(try sessionUpdatedEvent("m1", dataJSON: fullSessionJSON(detached)))
+
+        var staleFull = storeSession("m1", updatedAt: 150, active: true, metadataVersion: 1)
+        staleFull.metadata = SessionMetadata(path: "/repo", host: "test", groupLeaderId: "leader")
+        store.applySessionEvent(try sessionUpdatedEvent("m1", dataJSON: fullSessionJSON(staleFull)))
+        #expect(store.sessions.first?.metadata?.groupLeaderId == nil)
+        #expect(store.sessions.first?.metadataVersion == 2)
+        #expect(store.detail(for: "m1")?.metadata?.groupLeaderId == nil)
+        #expect(store.detail(for: "m1")?.metadataVersion == 2)
+
+        await performer.enqueue(json: try sessionResponseJSON(staleFull))
+        let loaded = try await store.loadSessionDetail("m1")
+        #expect(loaded.metadata?.groupLeaderId == nil)
+        #expect(loaded.metadataVersion == 2)
+        #expect(store.detail(for: "m1")?.metadata?.groupLeaderId == nil)
     }
 
     @Test func refreshFailureThrowsAndKeepsPreviousState() async throws {
@@ -371,6 +418,26 @@ struct SessionListStoreTests {
         }
         #expect(thrown, "failed archive must rethrow")
         #expect(store.sessions.map(\.id) == ["s1"], "failed archive restores the row")
+    }
+
+    @Test func retryArchiveCleanupKeepsArchivedRowAndSkipsRemovalNotification() async throws {
+        let (performer, store) = try makeStore()
+        var removals: [String] = []
+        store.onSessionRemoved = { removals.append($0) }
+
+        var archived = storeSummary("s1", active: false, updatedAt: 500)
+        archived.metadata = SessionSummaryMetadata(path: "/repo", lifecycleState: SessionLifecycle.archived)
+        await performer.enqueue(json: try sessionsResponseJSON(archived))
+        try await store.refresh()
+
+        await performer.enqueue(json: #"{"ok":true}"#)
+        try await store.retryArchiveCleanup(sessionId: "s1")
+
+        #expect(store.sessions.map(\.id) == ["s1"])
+        #expect(removals.isEmpty)
+        let lastRequest = await performer.requests.last
+        #expect(lastRequest?.httpMethod == "POST")
+        #expect(lastRequest?.url?.path == "/api/sessions/s1/archive")
     }
 
     // MARK: - Rename / delete / reopen

@@ -86,12 +86,27 @@ export function hasUnconfirmedArchive(scope: string | null, sessionId: string): 
     return readAllUnconfirmedIds(scope).has(sessionId)
 }
 
-function addUnconfirmedArchive(scope: string | null, leaderId: string, sessionId: string): void {
+function addUnconfirmedArchive(scope: string | null, leaderId: string, sessionId: string): boolean {
     const all = { ...readAllUnconfirmed(scope) }
-    const next = new Set(all[leaderId] ?? [])
-    next.add(sessionId)
-    all[leaderId] = [...next]
+    const existing = all[leaderId] ?? []
+    if (existing.includes(sessionId)) return false
+    all[leaderId] = [...existing, sessionId]
     writeAllUnconfirmed(scope, all)
+    return true
+}
+
+function removeUnconfirmedArchive(scope: string | null, leaderId: string, sessionId: string): void {
+    const current = readAllUnconfirmed(scope)
+    const existing = current[leaderId]
+    if (!existing || !existing.includes(sessionId)) return
+    const filtered = existing.filter(id => id !== sessionId)
+    const next = { ...current }
+    if (filtered.length > 0) {
+        next[leaderId] = filtered
+    } else {
+        delete next[leaderId]
+    }
+    writeAllUnconfirmed(scope, next)
 }
 
 export function clearUnconfirmedArchive(scope: string | null, sessionId: string): void {
@@ -178,8 +193,7 @@ export function DissolveGroupDialog(props: {
             // Recorded before the request and cleared only by its success (or
             // when a freshly started request was rejected for a membership mismatch).
             const archive = async (session: SessionSummary, expectedGroupLeaderId: string | null) => {
-                const wasUnconfirmed = hasUnconfirmedArchive(scope, session.id)
-                addUnconfirmedArchive(scope, leader.id, session.id)
+                const addedForLeader = addUnconfirmedArchive(scope, leader.id, session.id)
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
                     mutationFn: () => api.archiveSession(session.id, { expectedGroupLeaderId })
@@ -188,8 +202,8 @@ export function DissolveGroupDialog(props: {
                     await observer.mutate()
                     clearUnconfirmedArchive(scope, session.id)
                 } catch (error) {
-                    if (isGroupMembershipChangedError(error) && !wasUnconfirmed) {
-                        clearUnconfirmedArchive(scope, session.id)
+                    if (isGroupMembershipChangedError(error) && addedForLeader) {
+                        removeUnconfirmedArchive(scope, leader.id, session.id)
                     }
                     throw error
                 } finally {

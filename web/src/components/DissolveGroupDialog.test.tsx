@@ -282,4 +282,126 @@ describe('DissolveGroupDialog', () => {
         ])
         expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
     })
+
+    it('preserves another group cleanup retry when a stale overlapping dissolve is rejected with 409', async () => {
+        const oldLeader = makeSummary({ id: 'old-leader' })
+        const staleMember = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'old-leader' }
+        })
+        const heir = makeSummary({ id: 'heir' })
+        const movedMember = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'heir' }
+        })
+
+        let rejectStaleAttempt!: (err: Error) => void
+        const staleArchive = vi.fn(() => new Promise<void>((_, reject) => {
+            rejectStaleAttempt = reject
+        }))
+
+        // 1. Old tab starts dissolving old-leader; request stays in flight.
+        const staleRender = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={oldLeader}
+                            members={[staleMember]}
+                            leaderTitle="Old leader"
+                            api={{
+                                archiveSession: staleArchive,
+                                getSessions: vi.fn(async () => ({ sessions: [oldLeader, staleMember] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(staleArchive).toHaveBeenCalledTimes(1))
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({
+            'old-leader': ['member-a']
+        })
+
+        // 2. While stale request is in flight, new tab dissolves heir and fails to confirm cleanup.
+        const newArchiveFail = vi.fn(async () => {
+            throw new Error('cleanup not confirmed')
+        })
+        const newRender = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={heir}
+                            members={[movedMember]}
+                            leaderTitle="Heir"
+                            api={{
+                                archiveSession: newArchiveFail,
+                                getSessions: vi.fn(async () => ({ sessions: [heir, movedMember] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        const archiveButtons = screen.getAllByRole('button', { name: 'Archive' })
+        fireEvent.click(archiveButtons[archiveButtons.length - 1])
+        await waitFor(() => expect(newArchiveFail).toHaveBeenCalledTimes(1))
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({
+            'old-leader': ['member-a'],
+            heir: ['member-a']
+        })
+
+        // 3. Old tab's request returns 409: only old-leader's bucket entry is removed; heir's retry stays intact.
+        rejectStaleAttempt(new ApiError('Session group membership changed', 409, 'group-membership-changed'))
+        await waitFor(() => {
+            expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({
+                heir: ['member-a']
+            })
+        })
+        staleRender.unmount()
+        newRender.unmount()
+
+        // 4. Subsequent dissolve under heir still retries member-a even though it now reads as archived.
+        const retryCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
+        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+            retryCalls.push([id, opts])
+        })
+        const archivedMovedMember = makeSummary({
+            id: 'member-a',
+            active: false,
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'heir', lifecycleState: 'archived' }
+        })
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={heir}
+                            members={[archivedMovedMember]}
+                            leaderTitle="Heir"
+                            api={{
+                                archiveSession: retryArchive,
+                                getSessions: vi.fn(async () => ({ sessions: [heir, archivedMovedMember] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(retryCalls).toHaveLength(2))
+        expect(retryCalls).toEqual([
+            ['member-a', { expectedGroupLeaderId: 'heir' }],
+            ['heir', { expectedGroupLeaderId: null }]
+        ])
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
+    })
 })

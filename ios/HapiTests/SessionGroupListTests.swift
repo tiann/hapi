@@ -377,9 +377,13 @@ final class SessionGroupListTests: XCTestCase {
             hubUrl: "test"
         )
 
+        model.setStatus(.archived)
+        XCTAssertEqual(model.rows.map(\.id), [detached.id])
         XCTAssertTrue(model.hasUnconfirmedArchive(sessionId: detached.id))
         model.archiveSession(sessionId: detached.id)
         await waitUntil { !model.hasUnconfirmedArchive(sessionId: detached.id) }
+        XCTAssertEqual(sessions.retriedCleanupIds, [detached.id])
         XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+        XCTAssertEqual(model.rows.map(\.id), [detached.id])
     }
 }

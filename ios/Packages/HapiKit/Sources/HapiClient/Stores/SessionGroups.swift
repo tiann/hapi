@@ -346,10 +346,22 @@ public final class SessionGroupDissolveStore {
         unconfirmedByLeader[leaderId] ?? []
     }
 
-    public func markUnconfirmed(sessionId: String, leaderId: String) {
+    @discardableResult
+    public func markUnconfirmed(sessionId: String, leaderId: String) -> Bool {
         var ids = unconfirmedByLeader[leaderId] ?? []
-        guard ids.insert(sessionId).inserted else { return }
+        guard ids.insert(sessionId).inserted else { return false }
         unconfirmedByLeader[leaderId] = ids
+        persist()
+        return true
+    }
+
+    public func clearUnconfirmed(sessionId: String, leaderId: String) {
+        guard var ids = unconfirmedByLeader[leaderId], ids.remove(sessionId) != nil else { return }
+        if ids.isEmpty {
+            unconfirmedByLeader.removeValue(forKey: leaderId)
+        } else {
+            unconfirmedByLeader[leaderId] = ids
+        }
         persist()
     }
 
@@ -462,13 +474,12 @@ public enum GroupDissolver {
         // working, and its reply reaches the operator through the leader,
         // so the leader keeps running until every member is archived.
         // Recorded before each request and cleared only by its success (or
-        // when a freshly started request is rejected for membership mismatch).
-        var preExistingUnconfirmed: Set<String> = []
+        // removing only this attempt's bucket entry on membership mismatch).
+        var addedForLeader: Set<String> = []
         for member in targets.members {
-            if store.isUnconfirmed(member.id) {
-                preExistingUnconfirmed.insert(member.id)
+            if store.markUnconfirmed(sessionId: member.id, leaderId: leader.id) {
+                addedForLeader.insert(member.id)
             }
-            store.markUnconfirmed(sessionId: member.id, leaderId: leader.id)
         }
 
         var failed = 0
@@ -495,8 +506,8 @@ public enum GroupDissolver {
                     case .succeeded:
                         store.clearUnconfirmed(sessionId: id)
                     case .membershipChanged:
-                        if !preExistingUnconfirmed.contains(id) {
-                            store.clearUnconfirmed(sessionId: id)
+                        if addedForLeader.contains(id) {
+                            store.clearUnconfirmed(sessionId: id, leaderId: leader.id)
                         }
                         membershipChanged = true
                     case .failed:
@@ -545,8 +556,7 @@ public enum GroupDissolver {
             return .membersRunning(count: running)
         }
 
-        let leaderWasUnconfirmed = store.isUnconfirmed(leader.id)
-        store.markUnconfirmed(sessionId: leader.id, leaderId: leader.id)
+        let addedLeader = store.markUnconfirmed(sessionId: leader.id, leaderId: leader.id)
         do {
             try await archiveSession(leader.id, .leader)
             store.clearUnconfirmed(sessionId: leader.id)
@@ -554,8 +564,8 @@ public enum GroupDissolver {
             return .succeeded
         } catch {
             if Self.isGroupMembershipChanged(error) {
-                if !leaderWasUnconfirmed {
-                    store.clearUnconfirmed(sessionId: leader.id)
+                if addedLeader {
+                    store.clearUnconfirmed(sessionId: leader.id, leaderId: leader.id)
                 }
                 await refreshSessions()
                 return .membershipChanged

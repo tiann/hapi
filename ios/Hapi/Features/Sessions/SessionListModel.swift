@@ -1307,15 +1307,22 @@ final class SessionListModel {
         }
     }
 
-    /// `POST /sessions/:id/archive` with store-side optimistic removal;
-    /// failures surface on `actionError`.
+    /// `POST /sessions/:id/archive` with store-side optimistic removal for
+    /// active sessions, or cleanup-only retry without removal when the row is
+    /// already archived with an unconfirmed dissolve attempt.
     func archiveSession(sessionId: String) {
         interactionVersion += 1
         let store = sessionStore
         let dissolveStore = self.dissolveStore
+        let retryOnly = store.sessions.first { $0.id == sessionId }?.active == false
+            && dissolveStore.isUnconfirmed(sessionId)
         Task {
             do {
-                try await store.archiveSession(sessionId: sessionId)
+                if retryOnly {
+                    try await store.retryArchiveCleanup(sessionId: sessionId)
+                } else {
+                    try await store.archiveSession(sessionId: sessionId)
+                }
                 dissolveStore.clearUnconfirmed(sessionId: sessionId)
             } catch {
                 self.actionErrorTitle = nil

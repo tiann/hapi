@@ -240,6 +240,37 @@ struct SessionGroupsTests {
         }
     }
 
+    private actor OverlapGate {
+        private var oldStarted = false
+        private var startedWaiter: CheckedContinuation<Void, Never>?
+        private var oldReleased = false
+        private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+        func pauseOldAttempt() async {
+            oldStarted = true
+            startedWaiter?.resume()
+            startedWaiter = nil
+            if !oldReleased {
+                await withCheckedContinuation { continuation in
+                    releaseWaiter = continuation
+                }
+            }
+        }
+
+        func waitUntilOldStarted() async {
+            if oldStarted { return }
+            await withCheckedContinuation { continuation in
+                startedWaiter = continuation
+            }
+        }
+
+        func releaseOld() {
+            oldReleased = true
+            releaseWaiter?.resume()
+            releaseWaiter = nil
+        }
+    }
+
     @Test func dissolvesMembersBeforeLeaderAndSummarizesImpact() async {
         let leader = makeSession("leader", active: true, name: "Release leader")
         let memberA = makeSession("member-a", active: true, thinking: true, groupLeaderId: "leader")
@@ -362,6 +393,71 @@ struct SessionGroupsTests {
         #expect(expectations["heir"] == .leader)
         #expect(reloadedStore.allUnconfirmedSessionIds.isEmpty)
         #expect(reloadedStore.unconfirmedByLeader.isEmpty)
+    }
+
+    @Test func rejectedStaleDissolvePreservesConcurrentNewLeaderRetry() async {
+        let oldLeader = makeSession("old-leader", active: true)
+        let staleMember = makeSession("member-a", active: true, groupLeaderId: "old-leader")
+        let heir = makeSession("heir", active: true)
+        let movedMember = makeSession("member-a", active: true, groupLeaderId: "heir")
+
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let gate = OverlapGate()
+        let oldRecorder = ArchiveRecorder(membershipChangedIds: ["member-a"])
+        let newFailRecorder = ArchiveRecorder(failIds: ["member-a"])
+
+        // 1. Old leader starts dissolving; its request stays in flight.
+        let oldTask = Task {
+            await GroupDissolver.dissolve(
+                leader: oldLeader,
+                allMembers: [staleMember],
+                store: store,
+                archiveSession: { id, expected in
+                    await gate.pauseOldAttempt()
+                    try await oldRecorder.archive(id, expectedGroup: expected)
+                },
+                fetchSessions: { [oldLeader, staleMember] },
+                refreshSessions: {}
+            )
+        }
+        await gate.waitUntilOldStarted()
+        #expect(store.unconfirmedIds(forLeaderId: "old-leader") == ["member-a"])
+
+        // 2. While old dissolve is in flight, new leader dissolves and fails to confirm cleanup.
+        let newOutcome = await GroupDissolver.dissolve(
+            leader: heir,
+            allMembers: [movedMember],
+            store: store,
+            archiveSession: { id, expected in try await newFailRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [heir, movedMember] },
+            refreshSessions: {}
+        )
+        #expect(newOutcome == .membersFailed(failed: 1, total: 1))
+        #expect(store.unconfirmedIds(forLeaderId: "heir") == ["member-a"])
+
+        // 3. Old dissolve fails with 409: only old-leader's entry is cleared; heir's retry survives.
+        await gate.releaseOld()
+        let oldOutcome = await oldTask.value
+        #expect(oldOutcome == .membershipChanged)
+        #expect(store.unconfirmedIds(forLeaderId: "old-leader").isEmpty)
+        #expect(store.unconfirmedIds(forLeaderId: "heir") == ["member-a"])
+        #expect(store.allUnconfirmedSessionIds == ["member-a"])
+
+        // 4. Subsequent dissolve under heir still retries archived-looking member-a and clears all buckets.
+        let retryRecorder = ArchiveRecorder()
+        let archivedMoved = archived(movedMember)
+        let retryOutcome = await GroupDissolver.dissolve(
+            leader: heir,
+            allMembers: [archivedMoved],
+            store: store,
+            archiveSession: { id, expected in try await retryRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [heir, archivedMoved] },
+            refreshSessions: {}
+        )
+        #expect(retryOutcome == .succeeded)
+        #expect(await retryRecorder.attempted == ["member-a", "heir"])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+        #expect(store.unconfirmedByLeader.isEmpty)
     }
 
     @Test func keepsLeaderRunningWhenMemberJoinedReopenedOrIsStarting() async {

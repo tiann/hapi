@@ -31,6 +31,11 @@ public protocol SessionListStoring: AnyObject {
     /// `POST /sessions/:id/archive`, optimistic removal.
     func archiveSession(sessionId: String) async throws
 
+    /// `POST /sessions/:id/archive` for an already-archived row whose cleanup
+    /// was not yet confirmed: sends the request without optimistic removal or
+    /// `onSessionRemoved`.
+    func retryArchiveCleanup(sessionId: String) async throws
+
     /// `PATCH /sessions/:id` rename, optimistic `metadata.name`; rolls
     /// forward to server truth on failure.
     func renameSession(sessionId: String, name: String) async throws
@@ -134,8 +139,14 @@ public final class SessionListStore: SessionListStoring {
     @discardableResult
     public func loadSessionDetail(_ sessionId: String) async throws -> Session {
         var session = try await api.session(id: sessionId)
-        session.contentRevision = [details[sessionId]?.contentRevision, session.contentRevision].compactMap { $0 }.max()
-        session.readState = SessionReadState.merge(details[sessionId]?.readState, session.readState)
+        if let existing = details[sessionId] {
+            session.contentRevision = [existing.contentRevision, session.contentRevision].compactMap { $0 }.max()
+            session.readState = SessionReadState.merge(existing.readState, session.readState)
+            if existing.metadataVersion > session.metadataVersion {
+                session.metadata = existing.metadata
+                session.metadataVersion = existing.metadataVersion
+            }
+        }
         details[sessionId] = session
         return session
     }
@@ -170,14 +181,20 @@ public final class SessionListStore: SessionListStoring {
         // A later-started refresh already applied fresher server truth.
         guard generation > lastAppliedRefresh else { return }
         lastAppliedRefresh = generation
-        // A user-input SSE patch can overtake an in-flight REST snapshot.
+        // A user-input SSE patch or regroup update can overtake an in-flight REST snapshot.
         let cachedRows = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         let reconciled = list.map { row in
             var next = row
-            next.contentRevision = [cachedRows[row.id]?.contentRevision, row.contentRevision].compactMap { $0 }.max()
-            next.readState = SessionReadState.merge(cachedRows[row.id]?.readState, row.readState)
-            if let cached = cachedRows[row.id]?.lastUserMessageAt, cached > (row.lastUserMessageAt ?? Int.min) {
-                next.lastUserMessageAt = cached
+            if let cached = cachedRows[row.id] {
+                next.contentRevision = [cached.contentRevision, row.contentRevision].compactMap { $0 }.max()
+                next.readState = SessionReadState.merge(cached.readState, row.readState)
+                if let cachedUserAt = cached.lastUserMessageAt, cachedUserAt > (row.lastUserMessageAt ?? Int.min) {
+                    next.lastUserMessageAt = cachedUserAt
+                }
+                if cached.metadataVersion > row.metadataVersion {
+                    next.metadata = cached.metadata
+                    next.metadataVersion = cached.metadataVersion
+                }
             }
             return next
         }
@@ -265,6 +282,10 @@ public final class SessionListStore: SessionListStoring {
             }
             throw error
         }
+    }
+
+    public func retryArchiveCleanup(sessionId: String) async throws {
+        try await api.archiveSession(id: sessionId)
     }
 
     // MARK: - Rename / delete / reopen
@@ -361,8 +382,14 @@ public final class SessionListStore: SessionListStoring {
         switch data {
         case .session(let full) where full.id == sessionId:
             var merged = full
-            merged.contentRevision = [details[full.id]?.contentRevision, full.contentRevision].compactMap { $0 }.max()
-            merged.readState = SessionReadState.merge(details[full.id]?.readState, full.readState)
+            if let existingDetail = details[full.id] {
+                merged.contentRevision = [existingDetail.contentRevision, full.contentRevision].compactMap { $0 }.max()
+                merged.readState = SessionReadState.merge(existingDetail.readState, full.readState)
+                if existingDetail.metadataVersion > full.metadataVersion {
+                    merged.metadata = existingDetail.metadata
+                    merged.metadataVersion = existingDetail.metadataVersion
+                }
+            }
             details[full.id] = merged
             upsertSummary(merged)
         case .patch(let patch) where patch != SessionPatch():
@@ -404,6 +431,10 @@ public final class SessionListStore: SessionListStoring {
         summary.contentRevision = [existing?.contentRevision, session.contentRevision].compactMap { $0 }.max()
         summary.readState = SessionReadState.merge(existing?.readState, session.readState)
         summary.lastUserMessageAt = session.lastUserMessageAt.map { max(existing?.lastUserMessageAt ?? 0, $0) } ?? existing?.lastUserMessageAt
+        if let existing, existing.metadataVersion > summary.metadataVersion {
+            summary.metadata = existing.metadata
+            summary.metadataVersion = existing.metadataVersion
+        }
         if let index {
             list[index] = summary
         } else {
