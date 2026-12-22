@@ -1,10 +1,12 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
 import { _resetCursorModelsCacheForTests, listCursorModels, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import {
+    captureCursorCatalogOriginIdentity,
+    getResolvedCursorExecutableIdentity,
     writeSharedCursorModelsCache,
     _setSharedCursorModelsCacheCapturedAtForTests
 } from '@/modules/common/cursorModelsSharedCache';
@@ -75,14 +77,38 @@ describe('checkSpawnModel', () => {
     });
 
     it('reads the on-disk shared catalog when no ACP snapshot is live', () => {
-        seedCursorModelsCache({
-            success: true,
-            availableModels: [{ modelId: 'composer-2.5[thinking]' }],
-            currentModelId: 'composer-2.5[thinking]'
-        });
+        const fake = installFakeCursorAgent();
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
 
-        expect(checkSpawnModel('cursor', 'composer-2.5')).toEqual({ ok: true });
-        expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+            expect(checkSpawnModel('cursor', 'composer-2.5')).toEqual({ ok: true });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('allows a missing model when a fresh version 2 cache has no executable identity', () => {
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
+        writeFileSync(
+            join(testHapiHome, 'cache', 'cursor-models.json'),
+            JSON.stringify({
+                version: 2,
+                response: {
+                    success: true,
+                    availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                    currentModelId: 'composer-2.5[thinking]'
+                }
+            }),
+            'utf8'
+        );
+
+        // Base-format caches cannot prove which Cursor binary produced them.
+        expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
 
     it('ignores a shared catalog older than the freshness bound', () => {
@@ -113,6 +139,54 @@ describe('checkSpawnModel', () => {
 
             // A catalog captured just before a Cursor upgrade must not reject a
             // model the new executable now accepts; the preflight goes dormant.
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('does not let an older session republish stamp the upgraded executable identity', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            expect(getResolvedCursorExecutableIdentity()).not.toBeNull();
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            const upgraded = new Date(Date.now() + 5_000);
+            utimesSync(fake.path, upgraded, upgraded);
+
+            // Older live session republishes its pre-upgrade catalog after the
+            // binary on disk has already changed.
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('keeps the ACP-start executable identity when the first catalog publish happens after an upgrade', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            expect(captureCursorCatalogOriginIdentity()).not.toBeNull();
+
+            const upgraded = new Date(Date.now() + 5_000);
+            utimesSync(fake.path, upgraded, upgraded);
+
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+
             expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
         } finally {
             fake.restore();
