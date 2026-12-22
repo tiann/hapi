@@ -23,6 +23,22 @@ function hasUsableModelId(entry: unknown): boolean {
     return typeof modelId === 'string' && modelId.trim().length > 0;
 }
 
+function mergeCliModelSkuLists(
+    ...lists: readonly (readonly { modelId: string; name?: string }[] | undefined)[]
+): { modelId: string; name?: string }[] {
+    const merged = new Map<string, { modelId: string; name?: string }>();
+    for (const list of lists) {
+        for (const entry of list ?? []) {
+            const modelId = entry.modelId.trim();
+            if (!modelId || merged.has(modelId)) {
+                continue;
+            }
+            merged.set(modelId, entry);
+        }
+    }
+    return [...merged.values()];
+}
+
 function isUsableModelsResponse(response: CursorModelsResponse | null): response is CursorModelsResponse {
     const models = response?.availableModels;
     if (!response?.success || !Array.isArray(models) || models.length === 0) {
@@ -364,6 +380,19 @@ export function writeSharedCursorModelsCache(
                 return;
             }
             const live = liveCatalogCapture();
+            // Enrichment writes the whole response. Two processes can share a
+            // revision, add different SKUs, and the later write would drop the
+            // earlier additions unless the lock unions them first.
+            let responseToWrite = response;
+            if (options.preserveCapture && existing) {
+                const mergedSkus = mergeCliModelSkuLists(
+                    existing.response.cliModelSkus,
+                    response.cliModelSkus
+                );
+                responseToWrite = mergedSkus.length > 0
+                    ? { ...response, cliModelSkus: mergedSkus }
+                    : response;
+            }
             const capturedAt = options.preserveCapture
                 ? (existing?.capturedAt ?? (existing ? statSync(path).mtimeMs : live.capturedAt))
                 : live.capturedAt;
@@ -388,7 +417,7 @@ export function writeSharedCursorModelsCache(
                 cursorProfile: options.preserveCapture
                     ? (existing?.cursorProfile ?? null)
                     : live.cursorProfile,
-                response
+                response: responseToWrite
             };
             const tmp = `${path}.${process.pid}.tmp`;
             writeFileSync(tmp, JSON.stringify(envelope), 'utf8');

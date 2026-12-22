@@ -42,6 +42,7 @@ import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecia
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import {
     captureCursorCatalogOriginIdentity,
+    getResolvedCursorExecutableIdentity,
     readSharedCursorModelsCache
 } from '@/modules/common/cursorModelsSharedCache';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
@@ -1479,6 +1480,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendDisconnects.set(backend, disconnect);
         }
         await disconnect;
+        // The previous backend's rows must not outlive it. A replacement
+        // recaptures executable identity before it connects; publishing the
+        // leftover snapshot then would stamp old models with the new binary.
+        if (backend === this.backend || this.backend === null) {
+            setCursorAcpModelsSnapshot(null);
+        }
     }
 
     protected async cleanup(): Promise<void> {
@@ -3046,7 +3053,11 @@ function syncCursorModelsFromAcp(backend: AcpSdkBackend, acpSessionId: string): 
     }
 
     const payload = buildCursorModelsSeedPayload(snapshot, readSharedCursorModelsCache());
-    setCursorAcpModelsSnapshot(snapshot);
+    setCursorAcpModelsSnapshot({
+        ...snapshot,
+        cursorExecutable: getResolvedCursorExecutableIdentity(),
+        capturedAt: Date.now()
+    });
     seedCursorModelsCache(payload);
 }
 

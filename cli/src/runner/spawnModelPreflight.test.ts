@@ -7,6 +7,7 @@ import { _resetCursorModelsCacheForTests, listCursorModels, seedCursorModelsCach
 import {
     captureCursorCatalogOriginIdentity,
     getResolvedCursorExecutableIdentity,
+    readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
     _resetCursorCatalogCaptureForTests,
     _setCursorCatalogCaptureCapturedAtForTests,
@@ -27,6 +28,16 @@ function ageSharedCache(ageMs: number): void {
     utimesSync(join(testHapiHome, 'cache', 'cursor-models.json'), when, when);
     _setSharedCursorModelsCacheCapturedAtForTests(capturedAt);
     _setCursorCatalogCaptureCapturedAtForTests(capturedAt);
+}
+
+function writeCursorAgentFixture(dir: string): string {
+    const windows = process.platform === 'win32';
+    const path = join(dir, windows ? 'agent.cmd' : 'agent');
+    writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+    if (!windows) {
+        chmodSync(path, 0o755);
+    }
+    return path;
 }
 
 function installFakeCursorAgent(): { path: string; restore: () => void } {
@@ -139,12 +150,8 @@ describe('checkSpawnModel', () => {
         try {
             mkdirSync(join(runnerRoot, 'bin'), { recursive: true });
             mkdirSync(join(spawnRoot, 'bin'), { recursive: true });
-            const runnerAgent = join(runnerRoot, 'bin', 'agent');
-            const spawnAgent = join(spawnRoot, 'bin', 'agent');
-            writeFileSync(runnerAgent, '#!/bin/sh\nexit 0\n');
-            writeFileSync(spawnAgent, '#!/bin/sh\nexit 0\n');
-            chmodSync(runnerAgent, 0o755);
-            chmodSync(spawnAgent, 0o755);
+            const runnerAgent = writeCursorAgentFixture(join(runnerRoot, 'bin'));
+            const spawnAgent = writeCursorAgentFixture(join(spawnRoot, 'bin'));
             process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
             process.chdir(runnerRoot);
             seedCursorModelsCache({
@@ -175,12 +182,8 @@ describe('checkSpawnModel', () => {
         const previousPath = process.env.PATH;
         try {
             mkdirSync(join(spawnRoot, 'bin'), { recursive: true });
-            const spawnAgent = join(spawnRoot, 'bin', 'agent');
-            const fallbackAgent = join(fallbackRoot, 'agent');
-            writeFileSync(spawnAgent, '#!/bin/sh\nexit 0\n');
-            writeFileSync(fallbackAgent, '#!/bin/sh\nexit 0\n');
-            chmodSync(spawnAgent, 0o755);
-            chmodSync(fallbackAgent, 0o755);
+            const spawnAgent = writeCursorAgentFixture(join(spawnRoot, 'bin'));
+            const fallbackAgent = writeCursorAgentFixture(fallbackRoot);
             process.env.PATH = `bin${delimiter}${fallbackRoot}`;
             process.chdir(runnerRoot);
             seedCursorModelsCache({
@@ -358,17 +361,26 @@ describe('checkSpawnModel', () => {
 
     it('does not let a cache read renew the freshness of a stale catalog', async () => {
         // Fresh runner: cold in-process cache, shared file left over from before a
-        // Cursor upgrade. Startup prewarm reads that file; it must not stamp it as
-        // current, or the preflight would keep rejecting models added since.
+        // Cursor upgrade. Discovery may try a fresh capture; a failed refresh must
+        // not stamp the leftover rows as current, or preflight would keep rejecting
+        // models added since.
         writeSharedCursorModelsCache({
             success: true,
             availableModels: [{ modelId: 'composer-2.5' }],
             currentModelId: 'composer-2.5'
         });
         ageSharedCache(2 * 24 * 60 * 60 * 1000);
+        const staleCapturedAt = readSharedCursorModelsCacheEnvelope()?.capturedAt;
+        const previousPath = process.env.PATH;
+        try {
+            process.env.PATH = '';
+            await listCursorModels();
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+        }
 
-        await listCursorModels();
-
+        expect(readSharedCursorModelsCacheEnvelope()?.capturedAt).toBe(staleCapturedAt);
         expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
     });
 
@@ -449,12 +461,8 @@ describe('checkSpawnModel', () => {
         try {
             mkdirSync(join(trusted, 'bin'), { recursive: true });
             mkdirSync(join(workspace, 'bin'), { recursive: true });
-            const trustedAgent = join(trusted, 'bin', 'agent');
-            const workspaceAgent = join(workspace, 'bin', 'agent');
-            writeFileSync(trustedAgent, '#!/bin/sh\nexit 0\n');
-            writeFileSync(workspaceAgent, '#!/bin/sh\nexit 0\n');
-            chmodSync(trustedAgent, 0o755);
-            chmodSync(workspaceAgent, 0o755);
+            const trustedAgent = writeCursorAgentFixture(join(trusted, 'bin'));
+            const workspaceAgent = writeCursorAgentFixture(join(workspace, 'bin'));
             process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
             process.env.HAPI_INVOKED_CWD = workspace;
             process.env.HAPI_CURSOR_RESOLVE_CWD = trusted;
