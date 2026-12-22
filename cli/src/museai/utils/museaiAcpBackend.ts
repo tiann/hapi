@@ -71,8 +71,14 @@ export function createMuseaiBackend(
 ): AcpSdkBackend {
     const { command, args } = resolveMuseaiAcpCommand(env)
     const launchEnv = { ...env }
-    if (opts.operatingMode?.trim() && !env.MUSEAI_MODE?.trim()) {
-        launchEnv.MUSEAI_MODE = opts.operatingMode.trim()
+    // An explicit operating-mode choice always wins. env.MUSEAI_MODE is a
+    // default for when nothing else specifies a mode, not an override of the
+    // session's actual current choice — a stale or operator-pinned ambient
+    // value must not silently out-rank an explicit cloud_muse/local_coding
+    // request (the gap that let an explicit cloud_muse launch run local_coding).
+    const requestedMode = opts.operatingMode?.trim()
+    if (requestedMode) {
+        launchEnv.MUSEAI_MODE = requestedMode
     }
     return new AcpSdkBackend({
         command,

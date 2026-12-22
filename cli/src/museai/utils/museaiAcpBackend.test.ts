@@ -86,4 +86,22 @@ describe('createMuseaiBackend spawn configuration', () => {
         expect(options.env.MUSEAI_ALLOW_OUTSIDE_CWD).toBe('false')
         expect(options.env.MUSEAI_MODE).toBe('cloud_muse')
     })
+
+    it('an explicit operatingMode wins over an ambient MUSEAI_MODE', () => {
+        const backend = createMuseaiBackend(
+            { PATH: '/usr/bin', MUSEAI_MODE: 'local_coding' },
+            { permissionMode: 'default', operatingMode: 'cloud_muse' }
+        )
+        const options = (backend as unknown as { options: { env: Record<string, string> } }).options
+        expect(options.env.MUSEAI_MODE).toBe('cloud_muse')
+    })
+
+    it('an explicit local_coding operatingMode wins over an ambient cloud_muse', () => {
+        const backend = createMuseaiBackend(
+            { PATH: '/usr/bin', MUSEAI_MODE: 'cloud_muse' },
+            { permissionMode: 'default', operatingMode: 'local_coding' }
+        )
+        const options = (backend as unknown as { options: { env: Record<string, string> } }).options
+        expect(options.env.MUSEAI_MODE).toBe('local_coding')
+    })
 })
