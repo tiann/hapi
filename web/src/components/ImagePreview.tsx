@@ -296,6 +296,8 @@ export function ImagePreview(props: {
         if (!viewerOpen) return
 
         const handleKeyDown = (event: KeyboardEvent) => {
+            // Modified keys belong to the browser, such as Ctrl/Cmd +/-/0 page zoom.
+            if (event.ctrlKey || event.metaKey) return
             if (event.key === 'Escape') {
                 closeViewer()
             }

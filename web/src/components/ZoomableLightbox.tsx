@@ -385,6 +385,8 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
         if (!open) return
 
         const handleKeyDown = (event: KeyboardEvent) => {
+            // Modified keys belong to the browser, such as Ctrl/Cmd +/-/0 page zoom.
+            if (event.ctrlKey || event.metaKey) return
             if (event.key === '0') {
                 resetView()
             }
