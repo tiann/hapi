@@ -489,7 +489,14 @@ export function runLocalImportSync(options: {
             emitImportedMessages(engine, hapiSessionId, committed.appended)
             // Live ingestion stamped a footer per imported row; only the
             // transcript as a whole can say whether it is still unanswered.
-            engine.reconcileNotifySignalAfterImport(hapiSessionId)
+            // An unchanged reimport appends nothing, so reconciling would
+            // drop a legacy `notify:<at>` that has no row binding yet (#2998).
+            const existingProjection = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
+            const skipUnchangedReconcile = committed.appended.length === 0
+                && existingProjection?.lastNotifyStatus != null
+            if (!skipUnchangedReconcile) {
+                engine.reconcileNotifySignalAfterImport(hapiSessionId)
+            }
             engine.handleRealtimeEvent({ type: 'session-updated', sessionId: hapiSessionId })
             return outcome
         } catch (error) {

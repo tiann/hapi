@@ -12,6 +12,7 @@ import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 import {
+    deriveNotifyStateFromMessages,
     findCurrentMatchingNotifyMessageId,
     findMatchingNotifySummaryInMessages,
     findUniqueMatchingNotifyMessageId,
@@ -159,12 +160,15 @@ export function decodeNotifyFooterOccurrenceAckKey(
 /** Rewrite `nfi:<at>:<oldId>` onto the surviving copied row after a duplicate merge. */
 export function remapNotifyOccurrenceAckKey(
     key: string,
-    messageIdRemap: ReadonlyMap<string, string>
+    messageIdRemap: ReadonlyMap<string, string>,
+    survivingAtByMessageId?: ReadonlyMap<string, number>
 ): string {
     const decoded = decodeNotifyFooterOccurrenceAckKey(key)
     if (!decoded) return key
     const nextId = messageIdRemap.get(decoded.messageId)
-    return nextId ? notifyFooterOccurrenceAckKey(decoded.at, nextId) : key
+    if (!nextId) return key
+    const nextAt = survivingAtByMessageId?.get(nextId) ?? decoded.at
+    return notifyFooterOccurrenceAckKey(nextAt, nextId)
 }
 
 /**
@@ -1098,34 +1102,60 @@ export class SessionCache {
         options?: {
             retainOccurrenceBindings?: boolean
             survivingMessageIds?: ReadonlySet<string>
+            publish?: boolean
+        }
+    ): void {
+        this.dropBlockedAckKeys(sessionId, [key], options)
+    }
+
+    /**
+     * Drop several acknowledgement keys in one write and one broadcast.
+     * A rewind that clears every visible footer used to emit a full session
+     * per key and could exhaust the SSE in-flight budget (#2998).
+     */
+    private dropBlockedAckKeys(
+        sessionId: string,
+        keys: readonly string[],
+        options?: {
+            retainOccurrenceBindings?: boolean
+            survivingMessageIds?: ReadonlySet<string>
+            publish?: boolean
         }
     ): void {
         const session = this.sessions.get(sessionId)
-        if (!session) return
+        if (!session || keys.length === 0) return
         const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
         const existing = stored?.blockedAckKeys ?? []
-        const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
+        const dropKeys = new Set(keys)
+        const notifyAts = new Set(
+            keys
+                .map((key) => /^notify:(\d+)$/.exec(key)?.[1])
+                .filter((at): at is string => at != null)
+                .map((at) => Number(at))
+        )
         const retainBindings = options?.retainOccurrenceBindings === true
         const survivingMessageIds = options?.survivingMessageIds
         // Live same-at replacement keeps companion keys so a later rewind
         // can restore the earlier row. Rewind drops nfs always, and keeps
         // nfi only for rows that survived the truncate (#2998).
-        const bindingPrefix = notifyAt != null && (!retainBindings || survivingMessageIds)
-            ? notifyFooterAckBindingPrefix(Number(notifyAt))
-            : null
-        const occurrencePrefix = !retainBindings && notifyAt != null
-            ? notifyFooterOccurrenceAckPrefix(Number(notifyAt))
-            : null
         const next = existing.filter((entry) => {
-            if (entry === key) return false
-            if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
-            if (retainBindings && survivingMessageIds) {
-                const decoded = decodeNotifyFooterOccurrenceAckKey(entry)
-                if (decoded && decoded.at === Number(notifyAt)) {
-                    return survivingMessageIds.has(decoded.messageId)
+            if (dropKeys.has(entry)) return false
+            for (const notifyAt of notifyAts) {
+                const bindingPrefix = (!retainBindings || survivingMessageIds)
+                    ? notifyFooterAckBindingPrefix(notifyAt)
+                    : null
+                const occurrencePrefix = !retainBindings
+                    ? notifyFooterOccurrenceAckPrefix(notifyAt)
+                    : null
+                if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
+                if (retainBindings && survivingMessageIds) {
+                    const decoded = decodeNotifyFooterOccurrenceAckKey(entry)
+                    if (decoded && decoded.at === notifyAt) {
+                        return survivingMessageIds.has(decoded.messageId)
+                    }
                 }
+                if (occurrencePrefix && entry.startsWith(occurrencePrefix)) return false
             }
-            if (occurrencePrefix && entry.startsWith(occurrencePrefix)) return false
             return true
         })
         if (next.length === existing.length) return
@@ -1160,6 +1190,7 @@ export class SessionCache {
             session.blockedAck = publishedSessionBlockedAck(refreshed, reason)
         }
         session.notifyUpdatedAt = this.readNotifyRevision(session)
+        if (options?.publish === false) return
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
     }
 
@@ -1286,7 +1317,11 @@ export class SessionCache {
             // A persisted row id is enough to bind this dismissal. Falling
             // through to transcript recovery after a restart would decode an
             // over-cap import even though the occurrence is already known.
-            let messageId = persistedMessageId
+            const persistedRow = persistedMessageId
+                ? this.store.messages.getMessageById(sessionId, persistedMessageId)
+                : null
+            let messageId = persistedRow ? persistedMessageId : null
+            let allowFingerprint = true
             if (!messageId) {
                 messageId = receivedAt != null
                     ? this.recoverCurrentNotifyMessageIdFromTranscript(
@@ -1302,28 +1337,46 @@ export class SessionCache {
                             session.lastNotify
                         )
                     )
+                // A receipt match is not occurrence identity. After a legacy
+                // merge the retained transcript can keep answered footer A
+                // while the projection still names deleted footer B. Bind
+                // only when derivation selects an eligible live footer;
+                // otherwise leave the dismissal unbound (#2998).
+                const transcript = this.store.messages.getAllMessages(sessionId)
+                if (transcript.length > 0) {
+                    const derivedMessageId = deriveNotifyStateFromMessages(transcript)
+                        .signal?.messageId ?? null
+                    // Derivation selecting nothing means the retained
+                    // transcript has no eligible live footer. A unique
+                    // receipt match can still name an answered sibling.
+                    if (!derivedMessageId) {
+                        messageId = null
+                        allowFingerprint = false
+                    }
+                }
             }
-            const sourceKey = this.lastNotifySourceKeys.get(sessionId)
-                ?? (messageId
-                    ? this.recoverNotifySourceKeyFromMessage(
-                        sessionId,
-                        messageId,
-                        session.lastNotify
-                    )
-                    : null)
-                ?? (
-                    // A stored receipt that matches no surviving row must not
-                    // fall back to unique text. Identical siblings that share
-                    // that receipt can still contribute one fingerprint.
-                    persistedMessageId
-                        ? null
-                        : this.recoverNotifySourceKeyFromTranscript(
+            const sourceKey = allowFingerprint
+                ? (
+                    this.lastNotifySourceKeys.get(sessionId)
+                    ?? (messageId
+                        ? this.recoverNotifySourceKeyFromMessage(
                             sessionId,
-                            session.lastNotify,
-                            undefined,
-                            receivedAt
+                            messageId,
+                            session.lastNotify
                         )
+                        : null)
+                    ?? (
+                        persistedMessageId
+                            ? null
+                            : this.recoverNotifySourceKeyFromTranscript(
+                                sessionId,
+                                session.lastNotify,
+                                undefined,
+                                receivedAt
+                            )
+                    )
                 )
+                : null
             if (sourceKey) {
                 bindingKeys.push(notifyFooterAckBindingKey(
                     session.lastNotify.at,
@@ -1466,7 +1519,6 @@ export class SessionCache {
             boundaryAuthorAt
         )) {
             const previous = session.lastNotify
-            this.applyLastNotifyToCache(session, signal)
             // Rewind restores an earlier footer — drop any post-rewind sourceKey
             // (e.g. footer B) so replay of A cannot look like a replacement and
             // undo A's dismissal (#2967).
@@ -1488,15 +1540,18 @@ export class SessionCache {
                             this.store.messages.getMessageById(sessionId, messageId) != null
                         )
                 )
-                for (const key of storedKeys) {
-                    if (/^notify:\d+$/.test(key)) {
-                        this.dropBlockedAckKey(sessionId, key, {
-                            retainOccurrenceBindings: true,
-                            survivingMessageIds
-                        })
+                this.dropBlockedAckKeys(
+                    sessionId,
+                    storedKeys.filter((key) => /^notify:\d+$/.test(key)),
+                    {
+                        retainOccurrenceBindings: true,
+                        survivingMessageIds,
+                        publish: false
                     }
-                }
+                )
+                this.applyLastNotifyToCache(session, signal)
             } else {
+                this.applyLastNotifyToCache(session, signal)
                 // `notify:<at>` is shared across same-timestamp footers
                 // (untimestamped imports). Drop when ownership of that key
                 // cannot be tied to the restored wait: empty projection

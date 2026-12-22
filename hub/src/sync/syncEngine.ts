@@ -95,7 +95,7 @@ import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
-import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage } from './workGraphNotifyIngest'
+import { buildOperatorUnblockEvent, deriveNotifyStateFromMessages, extractSessionNotifySignal, messageReceivedAt, ingestNotifySummaryFromMessage, type DerivedNotifyState } from './workGraphNotifyIngest'
 import { MetadataSchema, type OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
 import { extractTodoWriteTodosFromMessageContent } from './todos'
@@ -203,45 +203,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown>
         : null
-}
-
-/** [hub-arrival time, seq] position tuple used by the notify derivation's
- *  "at or before a boundary" comparisons. Module-level so a cross-session
- *  caller (`computeNotifyStateAcrossDuplicateSessions`'s override check) can
- *  compare a candidate message against another session's OWN boundary
- *  using the exact same seq tiebreak the single-session derivation uses
- *  internally — an untimestamped Codex import stamps every row in its
- *  batch with the same hub-arrival time, so dropping the tiebreak lets an
- *  initiating prompt tie its own still-open footer's timestamp and read as
- *  "at or before" it, same bug the tiebreak exists to prevent in the
- *  first place. */
-type NotifyPosition = [number, number]
-type DerivedNotifyState = {
-    signal: {
-        status: string
-        at: number
-        note: string | null
-        receivedAt?: number | null
-        /** `notifySignalIdentity`'s identity for this footer — a native
-         *  message id when one exists, content otherwise. Two footers can
-         *  share every displayed field (status, note, author time) while
-         *  being genuinely distinct occurrences; identity is what tells
-         *  them apart when a stronger signal than content is available
-         *  (#1717 cold-review round 36). */
-        identity: string
-        /** Stored transcript row for this footer (#2998). */
-        messageId: string
-    } | null
-    boundaryAt: number | null
-    /** Full tiebreak-aware position of the boundary, for a caller that
-     *  needs to compare a FOREIGN message against THIS session's own
-     *  boundary precisely — see `computeNotifyStateAcrossDuplicateSessions`.
-     *  `boundaryAt` alone drops the seq tiebreak. */
-    boundaryPosition: NotifyPosition | null
-    authorCutoff: number | null
-}
-function positionAtOrBefore(a: NotifyPosition, b: NotifyPosition): boolean {
-    return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
 }
 
 function normalizeUserMessageText(value: string): string | undefined {
@@ -972,117 +933,7 @@ export class SyncEngine {
     }
 
     private deriveNotifyStateFromMessages(scanned: StoredMessage[]): DerivedNotifyState {
-        // Position in the hub's arrival order, with `seq` breaking ties.
-        //
-        // The tie-break is not cosmetic: a Codex Desktop transcript carries no
-        // per-message timestamps, so the importer stamps every row with the
-        // same import time. Comparing arrival alone then made a transcript's
-        // FINAL message — an unanswered blocked footer — compare equal to the
-        // prompt that started it and read as already answered, so the
-        // conversation went missing from Blocked entirely. `seq` is the native
-        // transcript order for imported rows, which is exactly the information
-        // the timestamps lack.
-        const position = (message: StoredMessage): NotifyPosition =>
-            [messageReceivedAt(message), message.seq]
-        const atOrBefore = positionAtOrBefore
-
-        // Where the operator's most recent genuine reply sits. Only a reply the
-        // agent was actually given counts: a locally handled slash command has
-        // `invoked_at` stamped but answered nothing.
-        let boundary: NotifyPosition | null = null
-        let boundaryAt: number | null = null
-        for (const message of scanned) {
-            if (!isDeliveredOperatorReply(message)) continue
-            const here: NotifyPosition = [operatorReplyDeliveredAt(message), message.seq]
-            if (boundary === null || !atOrBefore(here, boundary)) {
-                boundary = here
-                boundaryAt = here[0]
-            }
-        }
-
-        // Reconstruct the author cutoff that live ingestion holds in
-        // `last_notify_cleared_author_at`.
-        //
-        // That cutoff is SESSION state, so a derivation that reads only the
-        // transcript cannot see it — and a rewind retaining both the reply and
-        // an older footer replay would hand back the replay that live
-        // ingestion had already rejected, reopening an answered turn. The
-        // transcript does carry the equivalent: any footer that arrived at or
-        // before the boundary belongs to a turn the reply superseded, so
-        // nothing authored at or before the newest of those can be current.
-        let authorCutoff: number | null = null
-        // Identities of the footers the boundary superseded. A Claude replay
-        // is the SAME footer stored a second time — same status, same note,
-        // same author timestamp — and it arrives after the reply, so neither
-        // arrival nor a strict author comparison can reject it. Identity can.
-        // This is what keeps the strict comparison below safe: equal author
-        // times are accepted for a genuinely new footer (an untimestamped
-        // import synthesizes one timestamp for every row) but refused for an
-        // exact duplicate of something already answered.
-        const supersededIdentities = new Set<string>()
-        const identity = notifySignalIdentity
-        const footers: Array<{
-            signal: { status: string; at: number; note: string | null }
-            position: NotifyPosition
-            identity: string
-            messageId: string
-        }> = []
-        for (const message of scanned) {
-            const signal = extractSessionNotifySignal(message.content, message.createdAt)
-            if (!signal) continue
-            const here = position(message)
-            footers.push({
-                signal,
-                position: here,
-                identity: identity(message, signal),
-                messageId: message.id
-            })
-            if (boundary !== null && atOrBefore(here, boundary)) {
-                if (authorCutoff === null || signal.at > authorCutoff) authorCutoff = signal.at
-                supersededIdentities.add(identity(message, signal))
-            }
-        }
-
-        // The newest footer the boundary does not already answer. Eligibility
-        // is decided on arrival order (same clock as the boundary) and on the
-        // author cutoff (same clock as the other footers); which of the
-        // eligible ones is newest is decided on AUTHOR time.
-        let best: {
-            signal: { status: string; at: number; note: string | null }
-            position: NotifyPosition
-            identity: string
-            messageId: string
-        } | null = null
-        for (const footer of footers) {
-            if (boundary !== null && atOrBefore(footer.position, boundary)) continue
-            // STRICTLY older, not "at or older". An untimestamped Codex
-            // Desktop import synthesizes one timestamp for every row, so an
-            // earlier turn's footer sets a cutoff EQUAL to the final footer's
-            // author time — and `<=` then discarded a blocker that is still
-            // unanswered and is the last thing in the transcript. Where the
-            // author clock cannot discriminate, position already has: this
-            // footer is after the boundary. A genuine replay is strictly
-            // older than the footer it duplicates, so `<` still rejects it.
-            if (authorCutoff !== null && footer.signal.at < authorCutoff) continue
-            // An exact duplicate of a footer the reply already answered.
-            if (supersededIdentities.has(footer.identity)) continue
-            if (best === null
-                || footer.signal.at > best.signal.at
-                || (footer.signal.at === best.signal.at && !atOrBefore(footer.position, best.position))) {
-                best = footer
-            }
-        }
-        return {
-            signal: best === null ? null : {
-                ...best.signal,
-                receivedAt: best.position[0],
-                identity: best.identity,
-                messageId: best.messageId
-            },
-            boundaryAt,
-            boundaryPosition: boundary,
-            authorCutoff
-        }
+        return deriveNotifyStateFromMessages(scanned)
     }
 
     /**

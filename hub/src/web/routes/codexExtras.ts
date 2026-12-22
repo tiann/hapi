@@ -6,7 +6,11 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Store, StoredMessage } from '../../store'
 import { truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { SyncEngine } from '../../sync/syncEngine'
-import { remapNotifyOccurrenceAckKey } from '../../sync/sessionCache'
+import {
+    decodeNotifyFooterAckBindingKey,
+    remapNotifyOccurrenceAckKey
+} from '../../sync/sessionCache'
+import { extractSessionNotifySignal } from '../../sync/workGraphNotifyIngest'
 import { collectImportCandidates, type ImportCandidate } from './localSessions/matchContentPrefix'
 
 // The canonical candidate collection lives with the generic matcher; the
@@ -843,6 +847,8 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         survivingByComparableKey.set(getComparableStoredMessageKey(message), message)
     }
     const messageIdRemap = new Map<string, string>()
+    const survivingAtByMessageId = new Map<string, number>()
+    const footerAtRemap = new Map<number, number>()
     const removedSessionIds: string[] = []
     let latestActivity = canonical.updatedAt
 
@@ -901,6 +907,8 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                     && message.localId === surviving.localId
                 ) {
                     messageIdRemap.set(message.id, surviving.id)
+                    survivingAtByMessageId.set(surviving.id, surviving.createdAt)
+                    footerAtRemap.set(message.createdAt, surviving.createdAt)
                 }
                 continue
             }
@@ -922,6 +930,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             knownKeys.add(comparableKey)
             survivingByComparableKey.set(comparableKey, copied)
             messageIdRemap.set(message.id, copied.id)
+            survivingAtByMessageId.set(copied.id, copied.createdAt)
             appendedMessages.push(copied)
             latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
         }
@@ -967,13 +976,40 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     // per-source replay makes it the final word rather than something a
     // replay can clobber.
     if (engine && precomputedNotify) {
-        const remapKey = (key: string) => remapNotifyOccurrenceAckKey(key, messageIdRemap)
+        const remapKey = (key: string) => {
+            const remappedOccurrence = remapNotifyOccurrenceAckKey(
+                key,
+                messageIdRemap,
+                survivingAtByMessageId
+            )
+            if (remappedOccurrence !== key) return remappedOccurrence
+            const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
+            if (notifyAt != null) {
+                const nextAt = footerAtRemap.get(Number(notifyAt))
+                return nextAt != null ? `notify:${nextAt}` : key
+            }
+            const binding = decodeNotifyFooterAckBindingKey(key)
+            if (binding) {
+                const nextAt = footerAtRemap.get(binding.at)
+                return nextAt != null ? `nfs:${nextAt}:${binding.fingerprint}` : key
+            }
+            return key
+        }
+        const remappedMessageId = precomputedNotify.signal?.messageId
+            ? (messageIdRemap.get(precomputedNotify.signal.messageId) ?? precomputedNotify.signal.messageId)
+            : precomputedNotify.signal?.messageId
+        const survivingFooter = remappedMessageId
+            ? options.store.messages.getMessageById(canonical.sessionId, remappedMessageId)
+            : null
+        const survivingSignal = survivingFooter
+            ? extractSessionNotifySignal(survivingFooter.content, survivingFooter.createdAt)
+            : null
         const remappedSignal = precomputedNotify.signal
             ? {
                 ...precomputedNotify.signal,
-                messageId: precomputedNotify.signal.messageId
-                    ? (messageIdRemap.get(precomputedNotify.signal.messageId) ?? precomputedNotify.signal.messageId)
-                    : precomputedNotify.signal.messageId
+                at: survivingSignal?.at ?? precomputedNotify.signal.at,
+                receivedAt: survivingFooter?.receivedAt ?? precomputedNotify.signal.receivedAt,
+                messageId: remappedMessageId
             }
             : null
         engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, {
@@ -988,6 +1024,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
             pendingAckTransfer: precomputedNotify.pendingAckTransfer
                 ? {
                     ...precomputedNotify.pendingAckTransfer,
+                    winningKey: remapKey(precomputedNotify.pendingAckTransfer.winningKey),
                     sourceSnapshot: {
                         ...precomputedNotify.pendingAckTransfer.sourceSnapshot,
                         blockedAckKeys: precomputedNotify.pendingAckTransfer.sourceSnapshot.blockedAckKeys

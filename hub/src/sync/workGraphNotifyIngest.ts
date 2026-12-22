@@ -1111,3 +1111,106 @@ export function buildOperatorUnblockEvent(input: {
         principal: { kind: 'human', id: principalId }
     }
 }
+
+type NotifyDerivationMessage = {
+    id: string
+    content: unknown
+    createdAt: number
+    receivedAt?: number | null
+    seq: number
+    localId: string | null
+    invokedAt: number | null
+    scheduledAt: number | null
+    sweptAt?: number | null
+    agentDelivered?: number | null
+}
+
+export type DerivedNotifyState = {
+    signal: {
+        status: string
+        at: number
+        note: string | null
+        receivedAt?: number | null
+        identity: string
+        messageId: string
+    } | null
+    boundaryAt: number | null
+    boundaryPosition: [number, number] | null
+    authorCutoff: number | null
+}
+
+function positionAtOrBefore(a: [number, number], b: [number, number]): boolean {
+    return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
+}
+
+/**
+ * Newest unanswered footer in a retained transcript (#1717 / #2998).
+ *
+ * Shared by rewind, import reconciliation, duplicate-merge projection, and
+ * legacy dismissal binding. A candidate row is eligible to carry a dismissal
+ * only when this derivation selects that same row.
+ */
+export function deriveNotifyStateFromMessages(
+    scanned: ReadonlyArray<NotifyDerivationMessage>
+): DerivedNotifyState {
+    const position = (message: NotifyDerivationMessage): [number, number] =>
+        [messageReceivedAt(message), message.seq]
+
+    let boundary: [number, number] | null = null
+    let boundaryAt: number | null = null
+    for (const message of scanned) {
+        if (!isDeliveredOperatorReply(message)) continue
+        const here: [number, number] = [operatorReplyDeliveredAt(message), message.seq]
+        if (boundary === null || !positionAtOrBefore(here, boundary)) {
+            boundary = here
+            boundaryAt = here[0]
+        }
+    }
+
+    let authorCutoff: number | null = null
+    const supersededIdentities = new Set<string>()
+    const footers: Array<{
+        signal: { status: string; at: number; note: string | null }
+        position: [number, number]
+        identity: string
+        messageId: string
+    }> = []
+    for (const message of scanned) {
+        const signal = extractSessionNotifySignal(message.content, message.createdAt)
+        if (!signal) continue
+        const here = position(message)
+        footers.push({
+            signal,
+            position: here,
+            identity: notifySignalIdentity(message, signal),
+            messageId: message.id
+        })
+        if (boundary !== null && positionAtOrBefore(here, boundary)) {
+            if (authorCutoff === null || signal.at > authorCutoff) authorCutoff = signal.at
+            supersededIdentities.add(notifySignalIdentity(message, signal))
+        }
+    }
+
+    let best: (typeof footers)[number] | null = null
+    for (const footer of footers) {
+        if (boundary !== null && positionAtOrBefore(footer.position, boundary)) continue
+        if (authorCutoff !== null && footer.signal.at < authorCutoff) continue
+        if (supersededIdentities.has(footer.identity)) continue
+        if (best === null
+            || footer.signal.at > best.signal.at
+            || (footer.signal.at === best.signal.at && !positionAtOrBefore(footer.position, best.position))) {
+            best = footer
+        }
+    }
+    return {
+        signal: best === null ? null : {
+            ...best.signal,
+            receivedAt: best.position[0],
+            identity: best.identity,
+            messageId: best.messageId
+        },
+        boundaryAt,
+        boundaryPosition: boundary,
+        authorCutoff
+    }
+}
