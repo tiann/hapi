@@ -51,6 +51,7 @@ vi.mock('./cursorAcpModelProbe', () => ({
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import {
     captureCursorCatalogOriginIdentity,
+    getResolvedCursorExecutableIdentity,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
     writeSharedCursorModelsCache,
@@ -78,11 +79,18 @@ function cursorAgentIdentityPath(agentPath: string): string {
 function installFakeCursorAgent(): { path: string; restore: () => void } {
     const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-models-'))
     const windows = process.platform === 'win32'
-    const path = join(binDir, windows ? 'agent.cmd' : 'agent')
-    writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
+    const pathExtCmd = windows
+        ? ((process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+            .split(';')
+            .map((entry) => entry.trim())
+            .find((entry) => entry.toLowerCase() === '.cmd') ?? '.cmd')
+        : ''
+    const path = join(binDir, windows ? `agent${pathExtCmd}` : 'agent')
+    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nexit 0\n')
     if (!windows) {
         chmodSync(path, 0o755)
     } else {
+        writeFileSync(join(binDir, 'cursor-agent.ps1'), '# official launcher\n')
         const payloadDir = join(binDir, 'versions', '2026.01.01-aaaaaaa')
         mkdirSync(payloadDir, { recursive: true })
         writeFileSync(join(payloadDir, 'node.exe'), 'node')
@@ -1103,11 +1111,22 @@ describe('listCursorModels', () => {
     test('reuses a fresh catalog for the picker when the launcher payload is unverifiable', async () => {
         fakeAgent?.restore()
         const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-'))
-        const shim = join(binDir, 'agent.cmd')
-        writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
-        chmodSync(shim, 0o755)
-        const agentPath = join(binDir, 'agent')
-        symlinkSync(shim, agentPath)
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
         const previousPath = process.env.PATH
         process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
         fakeAgent = {
@@ -1133,6 +1152,81 @@ describe('listCursorModels', () => {
         expect(second.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
         expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
         expect(checkSpawnModel('cursor', 'retired-family').ok).toBe(true)
+    })
+
+    test('keeps probe rows bound to the executable captured before overlapping discovery', async () => {
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        let releaseProbe: ((value: {
+            success: true;
+            availableModels: Array<{ modelId: string; name: string }>;
+            currentModelId: string;
+        }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+            releaseProbe = resolve
+        }))
+
+        let releaseListModels: (() => void) | undefined
+        const listModelsHeld = new Promise<void>((resolve) => {
+            releaseListModels = resolve
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    void listModelsHeld.then(() => handler(0))
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const first = listCursorModels()
+        await vi.waitFor(() => {
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        })
+        releaseProbe?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        await vi.waitFor(() => {
+            expect(spawnMock).toHaveBeenCalled()
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        const second = listCursorModels()
+        // Publication is still in flight. A second picker request must join it
+        // instead of recapturing the upgraded executable for the first rows.
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        releaseListModels?.()
+        await Promise.all([first, second])
+
+        const envelope = readSharedCursorModelsCacheEnvelope()
+        expect(envelope?.response.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(envelope?.cursorExecutable).toEqual(origin)
+        expect(envelope?.cursorExecutable).not.toEqual(upgraded)
+        // Old rows dated to the upgraded binary would reject a model the
+        // upgrade added. Identity mismatch must leave spawn fail-open.
+        expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true })
     })
 })
 

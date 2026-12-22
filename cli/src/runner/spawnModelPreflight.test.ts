@@ -31,6 +31,7 @@ function ageSharedCache(ageMs: number): void {
 }
 
 function writeWindowsCursorPayload(installRoot: string, stamp = 'v1'): string {
+    writeFileSync(join(installRoot, 'cursor-agent.ps1'), '# official launcher\n');
     const payloadDir = join(installRoot, 'versions', '2026.01.01-aaaaaaa');
     mkdirSync(payloadDir, { recursive: true });
     writeFileSync(join(payloadDir, 'node.exe'), 'node');
@@ -46,10 +47,21 @@ function cursorAgentIdentityPath(agentPath: string): string {
     return join(agentPath, '..', 'versions', '2026.01.01-aaaaaaa', 'index.js');
 }
 
+function cursorAgentFixtureName(): string {
+    if (process.platform !== 'win32') {
+        return 'agent';
+    }
+    const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .map((entry) => entry.trim())
+        .find((entry) => entry.toLowerCase() === '.cmd');
+    return `agent${match ?? '.cmd'}`;
+}
+
 function writeCursorAgentFixture(dir: string): string {
     const windows = process.platform === 'win32';
-    const path = join(dir, windows ? 'agent.cmd' : 'agent');
-    writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+    const path = join(dir, cursorAgentFixtureName());
+    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nexit 0\n');
     if (!windows) {
         chmodSync(path, 0o755);
     } else {
