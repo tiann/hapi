@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 43
+export const SCHEMA_VERSION: number = 44
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -399,6 +399,7 @@ export class Store {
             this.ensureUsageScanParserVersion()
             this.ensureUninvokedLocalMessageIndex()
             this.ensureMessagesSessionCreatedAtIndex()
+            this.ensureLastNotifyMessageIdColumn()
             return
         }
 
@@ -479,6 +480,9 @@ export class Store {
             // DBs that briefly stamped 44 on an intermediate tip; recreate
             // those locally instead of carving empty steps into upstream.
             42: () => this.migrateFromV42ToV43(),
+            // #2998 persist the transcript occurrence that produced lastNotify,
+            // so a restart cannot re-identify the footer by clipped display text.
+            43: () => this.migrateFromV43ToV44(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -538,6 +542,7 @@ export class Store {
         this.ensureUsageScanParserVersion()
         this.ensureUninvokedLocalMessageIndex()
         this.ensureMessagesSessionCreatedAtIndex()
+        this.ensureLastNotifyMessageIdColumn()
         this.setUserVersion(SCHEMA_VERSION)
     }
 
@@ -572,6 +577,7 @@ export class Store {
                 last_notify_status TEXT,
                 last_notify_at INTEGER,
                 last_notify_note TEXT,
+                last_notify_message_id TEXT,
                 last_notify_cleared_at INTEGER,
                 last_notify_received_at INTEGER,
                 last_notify_cleared_author_at INTEGER,
@@ -1481,6 +1487,15 @@ export class Store {
         this.ensureMessagesSessionCreatedAtIndex()
     }
 
+    /**
+     * v43→v44: persist the transcript message that produced `lastNotify` (#2998).
+     * Rollback: ALTER TABLE sessions DROP COLUMN last_notify_message_id;
+     * PRAGMA user_version = 43;
+     */
+    private migrateFromV43ToV44(): void {
+        this.ensureLastNotifyMessageIdColumn()
+    }
+
 
     private getSessionColumnNames(): Set<string> {
         const rows = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
@@ -1656,6 +1671,15 @@ export class Store {
             CREATE INDEX IF NOT EXISTS idx_messages_session_created_at
                 ON messages(session_id, created_at, seq)
         `)
+    }
+
+    /** Transcript occurrence behind lastNotify (#2998) — fresh schema + reopen + upgrade. */
+    private ensureLastNotifyMessageIdColumn(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0) return
+        if (!columns.has('last_notify_message_id')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_message_id TEXT')
+        }
     }
 
     private getUserVersion(): number {

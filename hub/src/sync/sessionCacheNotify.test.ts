@@ -225,6 +225,173 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
     })
 
+    it('drops notify:<at> after restart when rewind restores a same-clipped same-timestamp footer (#2998)', () => {
+        // Review body: identity is display text, not the transcript occurrence.
+        // After restart, two same-`at` footers with the same clipped note make
+        // sourceKey recovery ambiguous, so dismiss stores only notify:<at>.
+        // Rewind then retains that unbound key because projected fields match.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_198
+        const shared = `https://github.com/acme/app/pull/42?${'x'.repeat(NOTIFY_NOTE_MAX_CHARS)}`
+        const actionA = `${shared}&wait=acme/app#41`
+        const actionB = `${shared}&wait=acme/app#99`
+        const clipped = clampNotifyNote(actionA)
+        expect(isClippedDisplayNotifyNote(clipped)).toBe(true)
+        expect(clampNotifyNote(actionB)).toBe(clipped)
+        const session = cache.getOrCreateSession(
+            'notify-ack-restart-rewind-same-clip',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = (action: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage(actionA), 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey: notifyFooterSourceKey({ action: actionA }),
+            messageId: messageA.id
+        })
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage(actionB), 'footer-b', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            sourceKey: notifyFooterSourceKey({ action: actionB }),
+            messageId: messageB.id
+        })
+
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        restarted.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
+        restarted.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: clipped,
+            messageId: messageA.id
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
+        expect(restarted.getSession(session.id)?.lastNotify?.note).toBe(clipped)
+    })
+
+    it('drops notify:<at> after restart when rewind restores an identical-text same-timestamp footer (#2998)', () => {
+        // sourceKey cannot tell two identical footer texts apart. The
+        // transcript message id can.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_199
+        const action = 'Waiting on acme/app#42'
+        const sourceKey = notifyFooterSourceKey({ action })
+        const session = cache.getOrCreateSession(
+            'notify-ack-restart-rewind-identical-text',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage, 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            sourceKey,
+            messageId: messageA.id
+        })
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage, 'footer-b', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            sourceKey,
+            messageId: messageB.id
+        })
+
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        restarted.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+
+        store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
+        restarted.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: action,
+            messageId: messageA.id
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(restarted.getSession(session.id)?.blockedAck).toBeFalsy()
+    })
+
     it('drops notify:<at> when clipped display notes hide a distinct source footer', () => {
         const { cache, store } = makeCache()
         const at = 1_700_000_000_200

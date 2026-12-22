@@ -13,6 +13,7 @@ import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 import {
     findMatchingNotifySummaryInMessages,
+    findUniqueMatchingNotifyMessageId,
     isDeliveredOperatorReply,
     messageReceivedAt,
     operatorReplyDeliveredAt
@@ -86,6 +87,27 @@ export function decodeNotifyFooterAckBindingKey(
     const match = /^nfs:(\d+):([0-9a-f]{64})$/.exec(key)
     if (!match) return null
     return { at: Number(match[1]), fingerprint: match[2]! }
+}
+
+/**
+ * Companion ack key binding `notify:<at>` to the transcript message that
+ * was dismissed. Survives restart and distinguishes same-`at` siblings
+ * whose clipped notes and even sourceKeys agree (#2998).
+ */
+export function notifyFooterOccurrenceAckKey(at: number, messageId: string): string {
+    return `nfi:${at}:${messageId}`
+}
+
+export function notifyFooterOccurrenceAckPrefix(at: number): string {
+    return `nfi:${at}:`
+}
+
+export function decodeNotifyFooterOccurrenceAckKey(
+    key: string
+): { at: number; messageId: string } | null {
+    const match = /^nfi:(\d+):(.+)$/.exec(key)
+    if (!match) return null
+    return { at: Number(match[1]), messageId: match[2]! }
 }
 
 /**
@@ -369,6 +391,8 @@ export class SessionCache {
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
     /** Unclamped footer identity when display note is clipped (#2967). */
     private readonly lastNotifySourceKeys: Map<string, string> = new Map()
+    /** Transcript message that produced the current lastNotify (#2998). */
+    private readonly lastNotifyMessageIds: Map<string, string> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -575,6 +599,7 @@ export class SessionCache {
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
             this.lastNotifySourceKeys.delete(sessionId)
+            this.lastNotifyMessageIds.delete(sessionId)
             if (existed) {
                 this.publisher.emit({ type: 'session-removed', sessionId, namespace })
             }
@@ -692,6 +717,11 @@ export class SessionCache {
         }
 
         this.sessions.set(sessionId, session)
+        if (stored.lastNotifyMessageId) {
+            this.lastNotifyMessageIds.set(sessionId, stored.lastNotifyMessageId)
+        } else {
+            this.lastNotifyMessageIds.delete(sessionId)
+        }
         this.publisher.emit({ type: existing ? 'session-updated' : 'session-added', sessionId, data: session })
         return session
     }
@@ -736,6 +766,8 @@ export class SessionCache {
             receivedAt?: number | null
             /** Unclamped action+summary identity when display note may be clipped. */
             sourceKey?: string | null
+            /** Transcript message that produced this footer (#2998). */
+            messageId?: string | null
         },
         options?: {
             /** Incoming message id — excluded from prior-source recovery (#2967). */
@@ -790,8 +822,17 @@ export class SessionCache {
             }
         }
         const nextSourceKey = signal.sourceKey ?? null
+        const nextMessageId = signal.messageId
+            ?? options?.excludeMessageId
+            ?? this.recoverNotifyMessageIdFromTranscript(sessionId, signal)
+        const priorMessageId = this.lastNotifyMessageIds.get(sessionId)
+            ?? stored?.lastNotifyMessageId
+            ?? null
         let sameOccurrence = prior != null
             && isCompatibleNotifyFooterEvolution(prior, signal, priorSourceKey, nextSourceKey)
+        if (sameOccurrence && priorMessageId && nextMessageId && priorMessageId !== nextMessageId) {
+            sameOccurrence = false
+        }
         // Persisted nfs binding is the occurrence identity that survives
         // restart (in-memory sourceKey map is empty). Equal display notes at
         // the same `at` must not look like a replay when the binding was for
@@ -817,6 +858,16 @@ export class SessionCache {
                 }
             }
         }
+        const occurrenceBindings = ackKeys
+            .map(decodeNotifyFooterOccurrenceAckKey)
+            .filter((entry): entry is { at: number; messageId: string } =>
+                entry != null && entry.at === signal.at
+            )
+        if (occurrenceBindings.length > 0 && nextMessageId) {
+            if (!occurrenceBindings.some((entry) => entry.messageId === nextMessageId)) {
+                sameOccurrence = false
+            }
+        }
         // Unchanged occurrence: skip the write + SSE fan-out. Clipped notes
         // require sourceKey agreement so a replacement beyond the clip cannot
         // look identical to the cleared footer.
@@ -826,6 +877,7 @@ export class SessionCache {
             && prior.at >= signal.at
         ) {
             if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
+            if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
             return
         }
         // Same author `at` with a genuinely distinct footer is a replacement.
@@ -834,14 +886,40 @@ export class SessionCache {
         const sameAtReplacement = prior != null
             && prior.at === signal.at
             && !sameOccurrence
-        if (this.store.sessions.setSessionLastNotify(sessionId, signal, session.namespace)) {
+        if (this.store.sessions.setSessionLastNotify(
+            sessionId,
+            { ...signal, messageId: nextMessageId },
+            session.namespace
+        )) {
             this.applyLastNotifyToCache(session, signal)
             if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
             else this.lastNotifySourceKeys.delete(sessionId)
+            if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
+            else this.lastNotifyMessageIds.delete(sessionId)
             if (sameAtReplacement) {
                 this.dropBlockedAckKey(sessionId, notifyBlockerKey(signal.at))
             }
         }
+    }
+
+    /** Recover the unique transcript row for this footer, or null if ambiguous. */
+    private recoverNotifyMessageIdFromTranscript(
+        sessionId: string,
+        notify: { status: string; at: number; note: string | null },
+        excludeMessageId?: string
+    ): string | null {
+        const messages = this.store.messages.getMessagesByCreatedAt(sessionId, notify.at)
+        return findUniqueMatchingNotifyMessageId(
+            messages,
+            {
+                status: notify.status,
+                at: notify.at,
+                note: notify.note
+            },
+            excludeMessageId
+                ? { excludeMessageIds: new Set([excludeMessageId]) }
+                : undefined
+        )
     }
 
     /** Recover unclamped sourceKey from the transcript row matching this footer. */
@@ -878,9 +956,11 @@ export class SessionCache {
         const existing = stored?.blockedAckKeys ?? []
         const notifyAt = /^notify:(\d+)$/.exec(key)?.[1]
         const bindingPrefix = notifyAt != null ? notifyFooterAckBindingPrefix(Number(notifyAt)) : null
+        const occurrencePrefix = notifyAt != null ? notifyFooterOccurrenceAckPrefix(Number(notifyAt)) : null
         const next = existing.filter((entry) => {
             if (entry === key) return false
             if (bindingPrefix && entry.startsWith(bindingPrefix)) return false
+            if (occurrencePrefix && entry.startsWith(occurrencePrefix)) return false
             return true
         })
         if (next.length === existing.length) return
@@ -894,8 +974,11 @@ export class SessionCache {
             if (session.lastNotify) {
                 livePendingKeys.add(notifyBlockerKey(session.lastNotify.at))
                 const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
+                const liveOccurrencePrefix = notifyFooterOccurrenceAckPrefix(session.lastNotify.at)
                 for (const entry of next) {
-                    if (entry.startsWith(livePrefix)) livePendingKeys.add(entry)
+                    if (entry.startsWith(livePrefix) || entry.startsWith(liveOccurrencePrefix)) {
+                        livePendingKeys.add(entry)
+                    }
                 }
             }
             for (const requestId of Object.keys(session.agentState?.requests ?? {})) {
@@ -991,6 +1074,13 @@ export class SessionCache {
                     sourceKey
                 ))
             }
+            const storedNotify = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+            const messageId = this.lastNotifyMessageIds.get(sessionId)
+                ?? storedNotify?.lastNotifyMessageId
+                ?? this.recoverNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
+            if (messageId) {
+                bindingKeys.push(notifyFooterOccurrenceAckKey(session.lastNotify.at, messageId))
+            }
         }
         const keys = key
             ? Array.from(new Set([
@@ -1010,8 +1100,11 @@ export class SessionCache {
             for (const entry of bindingKeys) livePendingKeys.add(entry)
             if (keys) {
                 const livePrefix = notifyFooterAckBindingPrefix(session.lastNotify.at)
+                const liveOccurrencePrefix = notifyFooterOccurrenceAckPrefix(session.lastNotify.at)
                 for (const entry of keys) {
-                    if (entry.startsWith(livePrefix)) livePendingKeys.add(entry)
+                    if (entry.startsWith(livePrefix) || entry.startsWith(liveOccurrencePrefix)) {
+                        livePendingKeys.add(entry)
+                    }
                 }
             }
         }
@@ -1095,16 +1188,23 @@ export class SessionCache {
 
     replaceNotifyAfterTruncate(
         sessionId: string,
-        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
         boundaryAt: number = Date.now(),
         boundaryAuthorAt: number | null = null
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return
+        const restoredMessageId = signal
+            ? (signal.messageId
+                ?? this.recoverNotifyMessageIdFromTranscript(sessionId, signal))
+            : null
+        const persistedSignal = signal
+            ? { ...signal, messageId: restoredMessageId }
+            : null
         if (this.store.sessions.replaceNotifyAfterTruncate(
             sessionId,
             session.namespace,
-            signal,
+            persistedSignal,
             boundaryAt,
             boundaryAuthorAt
         )) {
@@ -1114,6 +1214,7 @@ export class SessionCache {
             // (e.g. footer B) so replay of A cannot look like a replacement and
             // undo A's dismissal (#2967).
             this.lastNotifySourceKeys.delete(sessionId)
+            this.lastNotifyMessageIds.delete(sessionId)
             if (signal) {
                 // `notify:<at>` is shared across same-timestamp footers
                 // (untimestamped imports). Drop when ownership of that key
@@ -1135,12 +1236,23 @@ export class SessionCache {
                     note: signal.note
                 })
                 if (storedKeys.includes(key)) {
+                    const occurrenceBindings = storedKeys
+                        .map(decodeNotifyFooterOccurrenceAckKey)
+                        .filter((entry): entry is { at: number; messageId: string } =>
+                            entry != null && entry.at === signal.at
+                        )
                     const bindings = storedKeys
                         .map(decodeNotifyFooterAckBindingKey)
                         .filter((entry): entry is { at: number; fingerprint: string } =>
                             entry != null && entry.at === signal.at
                         )
-                    if (bindings.length > 0) {
+                    if (occurrenceBindings.length > 0) {
+                        const belongsToRestored = restoredMessageId != null
+                            && occurrenceBindings.some((entry) => entry.messageId === restoredMessageId)
+                        if (!belongsToRestored) {
+                            this.dropBlockedAckKey(sessionId, key)
+                        }
+                    } else if (bindings.length > 0) {
                         const restoredFingerprint = recovered != null
                             ? notifyFooterAckFingerprint(signal.status, recovered)
                             : null
@@ -1161,6 +1273,7 @@ export class SessionCache {
                     }
                 }
                 if (recovered) this.lastNotifySourceKeys.set(sessionId, recovered)
+                if (restoredMessageId) this.lastNotifyMessageIds.set(sessionId, restoredMessageId)
             }
         }
     }
@@ -1180,9 +1293,11 @@ export class SessionCache {
         )
         if (session.lastNotify && cleared) {
             this.lastNotifySourceKeys.delete(sessionId)
+            this.lastNotifyMessageIds.delete(sessionId)
             this.applyLastNotifyToCache(session, null)
         } else if (cleared) {
             this.lastNotifySourceKeys.delete(sessionId)
+            this.lastNotifyMessageIds.delete(sessionId)
             session.notifyUpdatedAt = this.readNotifyRevision(session)
         }
     }
@@ -3077,6 +3192,7 @@ export class SessionCache {
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
         this.lastNotifySourceKeys.delete(sessionId)
+        this.lastNotifyMessageIds.delete(sessionId)
 
         void import('../scratchlistAttachments/storage').then(async ({
             deleteScratchlistAttachmentFiles,
@@ -3889,7 +4005,8 @@ export class SessionCache {
                     status: oldStored.lastNotifyStatus,
                     at: oldNotifyAt,
                     note: oldStored.lastNotifyNote,
-                    receivedAt: oldStored.lastNotifyReceivedAt
+                    receivedAt: oldStored.lastNotifyReceivedAt,
+                    messageId: oldStored.lastNotifyMessageId
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
                     const transferredSourceKey = this.lastNotifySourceKeys.get(oldSessionId) ?? null

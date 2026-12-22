@@ -228,6 +228,8 @@ type DerivedNotifyState = {
          *  them apart when a stronger signal than content is available
          *  (#1717 cold-review round 36). */
         identity: string
+        /** Stored transcript row for this footer (#2998). */
+        messageId: string
     } | null
     boundaryAt: number | null
     /** Full tiebreak-aware position of the boundary, for a caller that
@@ -1010,12 +1012,18 @@ export class SyncEngine {
             signal: { status: string; at: number; note: string | null }
             position: NotifyPosition
             identity: string
+            messageId: string
         }> = []
         for (const message of scanned) {
             const signal = extractSessionNotifySignal(message.content, message.createdAt)
             if (!signal) continue
             const here = position(message)
-            footers.push({ signal, position: here, identity: identity(message, signal) })
+            footers.push({
+                signal,
+                position: here,
+                identity: identity(message, signal),
+                messageId: message.id
+            })
             if (boundary !== null && atOrBefore(here, boundary)) {
                 if (authorCutoff === null || signal.at > authorCutoff) authorCutoff = signal.at
                 supersededIdentities.add(identity(message, signal))
@@ -1030,6 +1038,7 @@ export class SyncEngine {
             signal: { status: string; at: number; note: string | null }
             position: NotifyPosition
             identity: string
+            messageId: string
         } | null = null
         for (const footer of footers) {
             if (boundary !== null && atOrBefore(footer.position, boundary)) continue
@@ -1051,7 +1060,12 @@ export class SyncEngine {
             }
         }
         return {
-            signal: best === null ? null : { ...best.signal, receivedAt: best.position[0], identity: best.identity },
+            signal: best === null ? null : {
+                ...best.signal,
+                receivedAt: best.position[0],
+                identity: best.identity,
+                messageId: best.messageId
+            },
             boundaryAt,
             boundaryPosition: boundary,
             authorCutoff
@@ -1458,7 +1472,7 @@ export class SyncEngine {
         sessionId: string,
         namespace: string,
         computed: {
-            signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null
+            signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null
             boundaryAt: number | null
             authorCutoff: number | null
             pendingCanonicalAckEdit?:
@@ -1929,7 +1943,10 @@ export class SyncEngine {
                     // clock, and a position is reusable and merge-renumbered.
                     this.sessionCache.setSessionLastNotify(session.id, {
                         ...notifySignal,
-                        receivedAt: messageReceivedAt(event.message)
+                        receivedAt: messageReceivedAt(event.message),
+                        messageId: event.message.id
+                    }, {
+                        excludeMessageId: event.message.id
                     })
                 }
 

@@ -939,6 +939,53 @@ export function findMatchingNotifySummaryInMessages(
 }
 
 /**
+ * Transcript occurrence for a stored footer (#2998).
+ *
+ * Display-note and sourceKey recovery fail closed when two same-`at` rows
+ * share clipped text. The message id does not: each stored row is a distinct
+ * occurrence even when the footer text is identical.
+ */
+export function findUniqueMatchingNotifyMessageId(
+    messages: ReadonlyArray<{ id?: string; content: unknown; createdAt: number }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string> }
+): string | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    const matches: Array<{ id: string; footer: NotifySummary }> = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (!message?.id) continue
+        if (options?.excludeMessageIds?.has(message.id)) continue
+        if (message.createdAt !== notify.at) continue
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        matches.push({ id: message.id, footer })
+    }
+    if (matches.length === 0) return null
+
+    let candidates = matches
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    if (expectedNote.length > 0) {
+        const noteMatched = matches.filter((entry) =>
+            footerMatchesStoredDisplayNote(entry.footer, expectedNote)
+        )
+        if (noteMatched.length === 0) return null
+        candidates = noteMatched
+    }
+    if (candidates.length !== 1) return null
+    return candidates[0]?.id ?? null
+}
+
+/**
  * Who cleared a blocked footer (#1717 / #2888 / #2966).
  *
  * One typed discriminator drives source_kind, source_ref, provenance, and

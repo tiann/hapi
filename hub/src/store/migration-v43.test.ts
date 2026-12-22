@@ -31,7 +31,7 @@ it('adds idx_messages_session_created_at when upgrading a v42 database', () => {
             expect(
                 (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
             ).toBe(SCHEMA_VERSION)
-            expect(SCHEMA_VERSION).toBe(43)
+            expect(SCHEMA_VERSION).toBe(44)
             const indexes = (
                 db.prepare(`PRAGMA index_list('messages')`).all() as Array<{ name: string }>
             ).map((row) => row.name)
