@@ -581,6 +581,52 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         } finally { engine.stop() }
     })
 
+    it('emits both abort invalidations before a post-claim source refresh failure', async () => {
+        const { store, engine } = createEngine()
+        const events: SyncEvent[] = []
+        engine.subscribe(event => events.push(event))
+        try {
+            const source = engine.getOrCreateSession('abort-refresh-throws', {
+                path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now() })
+            expect(engine.reserveOpenCodeClearSession(source.id, 'default')).toMatchObject({ type: 'success' })
+            await engine.sendMessage(source.id, { text: 'restore once', localId: 'restore-once', scheduledAt: Date.now() + 60_000 })
+            const replacementId = currentReplacementId(engine, source.id)
+
+            const cache = (engine as unknown as { sessionCache: { refreshSession(id: string): unknown } }).sessionCache
+            const originalRefresh = cache.refreshSession.bind(cache)
+            const originalTake = store.takeOpenCodeClearAbortInvalidation.bind(store)
+            let claimed = false
+            store.takeOpenCodeClearAbortInvalidation = ((...args: Parameters<typeof originalTake>) => {
+                const result = originalTake(...args)
+                claimed = true
+                return result
+            }) as typeof store.takeOpenCodeClearAbortInvalidation
+            let threw = false
+            cache.refreshSession = ((id: string) => {
+                if (claimed && id === source.id && !threw) {
+                    threw = true
+                    throw new Error('post-claim refresh failed')
+                }
+                return originalRefresh(id)
+            }) as typeof cache.refreshSession
+
+            expect(engine.abortOpenCodeClearSession(source.id, 'default', replacementId)).toEqual({
+                type: 'error',
+                message: 'Could not abort clear reservation',
+                code: 'replacement_link_failed'
+            })
+
+            const invalidatedIds = events
+                .filter((event): event is Extract<SyncEvent, { type: 'messages-invalidated' }> => event.type === 'messages-invalidated')
+                .map(event => event.sessionId)
+                .sort()
+            expect(invalidatedIds).toEqual([source.id, replacementId].sort())
+            expect(events.filter(event => event.type === 'messages-invalidated')).toHaveLength(2)
+        } finally { engine.stop() }
+    })
+
     it('aborts a reservation after native cleanup failure and restores held rows to the source', async () => {
         const { store, engine } = createEngine()
         try {

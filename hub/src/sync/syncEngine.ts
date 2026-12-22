@@ -5884,10 +5884,10 @@ export class SyncEngine {
         if (refreshSource) this.sessionCache.refreshSession(sessionId)
         const pending = this.store.takeOpenCodeClearAbortInvalidation(sessionId, replacementId, namespace)
         if (pending) {
+            // Claim first so retries cannot clear an open chat twice.
+            // Emit before the refresh so a failing refresh cannot drop the invalidation.
+            this.invalidateOpenCodeClearMessages(sessionId, replacementId, namespace)
             this.sessionCache.refreshSession(sessionId)
-            // Claim before broadcasting so retries cannot clear an open chat twice.
-            // A hub restart between the claim and the emit already forces an SSE snapshot resync.
-            this.invalidateOpenCodeClearMessages(sessionId, replacementId)
         } else {
             this.sessionCache.refreshConversationContent(replacementId)
         }
@@ -6056,9 +6056,9 @@ export class SyncEngine {
         return this.finishOpenCodeClear(sessionId, namespace, operation.replacementSessionId, operation)
     }
 
-    private invalidateOpenCodeClearMessages(sourceId: string, replacementId: string): void {
-        this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: sourceId })
-        this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: replacementId })
+    private invalidateOpenCodeClearMessages(sourceId: string, replacementId: string, namespace?: string): void {
+        this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: sourceId, ...(namespace ? { namespace } : {}) })
+        this.eventPublisher.emit({ type: 'messages-invalidated', sessionId: replacementId, ...(namespace ? { namespace } : {}) })
     }
 
     private finishOpenCodeClear(
