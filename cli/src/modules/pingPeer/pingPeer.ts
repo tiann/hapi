@@ -88,7 +88,6 @@ export type PingPeerSessionSummary = {
         lifecycleState?: string | null
         supersededBySessionId?: string
         piSessionId?: string
-        agentSessionId?: string
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
         summary?: { text?: string } | null
