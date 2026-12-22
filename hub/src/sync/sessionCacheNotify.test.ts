@@ -6000,6 +6000,88 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         store.close()
     })
 
+    it('keeps a post-replay Claude dismissal bound to the original row a rewind retains (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const session = engine.getOrCreateSession(
+            'claude-footer-replay-dismiss-original',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const at = 1_700_000_000_561
+        const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+            + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+        const content = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    uuid: 'claude-footer-uuid-original',
+                    message: { content: [{ type: 'text', text: footer }] }
+                }
+            }
+        }
+        const first = store.messages.addMessage(session.id, content, undefined, null, at, at)
+        engine.handleRealtimeEvent({
+            type: 'message-received',
+            sessionId: session.id,
+            message: {
+                id: first.id,
+                seq: first.seq,
+                localId: first.localId,
+                content: first.content,
+                createdAt: first.createdAt,
+                receivedAt: first.receivedAt,
+                invokedAt: first.invokedAt
+            }
+        })
+        const replay = store.messages.addMessage(session.id, content, undefined, null, at, at + 2_000)
+        engine.handleRealtimeEvent({
+            type: 'message-received',
+            sessionId: session.id,
+            message: {
+                id: replay.id,
+                seq: replay.seq,
+                localId: replay.localId,
+                content: replay.content,
+                createdAt: replay.createdAt,
+                receivedAt: replay.receivedAt,
+                invokedAt: replay.invokedAt
+            }
+        })
+        const cache = engine['sessionCache'] as SessionCache
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 3_000,
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(`nfi:${at}:${first.id}`)
+        ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => unknown } }).db.run(
+            'DELETE FROM messages WHERE id = ?',
+            replay.id
+        )
+        const derived = deriveNotifyStateFromMessages(store.messages.getAllMessages(session.id))
+        expect(derived.signal?.messageId).toBe(first.id)
+        cache.replaceNotifyAfterTruncate(
+            session.id,
+            derived.signal,
+            derived.boundaryAt ?? 0,
+            derived.authorCutoff
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(`notify:${at}`)
+        expect(cache.getSession(session.id)?.blockedAck).toBeTruthy()
+        engine.stop()
+        store.close()
+    })
+
     it('does not publish a restored footer until its dismissal correction commits (#2998)', () => {
         const events: SyncEvent[] = []
         const store = new Store(':memory:')

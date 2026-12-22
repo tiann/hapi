@@ -1191,4 +1191,60 @@ describe('Claude rewind hub integration', () => {
             store.close()
         }
     })
+
+    it('does not report success when a rejected RPC cut rolls back after a dismissal write fails', async () => {
+        const { store, engine } = createEngine()
+        try {
+            const session = engine.getOrCreateSession('claude-rewind-rejected-ack-rollback', {
+                path: '/tmp/project', host: 'localhost', flavor: 'claude',
+                capabilities: { conversationHistory: { forkCurrent: true, rewindToMessage: true } },
+                claudeSessionId: 'native-session-1',
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), mode: 'remote' })
+            seedTwoTurns(store, session)
+            const cache = (engine as any).sessionCache
+            const at = Date.now()
+            cache.setSessionLastNotify(session.id, {
+                status: 'blocked',
+                at,
+                note: 'Waiting on acme/app#99'
+            })
+            cache.setSessionBlockedAck(
+                session.id,
+                'handled out of band',
+                at + 1_000,
+                `notify:${at}`,
+                cache.getSession(session.id)?.notifyUpdatedAt
+            )
+            store.sessions.clearSessionBlockedAck = () => false
+            store.sessions.setSessionBlockedAck = () => false
+
+            ;(engine as any).rpcGateway.rewindConversation = async () => {
+                const stored = store.sessions.getSession(session.id) as {
+                    metadataVersion?: number
+                    metadata?: Record<string, unknown>
+                }
+                store.sessions.updateSessionMetadata(session.id, {
+                    ...(stored?.metadata ?? {}),
+                    claudeRewind: {
+                        targetLocalId: 'local-t2',
+                        truncateFromLocalId: 'local-t2',
+                        keepBoundary: 'native-boundary-uuid',
+                        droppedPrompts: ['native-prompt-uuid'],
+                    },
+                }, (stored?.metadataVersion ?? 1) as number, 'default')
+                ;(engine as any).sessionCache.refreshSession(session.id)
+                return { success: false, outcome: 'rejected', error: 'Rewind intent could not be persisted' }
+            }
+
+            const result = await engine.rewindConversation(session.id, 'default', 'local-t2')
+            expect(result).toMatchObject({ type: 'error', hydrateFailed: true })
+            expect(store.messages.getAllMessages(session.id).map((m) => m.localId)).toContain('local-t2')
+            expect(((store.sessions.getSession(session.id)?.metadata ?? {}) as Record<string, unknown>).claudeRewind)
+                .toBeTruthy()
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
 })

@@ -1016,7 +1016,14 @@ export class SessionCache {
             && prior.at >= signal.at
         ) {
             if (nextSourceKey) this.lastNotifySourceKeys.set(sessionId, nextSourceKey)
-            if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
+            // A verified Claude replay is the same occurrence. Keep the
+            // persisted projection row id so a later dismissal still names
+            // the copy a rewind can retain (#2998).
+            const persistedMessageId = stored?.lastNotifyMessageId
+                ?? this.lastNotifyMessageIds.get(sessionId)
+                ?? null
+            if (persistedMessageId) this.lastNotifyMessageIds.set(sessionId, persistedMessageId)
+            else if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
             return
         }
         // Same author `at` with a genuinely distinct footer is a replacement.
@@ -1724,7 +1731,9 @@ export class SessionCache {
                 if (!ackOk) throw new Error('notify rewind ack write failed')
             })
         } catch (error) {
-            this.refreshSession(sessionId)
+            // The transaction owner refreshes after commit or rollback.
+            // Refreshing here would publish an outer rewind's uncommitted
+            // metadata while a nested savepoint has already rolled back.
             throw error
         }
         // Rewind restores an earlier footer — drop any post-rewind sourceKey

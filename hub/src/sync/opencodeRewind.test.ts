@@ -681,4 +681,49 @@ describe('OpenCode rewind transcript hash survives a hub upgrade (#1717 cold-rev
 
         expect(hashOpenCodeRewindTranscript(migratedRowWithDefaults)).toBe(preUpgradeHash)
     })
+
+    it('does not publish a committed OpenCode rewind when notify reconciliation rolls back', async () => {
+        const f = fixture()
+        const hashes = { sourceHash: 'a'.repeat(64), prefixHash: 'b'.repeat(64) }
+        const checkpoint = { sessionId: 'native', messageIds: ['u1', 'a1'], userMessageIds: ['u1'], localMessageIds: [] }
+        const cache = (f.engine as any).sessionCache
+        const at = Date.now()
+        try {
+            cache.setSessionLastNotify(f.id, {
+                status: 'blocked',
+                at,
+                note: 'Waiting on acme/app#99'
+            })
+            cache.setSessionBlockedAck(
+                f.id,
+                'handled out of band',
+                at + 1_000,
+                `notify:${at}`,
+                cache.getSession(f.id)?.notifyUpdatedAt
+            )
+            let operation!: OpenCodeRewindOperation
+            ;(f.engine as any).rpcGateway.rewindConversation = async (_id: string, request: { opencodeRewind: OpenCodeRewindOperation }) => {
+                operation = request.opencodeRewind
+                return { success: false, outcome: 'unknown', error: 'synthetic lost RPC' }
+            }
+            await f.engine.rewindConversation(f.id, 'default', 'two')
+            f.engine.reportOpenCodeRewind(f.id, 'default', { operation, phase: 'prepared', ...hashes }, f.version())
+            f.store.sessions.clearSessionBlockedAck = () => false
+            f.store.sessions.setSessionBlockedAck = () => false
+            const published: unknown[] = []
+            const unsubscribe = f.engine.subscribe(event => {
+                if (event.type === 'session-updated') published.push(event)
+            })
+            expect(() => f.engine.reportOpenCodeRewind(f.id, 'default', {
+                operation, phase: 'applied', ...hashes, checkpoint, indexes: { one: 0 }
+            }, f.version())).toThrow()
+            unsubscribe()
+            expect((f.store.sessions.getSession(f.id)!.metadata as any).opencodeRewind.phase).toBe('prepared')
+            expect((cache.getSession(f.id)?.metadata as any)?.opencodeRewind?.phase).toBe('prepared')
+            expect(f.store.messages.getAllMessages(f.id).some((row) => row.localId === 'two')).toBe(true)
+            expect(published.some((event) =>
+                ((event as { data?: { metadata?: { opencodeRewind?: { phase?: string } } } }).data?.metadata?.opencodeRewind?.phase) === 'committed'
+            )).toBe(false)
+        } finally { f.engine.stop(); f.store.close() }
+    })
 })

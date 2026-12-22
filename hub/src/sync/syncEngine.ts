@@ -4567,13 +4567,18 @@ export class SyncEngine {
         truncateFromLocalId: string,
         discardedThroughSeq?: number
     ): void {
-        this.store.runInTransaction(() => {
-            this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
-            this.scrubHistoryLocators(sessionId, namespace)
-            this.sessionCache.rebuildTodosFromTranscript(sessionId)
-            this.reconcileNotifySignalAfterTruncate(sessionId)
-            this.markClaudeRewindCutApplied(sessionId, namespace, truncateFromLocalId)
-        })
+        try {
+            this.store.runInTransaction(() => {
+                this.store.messages.truncateMessagesFromLocalId(sessionId, truncateFromLocalId, [], discardedThroughSeq)
+                this.scrubHistoryLocators(sessionId, namespace)
+                this.sessionCache.rebuildTodosFromTranscript(sessionId)
+                this.reconcileNotifySignalAfterTruncate(sessionId)
+                this.markClaudeRewindCutApplied(sessionId, namespace, truncateFromLocalId)
+            })
+        } catch (error) {
+            this.sessionCache.refreshSession(sessionId)
+            throw error
+        }
         this.eventPublisher.emit({
             type: 'messages-invalidated',
             sessionId,
@@ -4757,9 +4762,14 @@ export class SyncEngine {
                     // the native side already dropped those turns either way.
                     try {
                         this.truncateHubTranscriptFrom(sessionId, namespace, committedLocalId, discardedThroughSeq)
-                    } catch {
+                    } catch (error) {
                         // Preserve the committed intent: the startup reconcile
                         // owns the cut once the transcript is repairable again.
+                        return {
+                            type: 'error',
+                            hydrateFailed: true,
+                            message: error instanceof Error ? error.message : String(error)
+                        }
                     }
                     return { type: 'success' }
                 }
@@ -4829,7 +4839,9 @@ export class SyncEngine {
 
     reportOpenCodeRewind(sessionId: string, namespace: string, report: OpenCodeRewindReport, expectedVersion: number): OpenCodeRewindOperation {
         let invalidated = false
-        const operation = this.store.runInTransaction(() => {
+        let operation: OpenCodeRewindOperation
+        try {
+            operation = this.store.runInTransaction(() => {
             const current = this.store.sessions.getSession(sessionId)
             if (!current || current.namespace !== namespace) throw new Error('Session access denied')
             const metadata = MetadataSchema.parse(current.metadata)
@@ -4905,7 +4917,11 @@ export class SyncEngine {
                 this.reconcileNotifySignalAfterTruncate(sessionId)
             }
             return next
-        })
+            })
+        } catch (error) {
+            this.sessionCache.refreshSession(sessionId)
+            throw error
+        }
         // Only publish after the encompassing database transaction commits.
         this.sessionCache.refreshSession(sessionId)
         if (invalidated) this.eventPublisher.emit({ type: 'messages-invalidated', sessionId, namespace, reason: 'rewind', truncateFromLocalId: operation.requestedLocalId })
