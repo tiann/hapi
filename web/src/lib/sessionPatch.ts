@@ -141,6 +141,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.permissionMode !== undefined) assign('permissionMode', patch.permissionMode)
     if (patch.collaborationMode !== undefined) assign('collaborationMode', patch.collaborationMode)
     if (patch.copilotAgentMode !== undefined) assign('copilotAgentMode', patch.copilotAgentMode)
+    if (patch.museaiMode !== undefined) assign('museaiMode', patch.museaiMode)
     if (patch.backgroundTaskCount !== undefined) assign('backgroundTaskCount', patch.backgroundTaskCount)
     if (patch.backgroundTasks !== undefined) assign('backgroundTasks', patch.backgroundTasks)
     if (patch.derivedToolWork !== undefined) assign('derivedToolWork', patch.derivedToolWork)

@@ -1,8 +1,10 @@
 import {
     getCodexCollaborationModeOptions,
     getCopilotAgentModeOptions,
+    getMuseaiOperatingModeOptions,
     getPermissionModeOptionsForFlavor,
-    type CopilotAgentMode
+    type CopilotAgentMode,
+    type MuseaiOperatingMode
 } from '@hapi/protocol'
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
 import { flushTapSync } from '@assistant-ui/tap'
@@ -342,6 +344,7 @@ export function HappyComposer(props: {
     permissionMode?: PermissionMode
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: CopilotAgentMode
+    museaiMode?: MuseaiOperatingMode
     model?: string | null
     modelReasoningEffort?: string | null
     defaultModelReasoningEffort?: string | null
@@ -381,6 +384,7 @@ export function HappyComposer(props: {
     resolveModelVariantsForBase?: (baseKey: string) => readonly { value: string; label: string }[]
     onCollaborationModeChange?: (mode: CodexCollaborationMode) => void
     onCopilotAgentModeChange?: (mode: CopilotAgentMode) => void
+    onMuseaiModeChange?: (mode: MuseaiOperatingMode) => void
     onPermissionModeChange?: (mode: PermissionMode) => void
     onModelChange?: (model: { provider: string; modelId: string } | string | null) => void
     /** Cursor: effort/variant wire id (separate from base model change). */
@@ -471,6 +475,7 @@ export function HappyComposer(props: {
         permissionMode: rawPermissionMode,
         collaborationMode: rawCollaborationMode,
         copilotAgentMode: rawCopilotAgentMode,
+        museaiMode: rawMuseaiMode,
         model: rawModel,
         modelReasoningEffort: rawModelReasoningEffort,
         defaultModelReasoningEffort,
@@ -500,6 +505,7 @@ export function HappyComposer(props: {
         resolveModelVariantsForBase,
         onCollaborationModeChange,
         onCopilotAgentModeChange,
+        onMuseaiModeChange,
         onPermissionModeChange,
         onModelChange,
         onModelEffortChange,
@@ -532,6 +538,7 @@ export function HappyComposer(props: {
     const permissionMode = rawPermissionMode ?? 'default'
     const collaborationMode = rawCollaborationMode ?? 'default'
     const copilotAgentMode = rawCopilotAgentMode ?? 'interactive'
+    const museaiMode = rawMuseaiMode ?? 'cloud_muse'
     const model = rawModel ?? null
     const modelReasoningEffort = rawModelReasoningEffort ?? null
     const effort = rawEffort ?? null
@@ -1124,6 +1131,10 @@ export function HappyComposer(props: {
     )
     const copilotAgentModeOptions = useMemo(
         () => agentFlavor === 'copilot' ? getCopilotAgentModeOptions() : [],
+        [agentFlavor]
+    )
+    const museaiModeOptions = useMemo(
+        () => agentFlavor === 'museai' ? getMuseaiOperatingModeOptions() : [],
         [agentFlavor]
     )
     const modelOptions = useMemo(
@@ -1735,6 +1746,13 @@ export function HappyComposer(props: {
         haptic('light')
     }, [onCopilotAgentModeChange, controlsDisabled, haptic, dismissSettings])
 
+    const handleMuseaiModeChange = useCallback((mode: MuseaiOperatingMode) => {
+        if (!onMuseaiModeChange || controlsDisabled) return
+        onMuseaiModeChange(mode)
+        dismissSettings()
+        haptic('light')
+    }, [onMuseaiModeChange, controlsDisabled, haptic, dismissSettings])
+
     const handleModelReasoningEffortChange = useCallback((nextModelReasoningEffort: string | null) => {
         if (!onModelReasoningEffortChange || controlsDisabled) return
         onModelReasoningEffortChange(nextModelReasoningEffort)
@@ -1765,6 +1783,7 @@ export function HappyComposer(props: {
 
     const showCollaborationSettings = Boolean(onCollaborationModeChange && collaborationModeOptions.length > 0)
     const showCopilotAgentModeSettings = Boolean(onCopilotAgentModeChange && copilotAgentModeOptions.length > 0)
+    const showMuseaiModeSettings = Boolean(onMuseaiModeChange && museaiModeOptions.length > 0)
     const showPermissionSettings = Boolean(onPermissionModeChange && permissionModeOptions.length > 0)
     const showModelSettings = agentFlavor === 'pi'
         // Pi models only come from the dynamic piModels catalog; never fall
@@ -1790,10 +1809,11 @@ export function HappyComposer(props: {
         && (agentFlavor !== 'agy' || availableEffortOptions?.length))
     const showFastModeSettings = Boolean(onServiceTierChange)
     const showModelAreaSettings = showModelSettings || showModelEffortSettings || showModelReasoningEffortSettings || showEffortSettings
-    const showOtherSettings = showFastModeSettings || showCollaborationSettings || showCopilotAgentModeSettings
+    const showOtherSettings = showFastModeSettings || showCollaborationSettings || showCopilotAgentModeSettings || showMuseaiModeSettings
     const showSettingsButton = Boolean(
         showCollaborationSettings
         || showCopilotAgentModeSettings
+        || showMuseaiModeSettings
         || showPermissionSettings
         || showModelSettings
         || showModelEffortSettings
@@ -2008,9 +2028,10 @@ export function HappyComposer(props: {
         const sheetFastModeSettings = showFastModeSettings && (sheetOthersOn || settingsSection === 'model')
         const sheetCollaborationSettings = showCollaborationSettings && sheetOthersOn
         const sheetCopilotAgentModeSettings = showCopilotAgentModeSettings && sheetOthersOn
+        const sheetMuseaiModeSettings = showMuseaiModeSettings && sheetOthersOn
         const sheetModelAreaSettings = sheetModelSettings || sheetModelEffortSettings || sheetModelReasoningEffortSettings || sheetEffortSettings
-        const sheetOtherSettings = sheetFastModeSettings || sheetCollaborationSettings || sheetCopilotAgentModeSettings
-        if (showSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetPermissionSettings || sheetModelSettings || sheetModelEffortSettings || sheetModelReasoningEffortSettings || sheetEffortSettings || sheetFastModeSettings)) {
+        const sheetOtherSettings = sheetFastModeSettings || sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetMuseaiModeSettings
+        if (showSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetMuseaiModeSettings || sheetPermissionSettings || sheetModelSettings || sheetModelEffortSettings || sheetModelReasoningEffortSettings || sheetEffortSettings || sheetFastModeSettings)) {
             return (
                 <div ref={settingsOverlayRef} className={`${overlayPositionClass} w-full`}>
                     <FloatingOverlay maxHeight={320}>
@@ -2301,7 +2322,7 @@ export function HappyComposer(props: {
                             </div>
                         ) : null}
 
-                        {sheetFastModeSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings) ? (
+                        {sheetFastModeSettings && (sheetCollaborationSettings || sheetCopilotAgentModeSettings || sheetMuseaiModeSettings) ? (
                             <div className="mx-3 h-px bg-[var(--app-divider)]" />
                         ) : null}
 
@@ -2379,6 +2400,43 @@ export function HappyComposer(props: {
                             </div>
                         ) : null}
 
+                        {sheetMuseaiModeSettings ? (
+                            <div className="py-2">
+                                <div className="px-3 pb-1 text-xs font-semibold text-[var(--app-hint)]">
+                                    {t('misc.museaiMode')}
+                                </div>
+                                {museaiModeOptions.map((option) => (
+                                    <button
+                                        key={option.mode}
+                                        type="button"
+                                        disabled={controlsDisabled}
+                                        className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors ${
+                                            controlsDisabled
+                                                ? 'cursor-not-allowed opacity-50'
+                                                : 'cursor-pointer hover:bg-[var(--app-secondary-bg)]'
+                                        }`}
+                                        onClick={() => handleMuseaiModeChange(option.mode)}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                    >
+                                        <div
+                                            className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${
+                                                museaiMode === option.mode
+                                                    ? 'border-[var(--app-link)]'
+                                                    : 'border-[var(--app-hint)]'
+                                            }`}
+                                        >
+                                            {museaiMode === option.mode && (
+                                                <div className="h-2 w-2 rounded-full bg-[var(--app-link)]" />
+                                            )}
+                                        </div>
+                                        <span className={museaiMode === option.mode ? 'text-[var(--app-link)]' : ''}>
+                                            {option.label}
+                                        </span>
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+
                     </FloatingOverlay>
                 </div>
             )
@@ -2408,6 +2466,7 @@ export function HappyComposer(props: {
         selectedPiModel,
         showCollaborationSettings,
         showCopilotAgentModeSettings,
+        showMuseaiModeSettings,
         showPermissionSettings,
         showModelSettings,
         showModelEffortSettings,
@@ -2438,10 +2497,13 @@ export function HappyComposer(props: {
         displayedServiceTier,
         collaborationModeOptions,
         copilotAgentModeOptions,
+        museaiModeOptions,
         permissionModeOptions,
         handleCollaborationChange,
         handleCopilotAgentModeChange,
+        handleMuseaiModeChange,
         copilotAgentMode,
+        museaiMode,
         handlePermissionChange,
         handleModelChange,
         handleCursorModelRowClick,

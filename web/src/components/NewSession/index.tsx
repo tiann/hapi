@@ -62,6 +62,7 @@ import { clearBatchImportedCodexSelection, resolveCodexImportRedirectSessionId }
 import { AgyModelSelector } from './AgyModelSelector'
 import { DirectorySection } from './DirectorySection'
 import { CopilotAgentModeSelector } from './CopilotAgentModeSelector'
+import { MuseaiModeSelector } from './MuseaiModeSelector'
 import { FastModeSelector } from './FastModeSelector'
 import { MachineSelector } from './MachineSelector'
 import { ModelSelector } from './ModelSelector'
@@ -166,6 +167,7 @@ export function NewSession(props: {
     const [serviceTier, setServiceTier] = useState<NewSessionServiceTier>('standard')
     const [collaborationMode, setCollaborationMode] = useState<CodexCollaborationMode>('default')
     const [copilotAgentMode, setCopilotAgentMode] = useState<CopilotAgentMode>('interactive')
+    const [museaiMode, setMuseaiMode] = useState<import('@hapi/protocol').MuseaiOperatingMode>('cloud_muse')
     const [yoloMode, setYoloMode] = useState(loadPreferredYoloMode)
     const [nativePermissionMode, setNativePermissionMode] = useState<PermissionMode>('default')
     const [grokPermissionMode, setGrokPermissionMode] = useState<PermissionModeOf<typeof Flavors.grok>>('default')
@@ -2254,6 +2256,7 @@ export function NewSession(props: {
                 serviceTier: resolvedServiceTier,
                 collaborationMode: resolvedCollaborationMode,
                 copilotAgentMode: agent === 'copilot' ? copilotAgentMode : undefined,
+                museaiMode: agent === 'museai' ? museaiMode : undefined,
             })
 
 
@@ -2663,6 +2666,12 @@ export function NewSession(props: {
                 value={copilotAgentMode}
                 isDisabled={isFormDisabled}
                 onChange={setCopilotAgentMode}
+            />
+            <MuseaiModeSelector
+                agent={agent}
+                value={museaiMode}
+                isDisabled={isFormDisabled}
+                onChange={setMuseaiMode}
             />
             <FastModeSelector
                 visible={showCodexFastMode}
