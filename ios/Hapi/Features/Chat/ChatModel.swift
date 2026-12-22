@@ -1022,7 +1022,7 @@ final class ChatModel {
         if hasTrimmedTail != window.requiresLatestReset { hasTrimmedTail = window.requiresLatestReset }
         scheduleHistoryPump()
 
-        let isEmpty = visible.isEmpty
+        let isEmpty = visible.isEmpty && live.isEmpty
         if isEmptyBlocks != isEmpty { isEmptyBlocks = isEmpty }
         // syncGeneration 0 = no tail sync has even begun (the moment between
         // open and syncTail) — still "loading", never a flash of empty state.
