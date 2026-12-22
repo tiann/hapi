@@ -908,7 +908,13 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 ) {
                     messageIdRemap.set(message.id, surviving.id)
                     survivingAtByMessageId.set(surviving.id, surviving.createdAt)
-                    footerAtRemap.set(message.createdAt, surviving.createdAt)
+                    // Untimestamped imports stamp a prompt and its footer
+                    // with one createdAt. Remapping notify:<at> from a
+                    // discarded prompt would move the visible dismissal
+                    // off the copied footer (#2998).
+                    if (extractSessionNotifySignal(surviving.content, surviving.createdAt)) {
+                        footerAtRemap.set(message.createdAt, surviving.createdAt)
+                    }
                 }
                 continue
             }

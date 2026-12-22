@@ -12,11 +12,11 @@ import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { InvalidExternalRefsError } from './externalRefErrors'
 import { resolveSessionIdleTimeoutMs, shouldClearKeepaliveIdle, shouldMarkKeepaliveIdle } from './sessionIdle'
 import {
-    deriveNotifyStateFromMessages,
     findCurrentMatchingNotifyMessageId,
     findMatchingNotifySummaryInMessages,
     findUniqueMatchingNotifyMessageId,
     isDeliveredOperatorReply,
+    isNotifyFooterEligible,
     messageReceivedAt,
     operatorReplyDeliveredAt
 } from './workGraphNotifyIngest'
@@ -1340,19 +1340,17 @@ export class SessionCache {
                 // A receipt match is not occurrence identity. After a legacy
                 // merge the retained transcript can keep answered footer A
                 // while the projection still names deleted footer B. Bind
-                // only when derivation selects an eligible live footer;
-                // otherwise leave the dismissal unbound (#2998).
+                // only when the recovered candidate itself is still eligible
+                // under the retained reply boundary; a later `done` footer
+                // can win derivation without making A live again (#2998).
                 const transcript = this.store.messages.getAllMessages(sessionId)
-                if (transcript.length > 0) {
-                    const derivedMessageId = deriveNotifyStateFromMessages(transcript)
-                        .signal?.messageId ?? null
-                    // Derivation selecting nothing means the retained
-                    // transcript has no eligible live footer. A unique
-                    // receipt match can still name an answered sibling.
-                    if (!derivedMessageId) {
-                        messageId = null
-                        allowFingerprint = false
-                    }
+                if (
+                    transcript.length > 0
+                    && messageId
+                    && !isNotifyFooterEligible(transcript, messageId)
+                ) {
+                    messageId = null
+                    allowFingerprint = false
                 }
             }
             const sourceKey = allowFingerprint

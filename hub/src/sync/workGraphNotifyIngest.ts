@@ -1143,16 +1143,19 @@ function positionAtOrBefore(a: [number, number], b: [number, number]): boolean {
     return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
 }
 
-/**
- * Newest unanswered footer in a retained transcript (#1717 / #2998).
- *
- * Shared by rewind, import reconciliation, duplicate-merge projection, and
- * legacy dismissal binding. A candidate row is eligible to carry a dismissal
- * only when this derivation selects that same row.
- */
-export function deriveNotifyStateFromMessages(
-    scanned: ReadonlyArray<NotifyDerivationMessage>
-): DerivedNotifyState {
+type NotifyFooterCandidate = {
+    signal: { status: string; at: number; note: string | null }
+    position: [number, number]
+    identity: string
+    messageId: string
+}
+
+function scanNotifyFooters(scanned: ReadonlyArray<NotifyDerivationMessage>): {
+    eligible: NotifyFooterCandidate[]
+    boundaryAt: number | null
+    boundaryPosition: [number, number] | null
+    authorCutoff: number | null
+} {
     const position = (message: NotifyDerivationMessage): [number, number] =>
         [messageReceivedAt(message), message.seq]
 
@@ -1169,12 +1172,7 @@ export function deriveNotifyStateFromMessages(
 
     let authorCutoff: number | null = null
     const supersededIdentities = new Set<string>()
-    const footers: Array<{
-        signal: { status: string; at: number; note: string | null }
-        position: [number, number]
-        identity: string
-        messageId: string
-    }> = []
+    const footers: NotifyFooterCandidate[] = []
     for (const message of scanned) {
         const signal = extractSessionNotifySignal(message.content, message.createdAt)
         if (!signal) continue
@@ -1191,11 +1189,32 @@ export function deriveNotifyStateFromMessages(
         }
     }
 
-    let best: (typeof footers)[number] | null = null
-    for (const footer of footers) {
-        if (boundary !== null && positionAtOrBefore(footer.position, boundary)) continue
-        if (authorCutoff !== null && footer.signal.at < authorCutoff) continue
-        if (supersededIdentities.has(footer.identity)) continue
+    const eligible = footers.filter((footer) => {
+        if (boundary !== null && positionAtOrBefore(footer.position, boundary)) return false
+        if (authorCutoff !== null && footer.signal.at < authorCutoff) return false
+        if (supersededIdentities.has(footer.identity)) return false
+        return true
+    })
+    return {
+        eligible,
+        boundaryAt,
+        boundaryPosition: boundary,
+        authorCutoff
+    }
+}
+
+/**
+ * Newest unanswered footer in a retained transcript (#1717 / #2998).
+ *
+ * Shared by rewind, import reconciliation, duplicate-merge projection, and
+ * legacy dismissal binding.
+ */
+export function deriveNotifyStateFromMessages(
+    scanned: ReadonlyArray<NotifyDerivationMessage>
+): DerivedNotifyState {
+    const { eligible, boundaryAt, boundaryPosition, authorCutoff } = scanNotifyFooters(scanned)
+    let best: NotifyFooterCandidate | null = null
+    for (const footer of eligible) {
         if (best === null
             || footer.signal.at > best.signal.at
             || (footer.signal.at === best.signal.at && !positionAtOrBefore(footer.position, best.position))) {
@@ -1210,7 +1229,22 @@ export function deriveNotifyStateFromMessages(
             messageId: best.messageId
         },
         boundaryAt,
-        boundaryPosition: boundary,
+        boundaryPosition,
         authorCutoff
     }
+}
+
+/**
+ * True when this transcript row is still an unanswered footer under the
+ * retained reply boundary and replay rules (#2998).
+ *
+ * A later sibling can win derivation without making an earlier live footer
+ * ineligible. An answered candidate is ineligible even if derivation still
+ * selects a different live row such as a later `done` footer.
+ */
+export function isNotifyFooterEligible(
+    scanned: ReadonlyArray<NotifyDerivationMessage>,
+    messageId: string
+): boolean {
+    return scanNotifyFooters(scanned).eligible.some((footer) => footer.messageId === messageId)
 }

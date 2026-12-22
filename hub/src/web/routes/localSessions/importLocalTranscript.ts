@@ -9,6 +9,10 @@ import { ImportedMessageConflictError } from '../../../store/messages'
 import { matchAnchored } from './matchAnchored'
 import { collectImportCandidates, matchContentPrefix } from './matchContentPrefix'
 import type { HubLocalSessionSource } from './sources'
+import {
+    extractSessionNotifySignal,
+    isOperatorReplyMessage
+} from '../../../sync/workGraphNotifyIngest'
 
 /**
  * Generic local-session importer: owns target lookup, delta
@@ -489,10 +493,15 @@ export function runLocalImportSync(options: {
             emitImportedMessages(engine, hapiSessionId, committed.appended)
             // Live ingestion stamped a footer per imported row; only the
             // transcript as a whole can say whether it is still unanswered.
-            // An unchanged reimport appends nothing, so reconciling would
+            // Append-only output that adds neither a footer nor an operator
+            // reply leaves the selected wait unchanged, so reconciling would
             // drop a legacy `notify:<at>` that has no row binding yet (#2998).
             const existingProjection = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
-            const skipUnchangedReconcile = committed.appended.length === 0
+            const appendedChangesNotify = committed.appended.some((message) =>
+                extractSessionNotifySignal(message.content, message.createdAt) != null
+                || isOperatorReplyMessage(message.content)
+            )
+            const skipUnchangedReconcile = !appendedChangesNotify
                 && existingProjection?.lastNotifyStatus != null
             if (!skipUnchangedReconcile) {
                 engine.reconcileNotifySignalAfterImport(hapiSessionId)
