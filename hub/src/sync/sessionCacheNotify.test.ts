@@ -11,6 +11,7 @@ import type { WebAppEnv } from '../web/middleware/auth'
 import type { EventPublisher } from './eventPublisher'
 import {
     BlockedAckMissingKeyError,
+    BlockedAckStaleProjectionError,
     isClippedDisplayNotifyNote,
     isCompatibleNotifyFooterEvolution,
     notifyFooterAckBindingKey,
@@ -137,7 +138,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved: github closed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
             .toEqual([`notify:${at}`])
@@ -169,7 +171,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
 
         cache.setSessionLastNotify(session.id, {
@@ -208,7 +211,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved:acme/app#42: status corrected, session not resumed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys)
             .toContain(`notify:${at}`)
@@ -312,7 +316,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
 
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
@@ -393,7 +398,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
 
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
@@ -465,7 +471,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
 
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
@@ -542,7 +549,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         expect(keys.some((key) => key.startsWith(`nfi:${at}:`))).toBe(false)
@@ -629,7 +637,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
 
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
@@ -711,7 +720,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, messageB.id))
@@ -754,7 +764,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toEqual([`notify:${at}`])
@@ -841,7 +852,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, messageA.id))
@@ -1055,7 +1067,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         const messageB = store.messages.addMessage(
             session.id, footerMessage('Waiting on acme/app#99'), 'footer-b', undefined, at, at
@@ -1081,7 +1094,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 2_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, messageA.id))
@@ -1174,7 +1188,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
         )
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         expect(keys).toContain(notifyFooterOccurrenceAckKey(at, messageA.id))
@@ -1189,6 +1204,91 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         })
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toContain(`notify:${at}`)
+    })
+
+    it('does not bind an upgraded dismissal to a sole surviving row with a different receipt time (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_205
+        const action = 'Waiting on acme/app#42'
+        const session = cache.getOrCreateSession(
+            'notify-ack-upgrade-sole-survivor-receipt',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        }
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage, 'footer-a', undefined, at, at
+        )
+        store.sessions.setSessionLastNotify(
+            session.id,
+            { status: 'blocked', at, note: action, receivedAt: at + 5 },
+            'default'
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.lastNotifyMessageId)
+            .toBeNull()
+
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        restarted.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
+        )
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).not.toContain(notifyFooterOccurrenceAckKey(at, messageA.id))
+        expect(keys.some((key) => key.startsWith(`nfs:${at}:`))).toBe(false)
+    })
+
+    it('rejects a notify dismissal that omits the projection revision (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_206
+        const session = cache.getOrCreateSession(
+            'notify-ack-missing-revision',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42'
+        })
+        expect(() => cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )).toThrow(BlockedAckStaleProjectionError)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
     })
 
     it('does not decode the full transcript when a newer live footer arrives (#2998)', () => {
@@ -1358,7 +1458,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-a')
         cache.replaceNotifyAfterTruncate(session.id, null)
@@ -1499,6 +1600,79 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         expect(fullScans).toBe(0)
     })
 
+    it('does not decode the full transcript on first over-cap dismissal after restart (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_207
+        const session = cache.getOrCreateSession(
+            'notify-ack-dismiss-over-cap-no-full-scan',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        let messageId = ''
+        for (let i = 0; i < 65; i += 1) {
+            const message = store.messages.addMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            message: {
+                                content: [{
+                                    type: 'text',
+                                    text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                        version: 1,
+                                        status: 'blocked',
+                                        action: i === 64 ? 'Waiting on acme/app#42' : `pad-${i}`
+                                    })}`
+                                }]
+                            }
+                        }
+                    }
+                },
+                `pad-${i}`,
+                undefined,
+                at,
+                at
+            )
+            if (i === 64) messageId = message.id
+        }
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#42' }),
+            messageId
+        })
+        const restarted = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        restarted.getOrCreateSession(
+            session.id,
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+
+        let fullScans = 0
+        const realAll = store.messages.getAllMessages.bind(store.messages)
+        store.messages.getAllMessages = (sessionId: string) => {
+            fullScans += 1
+            return realAll(sessionId)
+        }
+        restarted.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            (restarted.refreshSession(session.id) ?? restarted.getSession(session.id))?.notifyUpdatedAt
+        )
+        expect(fullScans).toBe(0)
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(notifyFooterOccurrenceAckKey(at, messageId))
+    })
+
     it('drops notify:<at> when clipped display notes hide a distinct source footer', () => {
         const { cache, store } = makeCache()
         const at = 1_700_000_000_200
@@ -1521,7 +1695,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved: github closed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         cache.setSessionLastNotify(session.id, {
             status: 'blocked',
@@ -1558,7 +1733,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         cache.setSessionLastNotify(session.id, {
             status: 'blocked',
@@ -1594,7 +1770,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         cache.setSessionLastNotify(session.id, {
             status: 'blocked',
@@ -1661,7 +1838,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             atA + 1_000,
-            `notify:${atA}`
+            `notify:${atA}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         cache.setSessionLastNotify(session.id, {
             status: 'blocked',
@@ -1719,7 +1897,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved:acme/app#42: status corrected, session not resumed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         store.messages.addMessage(
             session.id,
@@ -1782,7 +1961,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         expect(keys.some((key) => key.startsWith(`nfs:${at}:`))).toBe(true)
@@ -1830,7 +2010,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved:acme/app#99: status corrected, session not resumed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         // Newer footer C — projection no longer same-at with A/B.
         cache.setSessionLastNotify(session.id, {
@@ -1899,7 +2080,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved:acme/app#99: status corrected, session not resumed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         store.messages.addMessage(
             session.id,
@@ -1961,7 +2143,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved:acme/app#99: status corrected, session not resumed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         // Prompt delivery: clear projected footer, leave acknowledgement.
         cache.clearSessionLastNotify(session.id, at + 2_000)
@@ -2037,7 +2220,8 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             session.id,
             'auto-resolved: github closed',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
 
         const incoming = store.messages.addMessage(
@@ -2123,7 +2307,8 @@ describe('watermark to keyed ack preserves covered request dismissals', () => {
             session.id,
             'auto-resolved: github closed',
             footerAt,
-            `notify:${footerAt}`
+            `notify:${footerAt}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         expect(keys).toContain(`notify:${footerAt}`)
@@ -2160,7 +2345,8 @@ describe('watermark to keyed ack preserves covered request dismissals', () => {
             session.id,
             'auto-resolved: github closed',
             footerAt,
-            `notify:${footerAt}`
+            `notify:${footerAt}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
         )
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         expect(keys).toContain(`notify:${footerAt}`)
@@ -2850,7 +3036,7 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
         const duplicate = cache.getOrCreateSession('dup', { path: '/tmp', host: 'h' }, null, 'default')
         const canonical = cache.getOrCreateSession('canon', { path: '/tmp', host: 'h' }, null, 'default')
         const at = Date.now()
-        cache.setSessionBlockedAck(duplicate.id, 'handled out of band', at, 'notify:1000')
+        cache.setSessionBlockedAck(duplicate.id, 'handled out of band', at, 'notify:1000', cache.getSession(duplicate.id)?.notifyUpdatedAt)
 
         cache.transferBlockedAck(duplicate.id, canonical.id, 'default')
 
@@ -2998,7 +3184,8 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
             duplicate.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(duplicate.id)?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(duplicate.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, source.id))
@@ -3109,7 +3296,8 @@ describe('transferBlockedAck across a merge that copies its own messages (#1717)
             duplicate.id,
             'handled out of band',
             at + 1_000,
-            `notify:${at}`
+            `notify:${at}`,
+            cache.getSession(duplicate.id)?.notifyUpdatedAt
         )
         expect(store.sessions.getSessionByNamespace(duplicate.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, duplicateFooter.id))
@@ -3458,7 +3646,7 @@ describe('the acknowledgement broadcast stays inside its own schema (#1717)', ()
         const footerAt = Date.now()
         cache.setSessionLastNotify(session.id, { status: 'blocked', at: footerAt, note: 'needs creds' })
 
-        cache.setSessionBlockedAck(session.id, 'handled', footerAt, `notify:${footerAt}`)
+        cache.setSessionBlockedAck(session.id, 'handled', footerAt, `notify:${footerAt}`, cache.getSession(session.id)?.notifyUpdatedAt)
         for (let i = 0; i < 200; i++) {
             cache.setSessionBlockedAck(session.id, 'handled', Date.now() + i, `request:r${i}`)
         }
@@ -3633,7 +3821,7 @@ describe('the acknowledgement broadcast stays inside its own schema (#1717)', ()
             sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#42' }),
             messageId: message.id
         })
-        cache.setSessionBlockedAck(session.id, 'handled out of band', at + 1_000, `notify:${at}`)
+        cache.setSessionBlockedAck(session.id, 'handled out of band', at + 1_000, `notify:${at}`, cache.getSession(session.id)?.notifyUpdatedAt)
 
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
         for (let i = 0; i < requestCount; i++) {
@@ -3693,7 +3881,7 @@ describe('the acknowledgement broadcast stays inside its own schema (#1717)', ()
                 sourceKey: notifyFooterSourceKey({ action: `Waiting on acme/app#${i}` }),
                 messageId: message.id
             })
-            cache.setSessionBlockedAck(session.id, 'handled', at + 1_000, `notify:${at}`)
+            cache.setSessionBlockedAck(session.id, 'handled', at + 1_000, `notify:${at}`, cache.getSession(session.id)?.notifyUpdatedAt)
         }
 
         const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
@@ -3708,6 +3896,67 @@ describe('the acknowledgement broadcast stays inside its own schema (#1717)', ()
             reason: 'handled',
             keys: published
         })).not.toThrow()
+    }, 20_000)
+
+    it('keeps a retained footer row binding when companion retention hits its cap (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const session = cache.getOrCreateSession(
+            'ack-bound-retain-row-binding',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const base = 1_700_000_200_000
+        let firstMessageId = ''
+        const firstAt = base
+        for (let i = 0; i < 1001; i += 1) {
+            const at = base + i
+            const message = store.messages.addMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            message: {
+                                content: [{
+                                    type: 'text',
+                                    text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                        version: 1,
+                                        status: 'blocked',
+                                        action: `Waiting on acme/app#${i}`
+                                    })}`
+                                }]
+                            }
+                        }
+                    }
+                },
+                `footer-${i}`,
+                undefined,
+                at,
+                at
+            )
+            if (i === 0) firstMessageId = message.id
+            cache.setSessionLastNotify(session.id, {
+                status: 'blocked',
+                at,
+                note: `Waiting on acme/app#${i}`,
+                sourceKey: notifyFooterSourceKey({ action: `Waiting on acme/app#${i}` }),
+                messageId: message.id
+            })
+            cache.setSessionBlockedAck(
+                session.id,
+                'handled',
+                at + 1_000,
+                `notify:${at}`,
+                cache.getSession(session.id)?.notifyUpdatedAt
+            )
+        }
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).toContain(`notify:${firstAt}`)
+        expect(keys).toContain(notifyFooterOccurrenceAckKey(firstAt, firstMessageId))
     }, 20_000)
 })
 
@@ -3827,7 +4076,8 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
             source,
             'handled out of band',
             atA + 1_000,
-            `notify:${atA}`
+            `notify:${atA}`,
+            cache.getSession(source)?.notifyUpdatedAt
         )
         store.messages.addMessage(
             source,

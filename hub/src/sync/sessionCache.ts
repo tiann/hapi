@@ -38,9 +38,10 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
-/** Footer dismissal whose captured projection revision no longer matches the
- *  live footer. Binding the current row would hide a wait the operator never
- *  saw. The route maps this to 409 so the client can refresh the dialog. */
+/** Footer dismissal whose captured projection revision is missing or no
+ *  longer matches the live footer. Binding without that revision would hide
+ *  a wait the operator never saw. The route maps this to 409 so the client
+ *  can refresh the dialog. */
 export class BlockedAckStaleProjectionError extends Error {
     constructor(sessionId: string) {
         super(`Blocked-ack request for session ${sessionId} targeted a notify footer that has since been replaced — refresh and dismiss the wait currently shown.`)
@@ -1043,11 +1044,15 @@ export class SessionCache {
     private recoverNotifySourceKeyFromTranscript(
         sessionId: string,
         notify: { status: string; at: number; note: string | null },
-        excludeMessageId?: string
+        excludeMessageId?: string,
+        receivedAt?: number | null
     ): string | null {
         // Exact created_at match when the stamp is unique enough; otherwise
         // the retained transcript (#2967 / #2998).
-        const messages = this.messagesForNotifyFooterRecovery(sessionId, notify.at)
+        const recovered = this.messagesForNotifyFooterRecovery(sessionId, notify.at)
+        const messages = receivedAt != null
+            ? recovered.filter((message) => messageReceivedAt(message) === receivedAt)
+            : recovered
         const footer = findMatchingNotifySummaryInMessages(
             messages,
             {
@@ -1225,8 +1230,10 @@ export class SessionCache {
         if (!session) return null
         if (
             key?.startsWith('notify:')
-            && observedNotifyUpdatedAt != null
-            && (session.notifyUpdatedAt ?? 0) !== observedNotifyUpdatedAt
+            && (
+                observedNotifyUpdatedAt == null
+                || (session.notifyUpdatedAt ?? 0) !== observedNotifyUpdatedAt
+            )
         ) {
             throw new BlockedAckStaleProjectionError(sessionId)
         }
@@ -1271,8 +1278,52 @@ export class SessionCache {
             && session.lastNotify
             && key === notifyBlockerKey(session.lastNotify.at)
         ) {
+            const storedNotify = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
+            const persistedMessageId = this.lastNotifyMessageIds.get(sessionId)
+                ?? storedNotify?.lastNotifyMessageId
+                ?? null
+            const receivedAt = storedNotify?.lastNotifyReceivedAt
+            // A persisted row id is enough to bind this dismissal. Falling
+            // through to transcript recovery after a restart would decode an
+            // over-cap import even though the occurrence is already known.
+            let messageId = persistedMessageId
+            if (!messageId) {
+                messageId = receivedAt != null
+                    ? this.recoverCurrentNotifyMessageIdFromTranscript(
+                        sessionId,
+                        session.lastNotify,
+                        undefined,
+                        receivedAt
+                    )
+                    : (
+                        this.recoverNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
+                        ?? this.recoverCurrentNotifyMessageIdFromTranscript(
+                            sessionId,
+                            session.lastNotify
+                        )
+                    )
+            }
             const sourceKey = this.lastNotifySourceKeys.get(sessionId)
-                ?? this.recoverNotifySourceKeyFromTranscript(sessionId, session.lastNotify)
+                ?? (messageId
+                    ? this.recoverNotifySourceKeyFromMessage(
+                        sessionId,
+                        messageId,
+                        session.lastNotify
+                    )
+                    : null)
+                ?? (
+                    // A stored receipt that matches no surviving row must not
+                    // fall back to unique text. Identical siblings that share
+                    // that receipt can still contribute one fingerprint.
+                    persistedMessageId
+                        ? null
+                        : this.recoverNotifySourceKeyFromTranscript(
+                            sessionId,
+                            session.lastNotify,
+                            undefined,
+                            receivedAt
+                        )
+                )
             if (sourceKey) {
                 bindingKeys.push(notifyFooterAckBindingKey(
                     session.lastNotify.at,
@@ -1280,16 +1331,6 @@ export class SessionCache {
                     sourceKey
                 ))
             }
-            const storedNotify = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-            const messageId = this.lastNotifyMessageIds.get(sessionId)
-                ?? storedNotify?.lastNotifyMessageId
-                ?? this.recoverNotifyMessageIdFromTranscript(sessionId, session.lastNotify)
-                ?? this.recoverCurrentNotifyMessageIdFromTranscript(
-                    sessionId,
-                    session.lastNotify,
-                    undefined,
-                    storedNotify?.lastNotifyReceivedAt
-                )
             if (messageId) {
                 bindingKeys.push(notifyFooterOccurrenceAckKey(session.lastNotify.at, messageId))
             }

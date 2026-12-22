@@ -1471,7 +1471,26 @@ function serialiseAckKeys(keys: string[] | null | undefined, livePendingKeys?: R
     // rows and superseded fingerprints cannot grow the stored list forever
     // (#2998).
     const keptVisible = boundKeys(visible)
-    const keptCompanions = boundKeys(companions)
+    const retainedNotifyAts = new Set(
+        keptVisible
+            .map((key) => /^notify:(\d+)$/.exec(key)?.[1])
+            .filter((at): at is string => at != null)
+    )
+    const reservedBindings = companions.filter((key) => {
+        const decoded = /^nfi:(\d+):/.exec(key)
+        return decoded != null && retainedNotifyAts.has(decoded[1]!)
+    })
+    const reservedSet = new Set(reservedBindings)
+    const otherCompanions = companions.filter((key) => !reservedSet.has(key))
+    const keptReserved = boundKeys(reservedBindings)
+    const remainingBudget = Math.max(0, ACK_KEYS_RETENTION_LIMIT - keptReserved.length)
+    // `slice(-0)` is `slice(0)` and would keep every leftover companion.
+    const keptOther = remainingBudget === 0
+        ? []
+        : otherCompanions.length <= remainingBudget
+            ? otherCompanions
+            : otherCompanions.slice(-remainingBudget)
+    const keptCompanions = [...keptReserved, ...keptOther]
     const kept = new Set([...keptVisible, ...keptCompanions])
     // Original relative order, not live-then-resolved — nothing downstream
     // should have to know this function reordered anything.
