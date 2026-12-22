@@ -2141,12 +2141,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (answer === 'cancelled' || answer === 'lost') {
                 steerSignal.cancelled = true;
             }
-            // A refused steer leaves no transcript row; it stops matching
-            // now, before HAPI drains output and puts it back in the queue,
-            // and any row waiting on it can settle immediately.
+            // A refused steer leaves no transcript row or echo; it stops matching
+            // now, before HAPI drains output and puts it back in the queue, so
+            // any buffered echo or pending transcript row waiting on it can
+            // settle immediately.
             if (answer === 'refused' && !resolved) {
                 forgetEcho();
                 if (this.turn === turn) {
+                    this.matchBufferedSteerEchoes(turn);
                     this.reconcilePendingSteerTranscriptRows(turn);
                 }
             }
@@ -2198,7 +2200,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             // An explicit JSON-RPC error: agy never took the message.
             void restoreQueued().finally(() => {
-                if (this.turn === turn) this.reconcilePendingSteerTranscriptRows(turn);
+                if (this.turn === turn) {
+                    this.matchBufferedSteerEchoes(turn);
+                    this.reconcilePendingSteerTranscriptRows(turn);
+                }
             });
         });
         return { steered: true };
@@ -2435,10 +2440,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         }
                         if (
                             turn.promptTranscriptText.length === 0
-                            && this.priorTurnUnseenUserTexts.size === 0
                             && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                         ) {
                             turn.promptStepIndex = step.step_index;
+                            this.priorTurnUnseenUserTexts.clear();
+                            this.priorTurnUnseenUnknownCount = 0;
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             break;
                         }
@@ -2594,23 +2600,33 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         && (entry.afterStepIndex === null || entry.afterStepIndex < step.step_index)
                 );
                 if (!couldOwnPendingSteer) {
-                    // Verified dispatch boundaries rule out every pending (and
-                    // any future) steer for this step. When no earlier turn left
-                    // an unseen user row and no earlier step is pending, this
-                    // truncated step is provably this turn's own prompt row.
+                    if (turn.promptStepIndex !== null) {
+                        // Prompt boundary is already established and verified dispatch
+                        // boundaries rule out every pending steer for this step.
+                        turn.ingestedUserStepIndices.add(step.step_index);
+                        if (!blockedByTruncatedStep) {
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        }
+                        continue;
+                    }
+                    // When no earlier turn left an unseen user row and no earlier
+                    // step is pending, this truncated step is provably this turn's
+                    // own prompt row, so later complete steer rows can settle.
                     if (
-                        turn.promptStepIndex === null
-                        && !blockedByTruncatedStep
+                        !blockedByTruncatedStep
                         && this.priorTurnUnseenUserTexts.size === 0
                         && this.priorTurnUnseenUnknownCount === 0
                         && !this.couldAnySteerOwnStep(turn, step.step_index)
                     ) {
                         turn.promptStepIndex = step.step_index;
-                    }
-                    turn.ingestedUserStepIndices.add(step.step_index);
-                    if (!blockedByTruncatedStep) {
+                        turn.ingestedUserStepIndices.add(step.step_index);
                         turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        continue;
                     }
+                    // Otherwise this truncated row could still establish the prompt
+                    // boundary once transcript_full.jsonl supplies its full content:
+                    // keep it eligible instead of ingesting and skipping past it.
+                    blockedByTruncatedStep = true;
                     continue;
                 }
                 // Keep retrying this truncated step without advancing the
@@ -2652,10 +2668,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         this.priorTurnUnseenUnknownCount -= 1;
                     } else if (
                         turn.promptTranscriptText.length === 0
-                        && this.priorTurnUnseenUserTexts.size === 0
                         && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                     ) {
+                        // Only prior image/unknown rows (not non-empty text rows in
+                        // priorTurnUnseenUserTexts) can produce an empty row.
                         turn.promptStepIndex = step.step_index;
+                        this.priorTurnUnseenUserTexts.clear();
+                        this.priorTurnUnseenUnknownCount = 0;
                     }
                     continue;
                 }
@@ -2727,11 +2746,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // text echoed since it was sent, and the longest match wins when one
         // steer's text contains another's. One chunk may echo several steers,
         // so a match only uses up its own text.
-        const unechoed = () => turn.steerSignals.filter((entry) => !entry.echoed);
-        const windowSize = unechoed().reduce((size, entry) => Math.max(size, entry.text.length), ECHO_BUFFER_LIMIT);
-        for (const entry of unechoed()) {
+        const unechoed = turn.steerSignals.filter((entry) => !entry.echoed);
+        const windowSize = unechoed.reduce((size, entry) => Math.max(size, entry.text.length), ECHO_BUFFER_LIMIT);
+        for (const entry of unechoed) {
             entry.echo = normalizeEcho(`${entry.echo} ${text}`).slice(-windowSize);
         }
+        this.matchBufferedSteerEchoes(turn);
+    }
+
+    /** Matches buffered steer echoes without appending new text (re-run on refusal). */
+    private matchBufferedSteerEchoes(turn: AgyTurn): void {
+        const unechoed = () => turn.steerSignals.filter((entry) => !entry.echoed);
         const countNonOverlapping = (haystack: string, needle: string): number => {
             let count = 0;
             let pos = 0;
