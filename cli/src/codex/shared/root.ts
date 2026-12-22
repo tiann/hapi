@@ -543,6 +543,11 @@ export class SharedCodexRoot {
                 const settledTurn = await this.readIdleHistoryTurn();
                 if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return 'inconclusive';
                 if (!this.isReadyCheckCurrent(check)) return 'stale';
+                // A terminal turn found by the idle check is no longer a pending destination.
+                if (this.pendingDestinations.has(settledTurn)) {
+                    this.pendingDestinations.delete(settledTurn);
+                    if (this.processedActiveTurn === settledTurn) this.processedActiveTurn = undefined;
+                }
                 // A destination still owns the ready boundary until its turn completes.
                 if (this.pendingDestinations.size > 0) return 'holding';
                 // A queue operation after the sample means the queue was never
@@ -754,6 +759,37 @@ export class SharedCodexRoot {
                     // A visible in-progress turn owns the running boundary, so an absent pending destination does not.
                     this.pendingDestinations.delete(id);
                     if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
+                }
+            }
+            if (this.lazyHistory()) {
+                const absent = new Set([...this.pendingDestinations].filter(id => !turns.some(turn => string(turn.id) === id)));
+                if (absent.size > 0) {
+                    // The lazy page holds only the newest turn, so a destination found in older
+                    // history has a later turn and no longer owns the boundary. One that appears
+                    // nowhere has yet to start and stays held; its own turn events release it.
+                    try {
+                        let cursor: string | undefined;
+                        do {
+                            const page = record(await this.client.request('thread/turns/list', {
+                                threadId: this.threadId, cursor, sortDirection: 'desc', itemsView: 'notLoaded'
+                            }));
+                            for (const turn of Array.isArray(page.data) ? page.data : []) {
+                                const id = string(record(turn).id);
+                                if (!id || !absent.delete(id)) continue;
+                                this.pendingDestinations.delete(id);
+                                if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
+                            }
+                            cursor = string(page.nextCursor);
+                        } while (cursor && absent.size > 0);
+                    } catch (error) {
+                        // Nothing retries a hold after reconnect, so fail open: an early push
+                        // matches main, while a kept hold could suppress the push indefinitely.
+                        logger.debug('[Codex shared] destination history walk unavailable', error);
+                        for (const id of absent) {
+                            this.pendingDestinations.delete(id);
+                            if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
+                        }
+                    }
                 }
             }
         }
