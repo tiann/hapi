@@ -27,7 +27,7 @@ Commands:
   hapi doctor                Run diagnostics and troubleshooting
   hapi ping-peer             List peers or message another session
   hapi search-peers <query>  Find peers by keyword beyond list recency
-  hapi search-content <query> Search transcript text across the fleet
+  hapi search-content <query>  Search transcript text across the fleet
   hapi inspect-peer <id>     Read another session's metadata and messages
   hapi set-mode <id> <mode>  Change a session's permission mode
   hapi usage [--json]        When agents were working, across machines
