@@ -6,7 +6,7 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { queryKeys } from '@/lib/query-keys'
-import { DissolveGroupDialog } from './DissolveGroupDialog'
+import { clearUnconfirmedArchive, DissolveGroupDialog, hasUnconfirmedArchive, useHasUnconfirmedArchive } from './DissolveGroupDialog'
 
 afterEach(() => cleanup())
 beforeEach(() => window.localStorage.clear())
@@ -403,5 +403,141 @@ describe('DissolveGroupDialog', () => {
             ['heir', { expectedGroupLeaderId: null }]
         ])
         expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
+    })
+
+    it('preserves a sibling unconfirmed cleanup retry when two overlapping dissolves target the same leader and one returns 409', async () => {
+        const leader = makeSummary({ id: 'leader-1' })
+        const member = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+        })
+
+        let rejectFirstAttempt!: (err: Error) => void
+        const firstArchive = vi.fn(() => new Promise<void>((_, reject) => {
+            rejectFirstAttempt = reject
+        }))
+
+        // 1. Tab 1 starts dissolving leader-1; its request is delayed in flight.
+        const firstRender = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[member]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: firstArchive,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(firstArchive).toHaveBeenCalledTimes(1))
+
+        // 2. Tab 2 dissolves the SAME leader, reaches the hub first, and fails to confirm cleanup.
+        const secondArchive = vi.fn(async () => {
+            throw new Error('cleanup not confirmed')
+        })
+        const secondRender = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[member]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: secondArchive,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        const archiveButtons = screen.getAllByRole('button', { name: 'Archive' })
+        fireEvent.click(archiveButtons[archiveButtons.length - 1])
+        await waitFor(() => expect(secondArchive).toHaveBeenCalledTimes(1))
+
+        // 3. Member detaches before Tab 1's delayed request arrives; Tab 1 gets 409 and removes only its own entry.
+        rejectFirstAttempt(new ApiError('Session group membership changed', 409, 'group-membership-changed'))
+        await waitFor(() => {
+            expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({
+                'leader-1': ['member-a']
+            })
+        })
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        firstRender.unmount()
+        secondRender.unmount()
+
+        // 4. Confirmed standalone retry clears the surviving entry cleanly.
+        clearUnconfirmedArchive('scope-1', 'member-a')
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
+        expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
+    })
+
+    it('only re-renders rows whose own unconfirmed archive retry state changes', async () => {
+        const leader = makeSummary({ id: 'leader-1' })
+        const member = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+        })
+
+        let targetRenders = 0
+        let unrelatedRenders = 0
+        function RowProbe(props: { sessionId: string; onRender: () => void }) {
+            props.onRender()
+            const hasRetry = useHasUnconfirmedArchive('scope-1', props.sessionId)
+            return <div data-testid={`probe-${props.sessionId}`}>{hasRetry ? 'retry' : 'none'}</div>
+        }
+
+        let finishArchive!: () => void
+        const archiveSession = vi.fn(() => new Promise<void>((resolve) => {
+            finishArchive = resolve
+        }))
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <RowProbe sessionId="member-a" onRender={() => { targetRenders += 1 }} />
+                        <RowProbe sessionId="unrelated-session" onRender={() => { unrelatedRenders += 1 }} />
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[member]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        expect(targetRenders).toBe(1)
+        expect(unrelatedRenders).toBe(1)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(screen.getByTestId('probe-member-a')).toHaveTextContent('retry'))
+        expect(targetRenders).toBe(2)
+        expect(unrelatedRenders).toBe(1)
+
+        finishArchive()
+        await waitFor(() => expect(screen.getByTestId('probe-member-a')).toHaveTextContent('none'))
+        expect(targetRenders).toBe(3)
+        expect(unrelatedRenders).toBe(1)
     })
 })

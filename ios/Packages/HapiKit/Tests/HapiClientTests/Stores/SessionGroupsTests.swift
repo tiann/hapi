@@ -460,6 +460,54 @@ struct SessionGroupsTests {
         #expect(store.unconfirmedByLeader.isEmpty)
     }
 
+    @Test func rejectedSameLeaderDissolvePreservesSiblingFailedCleanupRetry() async {
+        let leader = makeSession("leader", active: true)
+        let member = makeSession("member-a", active: true, groupLeaderId: "leader")
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let gate = OverlapGate()
+        let rejectedRecorder = ArchiveRecorder(membershipChangedIds: ["member-a"])
+        let failedRecorder = ArchiveRecorder(failIds: ["member-a"])
+
+        // 1. First dissolve attempt under leader pauses in flight.
+        let firstTask = Task {
+            await GroupDissolver.dissolve(
+                leader: leader,
+                allMembers: [member],
+                store: store,
+                archiveSession: { id, expected in
+                    await gate.pauseOldAttempt()
+                    try await rejectedRecorder.archive(id, expectedGroup: expected)
+                },
+                fetchSessions: { [leader, member] },
+                refreshSessions: {}
+            )
+        }
+        await gate.waitUntilOldStarted()
+
+        // 2. Second dissolve attempt under the SAME leader fails cleanup.
+        let secondOutcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [member],
+            store: store,
+            archiveSession: { id, expected in try await failedRecorder.archive(id, expectedGroup: expected) },
+            fetchSessions: { [leader, member] },
+            refreshSessions: {}
+        )
+        #expect(secondOutcome == .membersFailed(failed: 1, total: 1))
+
+        // 3. First attempt returns 409: only the rejected attempt is removed; second attempt's retry remains.
+        await gate.releaseOld()
+        let firstOutcome = await firstTask.value
+        #expect(firstOutcome == .membershipChanged)
+        #expect(store.unconfirmedIds(forLeaderId: "leader") == ["member-a"])
+        #expect(store.allUnconfirmedSessionIds == ["member-a"])
+
+        // 4. Confirmed cleanup clears the surviving retry cleanly.
+        store.clearUnconfirmed(sessionId: "member-a")
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+        #expect(store.unconfirmedByLeader.isEmpty)
+    }
+
     @Test func keepsLeaderRunningWhenMemberJoinedReopenedOrIsStarting() async {
         let leader = makeSession("leader", active: true)
         let memberA = makeSession("member-a", active: true, groupLeaderId: "leader")
