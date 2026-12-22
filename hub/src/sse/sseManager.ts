@@ -400,9 +400,10 @@ export class SSEManager {
         for (const [streamId, { kind, text }] of this.liveSource?.openStreams(sessionId) ?? []) {
             for (let offset = connection.liveSent.get(streamId) ?? 0; offset < text.length;) {
                 if (connection.inflightBytes > LIVE_BACKLOG_BYTES || !this.connections.has(connection.id)) return
-                const event: SyncEvent = {
-                    type: 'message-delta', sessionId, streamId, kind, offset, text: text.slice(offset, offset + LIVE_FRAME_CHARS)
-                }
+                let end = offset + LIVE_FRAME_CHARS
+                // Never cut a surrogate pair: the next frame may take a while.
+                if (/[\ud800-\udbff]/.test(text.charAt(end - 1))) end--
+                const event: SyncEvent = { type: 'message-delta', sessionId, streamId, kind, offset, text: text.slice(offset, end) }
                 offset += event.text.length
                 connection.liveSent.set(streamId, offset)
                 this.write(connection, event, JSON.stringify(event))

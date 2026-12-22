@@ -84,7 +84,8 @@ export function LiveText({ sessionId, hidden = false }: { sessionId: string; hid
     })
 
     useLayoutEffect(() => {
-        if (views.length === 0) return
+        // A hidden page gets no frames, so the time would include all of that wait.
+        if (views.length === 0 || document.hidden) return
         // Observers, layout and paint often cost more than the render, so measure
         // until the first task after the next frame.
         let timer: ReturnType<typeof setTimeout> | undefined

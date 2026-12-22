@@ -69,7 +69,10 @@ export class LiveTextPublisher {
 
     /** The completed message is on its way and replaces these streams. */
     complete(streamIds: Iterable<string>): void {
-        for (const streamId of streamIds) this.streams.delete(streamId)
+        for (const streamId of streamIds) {
+            this.streams.delete(streamId)
+            this.pendingEnds.delete(streamId)
+        }
     }
 
     /** No completed message will follow. */

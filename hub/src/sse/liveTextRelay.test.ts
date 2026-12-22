@@ -85,7 +85,7 @@ describe('LiveTextRelay', () => {
         const { tracker, sse, relay, connect, delta } = setup()
         const writes: Array<() => void> = []
         const viewer = connect('slow', { sessionId: 's', send: () => new Promise<void>((resolve) => { writes.push(resolve) }) })
-        const text = Array.from({ length: 30_000 }, (_, index) => `${index} `).join('')
+        const text = `x${'😀'.repeat(80_000)}`
         delta(0, text)
         delta(text.length, 'end')
         for (const visibility of ['hidden', 'visible'] as const) {
@@ -101,6 +101,7 @@ describe('LiveTextRelay', () => {
         }
         expect(most).toBeLessThan(5)
         expect(viewer.texts().map(([, part]) => part).join('')).toBe(`${text}end`)
+        expect(viewer.texts().filter(([, part]) => /[\ud800-\udbff]$/.test(String(part)))).toEqual([])
         relay.stop()
     })
 })

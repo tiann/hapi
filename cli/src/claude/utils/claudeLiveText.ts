@@ -17,7 +17,8 @@ export class ClaudeLiveText {
         if (message.type === 'system') {
             // Claude writes its compaction summary through the same stream.
             if (message.subtype === 'status') this.compacting = message.status === 'compacting'
-            if (message.subtype === 'compact_boundary') this.compacting = false
+            // `init`: an aborted compaction never reports its end, but the next process starts over.
+            if (message.subtype === 'compact_boundary' || message.subtype === 'init') this.compacting = false
             return
         }
         // A manual /compact may finish with only a result.
