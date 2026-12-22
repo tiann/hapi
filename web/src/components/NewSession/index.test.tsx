@@ -1433,6 +1433,13 @@ describe('NewSession launch preferences', () => {
         expect(mocks.spawnSession).not.toHaveBeenCalled()
     })
 
+    async function selectCodexHistory() {
+        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-codex-history'))
+        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported'))
+    }
+
     /** Renders the form with a Codex history selected for import. */
     async function chooseCodexHistory(hubModel: string) {
         savePreferredAgent('codex')
@@ -1452,10 +1459,7 @@ describe('NewSession launch preferences', () => {
         )
 
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent(hubModel))
-        fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.choose' }))
-        await waitFor(() => expect(screen.getByTestId('select-codex-history')).toBeEnabled())
-        fireEvent.click(screen.getByTestId('select-codex-history'))
-        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('newSession.model.keepImported'))
+        await selectCodexHistory()
         return codexApi
     }
 
@@ -1487,9 +1491,19 @@ describe('NewSession launch preferences', () => {
     it('restores the new-session model once an import with another model is cleared', async () => {
         await chooseCodexHistory('latest:terra')
         pickModel('gpt-5.6-sol')
-        pickModel('auto')
         fireEvent.click(screen.getByRole('button', { name: 'codexSync.newSessionInline.clear' }))
         await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+
+        await selectCodexHistory()
+        expect(screen.getByTestId('model')).toHaveTextContent('auto')
+    })
+
+    it('remembers Fast for new sessions across an import that could not offer it', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'default', serviceTier: 'fast' })
+        await chooseCodexHistory('auto')
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-codex-1'))
+        expect(loadPreferredLaunchSettings('machine-1', 'codex')?.serviceTier).toBe('fast')
     })
 
     it('does not apply the CLI default model\'s effort and Fast mode to an imported conversation\'s own model', async () => {
