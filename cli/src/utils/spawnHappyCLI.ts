@@ -168,7 +168,9 @@ function resolveInvokedCwd(cwd: SpawnOptions['cwd']): string {
         // Missing or unreadable: spawn itself reports the bad cwd.
       }
     }
-    return isCrossPlatformAbsolutePath(cwd) ? cwd : resolve(cwd);
+    // resolve() also drops `/.` and extra separators, as process.cwd() would, so
+    // one project keeps one path. A foreign Windows path must stay as it is.
+    return !isAbsolute(cwd) && win32.isAbsolute(cwd) ? cwd : resolve(cwd);
   }
 
   return getInvokedCwd();

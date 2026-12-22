@@ -340,6 +340,14 @@ describe('spawnHappyCLI windowsHide behavior', () => {
       }
     });
 
+    it.skipIf(process.platform === 'win32').each(['/workspace/project/.', '/workspace//project/'])('records %s as the plain project path', async (cwd) => {
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+
+      spawnHappyCLI(['claude', '--started-by', 'runner'], { cwd });
+
+      expect(getSpawnOptionsOrThrow().env?.HAPI_INVOKED_CWD).toBe('/workspace/project');
+    });
+
     it('preserves spaces in an explicit POSIX workspace name', async () => {
       const { spawnHappyCLI } = await import('./spawnHappyCLI');
       const cwd = '/workspace/project ';
