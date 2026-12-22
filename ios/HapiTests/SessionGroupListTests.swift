@@ -302,7 +302,7 @@ final class SessionGroupListTests: XCTestCase {
         var failMember = true
         let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
         let ops = SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id, _ in
+            archiveSession: { @MainActor id, _, _ in
                 archived.append(id)
                 if id == "member-a" && failMember {
                     throw APIError(status: 500, code: "runner busy")
@@ -457,5 +457,105 @@ final class SessionGroupListTests: XCTestCase {
         await waitUntil { sessions.retriedCleanupIds == [detached.id] }
         XCTAssertEqual(sessions.retriedCleanupIds, [detached.id])
         XCTAssertEqual(model.rows.map(\.id), [detached.id])
+    }
+
+    func testCanDissolveGroupStaysAvailableForArchivedLeaderWithHubMarkerAndEmptyLocalStore() throws {
+        var rows = groupFixture().map { row -> SessionSummary in
+            var copy = row
+            copy.active = false
+            copy.metadata?.lifecycleState = SessionLifecycle.archived
+            return copy
+        }
+        rows[0].metadata?.archiveCleanupUnconfirmed = true
+        let sessions = HomeFilterTestSessions(rows)
+        let dissolveStore = SessionGroupDissolveStore(scope: "test", defaults: nil)
+
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: dissolveStore,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        XCTAssertTrue(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+        XCTAssertTrue(model.canDissolveGroup(leaderId: "leader"))
+        let prompt = try XCTUnwrap(model.dissolvePrompt(forLeaderId: "leader"))
+        XCTAssertEqual(prompt.count, 1)
+        XCTAssertEqual(prompt.cleanupOnlySessionIds, ["leader"])
+    }
+
+    func testDissolvePromptCapturesCleanupOnlyAcrossReopenWhileAlertIsOpen() async throws {
+        var rows = groupFixture().map { row -> SessionSummary in
+            var copy = row
+            copy.active = false
+            copy.metadata?.lifecycleState = SessionLifecycle.archived
+            return copy
+        }
+        rows[0].metadata?.archiveCleanupUnconfirmed = true
+        let sessions = HomeFilterTestSessions(rows)
+
+        var recorded: [(String, ArchiveGroupExpectation, Bool)] = []
+        let ops = SessionGroupDissolveOperations(
+            archiveSession: { @MainActor id, expected, cleanupOnly in
+                recorded.append((id, expected, cleanupOnly))
+                throw APIError(status: 409, code: "session-reopened")
+            },
+            fetchSessions: { @MainActor in sessions.sessions },
+            refreshSessions: {}
+        )
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: SessionGroupDissolveStore(scope: "test", defaults: nil),
+            dissolveOps: ops,
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        let prompt = try XCTUnwrap(model.dissolvePrompt(forLeaderId: "leader"))
+        XCTAssertEqual(prompt.cleanupOnlySessionIds, ["leader"])
+
+        // SSE reopens the leader in place while the dissolve alert is still open.
+        sessions.sessions[0].active = true
+        sessions.sessions[0].metadata?.lifecycleState = SessionLifecycle.active
+        sessions.sessions[0].metadata?.archiveCleanupUnconfirmed = nil
+
+        model.dissolveGroup(
+            leaderId: prompt.leaderId,
+            cleanupOnlySessionIds: prompt.cleanupOnlySessionIds
+        )
+        await waitUntil { !model.dissolvingLeaderIds.contains("leader") && model.actionError != nil }
+        XCTAssertTrue(recorded.isEmpty)
+        XCTAssertEqual(
+            model.actionError,
+            String(localized: "The leader was reopened. Review the group before dissolving it again.")
+        )
+    }
+
+    func testCapturedCleanupOnlyArchiveStaysCleanupOnlyAfterReopen() async {
+        var row = summary("s1", name: "Cleanup row", active: false, lifecycleState: SessionLifecycle.archived)
+        row.metadata?.archiveCleanupUnconfirmed = true
+        let sessions = HomeFilterTestSessions([row])
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines(),
+            lastSeenStore: LastSeenStore(),
+            dissolveStore: SessionGroupDissolveStore(scope: "test", defaults: nil),
+            nowMs: { 10_000 },
+            hubUrl: "test"
+        )
+
+        // Simulate SSE reopening the session in place while the row menu is open.
+        sessions.sessions[0].active = true
+        sessions.sessions[0].metadata?.lifecycleState = SessionLifecycle.active
+        sessions.sessions[0].metadata?.archiveCleanupUnconfirmed = nil
+
+        model.archiveSession(sessionId: "s1", cleanupOnly: true)
+        await waitUntil { sessions.retriedCleanupIds == ["s1"] }
+        XCTAssertEqual(sessions.retriedCleanupIds, ["s1"])
+        XCTAssertEqual(sessions.sessions.map(\.id), ["s1"])
     }
 }

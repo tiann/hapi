@@ -1,5 +1,6 @@
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
+import { isLiveLifecycleState } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
@@ -12,6 +13,25 @@ import { isArchivable } from '@/components/ProjectGroupRow'
 
 function isGroupMembershipChangedError(error: unknown): boolean {
     return error instanceof ApiError && error.status === 409 && error.code === 'group-membership-changed'
+}
+
+function isSessionReopenedError(error: unknown): boolean {
+    return error instanceof ApiError && error.status === 409 && error.code === 'session-reopened'
+}
+
+/**
+ * Whether a target was included solely to finish archived Runner cleanup
+ * rather than to stop an active/live session. Cleanup-only targets send
+ * `cleanupOnly: true` so the hub rejects them with 409 `session-reopened` if
+ * another client reopens the session in place.
+ */
+function isCleanupOnlyTarget(session: SessionSummary): boolean {
+    return !session.active && !isLiveLifecycleState(session.metadata?.lifecycleState)
+}
+
+type DissolveTarget = {
+    session: SessionSummary
+    cleanupOnly: boolean
 }
 
 /**
@@ -327,7 +347,7 @@ export function canDissolveGroup(
     now: number
 ): boolean {
     if (getGroupDissolveTargets(leader, members, scope).members.length > 0) return true
-    if (readAllUnconfirmedIds(scope).has(leader.id)) return true
+    if (leader.metadata?.archiveCleanupUnconfirmed === true || readAllUnconfirmedIds(scope).has(leader.id)) return true
     return isArchivable(leader) && members.some(member => isStarting(member, now))
 }
 
@@ -351,7 +371,23 @@ export function DissolveGroupDialog(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const scope = api?.getReadStateScope?.() ?? null
-    const { members: targetMembers, leader: liveLeader, live } = getGroupDissolveTargets(leader, props.members, scope)
+    // Freeze targets and cleanup-only flags when the dialog opens so an SSE
+    // in-place reopen while waiting for confirmation cannot drop `cleanupOnly`.
+    const [initialTargets] = useState(() => {
+        const targets = getGroupDissolveTargets(leader, props.members, scope)
+        return {
+            members: targets.members.map((session): DissolveTarget => ({
+                session,
+                cleanupOnly: isCleanupOnlyTarget(session)
+            })),
+            leader: targets.leader.map((session): DissolveTarget => ({
+                session,
+                cleanupOnly: isCleanupOnlyTarget(session)
+            })),
+            live: targets.live
+        }
+    })
+    const { members: targetMembers, leader: liveLeader, live } = initialTargets
 
     const dissolve = useMutation({
         mutationFn: async () => {
@@ -362,11 +398,15 @@ export function DissolveGroupDialog(props: {
             // state is persisted on the hub (`metadata.archiveCleanupUnconfirmed`);
             // transient in-memory state covers in-flight requests and hubs that
             // predate the hub marker.
-            const archive = async (session: SessionSummary, expectedGroupLeaderId: string | null) => {
+            const archive = async (target: DissolveTarget, expectedGroupLeaderId: string | null) => {
+                const { session, cleanupOnly } = target
                 const { attemptToken, snapshot } = beginUnconfirmedArchiveAttempt(scope, session.id)
+                const options = cleanupOnly
+                    ? { expectedGroupLeaderId, cleanupOnly: true }
+                    : { expectedGroupLeaderId }
                 const observer = new MutationObserver(queryClient, {
                     mutationKey: sessionArchiveMutationKey(session.id),
-                    mutationFn: () => api.archiveSession(session.id, { expectedGroupLeaderId })
+                    mutationFn: () => api.archiveSession(session.id, options)
                 })
                 try {
                     await observer.mutate()
@@ -374,6 +414,8 @@ export function DissolveGroupDialog(props: {
                 } catch (error) {
                     if (isGroupMembershipChangedError(error)) {
                         rejectUnconfirmedArchiveAttempt(scope, session.id, attemptToken)
+                    } else if (isSessionReopenedError(error)) {
+                        completeUnconfirmedArchiveAttempt(scope, session.id, attemptToken, snapshot)
                     } else {
                         failUnconfirmedArchiveAttempt(scope, session.id, attemptToken)
                     }
@@ -391,8 +433,13 @@ export function DissolveGroupDialog(props: {
             const membershipChanged = memberResults.some(
                 result => result.status === 'rejected' && isGroupMembershipChangedError(result.reason)
             )
+            const reopenedMembers = memberResults.filter(
+                result => result.status === 'rejected' && isSessionReopenedError(result.reason)
+            ).length
             const failed = memberResults.filter(
-                result => result.status === 'rejected' && !isGroupMembershipChangedError(result.reason)
+                result => result.status === 'rejected'
+                    && !isGroupMembershipChangedError(result.reason)
+                    && !isSessionReopenedError(result.reason)
             ).length
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             if (failed > 0) {
@@ -403,18 +450,27 @@ export function DissolveGroupDialog(props: {
                 report(t('dialog.dissolveGroup.membershipChanged'))
                 return
             }
+            if (reopenedMembers > 0) {
+                report(t('dialog.dissolveGroup.membersRunning', { n: reopenedMembers }))
+                return
+            }
             if (liveLeader.length === 0) return
 
             // Ask the hub again: the leader may have spawned another member
-            // since the confirmation, an archived member can be reopened from
-            // another client, or another client may have moved leadership.
+            // since the confirmation, an archived member or cleanup-only leader
+            // can be reopened from another client, or leadership may have moved.
+            const leaderTarget = liveLeader[0]!
+            const leaderPrecheckSnapshot = captureUnconfirmedArchiveSnapshot(scope, leader.id)
             let running: number
             let leaderStillLeads: boolean
+            let leaderReopened: boolean
             try {
                 const { sessions } = await api.getSessions()
                 const now = api.hubClock?.now() ?? Date.now()
                 const freshLeader = sessions.find(session => session.id === leader.id)
                 leaderStillLeads = !freshLeader || !freshLeader.metadata?.groupLeaderId
+                leaderReopened = leaderTarget.cleanupOnly
+                    && Boolean(freshLeader && !isCleanupOnlyTarget(freshLeader))
                 const currentUnconfirmed = readAllUnconfirmedIds(scope)
                 running = sessions.filter(session => session.id !== leader.id
                     && session.metadata?.groupLeaderId === leader.id
@@ -432,12 +488,20 @@ export function DissolveGroupDialog(props: {
                 report(t('dialog.dissolveGroup.membersRunning', { n: running }))
                 return
             }
+            if (leaderReopened) {
+                clearCapturedUnconfirmedArchive(leaderPrecheckSnapshot)
+                void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+                report(t('dialog.dissolveGroup.leaderReopened'))
+                return
+            }
             try {
-                await archive(leader, null)
+                await archive(leaderTarget, null)
             } catch (error) {
                 report(isGroupMembershipChangedError(error)
                     ? t('dialog.dissolveGroup.membershipChanged')
-                    : t('dialog.archiveAll.failed', { n: 1, total: live.length }))
+                    : isSessionReopenedError(error)
+                        ? t('dialog.dissolveGroup.leaderReopened')
+                        : t('dialog.archiveAll.failed', { n: 1, total: live.length }))
             } finally {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             }

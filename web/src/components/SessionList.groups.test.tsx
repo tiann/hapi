@@ -350,15 +350,15 @@ describe('SessionList dissolve group', () => {
 
     function renderWithApi(
         sessions: SessionSummary[],
-        archiveSession: (id: string) => Promise<void>,
+        archiveSession: (id: string, options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => Promise<void>,
         // What the hub lists when the leader's turn comes. By default, the
         // sessions whose archive succeeded read as archived.
         getSessionsOverride?: () => Promise<{ sessions: SessionSummary[] }>
     ) {
         const done = new Set<string>()
         const requestArchive = archiveSession
-        archiveSession = async (id) => {
-            await requestArchive(id)
+        archiveSession = async (id, options) => {
+            await requestArchive(id, options)
             done.add(id)
         }
         const getSessions = getSessionsOverride
@@ -627,6 +627,37 @@ describe('SessionList dissolve group', () => {
 
         openLeaderMenu()
         expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+    })
+
+    it('keeps dissolve on an archived leader carrying hub archiveCleanupUnconfirmed after reload when members are archived', async () => {
+        const [leader, ...members] = groupSessions()
+        const archivedUnconfirmedLeader: SessionSummary = {
+            ...archived(leader!),
+            metadata: {
+                ...archived(leader!).metadata!,
+                archiveCleanupUnconfirmed: true,
+            },
+        }
+        const archivedMembers = members.map(archived)
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        renderWithApi(
+            [archivedUnconfirmedLeader, ...archivedMembers],
+            async (id, opts) => { archiveCalls.push([id, opts]) },
+            async () => ({ sessions: [archivedUnconfirmedLeader, ...archivedMembers] }),
+        )
+
+        // A folder of archived sessions starts folded.
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
+        openLeaderMenu()
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve group' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+
+        await vi.waitFor(() => {
+            expect(archiveCalls).toEqual([
+                ['leader', { expectedGroupLeaderId: null, cleanupOnly: true }],
+            ])
+        })
     })
 
     it('offers nothing to dissolve once the whole group is archived', () => {

@@ -43,8 +43,12 @@ export function ProjectGroupRow(props: {
     const { haptic } = usePlatform()
     const addToast = useAddToast()
     const queryClient = useQueryClient()
+    type ArchiveAllTarget = {
+        id: string
+        options?: { expectedGroupLeaderId: string | null; cleanupOnly: true }
+    }
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
-    const [confirmOpen, setConfirmOpen] = useState(false)
+    const [confirmTargets, setConfirmTargets] = useState<ArchiveAllTarget[] | null>(null)
     const liveSessions = props.sessions.filter(isArchivable)
 
     const closeMenu = () => setMenuPoint(null)
@@ -63,20 +67,14 @@ export function ProjectGroupRow(props: {
     })
 
     const archiveAll = useMutation({
-        mutationFn: async () => {
+        mutationFn: async (targets: ArchiveAllTarget[]) => {
             if (!api) return
             // Per-session archive key so row spinners and the delete dialog's
             // waiting-for-archive guard see each request.
-            const results = await Promise.allSettled(liveSessions.map((s) => {
-                const cleanupRetryOnly = !s.active && !isLiveLifecycleState(s.metadata?.lifecycleState)
+            const results = await Promise.allSettled(targets.map(({ id, options }) => {
                 const observer = new MutationObserver(queryClient, {
-                    mutationKey: sessionArchiveMutationKey(s.id),
-                    mutationFn: () => cleanupRetryOnly
-                        ? api.archiveSession(s.id, {
-                            expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null,
-                            cleanupOnly: true
-                        })
-                        : api.archiveSession(s.id)
+                    mutationKey: sessionArchiveMutationKey(id),
+                    mutationFn: () => options ? api.archiveSession(id, options) : api.archiveSession(id)
                 })
                 // Detach once settled so the mutation can be garbage-collected.
                 return observer.mutate().finally(() => observer.reset())
@@ -165,7 +163,17 @@ export function ProjectGroupRow(props: {
                         </button>
                     ) : null}
                     {api && liveSessions.length > 0 ? (
-                        <button type="button" role="menuitem" className={itemClassName} onClick={run(() => setConfirmOpen(true))}>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={itemClassName}
+                            onClick={run(() => setConfirmTargets(liveSessions.map((s) => ({
+                                id: s.id,
+                                options: !s.active && !isLiveLifecycleState(s.metadata?.lifecycleState)
+                                    ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null, cleanupOnly: true }
+                                    : undefined
+                            }))))}
+                        >
                             <ArchiveIcon className={iconClassName} />
                             {t('sessions.group.archiveAll')}
                         </button>
@@ -173,15 +181,15 @@ export function ProjectGroupRow(props: {
                 </div>
             ) : null}
 
-            {confirmOpen ? (
+            {confirmTargets ? (
                 <ConfirmDialog
                     isOpen
-                    onClose={() => setConfirmOpen(false)}
+                    onClose={() => setConfirmTargets(null)}
                     title={t('sessions.group.archiveAll')}
-                    description={t('dialog.archiveAll.description', { n: liveSessions.length, name: displayName })}
+                    description={t('dialog.archiveAll.description', { n: confirmTargets.length, name: displayName })}
                     confirmLabel={t('dialog.archive.confirm')}
                     confirmingLabel={t('dialog.archive.confirming')}
-                    onConfirm={archiveAll.mutateAsync}
+                    onConfirm={() => archiveAll.mutateAsync(confirmTargets)}
                     isPending={archiveAll.isPending}
                     destructive
                 />

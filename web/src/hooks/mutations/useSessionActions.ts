@@ -104,8 +104,15 @@ export function useSessionActions(
                 throw new Error('Session unavailable')
             }
             const snapshot = captureUnconfirmedArchiveSnapshot(api.getReadStateScope?.() ?? null, sessionId)
-            await (options ? api.archiveSession(sessionId, options) : api.archiveSession(sessionId))
-            clearCapturedUnconfirmedArchive(snapshot)
+            try {
+                await (options ? api.archiveSession(sessionId, options) : api.archiveSession(sessionId))
+                clearCapturedUnconfirmedArchive(snapshot)
+            } catch (error) {
+                if (error instanceof ApiError && error.status === 409 && error.code === 'session-reopened') {
+                    clearCapturedUnconfirmedArchive(snapshot)
+                }
+                throw error
+            }
         },
         onSuccess: () => void invalidateSession(),
         onError: (error) => {

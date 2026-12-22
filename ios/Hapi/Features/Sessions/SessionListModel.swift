@@ -170,6 +170,7 @@ struct GroupDissolvePrompt: Identifiable, Equatable {
     let count: Int
     let impact: GroupDissolveImpact
     let description: String
+    let cleanupOnlySessionIds: Set<String>
 
     var id: String { leaderId }
 }
@@ -177,7 +178,7 @@ struct GroupDissolvePrompt: Identifiable, Equatable {
 /// Injectable network operations for dissolving a group (`APIClient` in production,
 /// store-backed or scripted fakes in tests).
 struct SessionGroupDissolveOperations {
-    let archiveSession: @Sendable (String, ArchiveGroupExpectation) async throws -> Void
+    let archiveSession: @Sendable (String, ArchiveGroupExpectation, Bool) async throws -> Void
     let fetchSessions: @Sendable () async throws -> [SessionSummary]
     let refreshSessions: @MainActor @Sendable () async -> Void
 }
@@ -426,8 +427,12 @@ final class SessionListModel {
             projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
             dissolveStore: SessionGroupDissolveStore.shared(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
-                archiveSession: { id, expectedGroup in
-                    try await api.archiveSession(id: id, expectedGroup: expectedGroup)
+                archiveSession: { id, expectedGroup, cleanupOnly in
+                    try await api.archiveSession(
+                        id: id,
+                        expectedGroup: expectedGroup,
+                        cleanupOnly: cleanupOnly
+                    )
                 },
                 fetchSessions: { try await api.listSessions() },
                 refreshSessions: { try? await sessionStore.refresh() }
@@ -464,7 +469,13 @@ final class SessionListModel {
         self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id, _ in try await sessionStore.archiveSession(sessionId: id) },
+            archiveSession: { @MainActor id, _, cleanupOnly in
+                if cleanupOnly {
+                    try await sessionStore.retryArchiveCleanup(sessionId: id)
+                } else {
+                    try await sessionStore.archiveSession(sessionId: id)
+                }
+            },
             fetchSessions: { @MainActor in
                 try await sessionStore.refresh()
                 return sessionStore.sessions
@@ -1156,16 +1167,22 @@ final class SessionListModel {
         let title = Self.sessionTitle(leader)
         let impact = SessionGroups.summarizeDissolve(targets.live, nowMs: nowMs())
         let description = Self.dissolveDescription(leaderTitle: title, count: targets.live.count, impact: impact)
+        let cleanupOnlyIds = Set(
+            targets.live
+                .filter { !$0.active && !SessionLifecycle.isLive($0.metadata?.lifecycleState) }
+                .map(\.id)
+        )
         return GroupDissolvePrompt(
             leaderId: leaderId,
             leaderTitle: title,
             count: targets.live.count,
             impact: impact,
-            description: description
+            description: description,
+            cleanupOnlySessionIds: cleanupOnlyIds
         )
     }
 
-    func dissolveGroup(leaderId: String) {
+    func dissolveGroup(leaderId: String, cleanupOnlySessionIds: Set<String>? = nil) {
         interactionVersion += 1
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
@@ -1183,6 +1200,7 @@ final class SessionListModel {
                 leader: leader,
                 allMembers: allMembers,
                 store: dissolveStore,
+                cleanupOnlySessionIds: cleanupOnlySessionIds,
                 archiveSession: ops.archiveSession,
                 fetchSessions: ops.fetchSessions,
                 refreshSessions: ops.refreshSessions,
@@ -1237,6 +1255,8 @@ final class SessionListModel {
                 format: String(localized: "%lld members are running. The leader is still running; review the group and dissolve it again."),
                 Int64(count)
             )
+        case .leaderReopened:
+            return String(localized: "The leader was reopened. Review the group before dissolving it again.")
         case .leaderFailed(let total):
             return String(
                 format: String(localized: "%lld of %lld sessions not archived."),
@@ -1313,15 +1333,17 @@ final class SessionListModel {
     /// `POST /sessions/:id/archive` with store-side optimistic removal for
     /// active sessions, or cleanup-only retry without removal when the row is
     /// already archived with an unconfirmed dissolve attempt.
-    func archiveSession(sessionId: String) {
+    func archiveSession(sessionId: String, cleanupOnly: Bool? = nil) {
         interactionVersion += 1
         let store = sessionStore
         let dissolveStore = self.dissolveStore
         let retrySnapshot = dissolveStore.captureSnapshot(sessionId: sessionId)
         let targetSession = store.sessions.first { $0.id == sessionId }
-        let retryOnly = targetSession?.active == false
+        let retryOnly = cleanupOnly ?? (
+            targetSession?.active == false
             && !SessionLifecycle.isLive(targetSession?.metadata?.lifecycleState)
             && (targetSession?.metadata?.archiveCleanupUnconfirmed == true || dissolveStore.isUnconfirmed(sessionId))
+        )
         Task {
             do {
                 if retryOnly {
@@ -1331,6 +1353,12 @@ final class SessionListModel {
                 }
                 dissolveStore.clearCaptured(retrySnapshot)
             } catch {
+                if let apiError = error as? APIError,
+                   apiError.status == 409,
+                   apiError.code == "session-reopened" {
+                    dissolveStore.clearCaptured(retrySnapshot)
+                    store.scheduleRefresh()
+                }
                 self.actionErrorTitle = nil
                 self.actionError = String(
                     format: String(localized: "Archive failed: %@"),

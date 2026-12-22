@@ -2135,7 +2135,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const [renameOpen, setRenameOpen] = useState(false)
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
-    const [archiveOpen, setArchiveOpen] = useState(false)
+    const [archiveDialog, setArchiveDialog] = useState<{
+        options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }
+    } | null>(null)
+    const archiveOpen = archiveDialog !== null
     const [dissolveOpen, setDissolveOpen] = useState(false)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
@@ -2315,17 +2318,20 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         || isLiveLifecycleState(s.metadata?.lifecycleState)
         || isHubUnconfirmedArchive
         || hasPendingArchiveRetry
-    const handleArchiveSession = () => archiveSession(
-        isCleanupRetryOnly
-            ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null, cleanupOnly: true }
-            : undefined
-    )
+    const archiveOptions = isCleanupRetryOnly
+        ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null, cleanupOnly: true }
+        : undefined
+    const handleArchiveSession = () => archiveSession(archiveOptions)
+    // Capture cleanup-only mode and expected membership when opening the
+    // confirmation dialog so an SSE in-place reopen before Confirm cannot
+    // downgrade a cleanup retry into an unguarded normal archive.
+    const openArchiveDialog = () => setArchiveDialog({ options: archiveOptions })
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
     const handleQuickArchive = async () => {
         if (archiveNeedsConfirmation) {
-            setArchiveOpen(true)
+            openArchiveDialog()
             return
         }
         try {
@@ -2640,7 +2646,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         })
                     }
                     : undefined}
-                onArchive={() => setArchiveOpen(true)}
+                onArchive={openArchiveDialog}
                 onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onLeaveGroup={api && groupLeaderId ? () => void handleSetGroup('leave') : undefined}
                 onLeadGroup={api && groupLeaderId ? () => void handleSetGroup('lead') : undefined}
@@ -2743,14 +2749,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
-            {archiveOpen ? (
+            {archiveDialog ? (
                 <ArchiveSessionDialog
                     isOpen={true}
-                    onClose={() => setArchiveOpen(false)}
+                    onClose={() => setArchiveDialog(null)}
                     sessionId={s.id}
                     sessionName={sessionName}
                     active={s.active}
-                    onConfirm={handleArchiveSession}
+                    onConfirm={() => archiveSession(archiveDialog.options)}
                     isPending={isPending}
                 />
             ) : null}

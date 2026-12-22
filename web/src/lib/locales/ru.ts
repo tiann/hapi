@@ -445,6 +445,7 @@ export default {
   'dialog.dissolveGroup.membersRunning': 'Участников в работе: {n}. Ведущая сессия продолжает работать; проверьте группу и распустите её снова.',
   'dialog.dissolveGroup.uncheckedMembers': 'Не удалось проверить, появились ли в группе новые участники. Ведущая сессия продолжает работать.',
   'dialog.dissolveGroup.membershipChanged': 'Состав группы изменился. Проверьте обновлённую группу перед повторным роспуском.',
+  'dialog.dissolveGroup.leaderReopened': 'Ведущая сессия была открыта заново. Проверьте группу перед повторным роспуском.',
   'dialog.reopen.errorTitle': 'Не удалось открыть сессию заново',
   'dialog.sessionFork.title': 'Форк сессии',
   'dialog.sessionFork.description': 'Создать новую сессию с последней завершённой точки? Текущая сессия не будет изменена.',

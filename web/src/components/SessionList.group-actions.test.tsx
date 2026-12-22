@@ -196,4 +196,88 @@ describe('group member actions', () => {
         await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead', { expectedGroupLeaderId: 'old-lead' }))
         await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] }))
     })
+
+    it('keeps cleanupOnly and expectedGroupLeaderId captured when Archive confirmation stays open across an in-place reopen', async () => {
+        const queryClient = new QueryClient()
+        const archiveSession = vi.fn(async () => {
+            throw new ApiError('Session is active; cleanup retry aborted', 409, 'session-reopened')
+        })
+        const api = {
+            archiveSession,
+            getReadStateScope: () => 'scope-1'
+        } as unknown as ApiClient
+        const archivedCleanup = makeSession({
+            id: 'cleanup-row',
+            active: false,
+            metadata: {
+                path: '/work/app',
+                name: 'Cleanup row',
+                lifecycleState: 'archived',
+                groupLeaderId: 'leader-1',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const reopenedLive = makeSession({
+            id: 'cleanup-row',
+            active: true,
+            metadata: {
+                path: '/work/app',
+                name: 'Cleanup row',
+                lifecycleState: 'active',
+                groupLeaderId: 'leader-1'
+            }
+        })
+
+        const view = render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[archivedCleanup]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByTitle('/work/app'))
+        openMenu('cleanup-row')
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }))
+        expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+        // SSE reopens the row in place while the confirmation dialog remains open.
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[reopenedLive]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => {
+            expect(archiveSession).toHaveBeenCalledWith('cleanup-row', {
+                expectedGroupLeaderId: 'leader-1',
+                cleanupOnly: true
+            })
+        })
+    })
 })

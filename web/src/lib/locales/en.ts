@@ -625,6 +625,7 @@ export default {
   'dialog.dissolveGroup.membersRunning': '{n} members are running. The leader is still running; review the group and dissolve it again.',
   'dialog.dissolveGroup.uncheckedMembers': 'Could not check the group for new members. The leader is still running.',
   'dialog.dissolveGroup.membershipChanged': 'Group membership changed. Review the updated group before dissolving it.',
+  'dialog.dissolveGroup.leaderReopened': 'The leader was reopened. Review the group before dissolving it again.',
   'dialog.reopen.errorTitle': 'Could not reopen session',
   'dialog.sessionFork.title': 'Fork session',
   'dialog.sessionFork.description': 'Create a new session from the latest completed point? The current session will not be changed.',

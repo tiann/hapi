@@ -110,8 +110,8 @@ describe('DissolveGroupDialog', () => {
             metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' }
         })
 
-        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
-        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             archiveCalls.push([id, opts])
         })
         const getSessions = vi.fn(async () => ({
@@ -160,8 +160,8 @@ describe('DissolveGroupDialog', () => {
         })
 
         let failFlaky = true
-        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
-        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             archiveCalls.push([id, opts])
             if (id === 'member-flaky' && failFlaky) {
                 throw new Error('cleanup not confirmed')
@@ -236,9 +236,9 @@ describe('DissolveGroupDialog', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(archiveCalls).toHaveLength(2))
-        // New leader must retry the unconfirmed member before archiving itself.
+        // New leader must retry the unconfirmed member with cleanupOnly before archiving itself.
         expect(archiveCalls).toEqual([
-            ['member-flaky', { expectedGroupLeaderId: 'heir' }],
+            ['member-flaky', { expectedGroupLeaderId: 'heir', cleanupOnly: true }],
             ['heir', { expectedGroupLeaderId: null }]
         ])
         expect(hasUnconfirmedArchive('scope-1', 'member-flaky')).toBe(false)
@@ -253,8 +253,8 @@ describe('DissolveGroupDialog', () => {
             JSON.stringify({ 'old-leader': ['member-legacy'] })
         )
 
-        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
-        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             archiveCalls.push([id, opts])
         })
         const heir = makeSummary({ id: 'heir' })
@@ -287,7 +287,7 @@ describe('DissolveGroupDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(archiveCalls).toHaveLength(2))
         expect(archiveCalls).toEqual([
-            ['member-legacy', { expectedGroupLeaderId: 'heir' }],
+            ['member-legacy', { expectedGroupLeaderId: 'heir', cleanupOnly: true }],
             ['heir', { expectedGroupLeaderId: null }]
         ])
         expect(JSON.parse(window.localStorage.getItem('hapi.dissolve-unconfirmed.v1:scope-1') ?? '{}')).toEqual({})
@@ -375,8 +375,8 @@ describe('DissolveGroupDialog', () => {
         newRender.unmount()
 
         // 4. Subsequent dissolve under heir still retries member-a even though it now reads as archived.
-        const retryCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
-        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+        const retryCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             retryCalls.push([id, opts])
         })
         const archivedMovedMember = makeSummary({
@@ -406,7 +406,7 @@ describe('DissolveGroupDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(retryCalls).toHaveLength(2))
         expect(retryCalls).toEqual([
-            ['member-a', { expectedGroupLeaderId: 'heir' }],
+            ['member-a', { expectedGroupLeaderId: 'heir', cleanupOnly: true }],
             ['heir', { expectedGroupLeaderId: null }]
         ])
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
@@ -486,9 +486,13 @@ describe('DissolveGroupDialog', () => {
         }
 
         let finishArchive!: () => void
-        const archiveSession = vi.fn(() => new Promise<void>((resolve) => {
-            finishArchive = resolve
-        }))
+        const archiveSession = vi.fn((id: string) => {
+            if (id !== 'member-a') return Promise.resolve()
+            return new Promise<void>((resolve) => {
+                finishArchive = resolve
+            })
+        })
+        const onClose = vi.fn()
 
         render(
             <QueryClientProvider client={new QueryClient()}>
@@ -505,7 +509,7 @@ describe('DissolveGroupDialog', () => {
                                 getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
-                            onClose={vi.fn()}
+                            onClose={onClose}
                         />
                     </I18nProvider>
                 </ToastProvider>
@@ -521,7 +525,8 @@ describe('DissolveGroupDialog', () => {
         expect(unrelatedRenders).toBe(1)
 
         finishArchive()
-        await waitFor(() => expect(screen.getByTestId('probe-member-a')).toHaveTextContent('none'))
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+        expect(screen.getByTestId('probe-member-a')).toHaveTextContent('none')
         expect(targetRenders).toBe(3)
         expect(unrelatedRenders).toBe(1)
     })
@@ -538,9 +543,13 @@ describe('DissolveGroupDialog', () => {
         window.localStorage.setItem(legacyKey, JSON.stringify({ 'leader-1': ['member-a'] }))
 
         let finishDelayedArchive!: () => void
-        const archiveSession = vi.fn(() => new Promise<void>((resolve) => {
-            finishDelayedArchive = resolve
-        }))
+        const archiveSession = vi.fn((id: string) => {
+            if (id !== 'member-a') return Promise.resolve()
+            return new Promise<void>((resolve) => {
+                finishDelayedArchive = resolve
+            })
+        })
+        const onViewClose = vi.fn()
 
         const view = render(
             <QueryClientProvider client={new QueryClient()}>
@@ -555,7 +564,7 @@ describe('DissolveGroupDialog', () => {
                                 getSessions: vi.fn(async () => ({ sessions: [leader, { ...member, active: false }] })),
                                 getReadStateScope: () => 'scope-1'
                             } as unknown as ApiClient}
-                            onClose={vi.fn()}
+                            onClose={onViewClose}
                         />
                     </I18nProvider>
                 </ToastProvider>
@@ -595,7 +604,8 @@ describe('DissolveGroupDialog', () => {
 
         // First archive's delayed success clears the older legacy entry but preserves the newer fallback retry.
         finishDelayedArchive()
-        await waitFor(() => expect(JSON.parse(window.localStorage.getItem(legacyKey) ?? '{}')).toEqual({}))
+        await waitFor(() => expect(onViewClose).toHaveBeenCalledTimes(1))
+        expect(JSON.parse(window.localStorage.getItem(legacyKey) ?? '{}')).toEqual({})
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
 
         view.unmount()
@@ -680,8 +690,8 @@ describe('DissolveGroupDialog', () => {
 
         // 2. Subsequent dissolve includes the archived-looking hub-unconfirmed member, confirms cleanup,
         // and proceeds cleanly to archive the leader with zero localStorage writes.
-        const retryCalls: Array<[string, { expectedGroupLeaderId?: string | null } | undefined]> = []
-        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null }) => {
+        const retryCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const retryArchive = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             retryCalls.push([id, opts])
         })
         render(
@@ -711,9 +721,230 @@ describe('DissolveGroupDialog', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
         await waitFor(() => expect(retryCalls).toEqual([
-            ['member-a', { expectedGroupLeaderId: 'leader-1' }],
+            ['member-a', { expectedGroupLeaderId: 'leader-1', cleanupOnly: true }],
             ['leader-1', { expectedGroupLeaderId: null }]
         ]))
         expect(window.localStorage.length).toBe(0)
+    })
+
+    it('sends cleanupOnly for an archived member retry and aborts before archiving the leader on 409 session-reopened', async () => {
+        const leader = makeSummary({ id: 'leader-1' })
+        const cleanupMember = makeSummary({
+            id: 'member-reopened',
+            active: false,
+            metadata: {
+                path: '/work/app',
+                name: 'Reopened member',
+                groupLeaderId: 'leader-1',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const activeMember = makeSummary({
+            id: 'member-live',
+            metadata: { path: '/work/app', name: 'Live member', groupLeaderId: 'leader-1' }
+        })
+
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const archiveSession = vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
+            archiveCalls.push([id, opts])
+            if (id === 'member-reopened') {
+                throw new ApiError('Session is active; cleanup retry aborted', 409, 'session-reopened')
+            }
+        })
+        const getSessions = vi.fn(async () => ({ sessions: [leader, cleanupMember, activeMember] }))
+        const onClose = vi.fn()
+
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[cleanupMember, activeMember]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession,
+                                getSessions,
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={onClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+        expect(archiveCalls).toEqual([
+            ['member-reopened', { expectedGroupLeaderId: 'leader-1', cleanupOnly: true }],
+            ['member-live', { expectedGroupLeaderId: 'leader-1' }]
+        ])
+        // Leader must not be archived and reopened member must not keep a failed local retry.
+        expect(getSessions).not.toHaveBeenCalled()
+        expect(hasUnconfirmedArchive('scope-1', 'member-reopened')).toBe(false)
+        expect(hasUnconfirmedArchive('scope-1', 'member-live')).toBe(false)
+    })
+
+    it('never stops an archived cleanup-only leader reopened while members archive (both pre-check and 409 session-reopened)', async () => {
+        const archivedLeader = makeSummary({
+            id: 'leader-1',
+            active: false,
+            metadata: {
+                path: '/work/app',
+                name: 'Leader',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const reopenedLeader = makeSummary({
+            id: 'leader-1',
+            active: true,
+            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'active' }
+        })
+        const activeMember = makeSummary({
+            id: 'member-1',
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' }
+        })
+        const archivedMember = makeSummary({
+            id: 'member-1',
+            active: false,
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1', lifecycleState: 'archived' }
+        })
+
+        // 1. Pre-leader getSessions already sees the leader reopened -> skips leader archive completely.
+        const firstCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const firstClose = vi.fn()
+        const firstView = render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={archivedLeader}
+                            members={[activeMember]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: vi.fn(async (id, opts) => { firstCalls.push([id, opts]) }),
+                                getSessions: vi.fn(async () => ({ sessions: [reopenedLeader, archivedMember] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={firstClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(firstClose).toHaveBeenCalledTimes(1))
+        expect(firstCalls).toEqual([['member-1', { expectedGroupLeaderId: 'leader-1' }]])
+        firstView.unmount()
+
+        // 2. Reopen races after getSessions -> leader request sends cleanupOnly: true and handles 409 session-reopened.
+        const secondCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const secondClose = vi.fn()
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={archivedLeader}
+                            members={[activeMember]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: vi.fn(async (id, opts) => {
+                                    secondCalls.push([id, opts])
+                                    if (id === 'leader-1') {
+                                        throw new ApiError('Session is active; cleanup retry aborted', 409, 'session-reopened')
+                                    }
+                                }),
+                                getSessions: vi.fn(async () => ({ sessions: [archivedLeader, archivedMember] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={secondClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(secondClose).toHaveBeenCalledTimes(1))
+        expect(secondCalls).toEqual([
+            ['member-1', { expectedGroupLeaderId: 'leader-1' }],
+            ['leader-1', { expectedGroupLeaderId: null, cleanupOnly: true }]
+        ])
+        expect(hasUnconfirmedArchive('scope-1', 'leader-1')).toBe(false)
+    })
+
+    it('freezes cleanupOnly targets when the dialog opens even if SSE reopens the leader before confirmation', async () => {
+        const archivedLeader = makeSummary({
+            id: 'leader-1',
+            active: false,
+            metadata: {
+                path: '/work/app',
+                name: 'Leader',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const reopenedLeader = makeSummary({
+            id: 'leader-1',
+            active: true,
+            metadata: { path: '/work/app', name: 'Leader', lifecycleState: 'active' }
+        })
+        const archivedMember = makeSummary({
+            id: 'member-1',
+            active: false,
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1', lifecycleState: 'archived' }
+        })
+
+        const calls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        const onClose = vi.fn()
+        const queryClient = new QueryClient()
+        const api = {
+            archiveSession: vi.fn(async (id: string, opts?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
+                calls.push([id, opts])
+                throw new ApiError('Session is active; cleanup retry aborted', 409, 'session-reopened')
+            }),
+            getSessions: vi.fn(async () => ({ sessions: [archivedLeader, archivedMember] })),
+            getReadStateScope: () => 'scope-1'
+        } as unknown as ApiClient
+
+        const view = render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={archivedLeader}
+                            members={[archivedMember]}
+                            leaderTitle="Leader"
+                            api={api}
+                            onClose={onClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        // SSE reopens the leader while the confirmation dialog is still open.
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={reopenedLeader}
+                            members={[archivedMember]}
+                            leaderTitle="Leader"
+                            api={api}
+                            onClose={onClose}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+        expect(calls).toEqual([['leader-1', { expectedGroupLeaderId: null, cleanupOnly: true }]])
     })
 })

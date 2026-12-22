@@ -611,12 +611,14 @@ public enum GroupDissolver {
         case membershipChanged
         case uncheckedMembers
         case membersRunning(count: Int)
+        case leaderReopened
         case leaderFailed(total: Int)
     }
 
     private enum MemberArchiveResult: Sendable {
         case succeeded
         case membershipChanged
+        case sessionReopened
         case failed
     }
 
@@ -625,11 +627,21 @@ public enum GroupDissolver {
         return apiError.status == 409 && apiError.code == "group-membership-changed"
     }
 
+    nonisolated private static func isSessionReopened(_ error: Error) -> Bool {
+        guard let apiError = error as? APIError else { return false }
+        return apiError.status == 409 && apiError.code == "session-reopened"
+    }
+
+    private static func isCleanupOnlyTarget(_ session: SessionSummary) -> Bool {
+        !session.active && !SessionLifecycle.isLive(session.metadata?.lifecycleState)
+    }
+
     public static func dissolve(
         leader: SessionSummary,
         allMembers: [SessionSummary],
         store: SessionGroupDissolveStore,
-        archiveSession: @escaping @Sendable (String, ArchiveGroupExpectation) async throws -> Void,
+        cleanupOnlySessionIds: Set<String>? = nil,
+        archiveSession: @escaping @Sendable (String, ArchiveGroupExpectation, Bool) async throws -> Void,
         fetchSessions: @escaping @Sendable () async throws -> [SessionSummary],
         refreshSessions: @escaping @MainActor () async -> Void,
         nowMs: @escaping @MainActor () -> Int = { Int(Date().timeIntervalSince1970 * 1000) }
@@ -649,30 +661,46 @@ public enum GroupDissolver {
         // Snapshot pre-existing retries and record a per-attempt token before
         // each request so a delayed success clears only those retries and its
         // own attempt without erasing retries created after an in-place reopen,
-        // while a 409 removes only this attempt's token.
+        // while a 409 removes only this attempt's token. Carry `cleanupOnly`
+        // for any target selected solely to finish archived Runner cleanup so
+        // an in-place reopen rejects with 409 `session-reopened`.
+        let forcedCleanupOnly = cleanupOnlySessionIds ?? []
+        let leaderCleanupOnly = forcedCleanupOnly.contains(leader.id) || Self.isCleanupOnlyTarget(leader)
+        var memberTargets: [(id: String, cleanupOnly: Bool)] = []
         var memberAttempts: [String: (token: UUID, snapshot: SessionGroupDissolveStore.CleanupSnapshot)] = [:]
         for member in targets.members {
             let snapshot = store.captureSnapshot(sessionId: member.id)
             let token = store.beginAttempt(sessionId: member.id, leaderId: leader.id)
             memberAttempts[member.id] = (token: token, snapshot: snapshot)
+            let cleanupOnly = forcedCleanupOnly.contains(member.id) || Self.isCleanupOnlyTarget(member)
+            memberTargets.append((id: member.id, cleanupOnly: cleanupOnly))
         }
 
         var failed = 0
         var membershipChanged = false
-        if !targets.members.isEmpty {
-            let memberIds = targets.members.map(\.id)
+        var reopenedMembers = 0
+        if !memberTargets.isEmpty {
             let expectedLeaderId = leader.id
             await withTaskGroup(of: (String, MemberArchiveResult).self) { group in
-                for id in memberIds {
+                for target in memberTargets {
+                    let targetId = target.id
+                    let targetCleanupOnly = target.cleanupOnly
                     group.addTask {
                         do {
-                            try await archiveSession(id, .member(leaderId: expectedLeaderId))
-                            return (id, .succeeded)
+                            try await archiveSession(
+                                targetId,
+                                .member(leaderId: expectedLeaderId),
+                                targetCleanupOnly
+                            )
+                            return (targetId, .succeeded)
                         } catch {
                             if Self.isGroupMembershipChanged(error) {
-                                return (id, .membershipChanged)
+                                return (targetId, .membershipChanged)
                             }
-                            return (id, .failed)
+                            if Self.isSessionReopened(error) {
+                                return (targetId, .sessionReopened)
+                            }
+                            return (targetId, .failed)
                         }
                     }
                 }
@@ -687,6 +715,11 @@ public enum GroupDissolver {
                             store.rejectAttempt(token: attempt.token)
                         }
                         membershipChanged = true
+                    case .sessionReopened:
+                        if let attempt = memberAttempts[id] {
+                            store.completeAttempt(token: attempt.token, snapshot: attempt.snapshot)
+                        }
+                        reopenedMembers += 1
                     case .failed:
                         if let attempt = memberAttempts[id] {
                             store.failAttempt(token: attempt.token)
@@ -700,18 +733,22 @@ public enum GroupDissolver {
         await refreshSessions()
 
         if failed > 0 {
-            return .membersFailed(failed: failed, total: targets.members.count)
+            return .membersFailed(failed: failed, total: memberTargets.count)
         }
         if membershipChanged {
             return .membershipChanged
+        }
+        if reopenedMembers > 0 {
+            return .membersRunning(count: reopenedMembers)
         }
         if !targets.includeLeader {
             return .succeeded
         }
 
         // Ask the hub again: the leader may have spawned another member
-        // since confirmation, an archived member can be reopened from
-        // another client, or leadership may have moved.
+        // since confirmation, an archived member or cleanup-only leader can
+        // be reopened from another client, or leadership may have moved.
+        let leaderPrecheckSnapshot = store.captureSnapshot(sessionId: leader.id)
         let latest: [SessionSummary]
         do {
             latest = try await fetchSessions()
@@ -736,10 +773,18 @@ public enum GroupDissolver {
             return .membersRunning(count: running)
         }
 
+        if leaderCleanupOnly,
+           let freshLeader = latest.first(where: { $0.id == leader.id }),
+           !Self.isCleanupOnlyTarget(freshLeader) {
+            store.clearCaptured(leaderPrecheckSnapshot)
+            await refreshSessions()
+            return .leaderReopened
+        }
+
         let leaderSnapshot = store.captureSnapshot(sessionId: leader.id)
         let leaderToken = store.beginAttempt(sessionId: leader.id, leaderId: leader.id)
         do {
-            try await archiveSession(leader.id, .leader)
+            try await archiveSession(leader.id, .leader, leaderCleanupOnly)
             store.completeAttempt(token: leaderToken, snapshot: leaderSnapshot)
             await refreshSessions()
             return .succeeded
@@ -748,6 +793,11 @@ public enum GroupDissolver {
                 store.rejectAttempt(token: leaderToken)
                 await refreshSessions()
                 return .membershipChanged
+            }
+            if Self.isSessionReopened(error) {
+                store.completeAttempt(token: leaderToken, snapshot: leaderSnapshot)
+                await refreshSessions()
+                return .leaderReopened
             }
             store.failAttempt(token: leaderToken)
             await refreshSessions()

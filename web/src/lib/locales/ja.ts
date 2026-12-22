@@ -516,6 +516,7 @@ export default {
   'dialog.dissolveGroup.membersRunning': 'メンバー {n} 件が実行中です。リーダーは実行中のままです。グループを確認してもう一度解散してください。',
   'dialog.dissolveGroup.uncheckedMembers': 'グループに新しいメンバーがいるか確認できませんでした。リーダーは実行中のままです。',
   'dialog.dissolveGroup.membershipChanged': 'グループのメンバー構成が変更されました。更新されたグループを確認してからもう一度解散してください。',
+  'dialog.dissolveGroup.leaderReopened': 'リーダーが再開されました。グループを確認してからもう一度解散してください。',
   'dialog.reopen.errorTitle': 'セッションを再開できませんでした',
   'dialog.sessionFork.title': 'セッションをフォーク',
   'dialog.sessionFork.description': '最後に完了した時点から新しいセッションを作成しますか？現在のセッションは変更されません。',

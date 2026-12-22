@@ -217,17 +217,30 @@ struct SessionGroupsTests {
     private actor ArchiveRecorder {
         var attempted: [String] = []
         var expectations: [String: ArchiveGroupExpectation] = [:]
+        var cleanupOnlyById: [String: Bool] = [:]
+        var fetchCount = 0
         var failIds: Set<String>
         var membershipChangedIds: Set<String>
-        init(failIds: Set<String> = [], membershipChangedIds: Set<String> = []) {
+        var sessionReopenedIds: Set<String>
+        init(
+            failIds: Set<String> = [],
+            membershipChangedIds: Set<String> = [],
+            sessionReopenedIds: Set<String> = []
+        ) {
             self.failIds = failIds
             self.membershipChangedIds = membershipChangedIds
+            self.sessionReopenedIds = sessionReopenedIds
         }
-        func archive(_ id: String, expectedGroup: ArchiveGroupExpectation) throws {
+        func recordFetch() { fetchCount += 1 }
+        func archive(_ id: String, expectedGroup: ArchiveGroupExpectation, cleanupOnly: Bool = false) throws {
             attempted.append(id)
             expectations[id] = expectedGroup
+            cleanupOnlyById[id] = cleanupOnly
             if membershipChangedIds.contains(id) {
                 throw APIError(status: 409, code: "group-membership-changed")
+            }
+            if sessionReopenedIds.contains(id) {
+                throw APIError(status: 409, code: "session-reopened")
             }
             if failIds.contains(id) {
                 throw APIError(status: 500, code: "cleanup not confirmed")
@@ -237,6 +250,7 @@ struct SessionGroupsTests {
         func resetAttempted() {
             attempted = []
             expectations = [:]
+            cleanupOnlyById = [:]
         }
     }
 
@@ -295,7 +309,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: allMembers,
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, self.archived(memberA), self.archived(memberB), memberDone] },
             refreshSessions: {}
         )
@@ -323,7 +337,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA, memberB],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, memberA, memberB] },
             refreshSessions: {}
         )
@@ -347,7 +361,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [detached, staying],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, detached, staying] },
             refreshSessions: { refreshed += 1 }
         )
@@ -381,7 +395,7 @@ struct SessionGroupsTests {
             leader: promotedHeir,
             allMembers: [archivedA, archivedOldLeader],
             store: reloadedStore,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [promotedHeir, archivedA, archivedOldLeader] },
             refreshSessions: {}
         )
@@ -412,9 +426,9 @@ struct SessionGroupsTests {
                 leader: oldLeader,
                 allMembers: [staleMember],
                 store: store,
-                archiveSession: { id, expected in
+                archiveSession: { id, expected, cleanupOnly in
                     await gate.pauseOldAttempt()
-                    try await oldRecorder.archive(id, expectedGroup: expected)
+                    try await oldRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
                 },
                 fetchSessions: { [oldLeader, staleMember] },
                 refreshSessions: {}
@@ -428,7 +442,7 @@ struct SessionGroupsTests {
             leader: heir,
             allMembers: [movedMember],
             store: store,
-            archiveSession: { id, expected in try await newFailRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await newFailRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [heir, movedMember] },
             refreshSessions: {}
         )
@@ -450,7 +464,7 @@ struct SessionGroupsTests {
             leader: heir,
             allMembers: [archivedMoved],
             store: store,
-            archiveSession: { id, expected in try await retryRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await retryRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [heir, archivedMoved] },
             refreshSessions: {}
         )
@@ -474,9 +488,9 @@ struct SessionGroupsTests {
                 leader: leader,
                 allMembers: [member],
                 store: store,
-                archiveSession: { id, expected in
+                archiveSession: { id, expected, cleanupOnly in
                     await gate.pauseOldAttempt()
-                    try await rejectedRecorder.archive(id, expectedGroup: expected)
+                    try await rejectedRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
                 },
                 fetchSessions: { [leader, member] },
                 refreshSessions: {}
@@ -489,7 +503,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [member],
             store: store,
-            archiveSession: { id, expected in try await failedRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await failedRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, member] },
             refreshSessions: {}
         )
@@ -520,9 +534,9 @@ struct SessionGroupsTests {
                 leader: oldLeader,
                 allMembers: [member],
                 store: store,
-                archiveSession: { id, expected in
+                archiveSession: { id, expected, cleanupOnly in
                     await gate.pauseOldAttempt()
-                    try await rejectedRecorder.archive(id, expectedGroup: expected)
+                    try await rejectedRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
                 },
                 fetchSessions: { [oldLeader, member] },
                 refreshSessions: {}
@@ -556,7 +570,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, self.archived(memberA), joined] },
             refreshSessions: {}
         )
@@ -570,7 +584,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, self.archived(memberA), starting] },
             refreshSessions: {},
             nowMs: { 100_000 + 30_000 }
@@ -584,7 +598,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { throw URLError(.notConnectedToInternet) },
             refreshSessions: {}
         )
@@ -602,7 +616,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [memberA],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, self.archived(memberA)] },
             refreshSessions: {}
         )
@@ -616,7 +630,7 @@ struct SessionGroupsTests {
             leader: archived(leader),
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [self.archived(leader), self.archived(memberA)] },
             refreshSessions: {}
         )
@@ -629,7 +643,7 @@ struct SessionGroupsTests {
             leader: archived(leader),
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id, expected in try await recorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [] },
             refreshSessions: {}
         )
@@ -654,11 +668,11 @@ struct SessionGroupsTests {
                 leader: oldLeader,
                 allMembers: [member],
                 store: store,
-                archiveSession: { id, expected in
+                archiveSession: { id, expected, cleanupOnly in
                     if id == "member-a" {
                         await gate.pauseOldAttempt()
                     }
-                    try await firstRecorder.archive(id, expectedGroup: expected)
+                    try await firstRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
                 },
                 fetchSessions: { [demotedOldLeader, self.archived(movedMember)] },
                 refreshSessions: {}
@@ -672,7 +686,7 @@ struct SessionGroupsTests {
             leader: heir,
             allMembers: [movedMember],
             store: store,
-            archiveSession: { id, expected in try await secondFailRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await secondFailRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [heir, movedMember] },
             refreshSessions: {}
         )
@@ -693,7 +707,7 @@ struct SessionGroupsTests {
             leader: heir,
             allMembers: [archivedMoved],
             store: store,
-            archiveSession: { id, expected in try await retryRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await retryRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [heir, archivedMoved] },
             refreshSessions: {}
         )
@@ -716,11 +730,11 @@ struct SessionGroupsTests {
                 leader: leader,
                 allMembers: [memberA],
                 store: store,
-                archiveSession: { id, expected in
+                archiveSession: { id, expected, cleanupOnly in
                     if id == "leader" {
                         await gate.pauseOldAttempt()
                     }
-                    try await firstRecorder.archive(id, expectedGroup: expected)
+                    try await firstRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
                 },
                 fetchSessions: { [leader, self.archived(memberA)] },
                 refreshSessions: {}
@@ -733,7 +747,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [archived(memberA)],
             store: store,
-            archiveSession: { id, expected in try await secondFailRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await secondFailRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, self.archived(memberA)] },
             refreshSessions: {}
         )
@@ -759,9 +773,9 @@ struct SessionGroupsTests {
                 leader: leader,
                 allMembers: [member],
                 store: store,
-                archiveSession: { id, expected in
+                archiveSession: { id, expected, cleanupOnly in
                     await gate.pauseOldAttempt()
-                    try await failRecorder.archive(id, expectedGroup: expected)
+                    try await failRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
                 },
                 fetchSessions: { [leader, member] },
                 refreshSessions: {}
@@ -800,7 +814,7 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [activeMember],
             store: store,
-            archiveSession: { id, expected in try await firstRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await firstRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, hubUnconfirmedMember, self.archived(activeMember)] },
             refreshSessions: {}
         )
@@ -815,12 +829,114 @@ struct SessionGroupsTests {
             leader: leader,
             allMembers: [hubUnconfirmedMember],
             store: store,
-            archiveSession: { id, expected in try await retryRecorder.archive(id, expectedGroup: expected) },
+            archiveSession: { id, expected, cleanupOnly in try await retryRecorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly) },
             fetchSessions: { [leader, confirmedMember] },
             refreshSessions: {}
         )
         #expect(retryOutcome == .succeeded)
         #expect(await retryRecorder.attempted == ["member-a", "leader"])
+        #expect(await retryRecorder.cleanupOnlyById == ["member-a": true, "leader": false])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+    }
+
+    @Test func cleanupOnlyMemberReopenedAbortsBeforeLeaderWithoutRetainingRetry() async {
+        let leader = makeSession("leader", active: true)
+        var reopenedMemberDraft = archived(makeSession("member-a", groupLeaderId: "leader"))
+        reopenedMemberDraft.metadata?.archiveCleanupUnconfirmed = true
+        let reopenedMember = reopenedMemberDraft
+        let activeMember = makeSession("member-b", active: true, groupLeaderId: "leader")
+
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let recorder = ArchiveRecorder(sessionReopenedIds: ["member-a"])
+        let outcome = await GroupDissolver.dissolve(
+            leader: leader,
+            allMembers: [reopenedMember, activeMember],
+            store: store,
+            archiveSession: { id, expected, cleanupOnly in
+                try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
+            },
+            fetchSessions: {
+                await recorder.recordFetch()
+                return [leader, reopenedMember, activeMember]
+            },
+            refreshSessions: {}
+        )
+        #expect(outcome == .membersRunning(count: 1))
+        #expect(await recorder.fetchCount == 0)
+        #expect(await recorder.attempted.sorted() == ["member-a", "member-b"])
+        #expect(await recorder.cleanupOnlyById == ["member-a": true, "member-b": false])
+        #expect(store.allUnconfirmedSessionIds.isEmpty)
+    }
+
+    @Test func cleanupOnlyLeaderReopenedDuringMemberArchiveIsNotStopped() async {
+        var archivedLeaderDraft = archived(makeSession("leader"))
+        archivedLeaderDraft.metadata?.archiveCleanupUnconfirmed = true
+        let archivedLeader = archivedLeaderDraft
+        let reopenedLeader = makeSession("leader", active: true)
+        let activeMember = makeSession("member-a", active: true, groupLeaderId: "leader")
+        let archivedMember = archived(activeMember)
+
+        // 1. Pre-leader fetchSessions observes the reopened leader -> stops before archiving leader.
+        let store1 = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let recorder1 = ArchiveRecorder()
+        let outcome1 = await GroupDissolver.dissolve(
+            leader: archivedLeader,
+            allMembers: [activeMember],
+            store: store1,
+            archiveSession: { id, expected, cleanupOnly in
+                try await recorder1.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
+            },
+            fetchSessions: { [reopenedLeader, archivedMember] },
+            refreshSessions: {}
+        )
+        #expect(outcome1 == .leaderReopened)
+        #expect(await recorder1.attempted == ["member-a"])
+        #expect(store1.allUnconfirmedSessionIds.isEmpty)
+
+        // 2. Reopen races after fetchSessions -> sends cleanupOnly: true and handles 409 session-reopened.
+        let store2 = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let recorder2 = ArchiveRecorder(sessionReopenedIds: ["leader"])
+        let outcome2 = await GroupDissolver.dissolve(
+            leader: archivedLeader,
+            allMembers: [activeMember],
+            store: store2,
+            archiveSession: { id, expected, cleanupOnly in
+                try await recorder2.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
+            },
+            fetchSessions: { [archivedLeader, archivedMember] },
+            refreshSessions: {}
+        )
+        #expect(outcome2 == .leaderReopened)
+        #expect(await recorder2.attempted == ["member-a", "leader"])
+        #expect(await recorder2.cleanupOnlyById == ["member-a": false, "leader": true])
+        #expect(store2.allUnconfirmedSessionIds.isEmpty)
+    }
+
+    @Test func forcedCleanupOnlyIdsProtectLeaderReopenedWhilePromptWasOpen() async {
+        let reopenedLeader = makeSession("leader", active: true)
+        let archivedMember = archived(makeSession("member-a", groupLeaderId: "leader"))
+        let store = SessionGroupDissolveStore(scope: "test", defaults: nil)
+        let recorder = ArchiveRecorder(sessionReopenedIds: ["leader"])
+
+        // Prompt captured leader as cleanup-only before SSE reopened it;
+        // even if fetchSessions still had an archived snapshot, cleanupOnly: true is sent.
+        var staleArchivedLeaderDraft = archived(makeSession("leader"))
+        staleArchivedLeaderDraft.metadata?.archiveCleanupUnconfirmed = true
+        let staleArchivedLeader = staleArchivedLeaderDraft
+        let outcome = await GroupDissolver.dissolve(
+            leader: reopenedLeader,
+            allMembers: [archivedMember],
+            store: store,
+            cleanupOnlySessionIds: ["leader"],
+            archiveSession: { id, expected, cleanupOnly in
+                try await recorder.archive(id, expectedGroup: expected, cleanupOnly: cleanupOnly)
+            },
+            fetchSessions: { [staleArchivedLeader, archivedMember] },
+            refreshSessions: {}
+        )
+        #expect(outcome == .leaderReopened)
+        #expect(await recorder.attempted == ["leader"])
+        #expect(await recorder.cleanupOnlyById == ["leader": true])
         #expect(store.allUnconfirmedSessionIds.isEmpty)
     }
 }
