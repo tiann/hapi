@@ -164,6 +164,36 @@ describe('cursorLegacyRemoteLauncher', () => {
         expect(args).not.toContain('acp');
     });
 
+    it('launches the runner-selected HAPI_CURSOR_PATH binary on resume instead of PATH agent', async () => {
+        const selectedDir = mkdtempSync(join(tmpdir(), 'hapi-legacy-cursor-selected-'));
+        const previousSelected = process.env.HAPI_CURSOR_PATH;
+        const windows = process.platform === 'win32';
+        const selected = join(selectedDir, windows ? 'cursor-selected.cmd' : 'cursor-selected');
+        try {
+            writeFileSync(selected, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(selected, 0o755);
+            }
+            process.env.HAPI_CURSOR_PATH = selected;
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+            queue.push('hello', { permissionMode: 'default' });
+            queue.close();
+            const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+            await cursorLegacyRemoteLauncher(makeSession(queue, makeClient()));
+
+            const command = spawnMock.mock.calls[0]?.[0] as string;
+            expect(command.toLowerCase()).toBe(selected.toLowerCase());
+            expect(command.toLowerCase()).not.toBe(join(fakeAgentDir!, windows ? 'agent.cmd' : 'agent').toLowerCase());
+        } finally {
+            if (previousSelected === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousSelected;
+            rmSync(selectedDir, { recursive: true, force: true });
+        }
+    });
+
     it('launches the PATH-resolved Cursor binary instead of a bare agent command', async () => {
         const windows = process.platform === 'win32';
         const agentPath = join(fakeAgentDir!, windows ? 'agent.cmd' : 'agent');

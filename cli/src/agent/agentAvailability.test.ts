@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as codexExecutable from '@/codex/utils/codexExecutable'
-import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { executableCandidates, getAgentLaunchCommand, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
@@ -74,6 +74,36 @@ describe('agent executable resolution', () => {
             cwd: workspace,
             pathExt,
         })).not.toBe(trustedAgent)
+    })
+
+    it('selects an absolute HAPI_CURSOR_PATH for Cursor launch and availability', async () => {
+        const pathDir = await mkdtemp(join(tmpdir(), 'hapi-cursor-path-'))
+        const selectedDir = await mkdtemp(join(tmpdir(), 'hapi-cursor-selected-'))
+        const pathAgent = await makeExecutable(pathDir, 'agent')
+        const selected = await makeExecutable(selectedDir, 'cursor-selected')
+
+        expect(getAgentLaunchCommand('cursor', { HAPI_CURSOR_PATH: selected, PATH: pathDir })).toBe(selected)
+        expect(resolveCursorLaunchCommand({ HAPI_CURSOR_PATH: selected, PATH: pathDir })).toBe(selected)
+        expect(resolveCursorLaunchCommand({ PATH: pathDir })).toBe(pathAgent)
+        expect(getAgentAvailability('cursor', {
+            HAPI_CURSOR_PATH: selected,
+            PATH: pathDir,
+        })).toEqual({ agent: 'cursor', available: true })
+    })
+
+    it('fails closed on a relative HAPI_CURSOR_PATH instead of searching PATH', async () => {
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-cursor-relative-'))
+        await mkdir(join(workspace, 'bin'), { recursive: true })
+        await makeExecutable(join(workspace, 'bin'), 'agent')
+
+        expect(resolveCursorLaunchCommand({
+            HAPI_CURSOR_PATH: 'bin/agent',
+            PATH: join(workspace, 'bin'),
+        })).toBeNull()
+        expect(getAgentAvailability('cursor', {
+            HAPI_CURSOR_PATH: 'bin/agent',
+            PATH: join(workspace, 'bin'),
+        })).toEqual({ agent: 'cursor', available: false, reason: 'invalid_configuration' })
     })
 
     it('reports missing executables without invoking them', () => {

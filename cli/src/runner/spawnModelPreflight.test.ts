@@ -476,6 +476,30 @@ describe('checkSpawnModel', () => {
         expect(checkSpawnModel('codex', 'gpt-5')).toEqual({ ok: true });
     });
 
+    it('fingerprints the Cursor binary selected by the runner HAPI_CURSOR_PATH on resume', () => {
+        const pathAgent = installFakeCursorAgent();
+        const selectedDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-runner-selected-'));
+        const selected = writeCursorAgentFixture(selectedDir);
+        const previousSelected = process.env.HAPI_CURSOR_PATH;
+        try {
+            process.env.HAPI_CURSOR_PATH = selected;
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+
+            expect(getResolvedCursorExecutableIdentity()?.path).toBe(selected);
+            expect(getResolvedCursorExecutableIdentity()?.path).not.toBe(pathAgent.path);
+            expect(checkSpawnModel('cursor', 'gpt-5', { resumeSessionId: 'cursor-native-id' })).toEqual({ ok: true });
+        } finally {
+            if (previousSelected === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousSelected;
+            pathAgent.restore();
+            rmSync(selectedDir, { recursive: true, force: true });
+        }
+    });
+
     it('does not reject a resume whose saved model is absent from the catalog', () => {
         const fake = installFakeCursorAgent();
         try {

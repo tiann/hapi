@@ -19,6 +19,20 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     pi: 'pi',
 }
 
+function isAbsoluteLaunchPath(value: string): boolean {
+    return isAbsolute(value) || win32.isAbsolute(value)
+}
+
+/** Operator-selected Cursor executable. Relative values fail closed. */
+export function getCursorPathOverride(
+    env: LaunchEnvironment = process.env,
+): { kind: 'unset' } | { kind: 'absolute'; path: string } | { kind: 'relative'; path: string } {
+    const selected = env.HAPI_CURSOR_PATH?.trim()
+    if (!selected) return { kind: 'unset' }
+    if (!isAbsoluteLaunchPath(selected)) return { kind: 'relative', path: selected }
+    return { kind: 'absolute', path: selected }
+}
+
 /** Command source shared by availability preflight and agent launchers. */
 export function getAgentLaunchCommand(
     flavor: AgentFlavor,
@@ -27,6 +41,14 @@ export function getAgentLaunchCommand(
     if (flavor === 'claude') return env.HAPI_CLAUDE_PATH?.trim() || DEFAULT_COMMANDS.claude
     if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
+    if (flavor === 'cursor') {
+        const override = getCursorPathOverride(env)
+        if (override.kind === 'absolute') return override.path
+        // Relative values must not fall through to PATH/`agent`; callers that
+        // resolve Cursor go through resolveCursorLaunchCommand, which returns null.
+        if (override.kind === 'relative') return override.path
+        return DEFAULT_COMMANDS.cursor
+    }
     return DEFAULT_COMMANDS[flavor]
 }
 
@@ -58,9 +80,13 @@ export function getCursorResolveCwd(
 export function resolveCursorLaunchCommand(
     env: LaunchEnvironment = process.env,
 ): string | null {
+    const override = getCursorPathOverride(env)
+    if (override.kind === 'relative') {
+        return null
+    }
     return resolveExecutable(getAgentLaunchCommand('cursor', env), {
         cwd: getCursorResolveCwd(env),
-        pathValue: env.PATH,
+        pathValue: override.kind === 'absolute' ? '' : env.PATH,
         pathExt: env.PATHEXT,
         env,
     })
