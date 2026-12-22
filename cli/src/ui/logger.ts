@@ -265,13 +265,10 @@ export class Logger {
       return
     }
 
-    if (this.bytesWrittenToFile + recordBytes > writeBudget) {
-      // One oversized record must not silence later records that still fit.
-      // Only an exhausted remaining budget ends local writes.
-      if (recordBytes > writeBudget) {
-        return
-      }
-      this.writeCapSentinelIfFits()
+    const remainingBudget = writeBudget - this.bytesWrittenToFile
+    if (recordBytes > remainingBudget) {
+      // Skip only this record. A later shorter diagnostic may still fit.
+      this.sealIfNoUsefulRecordFits(writeBudget)
       return
     }
 
@@ -279,6 +276,7 @@ export class Logger {
     try {
       this.appendFile(this.logFilePath, logLine)
       this.bytesWrittenToFile += recordBytes
+      this.sealIfNoUsefulRecordFits(writeBudget)
     } catch (appendError) {
       // appendFileSync can persist a prefix and then throw ENOSPC. The
       // success-only counter would then understate the file, and later
@@ -317,6 +315,18 @@ export class Logger {
       this.capNoticeReserveBytes = Buffer.byteLength(this.capNoticeLine())
     }
     return this.capNoticeReserveBytes
+  }
+
+  private minUsefulRecordBytes(): number {
+    // Smallest debug() line: timestamp prefix, empty message, trailing space
+    // and newline. If less than this remains, no later record can fit.
+    return Buffer.byteLength(`[${this.localTimezoneTimestamp()}]  \n`)
+  }
+
+  private sealIfNoUsefulRecordFits(writeBudget: number): void {
+    if (writeBudget - this.bytesWrittenToFile < this.minUsefulRecordBytes()) {
+      this.writeCapSentinelIfFits()
+    }
   }
 
   private writeCapSentinelIfFits(): void {

@@ -65,6 +65,29 @@ describe('Logger size cap', () => {
         expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
     })
 
+    it('keeps later short records after skipping one that exceeds only the remaining budget', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 500
+        const logger = new Logger(logFilePath, cap)
+
+        for (let i = 0; i < 8; i++) {
+            logger.debug('pad', { i, n: 'xxxx' })
+        }
+        const sizeAfterPad = statSync(logFilePath).size
+        expect(sizeAfterPad).toBeGreaterThan(200)
+        expect(sizeAfterPad).toBeLessThan(cap)
+
+        // Fits an empty file's write budget, but not the space left after pad.
+        logger.debug('M'.repeat(220))
+        expect(readFileSync(logFilePath, 'utf8')).not.toContain('M'.repeat(40))
+
+        logger.debug('short after remainder miss')
+        const contents = readFileSync(logFilePath, 'utf8')
+        expect(contents).toContain('short after remainder miss')
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+    })
+
     it('counts multibyte UTF-8 records against the remaining budget', () => {
         scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
         const logFilePath = join(scratchDir, 'test.log')
