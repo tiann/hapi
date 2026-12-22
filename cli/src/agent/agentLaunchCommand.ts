@@ -76,15 +76,22 @@ export function resolveExecutable(
     } = {},
 ): string | null {
     const platform = options.platform ?? process.platform
+    const pathApi = platform === 'win32' ? win32 : posix
+    const cwd = options.cwd ?? process.cwd()
+    const absoluteCandidate = (path: string): string => (
+        pathApi.isAbsolute(path) ? path : pathApi.resolve(cwd, path)
+    )
     const isExecutable = options.isExecutable ?? ((path: string) => {
         try {
-            if (!existsSync(path) || !statSync(path).isFile()) return false
-            if (platform !== 'win32') accessSync(path, constants.X_OK)
+            const candidate = absoluteCandidate(path)
+            if (!existsSync(candidate) || !statSync(candidate).isFile()) return false
+            if (platform !== 'win32') accessSync(candidate, constants.X_OK)
             return true
         } catch {
             return false
         }
     })
 
-    return executableCandidates(command, options).find(isExecutable) ?? null
+    const resolved = executableCandidates(command, options).find(isExecutable)
+    return resolved ? absoluteCandidate(resolved) : null
 }

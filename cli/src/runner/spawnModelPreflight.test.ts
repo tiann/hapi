@@ -167,6 +167,40 @@ describe('checkSpawnModel', () => {
         }
     });
 
+    it('allows a missing model when only the spawn cwd has the relative PATH Cursor binary', () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-runner-fallback-'));
+        const spawnRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-spawn-relpath-'));
+        const fallbackRoot = mkdtempSync(join(tmpdir(), 'hapi-cursor-fallback-bin-'));
+        const previousCwd = process.cwd();
+        const previousPath = process.env.PATH;
+        try {
+            mkdirSync(join(spawnRoot, 'bin'), { recursive: true });
+            const spawnAgent = join(spawnRoot, 'bin', 'agent');
+            const fallbackAgent = join(fallbackRoot, 'agent');
+            writeFileSync(spawnAgent, '#!/bin/sh\nexit 0\n');
+            writeFileSync(fallbackAgent, '#!/bin/sh\nexit 0\n');
+            chmodSync(spawnAgent, 0o755);
+            chmodSync(fallbackAgent, 0o755);
+            process.env.PATH = `bin${delimiter}${fallbackRoot}`;
+            process.chdir(runnerRoot);
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            expect(checkSpawnModel('cursor', 'gpt-5', { cwd: spawnRoot })).toEqual({ ok: true });
+        } finally {
+            process.chdir(previousCwd);
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(runnerRoot, { recursive: true, force: true });
+            rmSync(spawnRoot, { recursive: true, force: true });
+            rmSync(fallbackRoot, { recursive: true, force: true });
+        }
+    });
+
     it('allows a missing model when the Cursor executable is newer than a still-fresh catalog', () => {
         const fake = installFakeCursorAgent();
         try {
