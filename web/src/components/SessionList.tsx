@@ -3772,10 +3772,14 @@ export function SessionList(props: {
         setFoldedPinnedIds(null)
     }, [pinnedFiltering, listView.unreadOnly, listView.status, showScratchlistOnly, showActiveOnly,
         showWorkingOnly, showBlockedOnly, activeMachineFilter])
+    useEffect(() => {
+        // Applying or editing a date range starts a new search even without text.
+        if (timeRange?.start !== undefined) setFoldedPinnedIds(null)
+    }, [timeRange?.start, timeRange?.end])
     const resetPinnedForSearch = useEffectEvent(() => {
         // Clearing search under another filter can leave exactly the same pins.
         // Keep their explicit fold unless the wider results reveal another pin.
-        if (isSearchFiltering || globalPinnedSessions.some(session => !foldedPinnedIds?.has(session.id))) {
+        if (normalizedQuery.length > 0 || globalPinnedSessions.some(session => !foldedPinnedIds?.has(session.id))) {
             setFoldedPinnedIds(null)
         }
     })
