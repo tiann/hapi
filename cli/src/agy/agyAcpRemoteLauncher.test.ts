@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -3095,9 +3095,17 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
     const consumedSteer = (client: ReturnType<typeof makeClient>, localId: string) =>
         client.emitMessagesConsumed.mock.calls.filter(([ids, opts]) =>
             (ids as string[])[0] === localId && (opts as { steered?: boolean } | undefined)?.steered === true).length;
-    const writeSteps = (steps: Array<{ source: string; type: string; content?: string }>) => {
-        const lines = steps.map((step) => JSON.stringify({ step_index: nextStep++, status: 'DONE', ...step }));
+    const writeSteps = (steps: Array<{ source: string; type: string; content?: string; truncated_fields?: string[]; step_index?: number }>) => {
+        const lines = steps.map((step) => JSON.stringify({
+            status: 'DONE',
+            ...step,
+            step_index: step.step_index ?? nextStep++
+        }));
         writeFileSync(join(logsDir, 'transcript.jsonl'), `${lines.join('\n')}\n`, { flag: 'a' });
+    };
+    const writeFullSteps = (steps: Array<{ step_index: number; source: string; type: string; content?: string }>) => {
+        const lines = steps.map((step) => JSON.stringify({ status: 'DONE', ...step }));
+        writeFileSync(join(logsDir, 'transcript_full.jsonl'), `${lines.join('\n')}\n`, { flag: 'a' });
     };
     const userInput = (text: string) => ({
         source: 'USER_EXPLICIT',
@@ -3202,11 +3210,12 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         const { queue, client, run, release } = await heldTurn(backend);
         writeSteps([userInput('run the tests')]);
         queue.push('also lint', REVIEW, 'steer-1');
-        queue.push('also lint', REVIEW, 'steer-2');
         expect(await steer(client, 'steer-1')).toEqual({ steered: true });
-        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
         writeSteps([userInput('also lint')]);
         await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(1), { timeout: 3_000 });
+
+        queue.push('also lint', REVIEW, 'steer-2');
+        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
 
         // agy (1.5.8 and earlier) echoes the first steer after its row is read.
         backend.echo!('also lint');
@@ -3267,6 +3276,260 @@ describe('AgyAcpRemoteLauncher steer confirmed from the transcript', () => {
         queue.close();
         await run;
     });
+
+    it('keeps a row pending across identical steers until a late refusal disambiguates ownership', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        queue.push('also lint', REVIEW, 'refused');
+        queue.push('also lint', REVIEW, 'taken');
+        expect(await steer(client, 'refused')).toEqual({ steered: true });
+        expect(await steer(client, 'taken')).toEqual({ steered: true });
+
+        // Second steer's row lands before the first steer's refusal arrives.
+        writeSteps([userInput('also lint')]);
+        await new Promise((resolve) => setTimeout(resolve, 1_800));
+        expect(consumedSteer(client, 'refused')).toBe(0);
+        expect(consumedSteer(client, 'taken')).toBe(0);
+
+        // Once the first steer's refusal arrives, the pending row confirms the second steer.
+        backend.steerCompletions[0]!.answer('refused');
+        await vi.waitFor(() => expect(consumedSteer(client, 'taken')).toBe(1), { timeout: 2_000 });
+        expect(consumedSteer(client, 'refused')).toBe(0);
+
+        backend.steerCompletions[0]!.reject(Object.assign(new Error('refused'), { code: -32603 }));
+        await vi.waitFor(() => expect(queue.size()).toBe(1));
+        expect(consumedSteer(client, 'refused')).toBe(0);
+        release();
+        backend.steerCompletions[1]!.resolve('end_turn');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+    });
+
+    it('confirms two identical steers once both of their transcript rows arrive', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        queue.push('also lint', REVIEW, 'steer-1');
+        queue.push('also lint', REVIEW, 'steer-2');
+        expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
+
+        writeSteps([userInput('also lint')]);
+        await new Promise((resolve) => setTimeout(resolve, 1_800));
+        expect(consumedSteer(client, 'steer-1')).toBe(0);
+        expect(consumedSteer(client, 'steer-2')).toBe(0);
+
+        writeSteps([userInput('also lint')]);
+        await vi.waitFor(() => {
+            expect(consumedSteer(client, 'steer-1')).toBe(1);
+            expect(consumedSteer(client, 'steer-2')).toBe(1);
+        }, { timeout: 3_000 });
+        await endTurn(backend, client, queue, run, release);
+    });
+
+    it('does not let staggered Stop cancellations transfer a recorded row to a later identical steer', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        queue.push('also lint', REVIEW, 'steer-1');
+        expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+        // First steer is recorded before the second identical steer is sent.
+        writeSteps([userInput('also lint')]);
+        queue.push('also lint', REVIEW, 'steer-2');
+        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
+
+        // First steer cancels before the poll runs; second steer settles later.
+        backend.onCancel = () => {
+            backend.steerCompletions[0]!.resolve('cancelled');
+        };
+        await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        // steer-1 stays eligible for its own row; steer-2 must not steal it.
+        expect(consumedSteer(client, 'steer-1')).toBe(1);
+        expect(consumedSteer(client, 'steer-2')).toBe(0);
+
+        backend.steerCompletions[1]!.resolve('cancelled');
+        release();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(consumedSteer(client, 'steer-1')).toBe(1);
+        expect(consumedSteer(client, 'steer-2')).toBe(0);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-2']);
+        expect(client.emitSteerIndeterminate).not.toHaveBeenCalledWith(['steer-1']);
+        queue.close();
+        await run;
+    });
+
+    it('holds both identical steers indeterminate on staggered Stop when only one ambiguous row exists', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        queue.push('also lint', REVIEW, 'steer-1');
+        queue.push('also lint', REVIEW, 'steer-2');
+        expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
+
+        writeSteps([userInput('also lint')]);
+        backend.onCancel = () => {
+            backend.steerCompletions[0]!.resolve('cancelled');
+        };
+        await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        expect(consumedSteer(client, 'steer-1')).toBe(0);
+        expect(consumedSteer(client, 'steer-2')).toBe(0);
+
+        backend.steerCompletions[1]!.resolve('cancelled');
+        release();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(consumedSteer(client, 'steer-1')).toBe(0);
+        expect(consumedSteer(client, 'steer-2')).toBe(0);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-2']);
+        queue.close();
+        await run;
+    });
+
+    it('does not match a steer spanning the boundary of two folded steers', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        queue.push('run tests', REVIEW, 'steer-1');
+        queue.push('fix lint', REVIEW, 'steer-2');
+        queue.push('tests fix lint', REVIEW, 'steer-span');
+        expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-2')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-span')).toEqual({ steered: true });
+
+        writeSteps([userInput('run tests\n\nfix lint')]);
+        await vi.waitFor(() => {
+            expect(consumedSteer(client, 'steer-1')).toBe(1);
+            expect(consumedSteer(client, 'steer-2')).toBe(1);
+        }, { timeout: 3_000 });
+        expect(consumedSteer(client, 'steer-span')).toBe(0);
+
+        await endTurn(backend, client, queue, run, release);
+        expect(consumedSteer(client, 'steer-span')).toBe(1);
+    });
+
+    it('waits to confirm a folded row when its split is ambiguous until a refusal resolves it', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        queue.push('alpha', REVIEW, 'steer-a');
+        queue.push('beta', REVIEW, 'steer-b');
+        queue.push('alpha\n\nbeta', REVIEW, 'steer-combined');
+        expect(await steer(client, 'steer-a')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-b')).toEqual({ steered: true });
+        expect(await steer(client, 'steer-combined')).toEqual({ steered: true });
+
+        writeSteps([userInput('alpha\n\nbeta')]);
+        await new Promise((resolve) => setTimeout(resolve, 1_800));
+        expect(consumedSteer(client, 'steer-a')).toBe(0);
+        expect(consumedSteer(client, 'steer-b')).toBe(0);
+        expect(consumedSteer(client, 'steer-combined')).toBe(0);
+
+        backend.steerCompletions[2]!.answer('refused');
+        await vi.waitFor(() => {
+            expect(consumedSteer(client, 'steer-a')).toBe(1);
+            expect(consumedSteer(client, 'steer-b')).toBe(1);
+        }, { timeout: 2_000 });
+        expect(consumedSteer(client, 'steer-combined')).toBe(0);
+
+        backend.steerCompletions[2]!.reject(Object.assign(new Error('refused'), { code: -32603 }));
+        await vi.waitFor(() => expect(queue.size()).toBe(1));
+        release();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        backend.steerCompletions[1]!.resolve('end_turn');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+    });
+
+    it('keeps a truncated long steer row pending until transcript_full.jsonl supplies its full content', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, release } = await heldTurn(backend);
+        writeSteps([userInput('run the tests')]);
+        const longSteer = `please check ${'detail '.repeat(80)}end`;
+        queue.push(longSteer, REVIEW, 'steer-long');
+        expect(await steer(client, 'steer-long')).toEqual({ steered: true });
+
+        const stepIndex = nextStep++;
+        writeSteps([{
+            step_index: stepIndex,
+            source: 'USER_EXPLICIT',
+            type: 'USER_INPUT',
+            content: '<USER_REQUEST>\nplease check ... [truncated]\n</USER_REQUEST>',
+            truncated_fields: ['content']
+        }]);
+        // First poll sees only the truncated compact row and must not skip past it.
+        await new Promise((resolve) => setTimeout(resolve, 1_600));
+        expect(consumedSteer(client, 'steer-long')).toBe(0);
+
+        // Full row lands later at the same step_index.
+        writeFullSteps([{ step_index: stepIndex, ...userInput(longSteer) }]);
+        await vi.waitFor(() => expect(consumedSteer(client, 'steer-long')).toBe(1), { timeout: 3_000 });
+        await endTurn(backend, client, queue, run, release);
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'does not let historical rows confirm a steer when the transcript was unreadable at turn start and dispatch',
+        async () => {
+            // Historical matching user row exists in transcript before the session resumes.
+            writeSteps([userInput('also lint'), modelStep()]);
+            const transcriptPath = join(logsDir, 'transcript.jsonl');
+            chmodSync(logsDir, 0o000);
+            try {
+                const backend = new FakeAgyBackend();
+                const { queue, client, run, release } = await heldTurn(backend);
+                queue.push('also lint', REVIEW, 'steer-1');
+                expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+
+                // Reads recover before agy takes the new steer.
+                chmodSync(logsDir, 0o700);
+                chmodSync(transcriptPath, 0o600);
+                await new Promise((resolve) => setTimeout(resolve, 1_600));
+                expect(consumedSteer(client, 'steer-1')).toBe(0);
+
+                // Falls back cleanly to echo / turn-end confirmation.
+                await endTurn(backend, client, queue, run, release);
+                expect(consumedSteer(client, 'steer-1')).toBe(1);
+            } finally {
+                chmodSync(logsDir, 0o700);
+                chmodSync(transcriptPath, 0o600);
+            }
+        }
+    );
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+        'does not use a stale cached transcript boundary when open fails at steer dispatch',
+        async () => {
+            const backend = new FakeAgyBackend();
+            const { queue, client, run, release } = await heldTurn(backend);
+            // Populate the reader cache with the prompt row.
+            writeSteps([userInput('run the tests'), modelStep()]);
+            // Another historical row is appended, then the file becomes unreadable before steer dispatch.
+            writeSteps([userInput('also lint'), modelStep()]);
+            const transcriptPath = join(logsDir, 'transcript.jsonl');
+            chmodSync(transcriptPath, 0o000);
+            try {
+                queue.push('also lint', REVIEW, 'steer-1');
+                expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+
+                // Reads recover without agy having taken steer-1 yet.
+                chmodSync(transcriptPath, 0o600);
+                await new Promise((resolve) => setTimeout(resolve, 1_600));
+                expect(consumedSteer(client, 'steer-1')).toBe(0);
+
+                await endTurn(backend, client, queue, run, release);
+                expect(consumedSteer(client, 'steer-1')).toBe(1);
+            } finally {
+                chmodSync(transcriptPath, 0o600);
+            }
+        }
+    );
 });
 
 describe('AgyAcpRemoteLauncher questions (agy ask_question)', () => {

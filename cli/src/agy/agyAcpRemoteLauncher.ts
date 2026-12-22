@@ -46,6 +46,8 @@ import {
     inspectAgyReactiveSteps,
     inspectSyntheticBackgroundCommandMatch,
     readAgyTranscriptStepsAfter,
+    readFreshAgyTranscriptLatestStepIndex,
+    readFreshAgyTranscriptStepsAfter,
     readLatestAgyTranscriptStepIndex,
     resolveAgyBackgroundTaskIds,
     supportsAgyLiveIdleWakeups,
@@ -278,18 +280,115 @@ function agyTurnConfigKey(mode: AgyMode): string {
     });
 }
 
+function normalizeTranscriptText(text: string): string {
+    return text.replace(/\r\n?/g, '\n').trim();
+}
+
 /** A steer's text as agy writes it into a transcript USER_INPUT step (no images). */
 function promptTextForTranscript(prompt: PromptContent[]): string {
-    return normalizeEcho(prompt
-        .map((block) => block.type === 'text' ? block.text : '')
-        .join(' '));
+    return prompt
+        .filter((block): block is Extract<PromptContent, { type: 'text' }> => block.type === 'text')
+        .map((block) => normalizeTranscriptText(block.text))
+        .filter((part) => part.length > 0)
+        .join('\n\n');
 }
 
 /** The user's text in a transcript USER_INPUT step, without agy's wrapper and metadata. */
 function agyUserRequestText(content: string | undefined): string {
     if (!content) return '';
     const wrapped = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(content);
-    return normalizeEcho(wrapped ? wrapped[1]! : content);
+    return normalizeTranscriptText(wrapped ? wrapped[1]! : content);
+}
+
+function isTruncatedUserInputContent(step: { truncated_fields?: string[] }): boolean {
+    return Array.isArray(step.truncated_fields) && step.truncated_fields.includes('content');
+}
+
+type TranscriptPartitionResult =
+    | { kind: 'none' }
+    | { kind: 'ambiguous' }
+    | { kind: 'unique'; counts: Map<string, number> };
+
+const FOLDED_STEER_SEPARATOR = /^[ \t]*\n[ \t]*\n[ \t]*/;
+const MAX_PARTITION_VISITS = 10_000;
+
+/**
+ * Splits a transcript USER_INPUT request into whole steer texts separated by
+ * blank lines. Returns `'unique'` only when every complete partitioning yields
+ * the same multiset of steer texts, preventing partial matches across folded
+ * steer boundaries or ambiguous splits.
+ */
+function partitionTranscriptRequest(
+    request: string,
+    availableByText: ReadonlyMap<string, number>
+): TranscriptPartitionResult {
+    if (!request || availableByText.size === 0) return { kind: 'none' };
+    const candidates = [...availableByText.keys()].filter((text) => text.length > 0 && request.includes(text));
+    if (candidates.length === 0) return { kind: 'none' };
+
+    const remaining = new Map<string, number>();
+    for (const text of candidates) {
+        const count = availableByText.get(text) ?? 0;
+        if (count > 0) remaining.set(text, count);
+    }
+    if (remaining.size === 0) return { kind: 'none' };
+
+    const chosen = new Map<string, number>();
+    let uniqueKey: string | null = null;
+    let uniqueCounts: Map<string, number> | null = null;
+    let ambiguous = false;
+    let visits = 0;
+
+    const search = (offset: number): void => {
+        if (ambiguous) return;
+        visits += 1;
+        if (visits > MAX_PARTITION_VISITS) {
+            ambiguous = true;
+            return;
+        }
+        if (offset === request.length) {
+            const key = [...chosen.entries()]
+                .filter(([, count]) => count > 0)
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([text, count]) => `${count}:${text.length}:${text}`)
+                .join('\0');
+            if (uniqueKey === null) {
+                uniqueKey = key;
+                uniqueCounts = new Map([...chosen.entries()].filter(([, count]) => count > 0));
+            } else if (uniqueKey !== key) {
+                ambiguous = true;
+            }
+            return;
+        }
+
+        for (const text of candidates) {
+            const left = remaining.get(text) ?? 0;
+            if (left <= 0 || !request.startsWith(text, offset)) continue;
+            const end = offset + text.length;
+            let nextOffset = -1;
+            if (end === request.length) {
+                nextOffset = end;
+            } else {
+                const sep = FOLDED_STEER_SEPARATOR.exec(request.slice(end));
+                if (sep) nextOffset = end + sep[0].length;
+            }
+            if (nextOffset < 0) continue;
+
+            remaining.set(text, left - 1);
+            chosen.set(text, (chosen.get(text) ?? 0) + 1);
+            search(nextOffset);
+            const after = (chosen.get(text) ?? 1) - 1;
+            if (after === 0) chosen.delete(text);
+            else chosen.set(text, after);
+            remaining.set(text, left);
+            if (ambiguous) return;
+        }
+    };
+
+    search(0);
+    if (ambiguous) return { kind: 'ambiguous' };
+    if (uniqueCounts) return { kind: 'unique', counts: uniqueCounts };
+    return { kind: 'none' };
 }
 
 function promptTextForEcho(prompt: PromptContent[]): string {
@@ -352,6 +451,8 @@ type AgyTurn = {
     steerAnswers: Promise<void>[];
     // agy echoes the prompt first, and that echo may contain a steer's text.
     promptEcho: { text: string; echo: string; done: boolean };
+    // Normalized transcript text of this turn's own prompt (for skipping its USER_INPUT row).
+    promptTranscriptText: string;
     // Steers whose echo or transcript row may still come. A confirmed steer
     // stays until both came, so its own late echo or row is not taken for
     // another steer with the same text.
@@ -360,20 +461,29 @@ type AgyTurn = {
         echo: string;
         accept: () => void;
         // Text to find in agy's transcript ('' for image-only steers) and the
-        // last transcript step before the steer was sent.
+        // last verified transcript step before the steer was sent (null when
+        // the transcript was unavailable at dispatch).
         transcriptText: string;
-        afterStepIndex: number;
+        afterStepIndex: number | null;
         echoed: boolean;
         recorded: boolean;
     }>;
-    // Transcript step before this turn's prompt was sent (null until then), the
-    // last step checked for steers, and whether the prompt's own step was seen.
+    // Transcript step before this turn's prompt was sent (null until verified),
+    // the last non-truncated step checked for steers, whether the prompt's own
+    // step was seen, and any user rows waiting to be unambiguously attributed.
     promptAfterStepIndex: number | null;
     steerTranscriptCursor: number;
     promptStepSeen: boolean;
+    pendingSteerTranscriptRows: Array<{
+        stepIndex: number;
+        rawText: string;
+        demands: Map<string, number> | null;
+    }>;
     steerTranscriptTimer: ReturnType<typeof setInterval> | null;
     // Steers agy answered without an echo; settled when the turn ends.
     answeredSteers: Array<{ accept: () => void; hold: () => void }>;
+    // Steers cancelled before turn settlement; held after final transcript reconciliation.
+    cancelledSteers: Array<() => void>;
     abandonSteers: Array<() => void>;
     releaseSteerWait: () => void;
     steerWaitReleased: Promise<void>;
@@ -1437,12 +1547,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             answerMain,
             steerAnswers: [],
             promptEcho: { text: normalizeEcho(message), echo: '', done: false },
+            promptTranscriptText: normalizeTranscriptText(message),
             steerSignals: [],
             promptAfterStepIndex: null,
             steerTranscriptCursor: -1,
             promptStepSeen: false,
+            pendingSteerTranscriptRows: [],
             steerTranscriptTimer: null,
             answeredSteers: [],
+            cancelledSteers: [],
             abandonSteers: [],
             releaseSteerWait,
             steerWaitReleased
@@ -1507,7 +1620,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const preSyncStepIndex = this.lastTranscriptStepIndex;
                 this.syncTranscriptCursor();
                 turnStartStepIndex = this.lastTranscriptStepIndex;
-                turn.promptAfterStepIndex = turnStartStepIndex;
+                const freshBoundary = readFreshAgyTranscriptLatestStepIndex(this.brainDir, acpSessionId);
+                turn.promptAfterStepIndex = freshBoundary;
+                if (freshBoundary !== null) this.watchSteerTranscript(turn);
                 commandWindowAfterStepIndex = turnStartStepIndex;
                 const baseAfterStep = Math.min(
                     opts.replayAfterStepIndex ?? preSyncStepIndex,
@@ -1546,6 +1661,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             });
             turn.promptEcho.text = normalizeEcho(promptTextForEcho(prompt));
+            turn.promptTranscriptText = promptTextForTranscript(prompt);
             if (turn.aborted) {
                 restoreIfUserTurn();
                 return;
@@ -1610,6 +1726,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // it had not echoed yet.
             const endedCleanly = !turn.aborted && !this.backendLost;
             this.stopSteerTranscriptWatch(turn);
+            this.reconcileSteerTranscriptSafely(turn);
+            for (const hold of turn.cancelledSteers) {
+                hold();
+            }
             for (const steer of turn.answeredSteers) {
                 if (endedCleanly) steer.accept();
                 else steer.hold();
@@ -1883,8 +2003,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return { steered: false, error: 'Antigravity is waiting for your approval or answer; respond to it, then steer' };
         }
 
-        // Anything agy writes after this step may be the steer.
-        const steerAfterStepIndex = readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId);
+        // Anything agy writes after this verified step may be the steer.
+        // If the transcript is unreadable or stale, leave the boundary unknown
+        // so this steer uses the existing echo and turn-end paths.
+        const steerAfterStepIndex = readFreshAgyTranscriptLatestStepIndex(this.brainDir, acpSessionId);
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -1919,8 +2041,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         steerCounted = true;
         turn.steerAnswers.push(steer.answered.then((answer) => {
             // A refused steer leaves no transcript row; it stops matching
-            // now, before HAPI drains output and puts it back in the queue.
-            if (answer === 'refused' && !resolved) forgetEcho();
+            // now, before HAPI drains output and puts it back in the queue,
+            // and any row waiting on it can settle immediately.
+            if (answer === 'refused' && !resolved) {
+                forgetEcho();
+                if (this.turn === turn) {
+                    this.reconcilePendingSteerTranscriptRows(turn);
+                }
+            }
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
             }
@@ -1962,11 +2090,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         void steer.completed.then((stopReason) => {
-            // Stop answers an open steer with `cancelled`; without the echo,
-            // agy may or may not have folded it in, so hold it for an
-            // explicit Retry/Cancel.
+            // Stop answers an open steer with `cancelled`; keep it eligible to
+            // own its own transcript row until final turn reconciliation so a
+            // staggered cancel cannot transfer its row to a later identical
+            // steer. Remaining unconfirmed steers are held for Retry/Cancel.
             if (stopReason === 'cancelled') {
-                markIndeterminate();
+                if (this.turn === turn) turn.cancelledSteers.push(markIndeterminate);
+                else markIndeterminate();
                 return;
             }
             // A later steer makes agy answer this one's request at once, before
@@ -1976,12 +2106,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             else accept();
         }, (error) => {
             if (isAcpIndeterminateError(error)) {
-                if (this.turn === turn) this.backendLost = true;
-                markIndeterminate();
+                if (this.turn === turn) {
+                    this.backendLost = true;
+                    turn.cancelledSteers.push(markIndeterminate);
+                } else {
+                    markIndeterminate();
+                }
                 return;
             }
             // An explicit JSON-RPC error: agy never took the message.
-            void restoreQueued();
+            void restoreQueued().finally(() => {
+                if (this.turn === turn) this.reconcilePendingSteerTranscriptRows(turn);
+            });
         });
         return { steered: true };
     }
@@ -1991,8 +2127,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * no echo for a steer, so without this a steer agy already took would
      * show as waiting until the turn ends.
      */
+    private hasTranscriptWaitingSteer(turn: AgyTurn): boolean {
+        return turn.steerSignals.some(
+            (entry) => entry.transcriptText.length > 0 && entry.afterStepIndex !== null && !entry.echoed && !entry.recorded
+        );
+    }
+
     private watchSteerTranscript(turn: AgyTurn): void {
-        if (turn.steerTranscriptTimer || turn.promptAfterStepIndex === null) return;
+        if (turn.steerTranscriptTimer || turn.promptAfterStepIndex === null || !this.hasTranscriptWaitingSteer(turn)) {
+            return;
+        }
         const timer = setInterval(() => {
             let waiting = false;
             try {
@@ -2012,44 +2156,167 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         turn.steerTranscriptTimer = null;
     }
 
+    private reconcileSteerTranscriptSafely(turn: AgyTurn): void {
+        try {
+            this.confirmSteersFromTranscript(turn);
+        } catch (error) {
+            logger.debug('[agy-acp] final steer transcript check failed', error);
+        }
+    }
+
+    private eligibleTranscriptCounts(turn: AgyTurn, stepIndex: number): Map<string, number> {
+        const counts = new Map<string, number>();
+        for (const entry of turn.steerSignals) {
+            if (entry.recorded || !entry.transcriptText) continue;
+            if (entry.afterStepIndex !== null && entry.afterStepIndex >= stepIndex) continue;
+            counts.set(entry.transcriptText, (counts.get(entry.transcriptText) ?? 0) + 1);
+        }
+        return counts;
+    }
+
+    /**
+     * Attributes pending transcript rows to steer reservations only when the
+     * partitioning and ownership across eligible sends are unambiguous.
+     */
+    private reconcilePendingSteerTranscriptRows(turn: AgyTurn): void {
+        if (turn.pendingSteerTranscriptRows.length === 0) return;
+
+        for (;;) {
+            // Re-evaluate rows that did not yet have a unique partition.
+            const kept: typeof turn.pendingSteerTranscriptRows = [];
+            for (const row of turn.pendingSteerTranscriptRows) {
+                if (row.demands === null) {
+                    const partition = partitionTranscriptRequest(
+                        row.rawText,
+                        this.eligibleTranscriptCounts(turn, row.stepIndex)
+                    );
+                    if (partition.kind === 'none') continue;
+                    if (partition.kind === 'unique') {
+                        row.demands = partition.counts;
+                    }
+                }
+                if (row.demands === null || row.demands.size > 0) {
+                    kept.push(row);
+                }
+            }
+            turn.pendingSteerTranscriptRows = kept;
+
+            // Group uniquely partitioned demands by steer text.
+            const demandsByText = new Map<string, Array<{ row: (typeof kept)[number]; stepIndex: number; count: number }>>();
+            for (const row of turn.pendingSteerTranscriptRows) {
+                if (!row.demands) continue;
+                for (const [text, count] of row.demands) {
+                    if (count <= 0) continue;
+                    let list = demandsByText.get(text);
+                    if (!list) {
+                        list = [];
+                        demandsByText.set(text, list);
+                    }
+                    list.push({ row, stepIndex: row.stepIndex, count });
+                }
+            }
+
+            let progressed = false;
+            for (const [text, entries] of demandsByText) {
+                entries.sort((a, b) => a.stepIndex - b.stepIndex);
+                const cutoffs = [...new Set(entries.map((item) => item.stepIndex))];
+                for (const cutoff of cutoffs) {
+                    const prefixItems = entries.filter((item) => item.stepIndex <= cutoff);
+                    const demandSteps: number[] = [];
+                    for (const item of prefixItems) {
+                        for (let i = 0; i < item.count; i += 1) {
+                            demandSteps.push(item.stepIndex);
+                        }
+                    }
+                    const eligible = turn.steerSignals.filter(
+                        (entry) => !entry.recorded
+                            && entry.transcriptText === text
+                            && (entry.afterStepIndex === null || entry.afterStepIndex < cutoff)
+                    );
+                    if (eligible.length === 0 || eligible.length !== demandSteps.length) continue;
+                    // Unknown dispatch boundary: cannot prove the row came after dispatch.
+                    if (eligible.some((entry) => entry.afterStepIndex === null)) continue;
+
+                    const sortedEligible = [...eligible].sort(
+                        (a, b) => (a.afterStepIndex as number) - (b.afterStepIndex as number)
+                    );
+                    const matchesOrder = sortedEligible.every(
+                        (entry, idx) => (entry.afterStepIndex as number) < demandSteps[idx]!
+                    );
+                    if (!matchesOrder) continue;
+
+                    for (const item of prefixItems) {
+                        item.row.demands?.delete(text);
+                    }
+                    for (const entry of sortedEligible) {
+                        entry.recorded = true;
+                        entry.accept();
+                        this.settleSteerSignal(turn, entry);
+                    }
+                    progressed = true;
+                    break;
+                }
+                if (progressed) break;
+            }
+
+            turn.pendingSteerTranscriptRows = turn.pendingSteerTranscriptRows.filter(
+                (row) => row.demands === null || row.demands.size > 0
+            );
+            if (!progressed) break;
+        }
+    }
+
     /** Returns whether steers are still waiting for their transcript step. */
     private confirmSteersFromTranscript(turn: AgyTurn): boolean {
         const acpSessionId = this.acpSessionId;
         const promptAfter = turn.promptAfterStepIndex;
-        const waiting = () => turn.steerSignals.some((entry) => entry.transcriptText && !entry.echoed && !entry.recorded);
-        if (!acpSessionId || promptAfter === null || !waiting()) return false;
-        const steps = readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, Math.max(promptAfter, turn.steerTranscriptCursor));
+        if (!acpSessionId || promptAfter === null) return false;
+        const hasAnyUnrecorded = turn.steerSignals.some((entry) => entry.transcriptText.length > 0 && !entry.recorded);
+        if (!hasAnyUnrecorded && turn.pendingSteerTranscriptRows.length === 0) return false;
+
+        const read = readFreshAgyTranscriptStepsAfter(
+            this.brainDir,
+            acpSessionId,
+            Math.max(promptAfter, turn.steerTranscriptCursor)
+        );
+        if (!read.ok) {
+            this.reconcilePendingSteerTranscriptRows(turn);
+            return this.hasTranscriptWaitingSteer(turn);
+        }
+
+        const steps = [...read.steps].sort((a, b) => a.step_index - b.step_index);
         for (const step of steps) {
+            if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') {
+                turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                continue;
+            }
+            // Wait for transcript_full.jsonl to supply the full row before advancing past it.
+            if (isTruncatedUserInputContent(step)) {
+                break;
+            }
             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
-            if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') continue;
-            let request = agyUserRequestText(step.content);
+            const request = agyUserRequestText(step.content);
+            if (!request) continue;
             if (!turn.promptStepSeen) {
                 // The turn's first user step is its own prompt, unless it is
-                // exactly a steer (a turn whose prompt left no user step).
+                // not the prompt and partitions into eligible steers (a turn
+                // whose prompt left no user step).
                 turn.promptStepSeen = true;
-                const isSteer = request !== turn.promptEcho.text
-                    && turn.steerSignals.some((entry) => !entry.recorded
-                        && entry.transcriptText === request
-                        && entry.afterStepIndex < step.step_index);
+                const isSteer = request !== turn.promptTranscriptText
+                    && partitionTranscriptRequest(
+                        request,
+                        this.eligibleTranscriptCounts(turn, step.step_index)
+                    ).kind !== 'none';
                 if (!isSteer) continue;
             }
-            // agy may fold several steers into one step; the longest text wins
-            // when one steer's text contains another's, then send order.
-            for (;;) {
-                const match = turn.steerSignals
-                    .filter((entry) => !entry.recorded
-                        && entry.transcriptText
-                        && entry.afterStepIndex < step.step_index
-                        && request.includes(entry.transcriptText))
-                    .sort((a, b) => b.transcriptText.length - a.transcriptText.length)[0];
-                if (!match) break;
-                request = normalizeEcho(request.replace(match.transcriptText, ' '));
-                match.recorded = true;
-                match.accept();
-                this.settleSteerSignal(turn, match);
-            }
+            turn.pendingSteerTranscriptRows.push({
+                stepIndex: step.step_index,
+                rawText: request,
+                demands: null
+            });
         }
-        return waiting();
+        this.reconcilePendingSteerTranscriptRows(turn);
+        return this.hasTranscriptWaitingSteer(turn);
     }
 
     private handleUserEcho(text: string): void {
@@ -2658,6 +2925,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 message: 'Antigravity did not stop; restarting it.'
             });
             this.backendLost = true;
+            this.reconcileSteerTranscriptSafely(turn);
             for (const abandon of turn.abandonSteers) abandon();
             turn.releaseSteerWait();
             void this.retireBackend(backend);
@@ -2678,6 +2946,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const timer = setTimeout(() => {
             if (answered || this.turn !== turn || this.backend !== backend) return;
             logger.warn('[agy-acp] agy did not answer a steer after cancel; dropping it');
+            this.reconcileSteerTranscriptSafely(turn);
             for (const abandon of turn.abandonSteers) abandon();
             this.backendLost = true;
             turn.releaseSteerWait();
