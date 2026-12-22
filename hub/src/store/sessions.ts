@@ -700,6 +700,14 @@ export class SessionGroupStartingConflictError extends Error {
     }
 }
 
+/** Thrown when a regroup request's expected leader no longer matches the session's current group leader. */
+export class SessionGroupMembershipConflictError extends Error {
+    constructor(message = 'Session group membership changed') {
+        super(message)
+        this.name = 'SessionGroupMembershipConflictError'
+    }
+}
+
 /**
  * Atomically updates group membership for a `leave` or `lead` regroup in one
  * SQLite transaction. Every metadata write must succeed; any error rolls back
@@ -710,7 +718,10 @@ export function setSessionGroup(
     sessionId: string,
     action: 'leave' | 'lead',
     namespace: string,
-    beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+    options?: {
+        expectedGroupLeaderId?: string
+        beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+    }
 ): string[] {
     return db.transaction((): string[] => {
         const target = getSessionByNamespace(db, sessionId, namespace)
@@ -720,6 +731,12 @@ export function setSessionGroup(
         const oldLeader = groupLeaderOfMetadata(target.metadata)
         if (!oldLeader) {
             throw new Error('Session is not in a group')
+        }
+        if (
+            options?.expectedGroupLeaderId !== undefined
+            && oldLeader !== options.expectedGroupLeaderId
+        ) {
+            throw new SessionGroupMembershipConflictError()
         }
         // A failed pre-exec machine spawn deletes an unadopted stub row; never
         // let other group members point at a stub the hub may still delete.
@@ -746,12 +763,12 @@ export function setSessionGroup(
             }
         }
 
-        if (beforeUpdate) {
+        if (options?.beforeUpdate) {
             const affectedIds = updates.map(({ stored }) => stored.id)
             if (action === 'lead' && oldLeader !== sessionId && !affectedIds.includes(oldLeader)) {
                 affectedIds.push(oldLeader)
             }
-            beforeUpdate(affectedIds)
+            options.beforeUpdate(affectedIds)
         }
 
         const changed: string[] = []

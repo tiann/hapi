@@ -52,11 +52,11 @@ describe('group member actions', () => {
 
         openMenu('member')
         fireEvent.click(screen.getByRole('menuitem', { name: 'Make group leader' }))
-        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead'))
+        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead', { expectedGroupLeaderId: 'old-lead' }))
 
         openMenu('member')
         fireEvent.click(screen.getByRole('menuitem', { name: 'Leave group' }))
-        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'leave'))
+        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'leave', { expectedGroupLeaderId: 'old-lead' }))
     })
 
     it('offers nothing to a session outside any group', () => {
@@ -130,7 +130,7 @@ describe('group member actions', () => {
         openMenu('member')
         fireEvent.click(screen.getByRole('menuitem', { name: 'Make group leader' }))
 
-        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead'))
+        await waitFor(() => expect(setSessionGroup).toHaveBeenCalledWith('member', 'lead', { expectedGroupLeaderId: 'old-lead' }))
         await waitFor(() => expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] }))
     })
 })

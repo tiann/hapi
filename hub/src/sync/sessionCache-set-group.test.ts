@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Store } from '../store'
-import { SessionGroupStartingConflictError } from '../store/sessions'
+import { SessionGroupMembershipConflictError, SessionGroupStartingConflictError } from '../store/sessions'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import type { EventPublisher } from './eventPublisher'
 import type { RpcGateway } from './rpcGateway'
@@ -263,5 +263,39 @@ describe('setSessionGroup', () => {
         expect(engine.getSession(adoptedId)?.metadata?.groupLeaderId).toBeUndefined()
         expect(engine.getSession(oldLeader.id)?.metadata?.groupLeaderId).toBe(adoptedId)
         expect(engine.getSession(sibling.id)?.metadata?.groupLeaderId).toBe(adoptedId)
+    })
+
+    it('rejects a stale promotion when the member moved under another leader without changing its own ID', () => {
+        const { cache, make, leaderOf } = setup()
+        const leaderA = make('leader-a')
+        const leaderB = make('leader-b')
+        const memberFromA = make('member-a', leaderA.id)
+        const siblingOfB = make('sibling-b', leaderB.id)
+
+        // Simulate leader A merging into leader B: member-a keeps its own ID but now points to leader B.
+        cache.setSessionGroup(memberFromA.id, 'leave')
+        const store = (cache as unknown as { store: Store }).store
+        const stored = store.sessions.getSessionByNamespace(memberFromA.id, 'default')!
+        store.sessions.updateSessionMetadata(
+            memberFromA.id,
+            { ...(stored.metadata as Record<string, unknown>), groupLeaderId: leaderB.id },
+            stored.metadataVersion,
+            'default',
+            { touchUpdatedAt: false }
+        )
+        cache.refreshSession(memberFromA.id)
+
+        // A stale menu action carrying leader A as expectedGroupLeaderId must not take over leader B's group.
+        expect(() => cache.setSessionGroup(memberFromA.id, 'lead', { expectedGroupLeaderId: leaderA.id }))
+            .toThrow(SessionGroupMembershipConflictError)
+        expect(leaderOf(memberFromA.id)).toBe(leaderB.id)
+        expect(leaderOf(leaderB.id)).toBeUndefined()
+        expect(leaderOf(siblingOfB.id)).toBe(leaderB.id)
+
+        // Sending the current leader ID succeeds.
+        cache.setSessionGroup(memberFromA.id, 'lead', { expectedGroupLeaderId: leaderB.id })
+        expect(leaderOf(memberFromA.id)).toBeUndefined()
+        expect(leaderOf(leaderB.id)).toBe(memberFromA.id)
+        expect(leaderOf(siblingOfB.id)).toBe(memberFromA.id)
     })
 })

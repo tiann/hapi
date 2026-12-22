@@ -2391,7 +2391,11 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const handleSetGroup = async (action: 'leave' | 'lead') => {
         if (!api) return
         try {
-            await api.setSessionGroup(s.id, action)
+            await api.setSessionGroup(
+                s.id,
+                action,
+                groupLeaderId ? { expectedGroupLeaderId: groupLeaderId } : undefined
+            )
         } catch (error) {
             void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
             addToast({

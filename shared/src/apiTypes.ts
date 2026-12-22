@@ -553,7 +553,9 @@ export type RenameSessionRequest = z.infer<typeof RenameSessionRequestSchema>
 
 /** `POST /api/sessions/:id/group`: a member leaves its group, or takes it over. */
 export const SessionGroupRequestSchema = z.object({
-    action: z.enum(['leave', 'lead'])
+    action: z.enum(['leave', 'lead']),
+    /** When present, requires current `metadata.groupLeaderId` to match. */
+    expectedGroupLeaderId: z.string().trim().min(1).optional()
 })
 
 export type SessionGroupRequest = z.infer<typeof SessionGroupRequestSchema>

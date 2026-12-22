@@ -4157,13 +4157,16 @@ export class SessionCache {
     setSessionGroup(
         sessionId: string,
         action: 'leave' | 'lead',
-        beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+        options?: {
+            expectedGroupLeaderId?: string
+            beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+        }
     ): void {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) {
             throw new Error('Session not found')
         }
-        const changed = this.store.sessions.setSessionGroup(sessionId, action, session.namespace, beforeUpdate)
+        const changed = this.store.sessions.setSessionGroup(sessionId, action, session.namespace, options)
         for (const id of changed) {
             this.refreshSession(id)
         }

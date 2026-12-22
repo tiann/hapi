@@ -194,9 +194,12 @@ export class SessionStore {
         id: string,
         action: 'leave' | 'lead',
         namespace: string,
-        beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+        options?: {
+            expectedGroupLeaderId?: string
+            beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+        }
     ): string[] {
-        return setSessionGroup(this.db, id, action, namespace, beforeUpdate)
+        return setSessionGroup(this.db, id, action, namespace, options)
     }
 
     touchSessionUpdatedAt(id: string, updatedAt: number, namespace: string): boolean {

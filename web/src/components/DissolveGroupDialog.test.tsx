@@ -671,4 +671,68 @@ describe('DissolveGroupDialog', () => {
         clearUnconfirmedArchive('scope-1', 'member-a')
         expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
     })
+
+    it('preserves another tab pending dissolve key across an overtaking standalone archive and reload before response', async () => {
+        const leader = makeSummary({ id: 'leader-1' })
+        const member = makeSummary({
+            id: 'member-a',
+            metadata: { path: '/work/app', name: 'Member A', groupLeaderId: 'leader-1' }
+        })
+
+        // 1. Simulate Tab A having a live pending dissolve key written to shared localStorage
+        // (not in Tab B's in-memory in-flight map).
+        const tabAPendingKey = 'hapi.dissolve-unconfirmed.v1:scope-1:pending:tab-a-live'
+        window.localStorage.setItem(
+            tabAPendingKey,
+            JSON.stringify({ sessionId: 'member-a', startedAt: Date.now() })
+        )
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        // 2. Tab B runs a standalone archive that overtakes Tab A and finishes first:
+        // its snapshot skips Tab A's fresh `:pending:` key so the key stays in localStorage.
+        const tabBSnapshot = captureUnconfirmedArchiveSnapshot('scope-1', 'member-a')
+        clearCapturedUnconfirmedArchive(tabBSnapshot)
+        expect(window.localStorage.getItem(tabAPendingKey)).not.toBeNull()
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        // 3. Even if Tab A started in this tab and reloads (firing pagehide) before its response
+        // arrives after an overtaking standalone archive, pagehide promotes `:pending:` to `:attempt:`
+        // so the reloaded tab still sees the retry and can clear it on confirmed cleanup.
+        window.localStorage.removeItem(tabAPendingKey)
+        const pendingDissolve = vi.fn(() => new Promise<void>(() => {}))
+        render(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <DissolveGroupDialog
+                            leader={leader}
+                            members={[member]}
+                            leaderTitle="Leader"
+                            api={{
+                                archiveSession: pendingDissolve,
+                                getSessions: vi.fn(async () => ({ sessions: [leader, member] })),
+                                getReadStateScope: () => 'scope-1'
+                            } as unknown as ApiClient}
+                            onClose={vi.fn()}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(pendingDissolve).toHaveBeenCalledTimes(1))
+
+        // Overtaking standalone archive does not clear the live `:pending:` key.
+        clearCapturedUnconfirmedArchive(captureUnconfirmedArchiveSnapshot('scope-1', 'member-a'))
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        // Tab reloads before the delayed dissolve response arrives.
+        window.dispatchEvent(new Event('pagehide'))
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(true)
+
+        // After reload, a confirmed retry captures the promoted `:attempt:` key and clears it cleanly.
+        clearUnconfirmedArchive('scope-1', 'member-a')
+        expect(hasUnconfirmedArchive('scope-1', 'member-a')).toBe(false)
+    })
 })

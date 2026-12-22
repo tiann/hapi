@@ -1681,10 +1681,17 @@ export class ApiClient {
     }
 
     /** A group member leaves its group, or takes it over. */
-    async setSessionGroup(sessionId: string, action: 'leave' | 'lead'): Promise<void> {
+    async setSessionGroup(
+        sessionId: string,
+        action: 'leave' | 'lead',
+        options?: { expectedGroupLeaderId?: string }
+    ): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/group`, {
             method: 'POST',
-            body: JSON.stringify({ action })
+            body: JSON.stringify({
+                action,
+                ...(options?.expectedGroupLeaderId ? { expectedGroupLeaderId: options.expectedGroupLeaderId } : {})
+            })
         })
     }
 

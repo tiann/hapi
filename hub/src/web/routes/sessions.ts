@@ -53,7 +53,7 @@ import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
-import { SessionGroupStartingConflictError } from '../../store/sessions'
+import { SessionGroupMembershipConflictError, SessionGroupStartingConflictError } from '../../store/sessions'
 import { SessionGroupArchiveConflictError, type SyncEngine, type Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
@@ -1870,9 +1870,18 @@ export function createSessionsRoutes(
             return c.json({ error: 'Invalid body: action must be leave or lead' }, 400)
         }
         try {
-            engine.setSessionGroup(sessionResult.sessionId, parsed.data.action)
+            engine.setSessionGroup(
+                sessionResult.sessionId,
+                parsed.data.action,
+                parsed.data.expectedGroupLeaderId !== undefined
+                    ? { expectedGroupLeaderId: parsed.data.expectedGroupLeaderId }
+                    : undefined
+            )
             return c.json({ ok: true })
         } catch (error) {
+            if (error instanceof SessionGroupMembershipConflictError) {
+                return c.json({ error: error.message, code: 'group-membership-changed' }, 409)
+            }
             if (error instanceof SessionGroupArchiveConflictError) {
                 return c.json({ error: error.message, code: 'session-archive-in-progress' }, 409)
             }

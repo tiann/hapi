@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
-import { SessionGroupStartingConflictError } from '../../store/sessions'
+import { SessionGroupMembershipConflictError, SessionGroupStartingConflictError } from '../../store/sessions'
 import { SessionGroupArchiveConflictError, type Session, type SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -2480,6 +2480,34 @@ describe('sessions routes', () => {
                 code: 'group-membership-changed'
             })
             expect(calls).toEqual([])
+        })
+
+        it('forwards expectedGroupLeaderId and maps SessionGroupMembershipConflictError to 409 group-membership-changed', async () => {
+            const calls: unknown[] = []
+            const session = createSession({
+                id: 'member-1',
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-b' }
+            })
+            const { app } = createApp(session, {
+                setSessionGroup: (...args) => {
+                    calls.push(args)
+                    throw new SessionGroupMembershipConflictError()
+                }
+            })
+
+            const response = await app.request('/api/sessions/member-1/group', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'lead', expectedGroupLeaderId: 'leader-a' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([['member-1', 'lead', { expectedGroupLeaderId: 'leader-a' }]])
         })
     })
 

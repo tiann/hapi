@@ -5493,11 +5493,18 @@ export class SyncEngine {
     }
 
     /** A group member leaves its group, or takes it over. */
-    setSessionGroup(sessionId: string, action: 'leave' | 'lead'): void {
-        this.sessionCache.setSessionGroup(sessionId, action, (affectedIds) => {
-            for (const id of affectedIds) {
-                if (this.archiveRequests.has(id)) {
-                    throw new SessionGroupArchiveConflictError()
+    setSessionGroup(
+        sessionId: string,
+        action: 'leave' | 'lead',
+        options?: { expectedGroupLeaderId?: string }
+    ): void {
+        this.sessionCache.setSessionGroup(sessionId, action, {
+            expectedGroupLeaderId: options?.expectedGroupLeaderId,
+            beforeUpdate: (affectedIds) => {
+                for (const id of affectedIds) {
+                    if (this.archiveRequests.has(id)) {
+                        throw new SessionGroupArchiveConflictError()
+                    }
                 }
             }
         })

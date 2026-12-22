@@ -28,6 +28,8 @@ function isGroupMembershipChangedError(error: unknown): boolean {
  */
 const UNCONFIRMED_STORAGE_PREFIX = 'hapi.dissolve-unconfirmed.v1:'
 const ATTEMPT_KEY_MARKER = ':attempt:'
+const PENDING_KEY_MARKER = ':pending:'
+const PENDING_STALE_MS = 2 * 60_000
 const EMPTY_IDS: ReadonlySet<string> = new Set()
 
 type CachedUnconfirmedScope = {
@@ -40,13 +42,13 @@ type CachedUnconfirmedScope = {
 const unsavedAttemptsByScope = new Map<string, Map<string, string>>()
 const cachedUnconfirmedByScope = new Map<string, CachedUnconfirmedScope>()
 /**
- * Attempt IDs currently in flight inside this tab so a concurrent standalone
- * archive or dissolve success never deletes another live request's key before
- * it settles.
+ * Live pending dissolve attempts owned by this tab, promoted synchronously to
+ * failed-retry `:attempt:` keys if the tab reloads or closes before settling.
  */
-const inFlightAttemptIds = new Set<string>()
+const inFlightPendingAttempts = new Map<string, { scope: string | null; sessionId: string }>()
 const unconfirmedListeners = new Set<() => void>()
 let storageListenerAttached = false
+let unloadListenersAttached = false
 
 function legacyStorageKey(scope: string): string {
     return UNCONFIRMED_STORAGE_PREFIX + scope
@@ -56,10 +58,77 @@ function attemptKeyPrefix(scope: string): string {
     return `${UNCONFIRMED_STORAGE_PREFIX}${scope}${ATTEMPT_KEY_MARKER}`
 }
 
+function pendingKeyPrefix(scope: string): string {
+    return `${UNCONFIRMED_STORAGE_PREFIX}${scope}${PENDING_KEY_MARKER}`
+}
+
+function encodePendingValue(sessionId: string, startedAt = Date.now()): string {
+    return JSON.stringify({ sessionId, startedAt })
+}
+
+function parsePendingValue(raw: string | null): { sessionId: string; startedAt: number } | null {
+    if (!raw) return null
+    try {
+        const parsed: unknown = JSON.parse(raw)
+        if (
+            parsed
+            && typeof parsed === 'object'
+            && !Array.isArray(parsed)
+            && typeof (parsed as { sessionId?: unknown }).sessionId === 'string'
+            && typeof (parsed as { startedAt?: unknown }).startedAt === 'number'
+        ) {
+            return parsed as { sessionId: string; startedAt: number }
+        }
+    } catch { /* fall through */ }
+    return { sessionId: raw, startedAt: 0 }
+}
+
+function promoteInFlightPendingOnUnload(): void {
+    if (inFlightPendingAttempts.size === 0) return
+    const pending = [...inFlightPendingAttempts.entries()]
+    inFlightPendingAttempts.clear()
+    syncUnloadListeners()
+    for (const [attemptId, { scope, sessionId }] of pending) {
+        if (!scope) continue
+        try {
+            // Write the persistent failed-retry key before deleting `:pending:`
+            // so even an interrupted reload never drops cleanup visibility.
+            localStorage.setItem(attemptKeyPrefix(scope) + attemptId, sessionId)
+            localStorage.removeItem(pendingKeyPrefix(scope) + attemptId)
+            invalidateScopeCache(scope)
+        } catch { /* ignore */ }
+    }
+    notifyUnconfirmedChange()
+}
+
+function syncUnloadListeners(): void {
+    if (typeof window === 'undefined') return
+    const shouldAttach = inFlightPendingAttempts.size > 0
+    if (shouldAttach && !unloadListenersAttached) {
+        window.addEventListener('pagehide', promoteInFlightPendingOnUnload)
+        window.addEventListener('beforeunload', promoteInFlightPendingOnUnload)
+        unloadListenersAttached = true
+    } else if (!shouldAttach && unloadListenersAttached) {
+        window.removeEventListener('pagehide', promoteInFlightPendingOnUnload)
+        window.removeEventListener('beforeunload', promoteInFlightPendingOnUnload)
+        unloadListenersAttached = false
+    }
+}
+
 function notifyUnconfirmedChange(): void {
     for (const listener of unconfirmedListeners) {
         listener()
     }
+}
+
+function extractScopeFromStorageKey(key: string): string {
+    const rest = key.slice(UNCONFIRMED_STORAGE_PREFIX.length)
+    const attemptIdx = rest.indexOf(ATTEMPT_KEY_MARKER)
+    const pendingIdx = rest.indexOf(PENDING_KEY_MARKER)
+    const markerIdx = attemptIdx >= 0 && pendingIdx >= 0
+        ? Math.min(attemptIdx, pendingIdx)
+        : Math.max(attemptIdx, pendingIdx)
+    return markerIdx >= 0 ? rest.slice(0, markerIdx) : rest
 }
 
 function handleStorageEvent(event: StorageEvent): void {
@@ -69,10 +138,7 @@ function handleStorageEvent(event: StorageEvent): void {
         return
     }
     if (!event.key.startsWith(UNCONFIRMED_STORAGE_PREFIX)) return
-    const rest = event.key.slice(UNCONFIRMED_STORAGE_PREFIX.length)
-    const markerIdx = rest.indexOf(ATTEMPT_KEY_MARKER)
-    const scope = markerIdx >= 0 ? rest.slice(0, markerIdx) : rest
-    cachedUnconfirmedByScope.delete(scope)
+    cachedUnconfirmedByScope.delete(extractScopeFromStorageKey(event.key))
     notifyUnconfirmedChange()
 }
 
@@ -144,13 +210,19 @@ function scanScopeIds(scope: string | null): ReadonlySet<string> {
     for (const bucket of Object.values(legacy)) {
         for (const id of bucket) ids.add(id)
     }
-    const prefix = attemptKeyPrefix(scope)
+    const attemptPrefix = attemptKeyPrefix(scope)
+    const pendingPrefix = pendingKeyPrefix(scope)
     try {
         for (let i = 0; i < localStorage.length; i += 1) {
             const key = localStorage.key(i)
-            if (!key || !key.startsWith(prefix)) continue
-            const value = localStorage.getItem(key)
-            if (value) ids.add(value)
+            if (!key) continue
+            if (key.startsWith(attemptPrefix)) {
+                const value = localStorage.getItem(key)
+                if (value) ids.add(value)
+            } else if (key.startsWith(pendingPrefix)) {
+                const parsed = parsePendingValue(localStorage.getItem(key))
+                if (parsed?.sessionId) ids.add(parsed.sessionId)
+            }
         }
     } catch { /* ignore storage read failure */ }
 
@@ -188,43 +260,54 @@ export type UnconfirmedArchiveSnapshot = {
     scope: string | null
     sessionId: string
     attemptKeys: string[]
+    pendingKeys: string[]
     unsavedAttemptIds: string[]
     hadLegacyEntry: boolean
 }
 
 /**
- * Captures the failed retry records that already exist for `sessionId` when an
- * archive request begins so a delayed success clears only those records (and
- * its own) without erasing other live in-flight attempts or retries created
- * later after an in-place reopen.
+ * Captures the failed retry records (and any stale abandoned pending records)
+ * that already exist for `sessionId` when an archive request begins, skipping
+ * fresh cross-tab `:pending:` attempts so an overtaking archive never erases
+ * another tab's live dissolve before it settles or reloads.
  */
 export function captureUnconfirmedArchiveSnapshot(
     scope: string | null,
-    sessionId: string
+    sessionId: string,
+    now = Date.now()
 ): UnconfirmedArchiveSnapshot {
     const attemptKeys: string[] = []
+    const pendingKeys: string[] = []
     const unsavedAttemptIds: string[] = []
     let hadLegacyEntry = false
 
     const unsaved = unsavedAttemptsByScope.get(scope ?? '')
     if (unsaved) {
         for (const [attemptId, sid] of unsaved.entries()) {
-            if (sid === sessionId && !inFlightAttemptIds.has(attemptId)) {
+            if (sid === sessionId && !inFlightPendingAttempts.has(attemptId)) {
                 unsavedAttemptIds.push(attemptId)
             }
         }
     }
 
     if (scope) {
-        const prefix = attemptKeyPrefix(scope)
+        const attemptPrefix = attemptKeyPrefix(scope)
+        const pendingPrefix = pendingKeyPrefix(scope)
         try {
             for (let i = 0; i < localStorage.length; i += 1) {
                 const key = localStorage.key(i)
-                if (!key || !key.startsWith(prefix)) continue
-                const attemptId = key.slice(prefix.length)
-                if (inFlightAttemptIds.has(attemptId)) continue
-                if (localStorage.getItem(key) === sessionId) {
-                    attemptKeys.push(key)
+                if (!key) continue
+                if (key.startsWith(attemptPrefix)) {
+                    if (localStorage.getItem(key) === sessionId) {
+                        attemptKeys.push(key)
+                    }
+                } else if (key.startsWith(pendingPrefix)) {
+                    const attemptId = key.slice(pendingPrefix.length)
+                    if (inFlightPendingAttempts.has(attemptId)) continue
+                    const parsed = parsePendingValue(localStorage.getItem(key))
+                    if (parsed?.sessionId === sessionId && now - parsed.startedAt >= PENDING_STALE_MS) {
+                        pendingKeys.push(key)
+                    }
                 }
             }
             const legacyRaw = localStorage.getItem(legacyStorageKey(scope))
@@ -235,14 +318,20 @@ export function captureUnconfirmedArchiveSnapshot(
         } catch { /* ignore */ }
     }
 
-    return { scope, sessionId, attemptKeys, unsavedAttemptIds, hadLegacyEntry }
+    return { scope, sessionId, attemptKeys, pendingKeys, unsavedAttemptIds, hadLegacyEntry }
 }
 
-function storeUnconfirmedRetryRecord(scope: string | null, attemptId: string, sessionId: string): { key?: string; unsavedId?: string } {
+function storeUnconfirmedRetryRecord(
+    scope: string | null,
+    attemptId: string,
+    sessionId: string,
+    kind: 'pending' | 'attempt'
+): { key?: string; unsavedId?: string } {
     if (scope) {
-        const key = attemptKeyPrefix(scope) + attemptId
+        const key = (kind === 'pending' ? pendingKeyPrefix(scope) : attemptKeyPrefix(scope)) + attemptId
+        const value = kind === 'pending' ? encodePendingValue(sessionId) : sessionId
         try {
-            localStorage.setItem(key, sessionId)
+            localStorage.setItem(key, value)
             invalidateScopeCache(scope)
             notifyUnconfirmedChange()
             return { key }
@@ -266,29 +355,32 @@ function beginUnconfirmedArchiveAttempt(
 ): { attemptId: string; snapshot: UnconfirmedArchiveSnapshot } {
     const snapshot = captureUnconfirmedArchiveSnapshot(scope, sessionId)
     const attemptId = randomId()
-    inFlightAttemptIds.add(attemptId)
-    const stored = storeUnconfirmedRetryRecord(scope, attemptId, sessionId)
-    if (stored.key) snapshot.attemptKeys.push(stored.key)
+    inFlightPendingAttempts.set(attemptId, { scope, sessionId })
+    syncUnloadListeners()
+    const stored = storeUnconfirmedRetryRecord(scope, attemptId, sessionId, 'pending')
+    if (stored.key) snapshot.pendingKeys.push(stored.key)
     if (stored.unsavedId) snapshot.unsavedAttemptIds.push(stored.unsavedId)
     return { attemptId, snapshot }
 }
 
 function completeUnconfirmedArchiveAttempt(attemptId: string, snapshot: UnconfirmedArchiveSnapshot): void {
-    inFlightAttemptIds.delete(attemptId)
+    inFlightPendingAttempts.delete(attemptId)
+    syncUnloadListeners()
     clearCapturedUnconfirmedArchive(snapshot)
 }
 
 function failUnconfirmedArchiveAttempt(scope: string | null, attemptId: string, sessionId: string): void {
-    inFlightAttemptIds.delete(attemptId)
-    // Remove the in-flight key (if still present) and write a fresh failed-retry
-    // key so even if a standalone archive from another tab overtook this request
-    // and removed the old key before an in-place reopen, this failure survives.
+    inFlightPendingAttempts.delete(attemptId)
+    syncUnloadListeners()
+    // Persist the failed retry under a fresh `:attempt:` key before deleting
+    // `:pending:` so retry visibility never flickers off.
+    storeUnconfirmedRetryRecord(scope, randomId(), sessionId, 'attempt')
     removeUnconfirmedArchiveAttempt(scope, attemptId)
-    storeUnconfirmedRetryRecord(scope, randomId(), sessionId)
 }
 
 function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string): void {
-    inFlightAttemptIds.delete(attemptId)
+    inFlightPendingAttempts.delete(attemptId)
+    syncUnloadListeners()
     let changed = false
     const scopeKey = scope ?? ''
     const unsaved = unsavedAttemptsByScope.get(scopeKey)
@@ -297,13 +389,14 @@ function removeUnconfirmedArchiveAttempt(scope: string | null, attemptId: string
         if (unsaved.size === 0) unsavedAttemptsByScope.delete(scopeKey)
     }
     if (scope) {
-        const key = attemptKeyPrefix(scope) + attemptId
-        try {
-            if (localStorage.getItem(key) !== null) {
-                localStorage.removeItem(key)
-                changed = true
-            }
-        } catch { /* ignore */ }
+        for (const key of [pendingKeyPrefix(scope) + attemptId, attemptKeyPrefix(scope) + attemptId]) {
+            try {
+                if (localStorage.getItem(key) !== null) {
+                    localStorage.removeItem(key)
+                    changed = true
+                }
+            } catch { /* ignore */ }
+        }
     }
     if (!changed) return
     invalidateScopeCache(scope)
@@ -326,6 +419,12 @@ export function clearCapturedUnconfirmedArchive(snapshot: UnconfirmedArchiveSnap
         try {
             for (const key of snapshot.attemptKeys) {
                 if (localStorage.getItem(key) === sessionId) {
+                    localStorage.removeItem(key)
+                    changed = true
+                }
+            }
+            for (const key of snapshot.pendingKeys) {
+                if (parsePendingValue(localStorage.getItem(key))?.sessionId === sessionId) {
                     localStorage.removeItem(key)
                     changed = true
                 }
