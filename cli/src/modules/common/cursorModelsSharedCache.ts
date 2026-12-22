@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
 
 function getHapiHomeDir(): string {
@@ -25,13 +26,24 @@ function isUsableModelsResponse(response: CursorModelsResponse | null): response
  */
 const SHARED_CACHE_VERSION = 2;
 
+export type CursorExecutableIdentity = {
+    path: string;
+    mtimeMs: number;
+};
+
 type SharedCacheEnvelope = {
     version: number;
+    capturedAt?: number;
+    cursorExecutable?: CursorExecutableIdentity | null;
     response: CursorModelsResponse;
 };
 
-/** Cross-process catalog for New Session while an ACP lock blocks `agent --list-models`. */
-export function readSharedCursorModelsCache(): CursorModelsResponse | null {
+export type WriteSharedCursorModelsCacheOptions = {
+    /** Keep the original ACP/probe capture time and executable identity. */
+    preserveCapture?: boolean;
+};
+
+function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
     if (!existsSync(path)) {
         return null;
@@ -43,23 +55,66 @@ export function readSharedCursorModelsCache(): CursorModelsResponse | null {
             return null;
         }
         const response = parsed.response ?? null;
-        return isUsableModelsResponse(response) ? response : null;
+        if (!isUsableModelsResponse(response)) {
+            return null;
+        }
+        return {
+            version: SHARED_CACHE_VERSION,
+            capturedAt: typeof parsed.capturedAt === 'number' ? parsed.capturedAt : undefined,
+            cursorExecutable: parsed.cursorExecutable ?? null,
+            response
+        };
     } catch {
         return null;
     }
+}
+
+/** Resolved Cursor binary identity, or null when it cannot be verified. */
+export function getResolvedCursorExecutableIdentity(): CursorExecutableIdentity | null {
+    const resolved = resolveExecutable(getAgentLaunchCommand('cursor'));
+    if (!resolved) {
+        return null;
+    }
+    try {
+        return { path: resolved, mtimeMs: statSync(resolved).mtimeMs };
+    } catch {
+        return null;
+    }
+}
+
+export function readSharedCursorModelsCacheExecutableIdentity(): CursorExecutableIdentity | null {
+    const identity = readSharedCacheEnvelope()?.cursorExecutable;
+    if (!identity || typeof identity.path !== 'string' || typeof identity.mtimeMs !== 'number') {
+        return null;
+    }
+    return identity;
+}
+
+/** Cross-process catalog for New Session while an ACP lock blocks `agent --list-models`. */
+export function readSharedCursorModelsCache(): CursorModelsResponse | null {
+    return readSharedCacheEnvelope()?.response ?? null;
 }
 
 /** Age of the on-disk catalog in ms, or null when there is no cache file. */
 export function getSharedCursorModelsCacheAgeMs(): number | null {
-    const path = getSharedCachePath();
+    const envelope = readSharedCacheEnvelope();
+    if (!envelope) {
+        return null;
+    }
+    if (typeof envelope.capturedAt === 'number') {
+        return Math.max(0, Date.now() - envelope.capturedAt);
+    }
     try {
-        return Math.max(0, Date.now() - statSync(path).mtimeMs);
+        return Math.max(0, Date.now() - statSync(getSharedCachePath()).mtimeMs);
     } catch {
         return null;
     }
 }
 
-export function writeSharedCursorModelsCache(response: CursorModelsResponse): void {
+export function writeSharedCursorModelsCache(
+    response: CursorModelsResponse,
+    options: WriteSharedCursorModelsCacheOptions = {}
+): void {
     if (!isUsableModelsResponse(response)) {
         return;
     }
@@ -67,7 +122,17 @@ export function writeSharedCursorModelsCache(response: CursorModelsResponse): vo
     const path = getSharedCachePath();
     try {
         mkdirSync(dirname(path), { recursive: true });
-        const envelope: SharedCacheEnvelope = { version: SHARED_CACHE_VERSION, response };
+        const existing = options.preserveCapture ? readSharedCacheEnvelope() : null;
+        const capturedAt = existing?.capturedAt
+            ?? (existing ? statSync(path).mtimeMs : Date.now());
+        const envelope: SharedCacheEnvelope = {
+            version: SHARED_CACHE_VERSION,
+            capturedAt: options.preserveCapture ? capturedAt : Date.now(),
+            cursorExecutable: options.preserveCapture
+                ? (existing?.cursorExecutable ?? null)
+                : getResolvedCursorExecutableIdentity(),
+            response
+        };
         writeFileSync(path, JSON.stringify(envelope), 'utf8');
     } catch {
         // Best effort — in-process cache still works in the session child.
@@ -79,4 +144,16 @@ export function _resetSharedCursorModelsCacheForTests(): void {
     if (existsSync(path)) {
         rmSync(path, { force: true });
     }
+}
+
+export function _setSharedCursorModelsCacheCapturedAtForTests(capturedAt: number): void {
+    const envelope = readSharedCacheEnvelope();
+    if (!envelope) {
+        return;
+    }
+    writeFileSync(
+        getSharedCachePath(),
+        JSON.stringify({ ...envelope, capturedAt }),
+        'utf8'
+    );
 }

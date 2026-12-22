@@ -1,6 +1,12 @@
 import { cursorCliSkuBaseId, cursorModelBaseId, resolveCursorLegacyModelBase } from './cursorCliSku'
 import type { AgentFlavor } from './modes'
 
+/** Cursor CLI keeps a `cursor-` family prefix on some SKUs (`cursor-grok-4.6-high` vs ACP `grok-4.6`). */
+function cursorFamilyForms(id: string): string[] {
+    const stripped = id.startsWith('cursor-') ? id.slice('cursor-'.length) : id
+    return stripped === id ? [id, `cursor-${id}`] : [id, stripped]
+}
+
 /**
  * Ids that mean "let the agent pick"; never matched against a catalog. Matches
  * the spawn path's own reading of them (see cursorAcpBackend / cursorModeConfig),
@@ -28,7 +34,8 @@ function catalogCandidates(agent: AgentFlavor, modelId: string): string[] {
     // rows and mobile drafts, where cursorStaleModelRemap resolves them; the
     // preflight must not reject what that remap would have fixed.
     const bases = [trimmed, cursorModelBaseId(trimmed), cursorCliSkuBaseId(trimmed)]
-    return [...new Set([...bases, ...bases.map(resolveCursorLegacyModelBase)])].filter(Boolean)
+    const family = bases.flatMap(cursorFamilyForms)
+    return [...new Set([...family, ...family.map(resolveCursorLegacyModelBase)])].filter(Boolean)
 }
 
 function isWildcardModelId(agent: AgentFlavor, modelId: string): boolean {

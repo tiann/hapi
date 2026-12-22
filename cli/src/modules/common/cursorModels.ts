@@ -11,8 +11,10 @@ import { killProcessByChildProcess } from '@/utils/process';
 import { getCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
 import { getErrorMessage } from './rpcResponses';
 import {
+    getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
     readSharedCursorModelsCache,
+    readSharedCursorModelsCacheExecutableIdentity,
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests
 } from './cursorModelsSharedCache';
@@ -293,24 +295,42 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
 }
 
 /**
- * `persist` must stay false whenever `response` was itself read back off the
- * shared cache. The file's mtime is what dates the catalog for the spawn
- * preflight (getCachedCursorModelIds), so writing an old snapshot back would
- * renew its freshness without anyone having asked Cursor for a new one — a
- * catalog from before a Cursor upgrade would then keep rejecting models that
- * are now valid. Only a live source (ACP snapshot or probe) may stamp the file.
+ * Live sources (ACP snapshot or probe) stamp a new capture. Shared-cache reads
+ * may persist SKU enrichment, but they must keep the original capture time and
+ * executable identity — otherwise a leftover snapshot looks current again and
+ * the spawn preflight can reject models added since that capture.
  */
 async function applyInMemoryCache(
     response: ListCursorModelsResponse,
-    persist = true
+    persist: 'live' | 'enrichment' = 'live'
 ): Promise<ListCursorModelsResponse> {
     const enriched = await enrichCursorModelsWithCliSkus(response);
     if ((enriched.availableModels?.length ?? 0) > 0) {
         cache.expiresAt = Date.now() + CACHE_TTL_MS;
         cache.response = enriched;
-        if (persist) writeSharedCursorModelsCache(enriched);
+        writeSharedCursorModelsCache(
+            enriched,
+            persist === 'enrichment' ? { preserveCapture: true } : undefined
+        );
     }
     return enriched;
+}
+
+function isCachedCursorCatalogTrusted(): boolean {
+    const sharedAgeMs = getSharedCursorModelsCacheAgeMs();
+    if (sharedAgeMs === null || sharedAgeMs > CACHED_CATALOG_MAX_AGE_MS) {
+        return false;
+    }
+    const recorded = readSharedCursorModelsCacheExecutableIdentity();
+    if (!recorded) {
+        // Older caches never recorded an identity; keep the age bound alone.
+        return true;
+    }
+    const current = getResolvedCursorExecutableIdentity();
+    if (!current) {
+        return false;
+    }
+    return current.path === recorded.path && current.mtimeMs === recorded.mtimeMs;
 }
 
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
@@ -322,7 +342,7 @@ async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsRespons
     // Session child writes the on-disk cache; prefer it over this process's in-memory entry.
     const shared = readSharedCursorModelsCache();
     if (shared) {
-        return applyInMemoryCache(shared, false);
+        return applyInMemoryCache(shared, 'enrichment');
     }
     if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
         const shared = readSharedCursorModelsCache();
@@ -351,7 +371,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
     const shared = readSharedCursorModelsCache();
     if (shared) {
-        return applyInMemoryCache(shared, false);
+        return applyInMemoryCache(shared, 'enrichment');
     }
 
     if (inflight) {
@@ -408,13 +428,11 @@ export function getCachedCursorModelIds(): string[] {
     // Live ACP session snapshot — current by construction.
     sources.push(getCursorAcpModelsSnapshot()?.availableModels);
 
-    // The in-memory entry and the file are written together by
-    // applyInMemoryCache, so the file's mtime dates both. Past the age bound
-    // both are dropped rather than trusted past their TTL: a runner can stay up
-    // for weeks, and a catalog that predates a Cursor upgrade would reject an id
-    // that is now valid.
-    const sharedAgeMs = getSharedCursorModelsCacheAgeMs();
-    if (sharedAgeMs !== null && sharedAgeMs <= CACHED_CATALOG_MAX_AGE_MS) {
+    // Capture time dates both the in-memory entry and the file. Past the age
+    // bound, or when the resolved Cursor executable no longer matches the
+    // identity recorded at capture, both are dropped: a catalog that predates
+    // a Cursor upgrade would reject an id that is now valid.
+    if (isCachedCursorCatalogTrusted()) {
         sources.push(cache.response.availableModels, cache.response.cliModelSkus);
         const shared = readSharedCursorModelsCache();
         sources.push(shared?.availableModels, shared?.cliModelSkus);
