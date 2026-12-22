@@ -208,22 +208,24 @@ export async function runMuseai(opts: {
         canConfirmNativeId
     })
     // Docs: "New sessions start in cloud_muse unless MUSEAI_MODE or
-    // --museai-mode chooses local_coding." Both are an explicit choice for
-    // THIS invocation and must win even on reopen, when the adapter's own
-    // reported mode would otherwise be trusted over stale stored metadata —
-    // kept separate from the stored-preference fallback below so the
-    // launcher can tell "the user asked for this, right now" apart from
-    // "nothing else said otherwise, carry the old belief forward."
-    const explicitRequestedMode = opts.museaiMode ?? process.env.MUSEAI_MODE
+    // --museai-mode chooses local_coding." Both feed preferredMode, the
+    // fresh-session default. Only --museai-mode (opts.museaiMode) is a
+    // deliberate choice for THIS invocation that should win even on
+    // reopen, over the adapter's own reported mode — MUSEAI_MODE is an
+    // ambient, persistent runner setting, not a one-shot instruction, so
+    // treating it the same way reapplied a stale/fleet-default mode on
+    // every ordinary reopen (no flag, just a runner restart) rather than
+    // trusting the session's own actual state.
     const preferredMode = normalizeMuseaiOperatingMode(
-        explicitRequestedMode
+        opts.museaiMode
         ?? session.getMetadata()?.preferredMuseaiMode
+        ?? process.env.MUSEAI_MODE
         ?? 'cloud_muse'
     )
     museaiSession.setOperatingMode(preferredMode)
     const launcher = new MuseaiRemoteLauncher(museaiSession, {
         model: opts.model,
-        explicitOperatingMode: explicitRequestedMode ? preferredMode : undefined,
+        explicitOperatingMode: opts.museaiMode ? preferredMode : undefined,
         operatingMode: preferredMode,
         // Spawn-time permission mode is the starting HAPI approval mode.
         // Mid-session switches stay HAPI-side auto-approval and update the

@@ -1030,10 +1030,20 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     // a mode HAPI never confirmed was applied.
                     this.currentOperatingMode = 'cloud_muse'
                     this.session.setOperatingMode('cloud_muse')
+                } else {
+                    // runMuseai.ts optimistically displays the requested mode
+                    // before this RPC runs (session.setOperatingMode(preferredMode)),
+                    // so "leave it as-is" on a rejected explicit override would
+                    // show a mode the adapter just refused as if it applied.
+                    // Fall back to what the adapter actually reports; if even
+                    // that's unavailable, there is still no safe mode to
+                    // assert, so the display is left alone rather than guessed.
+                    const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
+                    if (observed === 'cloud_muse' || observed === 'local_coding') {
+                        this.currentOperatingMode = observed
+                        this.session.setOperatingMode(observed)
+                    }
                 }
-                // On a resumed session a failed confirm leaves the adapter's
-                // actual mode unknown; there is no safe mode to assert here,
-                // so the display is left as-is rather than guessed either way.
             }
         }
         this.session.pushKeepAlive()
