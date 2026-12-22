@@ -281,6 +281,11 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
         onEvent: (event: ReturnType<typeof parseCursorEvent> & object) => void
     ): Promise<{ exitCode: number | null; stderr: string }> {
         return new Promise((resolve, reject) => {
+            // ACCEPTED RESIDUAL (declined on #1753)
+            // Restoring workspace-relative PATH lookup would relaunch the workspace
+            // hijack and desync catalog identity from the launched binary. Resume
+            // of a native conversation skips the spawn-model guard; launch stays
+            // pinned to the runner-resolved absolute Cursor binary.
             const command = resolveCursorLaunchCommand();
             if (!command) {
                 reject(new Error('Cursor CLI executable could not be resolved'));

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { PassThrough } from 'node:stream';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 
@@ -181,6 +181,48 @@ describe('cursorLegacyRemoteLauncher', () => {
         expect(command).not.toBe('agent');
         expect(isAbsolute(command)).toBe(true);
         expect(command.toLowerCase()).toBe(agentPath.toLowerCase());
+    });
+
+    it('documents, rather than silently permits, the residual: legacy resume launches the runner-resolved Cursor binary even when a workspace-relative PATH entry exists', async () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-legacy-runner-cwd-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-legacy-workspace-cwd-'));
+        const previousCwd = process.cwd();
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        const windows = process.platform === 'win32';
+        try {
+            mkdirSync(join(runnerRoot, 'bin'), { recursive: true });
+            mkdirSync(join(workspace, 'bin'), { recursive: true });
+            const runnerAgent = join(runnerRoot, 'bin', windows ? 'agent.cmd' : 'agent');
+            const workspaceAgent = join(workspace, 'bin', windows ? 'agent.cmd' : 'agent');
+            writeFileSync(runnerAgent, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            writeFileSync(workspaceAgent, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(runnerAgent, 0o755);
+                chmodSync(workspaceAgent, 0o755);
+            }
+            process.env.PATH = `bin${delimiter}${fakeAgentDir ?? ''}`;
+            process.env.HAPI_CURSOR_RESOLVE_CWD = runnerRoot;
+            process.chdir(workspace);
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+            queue.push('hello', { permissionMode: 'default' });
+            queue.close();
+            const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+            await cursorLegacyRemoteLauncher(makeSession(queue, makeClient()));
+
+            const command = spawnMock.mock.calls[0]?.[0] as string;
+            expect(isAbsolute(command)).toBe(true);
+            expect(command.toLowerCase()).toBe(runnerAgent.toLowerCase());
+            expect(command.toLowerCase()).not.toBe(workspaceAgent.toLowerCase());
+        } finally {
+            process.chdir(previousCwd);
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(runnerRoot, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
     });
 
     it('requeues the user message and surfaces an auth banner when agent exits with auth-required stderr', async () => {

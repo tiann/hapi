@@ -48,7 +48,13 @@ export function getCursorResolveCwd(
     return process.cwd()
 }
 
-/** PATH-resolved absolute Cursor binary, or null when it cannot be verified. */
+/**
+ * PATH-resolved absolute Cursor binary, or null when it cannot be verified.
+ *
+ * ACCEPTED RESIDUAL (declined on #1753): relative PATH entries resolve against
+ * the trusted runner cwd, not the session workspace. Restoring workspace-relative
+ * lookup would relaunch the workspace hijack and desync preflight from launch.
+ */
 export function resolveCursorLaunchCommand(
     env: LaunchEnvironment = process.env,
 ): string | null {
