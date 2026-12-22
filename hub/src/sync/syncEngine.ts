@@ -6630,6 +6630,12 @@ export class SyncEngine {
         if (this.resolveAgentResumeId(session, namespace)) {
             return false
         }
+        // After /clear the hub history still has the discarded transcript id.
+        // Reopen must start a fresh Claude thread in the same HAPI session
+        // rather than resume_unavailable just because messages exist.
+        if (this.hasClaudeContextResetWithoutNativeId(session)) {
+            return true
+        }
         return this.store.messages.getFirstMessages(sessionId, 1).length === 0
     }
 
@@ -7421,12 +7427,27 @@ export class SyncEngine {
     private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
+            // /clear emits this event and then drops metadata.claudeSessionId.
+            // Walking past it would resurrect the discarded transcript (#1933).
+            if (this.isCodexContextResetMessage(messages[i].content)) return null
+
             const found = this.extractClaudeSessionId(messages[i].content)
             if (!found) continue
 
             return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
+    }
+
+    private hasClaudeContextResetWithoutNativeId(session: Session): boolean {
+        if (this.resolveFlavor(session) !== 'claude') return false
+        if (getNativeSessionId(session.metadata, 'claude') !== undefined) return false
+        const messages = this.messageService.getMessages(session.id, 200)
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+            if (this.isCodexContextResetMessage(messages[i].content)) return true
+            if (this.extractClaudeSessionId(messages[i].content)) return false
+        }
+        return false
     }
 
     private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
