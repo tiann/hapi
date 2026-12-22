@@ -256,6 +256,9 @@ struct AgentSessionConfigTests {
                 CatalogOption(value: "gpt[fast=true]", label: "GPT-5.5 Fast · fast=true"),
             ]),
         ])
+        // A running bare base id is its group, not a second row; no variant is implied.
+        #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt") == options)
+        #expect(options.selectionLabel(for: "gpt") == nil)
         #expect(options.selectionLabel(for: "opus[effort=low]") == "Claude Opus 4.8 · effort=low")
         // A variant that carries its own name needs no group name in front.
         #expect(options.selectionLabel(for: "gpt[fast=true]") == "GPT-5.5 Fast · fast=true")

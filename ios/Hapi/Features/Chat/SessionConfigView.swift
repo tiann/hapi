@@ -393,7 +393,7 @@ private struct CursorModelPickerSheet: View {
                                     .listStyle(.plain)
                                     .navigationTitle(Text(verbatim: option.label))
                             } label: {
-                                row(option, selected: option.variants.contains { $0.value == selectedValue })
+                                row(option, selected: ([option] + option.variants).contains { $0.value == selectedValue })
                             }
                             .accessibilityIdentifier("session-config-model-\(option.value ?? "default")")
                         }

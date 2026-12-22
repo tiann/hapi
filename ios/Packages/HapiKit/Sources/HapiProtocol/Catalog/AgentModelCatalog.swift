@@ -204,9 +204,10 @@ public enum AgentModelCatalog {
     }
 
     /// `withCurrentModelOption`: an unlisted current model stays visible,
-    /// right after the Default/Auto row.
+    /// right after the Default/Auto row. A group already shows its base id.
     public static func withCurrentModelOption(_ options: [CatalogOption], current: String?) -> [CatalogOption] {
         guard !options.isEmpty, let current, !current.isEmpty, current != "auto",
+              !options.contains(where: { $0.value == current }),
               !options.selectable.contains(where: { $0.value == current }) else { return options }
         let first = options[0].value
         var next = options
