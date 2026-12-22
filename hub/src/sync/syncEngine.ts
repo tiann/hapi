@@ -690,7 +690,8 @@ export class SyncEngine {
         sessionId: string,
         reason: string,
         observedAt?: number,
-        observedKey?: string
+        observedKey?: string,
+        observedNotifyUpdatedAt?: number
     ): { at: number; reason: string } | null {
         const session = this.getSession(sessionId)
         if (!session) return null
@@ -712,7 +713,13 @@ export class SyncEngine {
         const ackAt = typeof observedAt === 'number'
             ? Math.min(observedAt, Date.now())
             : Date.now()
-        const ack = this.sessionCache.setSessionBlockedAck(sessionId, reason, ackAt, observedKey)
+        const ack = this.sessionCache.setSessionBlockedAck(
+            sessionId,
+            reason,
+            ackAt,
+            observedKey,
+            observedNotifyUpdatedAt
+        )
         if (!ack) return null
 
         // The ledger records WHEN THE OPERATOR DECIDED, which is now — not the

@@ -38,6 +38,16 @@ export class BlockedAckMissingKeyError extends Error {
     }
 }
 
+/** Footer dismissal whose captured projection revision no longer matches the
+ *  live footer. Binding the current row would hide a wait the operator never
+ *  saw. The route maps this to 409 so the client can refresh the dialog. */
+export class BlockedAckStaleProjectionError extends Error {
+    constructor(sessionId: string) {
+        super(`Blocked-ack request for session ${sessionId} targeted a notify footer that has since been replaced — refresh and dismiss the wait currently shown.`)
+        this.name = 'BlockedAckStaleProjectionError'
+    }
+}
+
 /** Display notes truncated by `clampNotifyNote` end with U+2026. */
 export function isClippedDisplayNotifyNote(note: string | null | undefined): boolean {
     return typeof note === 'string' && note.includes('…')
@@ -100,17 +110,37 @@ export function notifyFooterOccurrenceAckKey(at: number, messageId: string): str
 }
 
 /**
- * Client-visible dismissal keys. Occurrence metadata stays on the hub row
- * unless it is the only thing left: `isAcknowledgedBlocker` treats an empty
- * key list as a keyless watermark and would hide a footer the operator
- * never dismissed.
+ * Client-visible dismissal keys. Occurrence metadata stays on the hub row.
+ * When only metadata remains, publish a null acknowledgement rather than
+ * those companion keys or an empty list: empty keys fall back to the
+ * watermark and would hide a footer the operator never dismissed.
  */
 export function clientVisibleBlockedAckKeys(
     keys: string[] | null | undefined
 ): string[] | null {
     if (!keys) return null
-    const visible = keys.filter((key) => !key.startsWith('nfs:') && !key.startsWith('nfi:'))
-    return visible.length > 0 ? visible : keys
+    return keys.filter((key) => !key.startsWith('nfs:') && !key.startsWith('nfi:'))
+}
+
+export function publishedSessionBlockedAck(
+    stored: {
+        blockedAckAt: number | null
+        blockedAckReason?: string | null
+        blockedAckKeys?: string[] | null
+    } | null | undefined,
+    fallbackReason: string = ''
+): { at: number; reason: string; keys: string[] | null } | null {
+    if (!stored || stored.blockedAckAt == null) return null
+    const storedKeys = stored.blockedAckKeys ?? null
+    const visible = clientVisibleBlockedAckKeys(storedKeys)
+    if (storedKeys && storedKeys.length > 0 && (!visible || visible.length === 0)) {
+        return null
+    }
+    return {
+        at: stored.blockedAckAt,
+        reason: stored.blockedAckReason ?? fallbackReason,
+        keys: visible
+    }
 }
 
 export function notifyFooterOccurrenceAckPrefix(at: number): string {
@@ -715,16 +745,7 @@ export class SessionCache {
             teamState,
             todosUpdatedAt: stored.todosUpdatedAt ?? 0,
             teamStateUpdatedAt: stored.teamStateUpdatedAt ?? 0,
-            blockedAck: stored.blockedAckAt !== null
-                ? {
-                    at: stored.blockedAckAt,
-                    reason: stored.blockedAckReason ?? '',
-                    // Dropping this made a restart or merge fall back to
-                    // timestamp-cutoff semantics, which is exactly what the
-                    // identity exists to replace.
-                    keys: clientVisibleBlockedAckKeys(stored.blockedAckKeys)
-                }
-                : null,
+            blockedAck: publishedSessionBlockedAck(stored),
             notifyUpdatedAt: stored.lastNotifyUpdatedAt ?? 0,
             lastNotify: stored.lastNotifyStatus !== null && stored.lastNotifyAt !== null
                 ? {
@@ -931,6 +952,14 @@ export class SessionCache {
         const sameAtReplacement = prior != null
             && prior.at === signal.at
             && !sameOccurrence
+        const dismissedKey = notifyBlockerKey(signal.at)
+        const leftoverDismissal = ackKeys.includes(dismissedKey)
+            && nextMessageId != null
+            && (
+                (occurrenceBindings.length > 0
+                    && !occurrenceBindings.some((entry) => entry.messageId === nextMessageId))
+                || (occurrenceBindings.length === 0 && !sameOccurrence)
+            )
         if (this.store.sessions.setSessionLastNotify(
             sessionId,
             { ...signal, messageId: nextMessageId },
@@ -941,13 +970,13 @@ export class SessionCache {
             else this.lastNotifySourceKeys.delete(sessionId)
             if (nextMessageId) this.lastNotifyMessageIds.set(sessionId, nextMessageId)
             else this.lastNotifyMessageIds.delete(sessionId)
-            if (sameAtReplacement) {
+            if (sameAtReplacement || leftoverDismissal) {
                 // Drop only the shared timestamp key so the replacement
                 // surfaces. Keep occurrence bindings for earlier same-`at`
                 // rows that still exist in the transcript (#2998).
                 this.dropBlockedAckKey(
                     sessionId,
-                    notifyBlockerKey(signal.at),
+                    dismissedKey,
                     { retainOccurrenceBindings: true }
                 )
             }
@@ -1034,6 +1063,26 @@ export class SessionCache {
         return notifyFooterSourceKey(footer)
     }
 
+    /** Source key from one already-selected transcript row. */
+    private recoverNotifySourceKeyFromMessage(
+        sessionId: string,
+        messageId: string,
+        notify: { status: string; at: number; note: string | null }
+    ): string | null {
+        const message = this.store.messages.getMessageById(sessionId, messageId)
+        if (!message) return null
+        const footer = findMatchingNotifySummaryInMessages(
+            [message],
+            {
+                status: notify.status,
+                at: notify.at,
+                note: notify.note
+            }
+        )
+        if (!footer) return null
+        return notifyFooterSourceKey(footer)
+    }
+
     /**
      * Remove one acknowledgement key without clearing unrelated dismissals.
      * Used when a same-`at` footer replacement must not inherit a prior clear.
@@ -1103,13 +1152,7 @@ export class SessionCache {
                 return
             }
             const refreshed = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-            session.blockedAck = refreshed?.blockedAckAt != null
-                ? {
-                    at: refreshed.blockedAckAt,
-                    reason: refreshed.blockedAckReason ?? reason,
-                    keys: clientVisibleBlockedAckKeys(refreshed.blockedAckKeys)
-                }
-                : null
+            session.blockedAck = publishedSessionBlockedAck(refreshed, reason)
         }
         session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
@@ -1154,13 +1197,7 @@ export class SessionCache {
             return
         }
         const refreshed = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-        session.blockedAck = refreshed?.blockedAckAt != null
-            ? {
-                at: refreshed.blockedAckAt,
-                reason: refreshed.blockedAckReason ?? '',
-                keys: clientVisibleBlockedAckKeys(refreshed.blockedAckKeys)
-            }
-            : null
+        session.blockedAck = publishedSessionBlockedAck(refreshed)
         session.notifyUpdatedAt = this.readNotifyRevision(session)
         this.publisher.emit({ type: 'session-updated', sessionId: session.id, data: session })
     }
@@ -1177,7 +1214,8 @@ export class SessionCache {
         sessionId: string,
         reason: string,
         at: number = Date.now(),
-        key?: string
+        key?: string,
+        observedNotifyUpdatedAt?: number
     ): {
         at: number
         reason: string
@@ -1185,6 +1223,13 @@ export class SessionCache {
     } | null {
         const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
         if (!session) return null
+        if (
+            key?.startsWith('notify:')
+            && observedNotifyUpdatedAt != null
+            && (session.notifyUpdatedAt ?? 0) !== observedNotifyUpdatedAt
+        ) {
+            throw new BlockedAckStaleProjectionError(sessionId)
+        }
         // Merge, never replace: dismissing a second prompt must not un-dismiss
         // the first. Deduped and bounded by the store.
         const existingKeys = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
@@ -1294,16 +1339,20 @@ export class SessionCache {
         // Publishing what was persisted keeps the wire inside its own schema
         // and keeps every tab agreeing with the row.
         const stored = this.store.sessions.getSessionByNamespace(sessionId, session.namespace)
-        const ack = stored?.blockedAckAt !== null && stored?.blockedAckAt !== undefined
-            ? {
-                at: stored.blockedAckAt,
-                reason: stored.blockedAckReason ?? reason,
-                keys: clientVisibleBlockedAckKeys(stored.blockedAckKeys)
-            }
-            : { at, reason, keys: clientVisibleBlockedAckKeys(keys) }
+        const published = publishedSessionBlockedAck(stored, reason)
+        const ack = published
+            ?? (stored?.blockedAckAt != null
+                ? {
+                    at: stored.blockedAckAt,
+                    reason: stored.blockedAckReason ?? reason,
+                    keys: clientVisibleBlockedAckKeys(stored.blockedAckKeys)
+                }
+                : { at, reason, keys: clientVisibleBlockedAckKeys(keys) })
         // In place + full-session emit, for the same reason as the notify
         // writes: refreshSession would discard in-memory runtime state.
-        session.blockedAck = ack
+        // Companion-only storage publishes null so an empty key list cannot
+        // fall back to watermark semantics on other tabs.
+        session.blockedAck = published
         // Read the revision BACK from the row rather than inventing one from
         // hub-now. SQLite versions the write using the blocker's observed
         // timestamp; broadcasting a now-based revision made a later refresh
@@ -1382,7 +1431,31 @@ export class SessionCache {
             // undo A's dismissal (#2967).
             this.lastNotifySourceKeys.delete(sessionId)
             this.lastNotifyMessageIds.delete(sessionId)
-            if (signal) {
+            if (!signal) {
+                // Rewind past the dismissed footer. `notify:<at>` must not
+                // survive to hide a later distinct footer at the same stamp.
+                const storedKeys = this.store.sessions.getSessionByNamespace(
+                    sessionId,
+                    session.namespace
+                )?.blockedAckKeys ?? []
+                const survivingMessageIds = new Set(
+                    storedKeys
+                        .map(decodeNotifyFooterOccurrenceAckKey)
+                        .filter((entry): entry is { at: number; messageId: string } => entry != null)
+                        .map((entry) => entry.messageId)
+                        .filter((messageId) =>
+                            this.store.messages.getMessageById(sessionId, messageId) != null
+                        )
+                )
+                for (const key of storedKeys) {
+                    if (/^notify:\d+$/.test(key)) {
+                        this.dropBlockedAckKey(sessionId, key, {
+                            retainOccurrenceBindings: true,
+                            survivingMessageIds
+                        })
+                    }
+                }
+            } else {
                 // `notify:<at>` is shared across same-timestamp footers
                 // (untimestamped imports). Drop when ownership of that key
                 // cannot be tied to the restored wait: empty projection
@@ -1398,11 +1471,17 @@ export class SessionCache {
                     sessionId,
                     session.namespace
                 )?.blockedAckKeys ?? []
-                const recovered = this.recoverNotifySourceKeyFromTranscript(sessionId, {
-                    status: signal.status,
-                    at: signal.at,
-                    note: signal.note
-                })
+                const recovered = restoredMessageId
+                    ? this.recoverNotifySourceKeyFromMessage(sessionId, restoredMessageId, {
+                        status: signal.status,
+                        at: signal.at,
+                        note: signal.note
+                    })
+                    : this.recoverNotifySourceKeyFromTranscript(sessionId, {
+                        status: signal.status,
+                        at: signal.at,
+                        note: signal.note
+                    })
                 const occurrenceBindings = storedKeys
                     .map(decodeNotifyFooterOccurrenceAckKey)
                     .filter((entry): entry is { at: number; messageId: string } =>

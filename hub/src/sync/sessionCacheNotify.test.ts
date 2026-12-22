@@ -860,9 +860,11 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             .not.toContain(`notify:${at}`)
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, messageA.id))
-        // Empty published keys fall back to the watermark and would hide
-        // the replacement footer even after notify:<at> was dropped.
-        expect(cache.getSession(session.id)?.blockedAck?.keys?.length ?? 0).toBeGreaterThan(0)
+        // Companion-only storage must not publish nfi/nfs as client keys, and
+        // must not publish an empty key list (watermark fallback). A null
+        // acknowledgement leaves the replacement footer visible.
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
 
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
         cache.replaceNotifyAfterTruncate(session.id, {
@@ -1095,7 +1097,10 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             .not.toContain(`notify:${at}`)
         expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
             .toContain(notifyFooterOccurrenceAckKey(at, messageA.id))
-        expect(cache.getSession(session.id)?.blockedAck).toBeTruthy()
+        // B is undismissed. Companion-only storage publishes a null ack so
+        // B's badge stays visible instead of watermark-hiding it.
+        expect(cache.getSession(session.id)?.blockedAck).toBeFalsy()
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
 
         store.messages.truncateMessagesFromLocalId(session.id, 'footer-b')
         cache.replaceNotifyAfterTruncate(session.id, {
@@ -1235,6 +1240,145 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
         expect(restarted.getSession(session.id)?.lastNotify?.at).toBe(at + 10)
     })
 
+    it('does not bind a delayed footer dismissal to a same-at replacement (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_203
+        const session = cache.getOrCreateSession(
+            'notify-ack-delayed-dismiss-replacement',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = (action: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#41'), 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#41' }),
+            messageId: messageA.id
+        })
+        const observedRevision = cache.getSession(session.id)?.notifyUpdatedAt
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99'), 'footer-b', undefined, at, at + 5
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#99' }),
+            messageId: messageB.id
+        })
+        expect(() => cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`,
+            observedRevision
+        )).toThrow()
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        expect(keys).not.toContain(`notify:${at}`)
+        expect(keys).not.toContain(notifyFooterOccurrenceAckKey(at, messageB.id))
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
+        const currentRevision = cache.getSession(session.id)?.notifyUpdatedAt
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 2_000,
+            `notify:${at}`,
+            currentRevision
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(notifyFooterOccurrenceAckKey(at, messageB.id))
+    })
+
+    it('drops a stale notify:<at> when rewind removes the dismissed footer before a same-at replacement (#2998)', () => {
+        // Dismiss A at T, rewind past A so no footer is projected, then ingest
+        // a distinct B at T. The leftover timestamp key must not hide B.
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_202
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-empty-then-same-at',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const footerMessage = (action: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const messageA = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#41'), 'footer-a', undefined, at, at
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#41',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#41' }),
+            messageId: messageA.id
+        })
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled out of band',
+            at + 1_000,
+            `notify:${at}`
+        )
+        store.messages.truncateMessagesFromLocalId(session.id, 'footer-a')
+        cache.replaceNotifyAfterTruncate(session.id, null)
+        const arrivedAt = Date.now()
+        const messageB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99'), 'footer-b', undefined, at, arrivedAt
+        )
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#99',
+            sourceKey: notifyFooterSourceKey({ action: 'Waiting on acme/app#99' }),
+            receivedAt: arrivedAt,
+            messageId: messageB.id
+        })
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
+    })
+
     it('does not decode the full transcript on rewind when no occurrence bindings exist (#2998)', () => {
         const store = new Store(':memory:')
         const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
@@ -1289,6 +1433,68 @@ describe('same-at notify footer replacement drops timestamp ack', () => {
             at,
             note: 'Waiting on acme/app#42',
             messageId: message.id
+        })
+        expect(fullScans).toBe(0)
+    })
+
+    it('does not decode the full transcript on over-cap rewind when the restored row id is known (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const at = 1_700_000_000_204
+        const session = cache.getOrCreateSession(
+            'notify-ack-rewind-over-cap-no-full-scan',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        let messageId = ''
+        for (let i = 0; i < 65; i += 1) {
+            const message = store.messages.addMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            message: {
+                                content: [{
+                                    type: 'text',
+                                    text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                        version: 1,
+                                        status: 'blocked',
+                                        action: i === 64 ? 'Waiting on acme/app#42' : `pad-${i}`
+                                    })}`
+                                }]
+                            }
+                        }
+                    }
+                },
+                `pad-${i}`,
+                undefined,
+                at,
+                at
+            )
+            if (i === 64) messageId = message.id
+        }
+        cache.setSessionLastNotify(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            messageId
+        })
+
+        let fullScans = 0
+        const realAll = store.messages.getAllMessages.bind(store.messages)
+        store.messages.getAllMessages = (sessionId: string) => {
+            fullScans += 1
+            return realAll(sessionId)
+        }
+        cache.replaceNotifyAfterTruncate(session.id, {
+            status: 'blocked',
+            at,
+            note: 'Waiting on acme/app#42',
+            messageId
         })
         expect(fullScans).toBe(0)
     })
@@ -3441,6 +3647,68 @@ describe('the acknowledgement broadcast stays inside its own schema (#1717)', ()
             keys: published
         })).not.toThrow()
     })
+
+    it('bounds companion metadata independently of the visible dismissal cap (#2998)', () => {
+        const store = new Store(':memory:')
+        const cache = new SessionCache(store, { emit: (_event: SyncEvent) => {} } as EventPublisher)
+        const session = cache.getOrCreateSession(
+            'ack-bound-companion-metadata',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const base = 1_700_000_100_000
+        for (let i = 0; i <= ACK_KEYS_RETENTION_LIMIT; i += 1) {
+            const at = base + i
+            const message = store.messages.addMessage(
+                session.id,
+                {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            message: {
+                                content: [{
+                                    type: 'text',
+                                    text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                        version: 1,
+                                        status: 'blocked',
+                                        action: `Waiting on acme/app#${i}`
+                                    })}`
+                                }]
+                            }
+                        }
+                    }
+                },
+                `footer-${i}`,
+                undefined,
+                at,
+                at
+            )
+            cache.setSessionLastNotify(session.id, {
+                status: 'blocked',
+                at,
+                note: `Waiting on acme/app#${i}`,
+                sourceKey: notifyFooterSourceKey({ action: `Waiting on acme/app#${i}` }),
+                messageId: message.id
+            })
+            cache.setSessionBlockedAck(session.id, 'handled', at + 1_000, `notify:${at}`)
+        }
+
+        const keys = store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? []
+        const companions = keys.filter((key) => key.startsWith('nfs:') || key.startsWith('nfi:'))
+        const visible = keys.filter((key) => !key.startsWith('nfs:') && !key.startsWith('nfi:'))
+        expect(visible.length).toBeLessThanOrEqual(ACK_KEYS_RETENTION_LIMIT)
+        expect(companions.length).toBeLessThanOrEqual(ACK_KEYS_RETENTION_LIMIT)
+        const published = cache.getSession(session.id)?.blockedAck?.keys ?? []
+        expect(published.every((key) => !key.startsWith('nfs:') && !key.startsWith('nfi:'))).toBe(true)
+        expect(() => SessionBlockedAckSchema.parse({
+            at: Date.now(),
+            reason: 'handled',
+            keys: published
+        })).not.toThrow()
+    }, 20_000)
 })
 
 describe('a reason-only acknowledgement cannot silently keep a stale key set (#1717 cold-review round 37)', () => {

@@ -1437,23 +1437,14 @@ function serialiseAckKeys(keys: string[] | null | undefined, livePendingKeys?: R
     // (#2998). One footer dismissal still occupies one visible slot.
     const visible = keys.filter((key) => !isCompanionAckKey(key))
     const companions = keys.filter(isCompanionAckKey)
-    if (visible.length <= ACK_KEYS_RETENTION_LIMIT) {
-        return JSON.stringify(keys)
-    }
-    // Bounded so a long-lived session cannot grow this without limit. Plain
-    // "keep the newest N" evicted an OLD dismissal whose request was still
-    // pending once the limit's worth of later ones piled up, and the web
-    // re-flagged it as blocked (cold-review round 21) — the key was gone, not
-    // the request. A still-live key (the caller's current footer or an open
-    // request) is preserved regardless of position; only resolved/superseded
-    // keys are evicted, oldest first, to make room.
-    let keptVisible: string[]
-    if (!livePendingKeys || livePendingKeys.size === 0) {
-        keptVisible = visible.slice(-ACK_KEYS_RETENTION_LIMIT)
-    } else {
+    const boundKeys = (entries: string[]): string[] => {
+        if (entries.length <= ACK_KEYS_RETENTION_LIMIT) return entries
+        if (!livePendingKeys || livePendingKeys.size === 0) {
+            return entries.slice(-ACK_KEYS_RETENTION_LIMIT)
+        }
         const live: string[] = []
         const resolved: string[] = []
-        for (const key of visible) {
+        for (const key of entries) {
             (livePendingKeys.has(key) ? live : resolved).push(key)
         }
         const resolvedBudget = ACK_KEYS_RETENTION_LIMIT - live.length
@@ -1472,10 +1463,16 @@ function serialiseAckKeys(keys: string[] | null | undefined, livePendingKeys?: R
         // unbounded wire payload the schema keeps rejecting at whatever the
         // current guess happens to be.
         const keptLive = resolvedBudget >= 0 ? live : live.slice(-ACK_KEYS_RETENTION_LIMIT)
-        const keptVisibleSet = new Set([...keptResolved, ...keptLive])
-        keptVisible = visible.filter((key) => keptVisibleSet.has(key))
+        const keptSet = new Set([...keptResolved, ...keptLive])
+        return entries.filter((key) => keptSet.has(key))
     }
-    const kept = new Set([...keptVisible, ...companions])
+    // Visible keys stay independently capped so one footer dismissal still
+    // occupies one slot. Companion metadata is bounded on its own so deleted
+    // rows and superseded fingerprints cannot grow the stored list forever
+    // (#2998).
+    const keptVisible = boundKeys(visible)
+    const keptCompanions = boundKeys(companions)
+    const kept = new Set([...keptVisible, ...keptCompanions])
     // Original relative order, not live-then-resolved — nothing downstream
     // should have to know this function reordered anything.
     return JSON.stringify(keys.filter((key) => kept.has(key)))

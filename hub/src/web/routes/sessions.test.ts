@@ -5,7 +5,7 @@ import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
-import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
+import { BlockedAckMissingKeyError, BlockedAckStaleProjectionError } from '../../sync/sessionCache'
 
 function createSession(overrides?: Partial<Session>): Session {
     const baseMetadata = {
@@ -636,6 +636,24 @@ describe('sessions routes', () => {
 
         expect(response.status).toBe(200)
         expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
+    })
+
+    it('rejects a notify dismissal whose projection revision is stale', async () => {
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: () => { throw new BlockedAckStaleProjectionError('session-1') }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                reason: 'handled',
+                observedKey: 'notify:1',
+                observedNotifyUpdatedAt: 10
+            })
+        })
+
+        expect(response.status).toBe(409)
     })
 
     it('uses session-scoped Codex model discovery for the fallback endpoint', async () => {
