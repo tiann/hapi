@@ -761,7 +761,8 @@ export class SharedCodexRoot {
                     if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
                 }
             }
-            if (this.lazyHistory()) {
+            // Only a paginated lazy read is truncated; a legacy thread/read already returned every turn.
+            if (this.lazyHistory() && thread.historyMode === 'paginated') {
                 const absent = new Set([...this.pendingDestinations].filter(id => !turns.some(turn => string(turn.id) === id)));
                 if (absent.size > 0) {
                     // The lazy page holds only the newest turn, so a destination found in older

@@ -962,6 +962,52 @@ describe('ready events', () => {
         }
     });
 
+    it('keeps a pending destination held on a legacy server without paginated history', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const t1 = { id: 't1', status: 'inProgress', items: [] };
+        f.native.thread.turns = [t1];
+        f.native.notify('turn/started', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        f.submit('B', 'b-1');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['b-1']?.state).toBe('queued'));
+        t1.status = 'completed';
+        f.native.notify('turn/completed', { threadId: 'thread', turn: t1 });
+        await f.drain();
+        expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+
+        f.native.queue = [];
+        f.native.notify('item/started', { threadId: 'thread', turnId: 't2', item: {
+            id: 'input-b', type: 'userMessage', clientId: 'b-1', content: [{ type: 'text', text: 'B' }]
+        } });
+        await f.drain();
+        expect((await f.ledger()).entries['b-1']?.state).toBe('consumed');
+        expect((f.root as unknown as { pendingDestinations: Set<string> }).pendingDestinations.has('t2')).toBe(true);
+
+        f.native.thread.turns = [t1];
+        const request = f.root.client.request.bind(f.root.client);
+        const spy = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/read') {
+                return { thread: { id: 'thread', turns: [structuredClone(t1)] } } as never;
+            }
+            if (method === 'thread/turns/list') throw new Error('unsupported method');
+            return request(method, params) as never;
+        });
+        vi.stubEnv('HAPI_CODEX_LAZY_HISTORY_IDS', 'thread');
+        try {
+            f.native.initialized = false;
+            await (f.root as unknown as { reconnect(): Promise<void> }).reconnect();
+            await f.drain();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            await f.drain();
+            expect(f.events).not.toHaveBeenCalledWith({ type: 'ready' });
+            expect((f.root as unknown as { pendingDestinations: Set<string> }).pendingDestinations.has('t2')).toBe(true);
+        } finally {
+            spy.mockRestore();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it('fails open with one ready and completes reconnect when the older history walk fails', async () => {
         const f = await fixture();
         await f.root.activate();
