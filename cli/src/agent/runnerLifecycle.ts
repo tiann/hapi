@@ -62,6 +62,18 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
 
     const logPrefix = `[${options.logTag}]`
 
+    // Shutdown diagnostics are best-effort: with DEBUG enabled, logger.debug
+    // rethrows append failures (full/unwritable filesystem). A throw here
+    // must never skip process.exit() or the SIGKILL fallback — the re-entry
+    // guard would then ignore later SIGTERM and leave the wrapper alive.
+    const debugBestEffort = (message: string, ...args: unknown[]) => {
+        try {
+            logger.debug(message, ...args)
+        } catch {
+            // Ignore log filesystem failures during shutdown.
+        }
+    }
+
     const archiveAndClose = async () => {
         options.session.updateMetadata((currentMetadata) => ({
             ...currentMetadata,
@@ -83,19 +95,19 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
 
         cleanupStarted = true
         cleanupPromise = (async () => {
-            logger.debug(`${logPrefix} Cleanup start`)
+            debugBestEffort(`${logPrefix} Cleanup start`)
             restoreTerminalState()
 
             try {
                 options.stopKeepAlive?.()
                 await options.onBeforeClose?.()
                 await archiveAndClose()
-                logger.debug(`${logPrefix} Cleanup complete`)
+                debugBestEffort(`${logPrefix} Cleanup complete`)
             } finally {
                 try {
                     await options.onAfterClose?.()
                 } catch (error) {
-                    logger.debug(`${logPrefix} Error during post-cleanup:`, error)
+                    debugBestEffort(`${logPrefix} Error during post-cleanup:`, error)
                 }
             }
         })()
@@ -109,7 +121,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         }
         cleanupStarted = true
         if (!confirmedCleanupPrepared) {
-            logger.debug(`${logPrefix} Confirmed cleanup start`)
+            debugBestEffort(`${logPrefix} Confirmed cleanup start`)
             restoreTerminalState()
             options.stopKeepAlive?.()
             await options.onBeforeClose?.()
@@ -134,9 +146,9 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         try {
             await options.onAfterClose?.()
         } catch (error) {
-            logger.debug(`${logPrefix} Error during post-cleanup:`, error)
+            debugBestEffort(`${logPrefix} Error during post-cleanup:`, error)
         }
-        logger.debug(`${logPrefix} Confirmed cleanup complete`)
+        debugBestEffort(`${logPrefix} Confirmed cleanup complete`)
     }
 
     const cleanupAndExit = async (codeOverride?: number) => {
@@ -158,7 +170,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         try {
             await cleanup()
         } catch (error) {
-            logger.debug(`${logPrefix} Error during cleanup:`, error)
+            debugBestEffort(`${logPrefix} Error during cleanup:`, error)
             exitCode = 1
         }
 
@@ -169,7 +181,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             // must never retry via process.exit again — that is exactly what
             // produced the runaway loop. Fall back to an OS-level kill, which
             // can't be intercepted the way a stubbed process.exit can.
-            logger.debug(`${logPrefix} process.exit threw, forcing termination:`, error)
+            debugBestEffort(`${logPrefix} process.exit threw, forcing termination:`, error)
             try {
                 process.kill(process.pid, 'SIGKILL')
             } catch {
@@ -211,7 +223,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         // bound the logging regardless of how many times that happens.
         if (!crashLogged) {
             crashLogged = true
-            logger.debug(`${logPrefix} Unhandled error:`, error)
+            debugBestEffort(`${logPrefix} Unhandled error:`, error)
         }
         exitCode = 1
         archiveReason = 'Session crashed'

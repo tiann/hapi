@@ -56,6 +56,7 @@ export class Logger {
   private dangerouslyUnencryptedServerLoggingUrl: string | undefined
   private bytesWrittenToFile = 0
   private capSentinelWritten = false
+  private capNoticeReserveBytes: number | null = null
 
   constructor(
     public readonly logFilePath = getSessionLogPath(),
@@ -233,35 +234,58 @@ export class Logger {
       })
     }
 
-    // Hard disk-fill backstop (see MAX_LOG_FILE_BYTES above). Once a single
-    // process's log file hits the cap, stop writing to it — including the
-    // one-time sentinel, which is best-effort and never retried if it itself
-    // fails.
-    if (this.bytesWrittenToFile >= this.maxLogFileBytes) {
-      if (!this.capSentinelWritten) {
-        this.capSentinelWritten = true
-        try {
-          appendFileSync(
-            this.logFilePath,
-            `[${this.localTimezoneTimestamp()}] [LOGGER] ${this.maxLogFileBytes} byte log cap reached; suppressing further writes to this file\n`
-          )
-        } catch {
-          // Best-effort only.
-        }
-      }
+    // Hard disk-fill backstop (see MAX_LOG_FILE_BYTES above). Check the next
+    // record's UTF-8 size against the remaining budget *before* appending so
+    // a single oversized or multibyte line cannot push the file past the cap.
+    // Reserve room for the one-time notice; write the notice only if it fits.
+    const recordBytes = Buffer.byteLength(logLine)
+    const noticeBytes = this.reservedCapNoticeBytes()
+    const writeBudget = Math.max(0, this.maxLogFileBytes - noticeBytes)
+
+    if (this.capSentinelWritten || this.bytesWrittenToFile + recordBytes > writeBudget) {
+      this.writeCapSentinelIfFits()
       return
     }
 
     // Handle async file path
     try {
       appendFileSync(this.logFilePath, logLine)
-      this.bytesWrittenToFile += Buffer.byteLength(logLine)
+      this.bytesWrittenToFile += recordBytes
     } catch (appendError) {
       if (process.env.DEBUG) {
         console.error('[DEV MODE ONLY THROWING] Failed to append to log file:', appendError)
         throw appendError
       }
       // In production, fail silently to avoid disturbing Claude session
+    }
+  }
+
+  private capNoticeLine(): string {
+    return `[${this.localTimezoneTimestamp()}] [LOGGER] ${this.maxLogFileBytes} byte log cap reached; suppressing further writes to this file\n`
+  }
+
+  private reservedCapNoticeBytes(): number {
+    if (this.capNoticeReserveBytes === null) {
+      this.capNoticeReserveBytes = Buffer.byteLength(this.capNoticeLine())
+    }
+    return this.capNoticeReserveBytes
+  }
+
+  private writeCapSentinelIfFits(): void {
+    if (this.capSentinelWritten) {
+      return
+    }
+    this.capSentinelWritten = true
+    const notice = this.capNoticeLine()
+    const actualNoticeBytes = Buffer.byteLength(notice)
+    if (this.bytesWrittenToFile + actualNoticeBytes > this.maxLogFileBytes) {
+      return
+    }
+    try {
+      appendFileSync(this.logFilePath, notice)
+      this.bytesWrittenToFile += actualNoticeBytes
+    } catch {
+      // Best-effort only.
     }
   }
 }

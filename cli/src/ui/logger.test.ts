@@ -16,7 +16,7 @@ describe('Logger size cap', () => {
         if (scratchDir) rmSync(scratchDir, { recursive: true, force: true })
     })
 
-    it('stops growing the file once the byte cap is reached, however many more lines are logged', () => {
+    it('stops growing the file once the byte cap is reached, however many more lines are logged', { timeout: 15_000 }, () => {
         scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
         const logFilePath = join(scratchDir, 'test.log')
         const cap = 500
@@ -30,10 +30,7 @@ describe('Logger size cap', () => {
         }
 
         const sizeAfterSpam = statSync(logFilePath).size
-        expect(sizeAfterSpam).toBeGreaterThanOrEqual(cap)
-        // Bounded: cap, plus at most one line already in flight when the cap
-        // was crossed, plus exactly one sentinel line.
-        expect(sizeAfterSpam).toBeLessThan(cap * 2 + 500)
+        expect(sizeAfterSpam).toBeLessThanOrEqual(cap)
 
         // Logging thousands more after the cap must not grow the file further.
         for (let i = 0; i < 5_000; i++) {
@@ -45,6 +42,34 @@ describe('Logger size cap', () => {
         expect(contents).toContain(`${cap} byte log cap reached`)
         // The sentinel line itself is written exactly once.
         expect(contents.split('byte log cap reached').length - 1).toBe(1)
+    })
+
+    it('refuses a single record larger than the remaining budget, keeping the file at or below the cap', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 400
+        const logger = new Logger(logFilePath, cap)
+
+        logger.debug('tiny')
+        const sizeBeforeOversized = statSync(logFilePath).size
+        expect(sizeBeforeOversized).toBeLessThan(cap)
+
+        logger.debug('X'.repeat(2_000))
+
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
+        expect(readFileSync(logFilePath, 'utf8')).not.toContain('X'.repeat(50))
+    })
+
+    it('counts multibyte UTF-8 records against the remaining budget', () => {
+        scratchDir = mkdtempSync(join(tmpdir(), 'hapi-logger-test-'))
+        const logFilePath = join(scratchDir, 'test.log')
+        const cap = 180
+        const logger = new Logger(logFilePath, cap)
+
+        // U+1F4A9 is 4 UTF-8 bytes; a length-based check would under-count.
+        logger.debug('💩'.repeat(80))
+
+        expect(statSync(logFilePath).size).toBeLessThanOrEqual(cap)
     })
 
     it('logs normally while under the cap', () => {

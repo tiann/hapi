@@ -309,4 +309,41 @@ describe('createRunnerLifecycle exit-retry loop (postmortem 2026-12-01)', () => 
             .filter(([prefixedMessage]) => String(prefixedMessage).includes('Unhandled error:'))
         expect(crashLogLines).toHaveLength(1)
     })
+
+    it('still calls process.exit when shutdown logging throws', async () => {
+        const { logger } = await import('@/ui/logger')
+        ;(logger.debug as ReturnType<typeof vi.fn>).mockImplementation(() => {
+            throw new Error('log filesystem full')
+        })
+        const session = createMockApiSession()
+        const lifecycle = createRunnerLifecycle({ session, logTag: 'test' })
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+
+        await expect(lifecycle.cleanupAndExit(1)).resolves.toBeUndefined()
+        expect(exitSpy).toHaveBeenCalledWith(1)
+
+        exitSpy.mockRestore()
+        ;(logger.debug as ReturnType<typeof vi.fn>).mockReset()
+    })
+
+    it('still SIGKILLs when process.exit throws and the fallback diagnostic also throws', async () => {
+        const { logger } = await import('@/ui/logger')
+        ;(logger.debug as ReturnType<typeof vi.fn>).mockImplementation(() => {
+            throw new Error('log filesystem full')
+        })
+        const session = createMockApiSession()
+        const lifecycle = createRunnerLifecycle({ session, logTag: 'test' })
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
+            throw new Error('process.exit is not supported in this environment')
+        })
+        const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
+
+        await expect(lifecycle.cleanupAndExit(1)).resolves.toBeUndefined()
+        expect(exitSpy).toHaveBeenCalledTimes(1)
+        expect(killSpy).toHaveBeenCalledWith(process.pid, 'SIGKILL')
+
+        exitSpy.mockRestore()
+        killSpy.mockRestore()
+        ;(logger.debug as ReturnType<typeof vi.fn>).mockReset()
+    })
 })
