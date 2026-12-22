@@ -119,6 +119,27 @@ describe('listCodexModels cwd', () => {
         }
     });
 
+    it('rediscovers models once Codex itself has cached a different model list', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
+        temporaryHomes.push(home);
+        vi.stubEnv('CODEX_HOME', home);
+        const writeCache = (fetchedAt: string, ...slugs: string[]) => writeFile(
+            join(home, 'models_cache.json'),
+            JSON.stringify({ fetched_at: fetchedAt, models: slugs.map(slug => ({ slug, visibility: 'list' })) })
+        );
+        listModelsMock.mockResolvedValue({ data: [{ id: 'gpt-6.2-astra' }] });
+        await writeCache('1', 'gpt-6.2-astra');
+        await listCodexModels();
+        // Codex rewrites this file every few minutes; a refresh alone must not start another app-server.
+        await writeCache('2', 'gpt-6.2-astra');
+        await listCodexModels();
+        expect(constructorOptions).toHaveLength(1);
+
+        await writeCache('3', 'gpt-6.3-astra', 'gpt-6.2-astra');
+        await listCodexModels();
+        expect(constructorOptions).toHaveLength(2);
+    });
+
     it('invalidates successful discovery when the local catalog or auth changes', async () => {
         const home = await mkdtemp(join(tmpdir(), 'hapi-codex-models-'));
         temporaryHomes.push(home);

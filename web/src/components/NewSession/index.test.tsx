@@ -556,6 +556,37 @@ describe('NewSession launch preferences', () => {
         })
     })
 
+    it.each([
+        // The mocked catalog has Sol and Terra only: an unmatched family is the runner's to refuse.
+        ['a family', 'latest:terra', 'Terra · modelPolicy.latest → GPT-5.6 Terra'],
+        ['an unmatched family', 'latest:luna', 'Luna · modelPolicy.latest (modelPolicy.noMatch)'],
+        ['an unlisted pin', 'gpt-5-old', 'gpt-5-old · modelPolicy.pinned (newSession.claudeModel.notListed)'],
+    ])('launches the Codex hub default unchanged when it is %s', async (_kind, model, label) => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'session-1' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: model } }
+        )
+
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent(model))
+        expect(screen.getByTestId('model-options').textContent?.split(',')).toContain(label)
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex', model })))
+    })
+
+    it('checks a Codex family\'s effort against the model it currently resolves to', async () => {
+        savePreferredLaunchSettings('machine-1', 'codex', { effort: 'auto', modelReasoningEffort: 'xhigh' })
+        renderWithQuery(
+            <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+                initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { models: { codex: 'latest:terra' } }
+        )
+        await waitFor(() => expect(screen.getByTestId('model')).toHaveTextContent('latest:terra'))
+        await waitFor(() => expect(screen.getByTestId('reasoning')).toHaveTextContent('default'))
+    })
+
     it('remembers fast mode after a successful Codex launch and restores it on the same machine', async () => {
         mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'fast-session' })
         const form = <NewSession api={api} machines={[machine]} initialMachineId="machine-1"
@@ -765,10 +796,10 @@ describe('NewSession launch preferences', () => {
             expect(screen.getByTestId('model')).toHaveTextContent('claude-opus-4-1')
         })
         expect(screen.getByTestId('model-options').textContent?.split(',').slice(0, 4)).toEqual([
-            'Default',
-            'claude-opus-4-1 (newSession.claudeModel.notListed)',
-            'Opus 5.5',
-            'Opus 4.7',
+            'modelPolicy.followCli',
+            'claude-opus-4-1 · modelPolicy.pinned (newSession.claudeModel.notListed)',
+            'Opus · modelPolicy.latest → Opus 5.5',
+            'Opus 4.7 · modelPolicy.pinned',
         ])
     })
 

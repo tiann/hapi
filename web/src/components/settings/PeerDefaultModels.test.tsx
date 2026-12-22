@@ -59,6 +59,38 @@ describe('PeerDefaultModels', () => {
         expect(onChange).toHaveBeenLastCalledWith('codex', 'gpt-y')
     })
 
+    it('saves a Codex family rather than the version it currently resolves to', async () => {
+        const onChange = renderRows({
+            ...api,
+            getMachines: vi.fn().mockResolvedValue({ machines: [{ id: 'm1', metadata: { host: 'builder', homeDir: '/home/u' } }] }),
+            getMachineCodexModels: vi.fn().mockResolvedValue({ success: true, models: [
+                { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', isDefault: true },
+                { id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra', isDefault: false }
+            ] })
+        } as unknown as ApiClient, { claude: 'opus', codex: 'gpt-6.2-astra' })
+
+        const codex = await screen.findByRole('combobox', { name: 'Default models: codex' })
+        // An existing version stays a pin.
+        expect(codex).toHaveDisplayValue('GPT-6.2-Astra · Pinned')
+        expect([...codex.querySelectorAll('option')].map((option) => option.textContent)).toEqual([
+            'Follow CLI',
+            'Astra · Latest → GPT-6.3-Astra',
+            'GPT-6.3-Astra · Pinned',
+            'GPT-6.2-Astra · Pinned'
+        ])
+        fireEvent.change(codex, { target: { value: 'latest:astra' } })
+        expect(onChange).toHaveBeenLastCalledWith('codex', 'latest:astra')
+
+        // Claude keeps its stock default and the CLI's own default apart.
+        const claude = screen.getByRole('combobox', { name: 'Default models: claude' })
+        expect([...claude.querySelectorAll('option')].map((option) => [option.value, option.textContent])).toEqual([
+            ['', 'HAPI default (Sonnet · Latest)'],
+            ['auto', 'Follow CLI'],
+            ['opus', 'Opus · Latest']
+        ])
+        expect(screen.getByText(/Versions shown are from builder/)).toBeInTheDocument()
+    })
+
     it('keeps a draft when an earlier save lands while typing', async () => {
         const rows = (model: string) => (
             <QueryClientProvider client={queryClient}>

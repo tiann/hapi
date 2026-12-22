@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
     spawnHappyCLI: vi.fn(),
     reportChildExit: vi.fn(),
+    listCodexModels: vi.fn(),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
@@ -69,6 +70,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     killProcessTreeByPid: mocks.kill,
     killProcessByChildProcess: mocks.kill,
 }))
+vi.mock('@/modules/common/codexModels', () => ({ listCodexModels: mocks.listCodexModels }))
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawnHappyCLI }))
 vi.mock('@/api/api', () => ({
     ApiClient: {
@@ -165,6 +167,38 @@ describe('runner intentional-stop marker cleanup', () => {
         }
         if (!settled) throw new Error(`Spawn ${sessionId} was not confirmed by webhook`)
     }
+
+    // Shares this file's runner harness: the launch argv is only visible here.
+    it('launches a Codex family as its newest model in this runner\'s catalog', async () => {
+        mocks.listCodexModels.mockResolvedValue([
+            { id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra', isDefault: false },
+            { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', isDefault: false },
+            { id: 'gpt-7-sol', displayName: 'GPT-7-Sol', isDefault: true },
+        ])
+        mocks.spawnHappyCLI.mockImplementation(() => makeFakeChild(6300))
+        const spawnPromise = handlers.spawnSession({
+            directory: home, agent: 'codex', model: 'latest:astra', reservedSessionId: 'sess-family',
+        })
+        await confirmSpawn(spawnPromise, 'sess-family', 6300)
+
+        const args = mocks.spawnHappyCLI.mock.calls[0]![0] as string[]
+        expect(args[args.indexOf('--model') + 1]).toBe('gpt-6.3-astra')
+    })
+
+    it('starts nothing when a Codex family has no match or the catalog fails', async () => {
+        const spawn = () => handlers.spawnSession({
+            directory: home, agent: 'codex', model: 'latest:luna', reservedSessionId: 'sess-no-match',
+        })
+        mocks.listCodexModels.mockResolvedValue([{ id: 'gpt-7-sol', displayName: 'GPT-7-Sol', isDefault: true }])
+        await expect(spawn()).resolves.toMatchObject({
+            type: 'error', childStarted: false, errorMessage: expect.stringContaining('Luna'),
+        })
+        mocks.listCodexModels.mockRejectedValue(new Error('catalog offline'))
+        await expect(spawn()).resolves.toMatchObject({
+            type: 'error', childStarted: false, errorMessage: expect.stringContaining('catalog offline'),
+        })
+        expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
+    })
 
     it('reports a reused pid unexpected exit after a stop that returned already_gone', async () => {
         // The process is already dead when the stop runs: the runner reports
