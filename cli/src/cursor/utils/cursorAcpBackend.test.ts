@@ -97,6 +97,44 @@ describe('createCursorAcpBackend', () => {
         }
     });
 
+    it('exports the resolved Cursor profile to the ACP child when only the HAPI alias is set', () => {
+        const custom = mkdtempSync(join(tmpdir(), 'hapi-cursor-alias-profile-'));
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousAlias = process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        try {
+            delete process.env.CURSOR_CONFIG_DIR;
+            process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { env?: Record<string, string> } };
+            expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(custom);
+        } finally {
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+            else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias;
+            rmSync(custom, { recursive: true, force: true });
+        }
+    });
+
+    it('exports an absolute Cursor profile when CURSOR_CONFIG_DIR is relative', () => {
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousCwd = process.cwd();
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-'));
+        try {
+            mkdirSync(join(runnerCwd, 'cursor-home'), { recursive: true });
+            process.chdir(runnerCwd);
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { env?: Record<string, string> } };
+            expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(join(runnerCwd, 'cursor-home'));
+        } finally {
+            process.chdir(previousCwd);
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            rmSync(runnerCwd, { recursive: true, force: true });
+        }
+    });
+
     it('keeps a spaced Cursor install path as a single launch command', () => {
         const binDir = mkdtempSync(join(tmpdir(), 'hapi cursor spaced bin-'));
         const previousPath = process.env.PATH;

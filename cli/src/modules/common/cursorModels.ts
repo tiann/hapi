@@ -253,7 +253,10 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
         }
         const child = spawn(launchCommand, ['--list-models'], {
             cwd: launchCwd,
-            env: process.env,
+            env: {
+                ...process.env,
+                CURSOR_CONFIG_DIR: getCursorCatalogProfileDir()
+            },
             stdio: ['ignore', 'pipe', 'pipe'],
             windowsHide: process.platform === 'win32'
         });

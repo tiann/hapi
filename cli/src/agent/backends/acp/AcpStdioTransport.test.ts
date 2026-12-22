@@ -233,6 +233,29 @@ describe('AcpStdioTransport agent CLI guard', () => {
             expect(guard.unregister).not.toHaveBeenCalled();
         }
     });
+
+    test('registers the ACP guard for a resolved Windows Cursor batch shim', async () => {
+        const transport = await AcpStdioTransport.create({
+            command: process.platform === 'win32'
+                ? 'C:\\Program Files\\cursor\\agent.bat'
+                : '/opt/cursor/agent.bat',
+            args: ['acp']
+        });
+        expect(guard.register).toHaveBeenCalledTimes(1);
+        await transport.close();
+        expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('registers the ACP guard for Cursor flavor even when the basename is unexpected', async () => {
+        const transport = await AcpStdioTransport.create({
+            command: '/opt/cursor/cursor-agent-bin',
+            args: ['acp'],
+            flavor: 'cursor'
+        });
+        expect(guard.register).toHaveBeenCalledTimes(1);
+        await transport.close();
+        expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('AcpStdioTransport plain-text stdout', () => {

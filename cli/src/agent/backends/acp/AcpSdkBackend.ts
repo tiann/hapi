@@ -313,7 +313,8 @@ export class AcpSdkBackend implements AgentBackend {
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
-            cwd: this.options.spawnCwd
+            cwd: this.options.spawnCwd,
+            flavor: this.options.flavor
         });
         const transport = await this.transportOpening;
 
