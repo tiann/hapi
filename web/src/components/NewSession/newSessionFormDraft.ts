@@ -4,7 +4,7 @@ import {
     getYoloToggleMigrationMode,
     getPermissionModesForFlavor,
     normalizeCopilotAgentMode,
-    normalizeMuseaiOperatingMode,
+    isMuseaiOperatingMode,
     type CodexCollaborationMode,
     type CopilotAgentMode,
     type MuseaiOperatingMode,
@@ -26,7 +26,8 @@ export type NewSessionFormDraft = {
     serviceTier: NewSessionServiceTier
     collaborationMode: CodexCollaborationMode
     copilotAgentMode: CopilotAgentMode
-    museaiMode: MuseaiOperatingMode
+    /** undefined = the selector was never touched before Browse; omit from spawn. */
+    museaiMode: MuseaiOperatingMode | undefined
     yoloMode: boolean
     nativePermissionMode: PermissionMode
     grokPermissionMode: PermissionModeOf<typeof Flavors.grok>
@@ -76,9 +77,9 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
             copilotAgentMode: agentPreserved
                 ? normalizeCopilotAgentMode(parsed.copilotAgentMode)
                 : 'interactive',
-            museaiMode: agentPreserved
-                ? normalizeMuseaiOperatingMode(parsed.museaiMode)
-                : 'cloud_muse',
+            museaiMode: agentPreserved && isMuseaiOperatingMode(parsed.museaiMode)
+                ? parsed.museaiMode
+                : undefined,
             yoloMode: Boolean(parsed.yoloMode),
             nativePermissionMode: (() => {
                 const modes = getPermissionModesForFlavor(restoredAgent)

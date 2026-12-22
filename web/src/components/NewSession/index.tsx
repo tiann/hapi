@@ -167,7 +167,12 @@ export function NewSession(props: {
     const [serviceTier, setServiceTier] = useState<NewSessionServiceTier>('standard')
     const [collaborationMode, setCollaborationMode] = useState<CodexCollaborationMode>('default')
     const [copilotAgentMode, setCopilotAgentMode] = useState<CopilotAgentMode>('interactive')
-    const [museaiMode, setMuseaiMode] = useState<import('@hapi/protocol').MuseaiOperatingMode>('cloud_muse')
+    // undefined = the user has not touched the selector this session, so the
+    // spawn payload omits museaiMode and the runner's own MUSEAI_MODE default
+    // applies. A concrete value only exists once onChange fires (#3033 Minor:
+    // sending the visual default as an explicit choice always beat the
+    // runner's configured default).
+    const [museaiMode, setMuseaiMode] = useState<import('@hapi/protocol').MuseaiOperatingMode | undefined>(undefined)
     const [yoloMode, setYoloMode] = useState(loadPreferredYoloMode)
     const [nativePermissionMode, setNativePermissionMode] = useState<PermissionMode>('default')
     const [grokPermissionMode, setGrokPermissionMode] = useState<PermissionModeOf<typeof Flavors.grok>>('default')
