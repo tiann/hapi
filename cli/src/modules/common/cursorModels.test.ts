@@ -434,6 +434,50 @@ describe('listCursorModels', () => {
         expect(spawnMock).toHaveBeenCalledTimes(1);
     });
 
+    test('does not let SKU enrichment overwrite a newer catalog published during the probe', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' }
+            ]
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [
+                                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                            ],
+                            currentModelId: 'gpt-5.6[fast=false]'
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]',
+            'gpt-5.6[fast=false]'
+        ]);
+    });
+
     test('prefers ACP wire probe over CLI slug probe when cache is empty', async () => {
         acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
             success: true,

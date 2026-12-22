@@ -43,6 +43,19 @@ export type WriteSharedCursorModelsCacheOptions = {
     preserveCapture?: boolean;
 };
 
+export type SharedCursorModelsCacheEnvelope = {
+    capturedAt?: number;
+    cursorExecutable: CursorExecutableIdentity | null;
+    response: CursorModelsResponse;
+};
+
+/**
+ * Executable identity of the Cursor binary that produced the in-flight catalog.
+ * Captured when an ACP backend or model probe starts so a later republish cannot
+ * stamp a newer on-disk binary onto a catalog from the old process.
+ */
+let catalogOriginExecutable: CursorExecutableIdentity | null | undefined;
+
 function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
     if (!existsSync(path)) {
@@ -95,6 +108,31 @@ export function readSharedCursorModelsCache(): CursorModelsResponse | null {
     return readSharedCacheEnvelope()?.response ?? null;
 }
 
+export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEnvelope | null {
+    const envelope = readSharedCacheEnvelope();
+    if (!envelope) {
+        return null;
+    }
+    return {
+        capturedAt: envelope.capturedAt,
+        cursorExecutable: envelope.cursorExecutable ?? null,
+        response: envelope.response
+    };
+}
+
+/** Record the Cursor binary that is about to produce a catalog. */
+export function captureCursorCatalogOriginIdentity(): CursorExecutableIdentity | null {
+    catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+    return catalogOriginExecutable;
+}
+
+function identityForLiveCatalogWrite(): CursorExecutableIdentity | null {
+    if (catalogOriginExecutable === undefined) {
+        catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+    }
+    return catalogOriginExecutable;
+}
+
 /** Age of the on-disk catalog in ms, or null when there is no cache file. */
 export function getSharedCursorModelsCacheAgeMs(): number | null {
     const envelope = readSharedCacheEnvelope();
@@ -130,7 +168,7 @@ export function writeSharedCursorModelsCache(
             capturedAt: options.preserveCapture ? capturedAt : Date.now(),
             cursorExecutable: options.preserveCapture
                 ? (existing?.cursorExecutable ?? null)
-                : getResolvedCursorExecutableIdentity(),
+                : identityForLiveCatalogWrite(),
             response
         };
         writeFileSync(path, JSON.stringify(envelope), 'utf8');
@@ -140,6 +178,7 @@ export function writeSharedCursorModelsCache(
 }
 
 export function _resetSharedCursorModelsCacheForTests(): void {
+    catalogOriginExecutable = undefined;
     const path = getSharedCachePath();
     if (existsSync(path)) {
         rmSync(path, { force: true });

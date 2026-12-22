@@ -2,6 +2,7 @@ import { isCursorAcpCatalogModelId } from '@hapi/protocol';
 import { createCursorAcpBackend } from '@/cursor/utils/cursorAcpBackend';
 import { buildCursorModelsSnapshotFromAcp } from '@/cursor/utils/cursorAcpModelsSnapshot';
 import type { ListCursorModelsResponse } from './cursorModels';
+import { captureCursorCatalogOriginIdentity } from './cursorModelsSharedCache';
 import { getErrorMessage } from './rpcResponses';
 
 function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
@@ -14,6 +15,7 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
  */
 export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorModelsResponse> {
     const resolvedCwd = cwd?.trim() || process.cwd();
+    captureCursorCatalogOriginIdentity();
     const backend = createCursorAcpBackend({ cwd: resolvedCwd });
 
     try {
