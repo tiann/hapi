@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir, homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
     CURSOR_ACP_REQUIRED_MESSAGE,
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 
 describe('createCursorAcpBackend', () => {
     it('uses agent acp command, not stream-json flags', () => {
@@ -25,6 +26,28 @@ describe('createCursorAcpBackend', () => {
         // must still inherit the session workspace so PATH lookup matches
         // catalog identity and spawn preflight.
         expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+    });
+
+    it('launches the PATH-resolved Cursor binary instead of a bare agent command', () => {
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-abs-agent-'));
+        const previousPath = process.env.PATH;
+        const windows = process.platform === 'win32';
+        const agentPath = join(binDir, windows ? 'agent.cmd' : 'agent');
+        try {
+            writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(agentPath, 0o755);
+            }
+            process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { command?: string; spawnCwd?: string } };
+            expect(internal.options?.command).toBe(agentPath);
+            expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(binDir, { recursive: true, force: true });
+        }
     });
 
     it('passes --model before acp when a concrete model is requested', () => {

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
@@ -475,6 +475,63 @@ describe('checkSpawnModel', () => {
             else process.env.HAPI_INVOKED_CWD = previousInvoked;
             rmSync(projectRoot, { recursive: true, force: true });
             rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    it('allows a missing model after a Cursor symlink switches to a same-mtime target', () => {
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-bin-'));
+        const versions = mkdtempSync(join(tmpdir(), 'hapi-cursor-symlink-ver-'));
+        const previousPath = process.env.PATH;
+        try {
+            const first = join(versions, 'agent-a');
+            const second = join(versions, 'agent-b');
+            writeFileSync(first, '#!/bin/sh\nexit 0\n');
+            writeFileSync(second, '#!/bin/sh\nexit 0\n');
+            chmodSync(first, 0o755);
+            chmodSync(second, 0o755);
+            const stamp = new Date('2026-01-01T00:00:00Z');
+            utimesSync(first, stamp, stamp);
+            utimesSync(second, stamp, stamp);
+            const link = join(binDir, process.platform === 'win32' ? 'agent.cmd' : 'agent');
+            symlinkSync(first, link);
+            process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            rmSync(link);
+            symlinkSync(second, link);
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(binDir, { recursive: true, force: true });
+            rmSync(versions, { recursive: true, force: true });
+        }
+    });
+
+    it('allows a missing model when the cached catalog belongs to another Cursor profile', () => {
+        const fake = installFakeCursorAgent();
+        const previousConfig = process.env.CURSOR_CONFIG_DIR;
+        const otherProfile = mkdtempSync(join(tmpdir(), 'hapi-cursor-other-profile-'));
+        try {
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            });
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
+
+            process.env.CURSOR_CONFIG_DIR = otherProfile;
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            if (previousConfig === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfig;
+            fake.restore();
+            rmSync(otherProfile, { recursive: true, force: true });
         }
     });
 });

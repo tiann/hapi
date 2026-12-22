@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import type { CursorModelsResponse, CursorModelSummary } from '@hapi/protocol/apiTypes';
 import {
     releaseAgentCliSpawnLeaseSync,
@@ -13,6 +13,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 import {
     captureCursorCatalogOriginIdentity,
+    getCursorCatalogProfileDir,
     getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
     readSharedCursorModelsCache,
@@ -242,8 +243,10 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
     // SKU enrichment must not replace the identity captured for the model rows.
     captureCursorCatalogOriginIdentity({ replace: false });
     return await new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('cursor'), ['--list-models'], {
-            cwd: getInvokedCwd(),
+        const launchCwd = getInvokedCwd();
+        const launchCommand = getAgentLaunchCommand('cursor');
+        const child = spawn(resolveExecutable(launchCommand, { cwd: launchCwd }) ?? launchCommand, ['--list-models'], {
+            cwd: launchCwd,
             env: process.env,
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
@@ -395,16 +398,30 @@ function isEnvelopeTrusted(
         return false;
     }
     const recorded = envelope.cursorExecutable;
-    if (!recorded || typeof recorded.path !== 'string' || typeof recorded.mtimeMs !== 'number') {
+    if (
+        !recorded
+        || typeof recorded.path !== 'string'
+        || typeof recorded.realPath !== 'string'
+        || typeof recorded.mtimeMs !== 'number'
+        || typeof recorded.size !== 'number'
+        || typeof recorded.ino !== 'number'
+    ) {
         // Unknown provenance cannot reject a model. The picker may still read
         // the file; spawn preflight stays dormant until a live capture lands.
+        return false;
+    }
+    if (!envelope.cursorProfile || envelope.cursorProfile !== getCursorCatalogProfileDir()) {
         return false;
     }
     const current = getResolvedCursorExecutableIdentity(cwd ? { cwd } : {});
     if (!current) {
         return false;
     }
-    return current.path === recorded.path && current.mtimeMs === recorded.mtimeMs;
+    return current.path === recorded.path
+        && current.realPath === recorded.realPath
+        && current.mtimeMs === recorded.mtimeMs
+        && current.size === recorded.size
+        && current.ino === recorded.ino;
 }
 
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
