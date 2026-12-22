@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 const harness = vi.hoisted(() => ({
     initializeError: null as Error | null,
+    constructError: null as Error | null,
     snapshot: null as {
         availableModels: Array<{ modelId: string; name?: string }>
         currentModelId: string | null
@@ -9,17 +10,22 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock('@/cursor/utils/cursorAcpBackend', () => ({
-    createCursorAcpBackend: vi.fn(() => ({
-        initialize: vi.fn(async () => {
-            if (harness.initializeError) {
-                throw harness.initializeError;
-            }
-        }),
-        newSession: vi.fn(async () => 'probe-session'),
-        getSessionModelsMetadata: vi.fn(() => harness.snapshot),
-        getConfigOptionByCategory: vi.fn(() => null),
-        disconnect: vi.fn(async () => {})
-    }))
+    createCursorAcpBackend: vi.fn(() => {
+        if (harness.constructError) {
+            throw harness.constructError;
+        }
+        return {
+            initialize: vi.fn(async () => {
+                if (harness.initializeError) {
+                    throw harness.initializeError;
+                }
+            }),
+            newSession: vi.fn(async () => 'probe-session'),
+            getSessionModelsMetadata: vi.fn(() => harness.snapshot),
+            getConfigOptionByCategory: vi.fn(() => null),
+            disconnect: vi.fn(async () => {})
+        };
+    })
 }));
 
 import { createCursorAcpBackend } from '@/cursor/utils/cursorAcpBackend';
@@ -30,6 +36,7 @@ import {
 
 afterEach(() => {
     harness.initializeError = null;
+    harness.constructError = null;
     harness.snapshot = null;
     vi.mocked(createCursorAcpBackend).mockClear();
 });
@@ -81,5 +88,14 @@ describe('runCursorAcpModelProbe', () => {
 
         expect(result.success).toBe(false);
         expect(result.error).toContain('agent acp unavailable');
+    });
+
+    test('returns error when Cursor resolution fails before ACP spawn', async () => {
+        harness.constructError = new Error('Cursor Agent CLI could not be resolved');
+
+        const result = await runCursorAcpModelProbe();
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('Cursor Agent CLI could not be resolved');
     });
 });

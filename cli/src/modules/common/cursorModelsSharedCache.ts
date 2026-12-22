@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, win32 } from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -202,12 +202,61 @@ function findCursorVersionsPayload(installRoot: string): string | null | undefin
     return cursorPayloadIndex(join(versionsDir, candidates[0].name));
 }
 
+const MAX_LAUNCHER_TEXT_BYTES = 64 * 1024;
+
+function readFilePrefix(filePath: string, byteCount: number): Buffer | null {
+    let fd: number | undefined;
+    try {
+        fd = openSync(filePath, 'r');
+        const buf = Buffer.alloc(byteCount);
+        const n = readSync(fd, buf, 0, byteCount, 0);
+        return buf.subarray(0, n);
+    } catch {
+        return null;
+    } finally {
+        if (fd !== undefined) {
+            closeSync(fd);
+        }
+    }
+}
+
 function readLauncherText(filePath: string): string | null {
     try {
+        const stats = statSync(filePath);
+        if (!stats.isFile() || stats.size > MAX_LAUNCHER_TEXT_BYTES) {
+            return null;
+        }
         return readFileSync(filePath, 'utf8');
     } catch {
         return null;
     }
+}
+
+function stripUnixShellComments(text: string): string {
+    return text.split(/\r?\n/).map((line) => {
+        let out = '';
+        let quote: '"' | "'" | null = null;
+        for (let i = 0; i < line.length; i += 1) {
+            const ch = line[i];
+            if (quote) {
+                out += ch;
+                if (ch === quote) {
+                    quote = null;
+                }
+                continue;
+            }
+            if (ch === '"' || ch === "'") {
+                quote = ch;
+                out += ch;
+                continue;
+            }
+            if (ch === '#') {
+                break;
+            }
+            out += ch;
+        }
+        return out;
+    }).join('\n');
 }
 
 function shimAssignsScriptDirFromOwnDirectory(text: string): boolean {
@@ -325,24 +374,34 @@ function invokedOfficialUnixCursorPayload(realPath: string): string | null {
         return null;
     }
     // Layout alone is not enough: unused sibling node/index.js can sit
-    // beside a wrapper that execs a different install.
-    const resolvesOwnDir = /\bSCRIPT_DIR=/.test(text) && /\$0/.test(text);
-    const invokesSiblingNode = /NODE_BIN=["']?\$SCRIPT_DIR\/node\b/.test(text)
-        || /["']\$SCRIPT_DIR\/node["']/.test(text);
-    const invokesSiblingIndex = /\$SCRIPT_DIR\/index\.js\b/.test(text);
-    if (!resolvesOwnDir || !invokesSiblingNode || !invokesSiblingIndex) {
+    // beside a wrapper that execs a different install. Date the payload
+    // only when the live script derives SCRIPT_DIR from $0, binds sibling
+    // node, and every exec launches that sibling index.js. Comments and
+    // fallback branches that exec elsewhere are unverifiable.
+    const live = stripUnixShellComments(text);
+    const scriptDirAssignments = [...live.matchAll(/^\s*SCRIPT_DIR=(.*)$/gm)];
+    if (
+        scriptDirAssignments.length === 0
+        || scriptDirAssignments.some((match) => !/\$0\b/.test(match[1] ?? ''))
+    ) {
+        return null;
+    }
+    if (!/^\s*NODE_BIN=["']?\$SCRIPT_DIR\/node["']?\s*$/m.test(live)) {
+        return null;
+    }
+    const execLines = live.split(/\r?\n/).filter((line) => /\bexec\b/.test(line));
+    if (execLines.length === 0) {
+        return null;
+    }
+    if (execLines.some((line) => !/\$NODE_BIN\b/.test(line) || !/\$SCRIPT_DIR\/index\.js\b/.test(line))) {
         return null;
     }
     return cursorPayloadIndex(dirname(realPath));
 }
 
 function fileLooksLikeShebang(filePath: string): boolean {
-    try {
-        const text = readFileSync(filePath, 'utf8');
-        return text.startsWith('#!');
-    } catch {
-        return false;
-    }
+    const prefix = readFilePrefix(filePath, 2);
+    return prefix !== null && prefix.length >= 2 && prefix[0] === 0x23 && prefix[1] === 0x21;
 }
 
 function uniqueExistingFiles(paths: string[]): string[] {
