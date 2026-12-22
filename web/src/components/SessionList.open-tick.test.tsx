@@ -118,14 +118,32 @@ type Layout = { scrollHeight: number; rowTop: number }
 const STUB_CLIENT_HEIGHT = 400
 const STUB_ROW_HEIGHT = 40
 
+// Scrolled far enough that `rowTop` (a content-relative offset) always lands
+// outside the [0, STUB_CLIENT_HEIGHT] viewport window below, so these fixtures
+// exercise the off-screen case the mark exists for rather than being hidden
+// by the fully-visible check.
+const OFFSCREEN_SCROLL_TOP = 10000
+
 function stubLayout(container: HTMLElement, row: HTMLElement, layout: Layout) {
     Object.defineProperty(container, 'scrollHeight', {
         configurable: true,
         get: () => layout.scrollHeight,
     })
     Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => STUB_CLIENT_HEIGHT })
-    container.getBoundingClientRect = () => ({ top: 0, height: STUB_CLIENT_HEIGHT }) as DOMRect
-    row.getBoundingClientRect = () => ({ top: layout.rowTop, height: STUB_ROW_HEIGHT }) as DOMRect
+    Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => OFFSCREEN_SCROLL_TOP })
+    // `bottom` is a real `DOMRect` field (computed from `top + height`) that
+    // `isSessionRowFullyVisible` reads — a plain `{top, height}` literal cast
+    // to `DOMRect` has no such field, so it must be set explicitly here or
+    // every visibility check sees `undefined <= undefined` and reads false.
+    container.getBoundingClientRect = () => ({ top: 0, bottom: STUB_CLIENT_HEIGHT, height: STUB_CLIENT_HEIGHT }) as DOMRect
+    // `contentOffsetTop = rowRect.top - containerRect.top + container.scrollTop`,
+    // so subtracting the stubbed scrollTop here keeps that derived content
+    // offset equal to `layout.rowTop` while placing the row's viewport
+    // position (what visibility checks against) far outside the viewport.
+    row.getBoundingClientRect = () => {
+        const top = layout.rowTop - OFFSCREEN_SCROLL_TOP
+        return { top, bottom: top + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT } as DOMRect
+    }
 }
 
 /** Matches `ASSUMED_MIN_THUMB_PX` in SessionList.tsx. */
@@ -232,5 +250,39 @@ describe('SessionList open-session scroll tick', () => {
         })
         await flushTick()
         expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+    })
+
+    it('hides the tick while the open row is fully visible, and shows it again once scrolled off (#2639 ambiguity)', async () => {
+        renderList()
+        const { container, row } = listParts()
+
+        const layout: Layout = { scrollHeight: 1000, rowTop: 300 }
+        stubLayout(container, row, layout)
+        resize(container)
+        await flushTick()
+        expect(tickTop()).toBe(expectedTop(layout))
+
+        // The row scrolls into view: its own highlight already marks it as
+        // current, so the detached rail mark would only risk sitting beside
+        // a different row — the exact ambiguity #2639 reported.
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => layout.rowTop })
+        row.getBoundingClientRect = () => ({ top: 0, bottom: STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT }) as DOMRect
+        act(() => {
+            container.dispatchEvent(new Event('scroll'))
+        })
+        await flushTick()
+        expect(document.querySelector(TICK_SELECTOR)).toBeNull()
+
+        // Scrolling back away brings it off screen again.
+        Object.defineProperty(container, 'scrollTop', { configurable: true, get: () => OFFSCREEN_SCROLL_TOP })
+        row.getBoundingClientRect = () => {
+            const top = layout.rowTop - OFFSCREEN_SCROLL_TOP
+            return { top, bottom: top + STUB_ROW_HEIGHT, height: STUB_ROW_HEIGHT } as DOMRect
+        }
+        act(() => {
+            container.dispatchEvent(new Event('scroll'))
+        })
+        await flushTick()
+        expect(tickTop()).toBe(expectedTop(layout))
     })
 })

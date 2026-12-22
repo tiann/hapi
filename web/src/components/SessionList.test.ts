@@ -7,6 +7,7 @@ import {
     collectOffscreenBlockers,
     computeOpenSessionTickRatio,
     deduplicateSessionsByAgentId,
+    isSessionRowFullyVisible,
     isSessionRowInsideCollapsedPanel,
     expandSelectedSessionCollapseOverrides,
     groupSessionsByDirectory,
@@ -1811,39 +1812,68 @@ describe('isSessionRowInsideCollapsedPanel', () => {
 })
 
 describe('shouldShowOpenSessionTick', () => {
-    it('shows only when the open session row is present and not collapsed away', () => {
+    it('shows only when the open session row is present, not collapsed away, and off screen', () => {
         expect(shouldShowOpenSessionTick({
             selectedSessionId: 's-1',
             rowFound: true,
             insideCollapsedPanel: false,
+            rowFullyVisible: false,
             tickRatio: 0.4,
         })).toBe(true)
     })
 
-    it('hides when nothing is open, the row is missing, collapsed, or the ratio is null', () => {
+    it('hides when nothing is open, the row is missing, collapsed, visible, or the ratio is null', () => {
         expect(shouldShowOpenSessionTick({
             selectedSessionId: null,
             rowFound: true,
             insideCollapsedPanel: false,
+            rowFullyVisible: false,
             tickRatio: 0.4,
         })).toBe(false)
         expect(shouldShowOpenSessionTick({
             selectedSessionId: 's-1',
             rowFound: false,
             insideCollapsedPanel: false,
+            rowFullyVisible: false,
             tickRatio: 0.4,
         })).toBe(false)
         expect(shouldShowOpenSessionTick({
             selectedSessionId: 's-1',
             rowFound: true,
             insideCollapsedPanel: true,
+            rowFullyVisible: false,
             tickRatio: 0.4,
         })).toBe(false)
         expect(shouldShowOpenSessionTick({
             selectedSessionId: 's-1',
             rowFound: true,
             insideCollapsedPanel: false,
+            rowFullyVisible: false,
             tickRatio: null,
         })).toBe(false)
+        // The row's own highlight already marks it while visible — the mark
+        // hides rather than risk sitting beside a different row (#2639).
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: 's-1',
+            rowFound: true,
+            insideCollapsedPanel: false,
+            rowFullyVisible: true,
+            tickRatio: 0.4,
+        })).toBe(false)
+    })
+})
+
+describe('isSessionRowFullyVisible', () => {
+    it('is true only when the row sits entirely within the container viewport', () => {
+        const container = { top: 0, bottom: 400 }
+        expect(isSessionRowFullyVisible(container, { top: 50, bottom: 90 })).toBe(true)
+        expect(isSessionRowFullyVisible(container, { top: 0, bottom: 400 })).toBe(true)
+    })
+
+    it('is false when the row extends above, below, or entirely outside the viewport', () => {
+        const container = { top: 0, bottom: 400 }
+        expect(isSessionRowFullyVisible(container, { top: -10, bottom: 30 })).toBe(false)
+        expect(isSessionRowFullyVisible(container, { top: 380, bottom: 420 })).toBe(false)
+        expect(isSessionRowFullyVisible(container, { top: 500, bottom: 540 })).toBe(false)
     })
 })

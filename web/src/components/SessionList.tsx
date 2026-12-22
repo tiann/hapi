@@ -1496,12 +1496,27 @@ export function shouldShowOpenSessionTick(input: {
     selectedSessionId: string | null | undefined
     rowFound: boolean
     insideCollapsedPanel: boolean
+    rowFullyVisible: boolean
     tickRatio: number | null
 }): boolean {
     if (!input.selectedSessionId) return false
     if (!input.rowFound) return false
     if (input.insideCollapsedPanel) return false
+    // The row's own highlight already marks it as current while it's on
+    // screen; the mark exists for the case the highlight can't cover, which
+    // is the row being OFF screen. Showing both risks the exact ambiguity
+    // #2639 reported (the mark can sit a few rows off from an already-visible
+    // selection) for no benefit, since the highlight is already unambiguous.
+    if (input.rowFullyVisible) return false
     return input.tickRatio != null
+}
+
+/** True when the row's full height sits within the scroll container's visible viewport. */
+export function isSessionRowFullyVisible(
+    containerRect: { top: number; bottom: number },
+    rowRect: { top: number; bottom: number }
+): boolean {
+    return rowRect.top >= containerRect.top && rowRect.bottom <= containerRect.bottom
 }
 
 /** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
@@ -4799,6 +4814,9 @@ export function SessionList(props: {
                 const marked = container.querySelector<HTMLElement>('[aria-current="page"]')
                 const row = marked?.closest<HTMLElement>('.session-list-item') ?? marked
                 const insideCollapsedPanel = row ? isSessionRowInsideCollapsedPanel(row) : false
+                const rowFullyVisible = row
+                    ? isSessionRowFullyVisible(container.getBoundingClientRect(), row.getBoundingClientRect())
+                    : false
                 const tickRatio = row && !insideCollapsedPanel
                     ? computeOpenSessionTickRatio({
                         scrollHeight: container.scrollHeight,
@@ -4810,6 +4828,7 @@ export function SessionList(props: {
                     selectedSessionId,
                     rowFound: Boolean(row),
                     insideCollapsedPanel,
+                    rowFullyVisible,
                     tickRatio,
                 })
                 setOpenSessionTickRatio(visible ? tickRatio : null)
@@ -4858,12 +4877,17 @@ export function SessionList(props: {
             if (event.propertyName === 'grid-template-rows') measureTick()
         }
         container.addEventListener('transitionend', handleTransitionEnd)
+        // Content-relative position doesn't change on scroll, but visibility
+        // does — scrolling the open row into or out of view must re-run the
+        // fully-visible check even when nothing else about the layout moved.
+        container.addEventListener('scroll', updateTick, { passive: true })
         return () => {
             cancelAnimationFrame(frame)
             clearTimeout(throttle)
             resizeObserver?.disconnect()
             mutationObserver?.disconnect()
             container.removeEventListener('transitionend', handleTransitionEnd)
+            container.removeEventListener('scroll', updateTick)
         }
     }, [selectedSessionId])
 
