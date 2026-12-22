@@ -19,7 +19,6 @@ type CatalogModel = Pick<CodexModelSummary, 'id' | 'displayName'>
 const SELECTOR_PREFIX = 'latest:'
 // Two digits per component, so a dated snapshot id is not read as a huge version.
 const VERSIONED_ID = /^gpt-(\d{1,2}(?:\.\d{1,2})*)-([a-z]+)$/
-const UNSTABLE_NAME = /\b(?:preview|alpha|beta|experimental)\b/i
 
 export function isCodexModelFamilySelector(model: string | null | undefined): model is string {
     return model?.trim().startsWith(SELECTOR_PREFIX) ?? false
@@ -32,7 +31,9 @@ export function getCodexModelFamilyLabel(selector: string): string {
 
 function parseStableVersion(model: CatalogModel, family: string): number[] | null {
     const match = VERSIONED_ID.exec(model.id)
-    if (!match || match[2] !== family || UNSTABLE_NAME.test(model.displayName)) return null
+    if (!match || match[2] !== family) return null
+    // A name that goes on after the family ("Preview", "Mini") marks a variant its id does not show.
+    if (!model.displayName.trim().toLowerCase().endsWith(family)) return null
     return match[1]!.split('.').map(Number)
 }
 

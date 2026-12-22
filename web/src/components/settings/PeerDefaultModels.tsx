@@ -103,12 +103,15 @@ export function PeerDefaultModels(props: {
         kimi: fromSummaries(kimi.availableModels)
     }
 
-    // Clearing a row means different things: the hub fills in a stock model for
-    // claude, and codex starts without a model. The others keep the neutral label.
-    const stockModel = STOCK_PEER_SPAWN_DEFAULTS.models.claude ?? ''
-    const stockClaude = getClaudeModelLabel(stockModel) ?? stockModel
+    // Clearing a row means different things: codex starts without a model, while the
+    // hub answers for claude with its stock model. That makes a cleared claude row and
+    // a stored stock model the same choice, so it is offered once, as the cleared one.
+    const stockClaude = STOCK_PEER_SPAWN_DEFAULTS.models.claude ?? ''
+    const stockClaudeLabel = catalogs.claude?.find((option) => option.value === stockClaude)?.label
+        ?? `${getClaudeModelLabel(stockClaude) ?? stockClaude} · ${t('modelPolicy.latest')}`
+    catalogs.claude = catalogs.claude?.filter((option) => option.value !== stockClaude)
     const defaultLabels: Partial<Record<AgentFlavor, string>> = {
-        claude: `${t('settings.general.peerSpawn.model.stock')} (${stockClaude} · ${t('modelPolicy.latest')})`,
+        claude: `${stockClaudeLabel} (${t('settings.general.peerSpawn.model.stock')})`,
         codex: t('modelPolicy.followCli')
     }
 
@@ -125,7 +128,7 @@ export function PeerDefaultModels(props: {
                 trailing={catalog.length > 0 && editing?.flavor !== flavor ? (
                     <ModelSelect
                         label={label}
-                        value={value}
+                        value={flavor === 'claude' && value === stockClaude ? '' : value}
                         options={catalog}
                         defaultLabel={defaultLabel}
                         notListed={t('newSession.claudeModel.notListed')}

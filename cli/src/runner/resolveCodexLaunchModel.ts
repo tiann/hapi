@@ -5,9 +5,10 @@ import {
 } from '@hapi/protocol'
 import { listCodexModels } from '@/modules/common/codexModels'
 
-// The hub gives a Codex spawn 60 s and startup itself may take 30 s. A slower
-// lookup must fail here, not start a session the caller was told did not start.
-const CATALOG_TIMEOUT_MS = 20_000
+// The hub's HTTP server drops a spawn request idle for 50 s, and startup itself
+// may take 30 s. A slower lookup must fail here, not start a session the caller
+// was told did not start. It still finishes and is cached for the next attempt.
+const CATALOG_TIMEOUT_MS = 10_000
 
 async function listCodexModelsWithinSpawnDeadline(): ReturnType<typeof listCodexModels> {
     let timer: NodeJS.Timeout | undefined

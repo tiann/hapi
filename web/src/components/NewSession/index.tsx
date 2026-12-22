@@ -30,7 +30,7 @@ import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
-import { getCodexLaunchModelOptions, KEEP_IMPORTED_MODEL, resolveCodexLaunchChoice } from '@/lib/codexModelOptions'
+import { getCodexLaunchModelOptions, resolveCodexLaunchChoice } from '@/lib/codexModelOptions'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -501,14 +501,8 @@ export function NewSession(props: {
         [selectedMachine]
     )
     const isCodexImport = selectedCodexImportSessionId !== null
-    const [keepsImportedModelByChoice, setKeepsImportedModelByChoice] = useState(false)
-    useEffect(() => {
-        if (!isCodexImport) setKeepsImportedModelByChoice(false)
-    }, [isCodexImport])
     // `model` stays what a new session would use, so clearing the import restores it.
-    const codexModelChoice = isCodexImport && (keepsImportedModelByChoice || isCodexModelFamilySelector(model))
-        ? KEEP_IMPORTED_MODEL
-        : model
+    const codexModelChoice = isCodexImport && isCodexModelFamilySelector(model) ? 'auto' : model
     const codexModelOptions = useMemo(
         () => getCodexLaunchModelOptions(codexModelsState.models, codexModelChoice, t, isCodexImport),
         [codexModelChoice, codexModelsState.models, isCodexImport, t]
@@ -2085,8 +2079,7 @@ export function NewSession(props: {
                     sessionIds: [selectedCodexImportSession.id],
                     cwd: selectedCodexImportSession.cwd ?? trimmedDirectory,
                     machineId: codexImportMachineId ?? machineId,
-                    // Without a model the hub keeps the transcript's; null would reset it.
-                    model: codexModelChoice === KEEP_IMPORTED_MODEL ? undefined : resolvedModel ?? null,
+                    model: codexModelChoice === 'auto' ? null : codexModelChoice,
                     modelReasoningEffort: resolvedModelReasoningEffort ?? null,
                     serviceTier: resolvedServiceTier,
                     collaborationMode: resolvedCollaborationMode ?? 'default',
@@ -2579,7 +2572,6 @@ export function NewSession(props: {
                         }
                         isDisabled={
                             isFormDisabled
-                            || (agent === 'codex' && Boolean(codexModelsState.error))
                             || (agent === 'grok' && Boolean(grokModelsState.error))
                             || (agent === 'copilot' && Boolean(copilotModelsState.error))
                             || (agent === 'kimi' && Boolean(kimiModelsState.error))
@@ -2603,8 +2595,7 @@ export function NewSession(props: {
                                     : null}
                         onModelChange={(value) => {
                             editedModelRef.current = true
-                            setKeepsImportedModelByChoice(value === KEEP_IMPORTED_MODEL)
-                            if (value !== KEEP_IMPORTED_MODEL) setModel(value)
+                            setModel(value)
                         }}
                     />
                 )

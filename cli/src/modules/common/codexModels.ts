@@ -113,14 +113,14 @@ async function readOptionalFile(path: string): Promise<Buffer | null> {
 }
 
 /**
- * Which models Codex last cached for itself. Only the ids and visibility count:
- * Codex rewrites the file every few minutes without changing them.
+ * Which models Codex last cached for itself. Only what identifies a model
+ * counts: Codex rewrites the file every few minutes without changing that.
  */
-async function readCodexCachedModelIds(home: string): Promise<string | null> {
+async function readCodexCachedModels(home: string): Promise<string | null> {
     try {
         const raw = await readFile(join(home, 'models_cache.json'), 'utf8');
-        const { models } = JSON.parse(raw) as { models: Array<{ slug: unknown; visibility?: unknown }> };
-        return JSON.stringify(models.map(({ slug, visibility }) => [slug, visibility]));
+        const { models } = JSON.parse(raw) as { models: Array<{ slug: unknown; display_name?: unknown; visibility?: unknown }> };
+        return JSON.stringify(models.map(({ slug, display_name, visibility }) => [slug, display_name, visibility]));
     } catch {
         // Another program's file, possibly missing, unreadable, or read mid-write.
         // It only decides when to look again, so it must not stop a lookup.
@@ -153,10 +153,10 @@ async function catalogFingerprint(command: CodexCommand): Promise<string> {
         catalogPath = rawPath.startsWith('"') ? JSON.parse(rawPath) as string : rawPath.slice(1, -1);
     }
     const catalog = catalogPath ? await readOptionalFile(resolve(home, catalogPath)) : null;
-    const cachedModelIds = await readCodexCachedModelIds(home);
+    const cachedModels = await readCodexCachedModels(home);
     const version = await readCodexVersion(command);
     const hash = createHash('sha256');
-    for (const value of [home, config, auth, catalogPath, catalog, cachedModelIds, command.command, version]) {
+    for (const value of [home, config, auth, catalogPath, catalog, cachedModels, command.command, ...command.args, version]) {
         hash.update(value === null || value === undefined ? 'missing' : value);
         hash.update('\0');
     }
