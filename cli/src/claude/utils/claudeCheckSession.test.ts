@@ -87,4 +87,26 @@ describe('claudeCheckSession / inspectClaudeTranscript', () => {
         expect(inspectClaudeTranscript({ sessionId, workspacePath: workspace })).toEqual({ onDisk: true })
         expect(claudeCheckSession(sessionId, workspace)).toBe(true)
     })
+
+    it('resolves a relative CLAUDE_CONFIG_DIR against the session workspace, not the runner cwd', () => {
+        const workspace = join(root, 'workspace')
+        const runnerCwd = join(root, 'runner')
+        mkdirSync(workspace, { recursive: true })
+        mkdirSync(runnerCwd, { recursive: true })
+        const previousCwd = process.cwd()
+        const sessionId = '33333333-3333-4333-8333-333333333333'
+        try {
+            process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+            const projectDir = join(workspace, '.claude-session', 'projects', workspace.replace(/[^a-zA-Z0-9]/g, '-'))
+            mkdirSync(projectDir, { recursive: true })
+            writeFileSync(
+                join(projectDir, `${sessionId}.jsonl`),
+                `${JSON.stringify({ uuid: 'u3' })}\n`
+            )
+            process.chdir(runnerCwd)
+            expect(inspectClaudeTranscript({ sessionId, workspacePath: workspace })).toEqual({ onDisk: true })
+        } finally {
+            process.chdir(previousCwd)
+        }
+    })
 })

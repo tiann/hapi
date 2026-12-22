@@ -255,6 +255,16 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     };
 
     /**
+     * Native `/clear` minted a new transcript. Drop the mismatch guard first
+     * so the replacement id is adopted even when the previous launch asked
+     * to resume A and Claude reported B.
+     */
+    acceptContextReset = (sessionId: string): void => {
+        this.clearSessionId();
+        this.onSessionFound(sessionId);
+    };
+
+    /**
      * Consume one-time Claude flags from claudeArgs after Claude spawn.
      * Handles: --resume (with or without session ID) and --fork-session.
      * `--fork-session` must be one-shot; keeping it across relaunches would

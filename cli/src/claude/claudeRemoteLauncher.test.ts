@@ -26,14 +26,19 @@ const harness = vi.hoisted(() => ({
     promptlessCalls: [] as number[],
     promptlessSessionId: null as string | null,
     compactContextTokens: null as number | null,
-    compactSummary: null as { summary: string; tokensBefore?: number; tokensAfter?: number } | null
+    compactSummary: null as { summary: string; tokensBefore?: number; tokensAfter?: number } | null,
+    throwResumeUnavailable: false
 }))
 
 vi.mock('./claudeRemote', () => ({
     claudeRemote: async (opts: any) => {
         const { parseSpecialCommand } = await import('@/parsers/specialCommands')
+        const { ClaudeResumeUnavailableError } = await import('./utils/claudeResumeUnavailableError')
 
         harness.callCount += 1
+        if (harness.throwResumeUnavailable) {
+            throw new ClaudeResumeUnavailableError('missing-resume-id')
+        }
         harness.claudeArgsPerCall.push(opts.claudeArgs ? [...opts.claudeArgs] : opts.claudeArgs)
         harness.bootstrapModePerCall.push(opts.bootstrapMode)
 
@@ -232,6 +237,7 @@ describe('claudeRemoteLauncher resume anchor', () => {
         harness.promptlessSessionId = null
         harness.compactContextTokens = null
         harness.compactSummary = null
+        harness.throwResumeUnavailable = false
         vi.clearAllMocks()
     })
 
@@ -857,6 +863,26 @@ describe('claudeRemoteLauncher resume anchor', () => {
 vi.mock('ink', async original => ({
     ...await original<typeof import('ink')>(), render: vi.fn()
 }))
+
+describe('claudeRemoteLauncher missing transcript', () => {
+    it('propagates resume_unavailable as a launch failure instead of a clean exit', async () => {
+        const client = createClientStub()
+        const { session, queue } = createSession(client, RESUME_ARGS)
+        harness.throwResumeUnavailable = true
+        queue.push('hello', { permissionMode: 'default' }, 'local-1')
+        try {
+            await expect(claudeRemoteLauncher(session as any)).rejects.toMatchObject({
+                name: 'ClaudeResumeUnavailableError',
+                code: 'resume_unavailable'
+            })
+        } finally {
+            session.stopKeepAlive()
+            harness.throwResumeUnavailable = false
+            harness.callCount = 0
+            vi.restoreAllMocks()
+        }
+    })
+})
 
 describe('Claude terminal display', () => {
     it.each([false, true])('runs terminal cleanup when rendering fails=%s', async fail => {

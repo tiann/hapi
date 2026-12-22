@@ -197,8 +197,12 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // would resume the cleared session through the stale
                         // --resume flag on claudeArgs.
                         currentSession.consumeOneTimeFlags();
+                        // A prior resume mismatch leaves the guard armed for A.
+                        // /clear is an explicit reset, so adopt the new id.
+                        currentSession.acceptContextReset(sessionId);
+                    } else {
+                        currentSession.onSessionFound(sessionId);
                     }
-                    currentSession.onSessionFound(sessionId);
                 } else {
                     // Successful --resume reuses the same id, so onSessionFound
                     // is skipped; still release the mismatch guard for later /clear.

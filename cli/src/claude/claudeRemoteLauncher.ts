@@ -978,8 +978,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             type: 'message',
                             message: e.message
                         });
-                        this.exitReason = 'exit';
-                        break;
+                        // Terminal for this process: do not respawn, and do
+                        // not let runClaude record a clean completed exit.
+                        throw e;
                     }
 
                     if (!this.exitReason) {

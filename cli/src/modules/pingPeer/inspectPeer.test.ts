@@ -504,4 +504,117 @@ describe('formatInspectPeerReport', () => {
         expect(result.messages.filter((m) => m.id === 'queued-1')).toHaveLength(1)
         expect(result.messages.map((m) => m.id).sort()).toEqual(['old-1', 'older-2', 'queued-1'])
     })
+
+    it('does not let an older queued prompt displace newer text snippets', async () => {
+        const sessionId = 'eeeeeeee-6666-4666-8666-666666666666'
+        let messageCalls = 0
+        const http = createHttpMock({
+            post: async () => ({ status: 200, data: { token: 'jwt' } }),
+            get: async (url) => {
+                if (url.endsWith('/api/sessions')) {
+                    return {
+                        status: 200,
+                        data: {
+                            sessions: [{
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued order', flavor: 'claude' }
+                            }]
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                    return {
+                        status: 200,
+                        data: {
+                            session: {
+                                id: sessionId,
+                                active: true,
+                                metadata: { name: 'Queued order', flavor: 'claude' }
+                            }
+                        }
+                    }
+                }
+                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                    messageCalls += 1
+                    if (messageCalls === 1) {
+                        return {
+                            status: 200,
+                            data: {
+                                messages: [
+                                    {
+                                        id: 'queued-old',
+                                        createdAt: 1,
+                                        seq: 1,
+                                        content: { role: 'user', content: { text: 'old queued prompt' } }
+                                    },
+                                    {
+                                        id: 'tool-new',
+                                        createdAt: 10,
+                                        seq: 10,
+                                        content: {
+                                            role: 'agent',
+                                            content: { type: 'event', data: { type: 'tool_call' } }
+                                        }
+                                    },
+                                    {
+                                        id: 'tool-newer',
+                                        createdAt: 11,
+                                        seq: 11,
+                                        content: {
+                                            role: 'agent',
+                                            content: { type: 'event', data: { type: 'tool_call' } }
+                                        }
+                                    }
+                                ],
+                                page: {
+                                    hasMore: true,
+                                    nextBeforeAt: 10,
+                                    nextBeforeSeq: 10,
+                                    totalCount: 5,
+                                    snapshotHeadSeq: 11
+                                }
+                            }
+                        }
+                    }
+                    return {
+                        status: 200,
+                        data: {
+                            messages: [
+                                {
+                                    id: 'text-a',
+                                    createdAt: 8,
+                                    seq: 8,
+                                    content: { role: 'user', content: { text: 'newer text a' } }
+                                },
+                                {
+                                    id: 'text-b',
+                                    createdAt: 9,
+                                    seq: 9,
+                                    content: { role: 'user', content: { text: 'newer text b' } }
+                                }
+                            ],
+                            page: {
+                                hasMore: false,
+                                totalCount: 5,
+                                snapshotHeadSeq: 11
+                            }
+                        }
+                    }
+                }
+                throw new Error(`unexpected GET ${url}`)
+            }
+        })
+
+        const result = await inspectPeer({
+            sessionIdPrefix: sessionId,
+            messageLimit: 2,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never
+        })
+
+        expect(result.messages.map((m) => m.id)).toEqual(['text-a', 'text-b'])
+        expect(result.messages.map((m) => m.text)).toEqual(['newer text a', 'newer text b'])
+    })
 })

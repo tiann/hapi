@@ -1138,6 +1138,21 @@ type InspectMessagesFetch = {
     hasMore: boolean
 }
 
+function isOlderThanPageCursor(row: Record<string, unknown>, page: Record<string, unknown> | null): boolean {
+    if (!page) return false
+    if (typeof page.nextBeforeAt !== 'number' || typeof page.nextBeforeSeq !== 'number') return false
+    const at = typeof row.invokedAt === 'number'
+        ? row.invokedAt
+        : typeof row.createdAt === 'number'
+            ? row.createdAt
+            : null
+    const seq = typeof row.seq === 'number' ? row.seq : null
+    if (at === null || seq === null) return false
+    if (at < page.nextBeforeAt) return true
+    if (at > page.nextBeforeAt) return false
+    return seq < page.nextBeforeSeq
+}
+
 /** Launchers post `{ type: 'event', data: { type: 'ready' } }` when a turn ends and their queue is empty. */
 function isReadyEvent(content: unknown): boolean {
     return isObject(content) && isObject(content.content) && content.content.type === 'event'
@@ -1201,6 +1216,12 @@ async function fetchInspectSessionMessages(
             const rowId = typeof row.id === 'string' ? row.id : null
             // Hub may re-include uninvoked queued messages on older pages.
             if (rowId && seenIds.has(rowId)) {
+                continue
+            }
+            // Latest pages pin queued rows even when their position is older
+            // than the page cursor. Defer those until pagination reaches them
+            // so they cannot consume snippet slots ahead of newer text.
+            if (isOlderThanPageCursor(row, page)) {
                 continue
             }
             const snippet = extractInspectMessageSnippet(row.content)
