@@ -24,6 +24,7 @@ import {
     getMessagesAfterPosition,
     getNewestMessagePosition,
     getMessageEpoch,
+    getMessageRewriteEpoch,
     bumpMessageEpoch,
     getLocalMessageStates,
     getUninvokedLocalMessages,
@@ -204,6 +205,10 @@ export class MessageStore {
 
     getMessageEpoch(sessionId: string): number {
         return getMessageEpoch(this.db, sessionId)
+    }
+
+    getMessageRewriteEpoch(sessionId: string, messageEpoch: number): number {
+        return getMessageRewriteEpoch(this.db, sessionId, messageEpoch)
     }
 
     bumpMessageEpoch(sessionId: string): number {

@@ -29,6 +29,7 @@ import {
     touchSessionUpdatedAt,
     updateSessionAgentState,
     updateSessionMetadata,
+    compactAnsweredRequestInputs,
     replaceSessionNotifyAfterTruncate
 } from './sessions'
 
@@ -95,6 +96,10 @@ export class SessionStore {
         namespace: string
     ): VersionedUpdateResult<unknown | null> {
         return updateSessionAgentState(this.db, id, agentState, expectedVersion, namespace)
+    }
+
+    compactAnsweredRequestInputs(id: string, agentState: unknown): unknown {
+        return compactAnsweredRequestInputs(this.db, id, agentState)
     }
 
     setSessionTodos(id: string, todos: unknown, todosUpdatedAt: number, namespace: string): boolean {
