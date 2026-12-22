@@ -937,7 +937,107 @@
                 },
                 "terminal": true
               },
-              "claudeAwaitingTranscript": true,
+              "claudeSessionId": "<uuid:4>",
+              "conversationHistoryEntryIds": {
+                "local-1": "<uuid:8>"
+              },
+              "conversationHistoryPoints": {
+                "local-1": true
+              },
+              "flavor": "claude",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "slashCommands": [
+                "compact"
+              ],
+              "startedBy": "runner",
+              "startedFromRunner": true,
+              "startingMode": "remote",
+              "tools": [
+                "Bash"
+              ],
+              "version": "<version>"
+            },
+            "result": "success",
+            "version": 9
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "expectedVersion": 8,
+            "metadata": {
+              "capabilities": {
+                "automaticSteer": true,
+                "conversationHistory": {
+                  "forkAtMessage": true,
+                  "forkCurrent": true,
+                  "rewindToMessage": true
+                },
+                "terminal": true
+              },
+              "claudeSessionId": "<uuid:4>",
+              "conversationHistoryEntryIds": {
+                "local-1": "<uuid:8>"
+              },
+              "conversationHistoryPoints": {
+                "local-1": true
+              },
+              "flavor": "claude",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "slashCommands": [
+                "compact"
+              ],
+              "startedBy": "runner",
+              "startedFromRunner": true,
+              "startingMode": "remote",
+              "tools": [
+                "Bash"
+              ],
+              "version": "<version>"
+            },
+            "sid": "<uuid:1>"
+          }
+        ]
+      },
+      {
+        "event": "update-metadata",
+        "connection": 1,
+        "ack": [
+          {
+            "metadata": {
+              "capabilities": {
+                "automaticSteer": true,
+                "conversationHistory": {
+                  "forkAtMessage": true,
+                  "forkCurrent": true,
+                  "rewindToMessage": true
+                },
+                "terminal": true
+              },
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -975,13 +1075,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 9
+            "version": 10
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 8,
+            "expectedVersion": 9,
             "metadata": {
               "capabilities": {
                 "automaticSteer": true,
@@ -992,7 +1092,6 @@
                 },
                 "terminal": true
               },
-              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>"
@@ -1312,7 +1411,6 @@
                 },
                 "terminal": true
               },
-              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>",
@@ -1352,13 +1450,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 10
+            "version": 11
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 9,
+            "expectedVersion": 10,
             "metadata": {
               "capabilities": {
                 "automaticSteer": true,
@@ -1369,7 +1467,6 @@
                 },
                 "terminal": true
               },
-              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>",
@@ -1534,7 +1631,6 @@
                 },
                 "terminal": true
               },
-              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>",
@@ -1574,13 +1670,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 11
+            "version": 12
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 10,
+            "expectedVersion": 11,
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",
@@ -1593,7 +1689,6 @@
                 },
                 "terminal": true
               },
-              "claudeAwaitingTranscript": true,
               "claudeSessionId": "<uuid:4>",
               "conversationHistoryEntryIds": {
                 "local-1": "<uuid:8>",

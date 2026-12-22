@@ -64,6 +64,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             if (!isImportableClaudeEntry(message)) {
                 return
             }
+            session.noteTranscriptMaterialized()
             stampContextWindow(message, session.localContextModel)
             // Native JSONL from the local scanner — preserve chain ids (#2853).
             toolResultImages.send(session.client, message, { nativeChainIds: true })
@@ -147,6 +148,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             // materialized, so a later respawn cannot re-fork either way.
             if (isSessionMaterialized(session.sessionId, session.path)) {
                 session.consumeOneTimeFlags();
+                session.noteTranscriptMaterialized();
             }
             session.consumeStartupResumeSessionAt?.();
         },

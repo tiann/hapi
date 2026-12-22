@@ -402,15 +402,17 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(session.hasUnmaterializedFreshId(fresh)).toBe(false)
     })
 
-    it('does not treat a local /clear replacement as an unmaterialized fresh id', () => {
+    it('keeps a /clear replacement awaiting its first transcript', () => {
         const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
         const afterClear = 'dddddddd-4444-4444-8444-444444444444'
-        const { session } = makeSession({ sessionId: previous })
+        const { session, metadata } = makeSession({ sessionId: previous })
 
         session.onSessionFound(previous)
         session.acceptContextReset(afterClear)
 
-        expect(session.hasUnmaterializedFreshId(afterClear)).toBe(false)
+        expect(session.hasUnmaterializedFreshId(afterClear)).toBe(true)
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+        expect(metadata.claudeSessionId).toBe(afterClear)
     })
 
     it('persists a local /clear rotation in one metadata update', () => {
@@ -428,6 +430,22 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(metadata.claudeSessionId).not.toBeUndefined()
         expect(session.getClaudeResumeSessionId()).toBe(afterClear)
         expect(metadata.claudeSessionIdHistory).toEqual([previous])
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+    })
+
+    it('clears awaiting-transcript once a live session writes its first transcript', () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        const { session, metadata } = makeSession({ sessionId: null })
+
+        session.armResumeGuard(null)
+        session.onSessionFound(fresh)
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+
+        session.noteTranscriptMaterialized()
+
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(false)
+        expect(metadata.claudeAwaitingTranscript).toBeUndefined()
+        expect(metadata.claudeSessionId).toBe(fresh)
     })
 
     it('persists that a fresh mint is still awaiting its first transcript', () => {

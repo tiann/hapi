@@ -91,6 +91,8 @@ function createSessionStub() {
         recordLocalLaunchFailure: () => {},
         armResumeGuard: vi.fn(),
         beginUnmaterializedFreshStart: vi.fn(),
+        markFreshMaterialized: vi.fn(),
+        noteTranscriptMaterialized: vi.fn(),
         getClaudeResumeSessionId: () => session.sessionId,
         hasUnmaterializedFreshId: () => false
     }

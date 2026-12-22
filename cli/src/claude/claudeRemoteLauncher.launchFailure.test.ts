@@ -792,6 +792,7 @@ describe('claudeRemoteLauncher launch-failure recovery', () => {
             expect(metadata.claudeSessionId).toBe(replacement);
             expect(metadata.claudeSessionIdHistory).toEqual([previous]);
             expect(session.getClaudeResumeSessionId()).toBe(replacement);
+            expect(metadata.claudeAwaitingTranscript).toBe(true);
         } finally {
             session.stopKeepAlive();
         }

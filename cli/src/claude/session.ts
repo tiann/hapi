@@ -217,6 +217,14 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     };
 
     /**
+     * First transcript write for a fresh mint or /clear replacement. Until this
+     * runs, hub reopen must start without --resume if the wrapper has exited.
+     */
+    noteTranscriptMaterialized = (): void => {
+        this.markFreshMaterialized();
+    };
+
+    /**
      * Missing transcript of a never-materialized fresh id starts without
      * `--resume`. The next SessionStart is another unguarded mint.
      */
@@ -379,7 +387,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.resumeGuardId = null;
         this.durableResumeId = sessionId;
         this.spawnForkRequested = false;
-        this.unmaterializedFreshId = null;
+        this.unmaterializedFreshId = sessionId;
         this.awaitingFreshAdopt = false;
         this.client.updateMetadata((metadata) => {
             const previous = typeof metadata.claudeSessionId === 'string'
@@ -392,7 +400,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             );
             const next = withNativeSessionId(metadata, 'claude', sessionId);
             const withHistory = history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
-            return omitClaudeAwaitingTranscript(withHistory);
+            return { ...withHistory, claudeAwaitingTranscript: true };
         });
         logger.debug(`[Session] Context reset adopted ${sessionId}`);
         this.notifySessionFoundListeners(sessionId);
