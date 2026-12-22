@@ -314,6 +314,8 @@ export const MetadataSchema = z.object({
     // reused by another process.
     hostStartMarker: z.string().optional(),
     hapiMcpUrl: z.string().url().optional(),
+    /** Durable shell display-links loopback; survives MCP bridge handoffs. */
+    hapiDisplayLinksUrl: z.string().url().optional(),
     startedBy: z.enum(['runner', 'terminal']).optional(),
     // 'running' | 'idle' | 'archived' (see shared/src/sessionLifecycle.ts).
     // 'idle' is written by the hub's keepalive-idle reconciler (tiann/hapi#1820)
@@ -481,6 +483,8 @@ export const AgentStateRequestSchema = z.object({
     // The same Codex async question can be issued again when native history is replayed.
     instanceId: z.string().optional(),
     arguments: z.unknown(),
+    // The producer matched this input to an observed transcript tool call.
+    inputInTranscript: z.boolean().optional(),
     createdAt: z.number().nullish()
 })
 
@@ -490,6 +494,8 @@ export const AgentStateCompletedRequestSchema = z.object({
     tool: z.string(),
     toolCallId: z.string().optional(),
     arguments: z.unknown(),
+    // The producer matched this input to an observed transcript tool call.
+    inputInTranscript: z.boolean().optional(),
     createdAt: z.number().nullish(),
     completedAt: z.number().nullish(),
     status: z.enum(['canceled', 'denied', 'approved', 'resolved']),
@@ -659,7 +665,8 @@ export type DecryptedMessage = z.infer<typeof DecryptedMessageSchema>
 export const BackgroundTaskSchema = z.object({
     id: z.string(),
     type: z.string(),
-    description: z.string()
+    description: z.string(),
+    callId: z.string().optional()
 })
 
 export type BackgroundTask = z.infer<typeof BackgroundTaskSchema>

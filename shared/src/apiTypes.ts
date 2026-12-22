@@ -1139,7 +1139,9 @@ export const AuthRequestSchema = z.union([
     z.object({ initData: z.string() }),
     z.object({ accessToken: z.string() }),
     // Refresh credential returned by POST /api/passkey/login/verify.
-    z.object({ passkeySession: z.string() })
+    z.object({ passkeySession: z.string() }),
+    // Sign in from the Cf-Access-Jwt-Assertion header added by Cloudflare Access.
+    z.object({ cloudflareAccess: z.literal(true) })
 ])
 
 export type AuthRequest = z.infer<typeof AuthRequestSchema>
@@ -1216,12 +1218,23 @@ export type CommandResponse = {
 
 export type GitCommandResponse = CommandResponse
 
+export type FileReadFailureReason =
+    | 'not-found'
+    | 'too-large'
+    | 'not-regular-file'
+    | 'file-changed'
+    | 'access-denied'
+    | 'outside-workspace'
+    | 'session-unavailable'
+    | 'read-failed'
+
 export type FileReadResponse = {
     success: boolean
     content?: string
     size?: number
     modified?: number
     error?: string
+    reason?: FileReadFailureReason
 }
 
 export type GeneratedImageResponse = {

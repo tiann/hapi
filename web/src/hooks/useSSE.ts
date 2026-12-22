@@ -27,6 +27,7 @@ import type {
 } from '@/types/api'
 import { clearCodexQuestionReceipts } from '@/components/ToolCard/CodexQuestionSubmission'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
+import { observeSessionMembership } from '@/lib/sessionListRead'
 import { queryKeys } from '@/lib/query-keys'
 import { applyAgyCatalogAnnouncement } from '@/lib/agyCatalogAnnouncement'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesDispatching, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
@@ -893,7 +894,7 @@ export function useSSE(options: {
             })
         }
 
-        const handleSyncEvent = (event: SyncEvent) => {
+        const handleSyncEvent = (event: SyncEvent, cursor: string) => {
             lastActivityAtRef.current = Date.now()
 
             if (event.type === 'heartbeat') {
@@ -988,14 +989,21 @@ export function useSSE(options: {
 
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
+                    if (!observeSessionMembership(queryClient, event.sessionId, null, cursor)) return
                     clearCodexQuestionReceipts(event.sessionId)
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)
                     queueScratchlistStatusInvalidation()
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
-                    observeSessionDetail(queryClient, event.sessionId, event.data)
-                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), { session: event.data })
+                    const incoming = event.data
+                    if (event.type === 'session-added' && !observeSessionMembership(queryClient, event.sessionId, incoming, cursor)) return
+                    observeSessionDetail(queryClient, event.sessionId, incoming)
+                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
+                        ...incoming,
+                        contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
+                        readState: mergeReadState(previous?.session.readState, incoming.readState)
+                    } }))
                     upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
                         queueScratchlistStatusInvalidation()
@@ -1072,7 +1080,7 @@ export function useSSE(options: {
                 return
             }
 
-            handleSyncEvent(parsed as SyncEvent)
+            handleSyncEvent(parsed as SyncEvent, message.lastEventId)
 
             // Track the hub's replay cursor - after handling, so a throwing
             // handler leaves the cursor behind the event and the hub replays

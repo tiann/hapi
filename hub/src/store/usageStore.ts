@@ -2,7 +2,9 @@ import type { Database } from 'bun:sqlite'
 
 import {
     getUsageEvents,
+    getUsageEventModel,
     getUsageScanStates,
+    iterateCurrentUsageEvents,
     recordUsageScan,
     transferUsageSession,
     type UsageEvent,
@@ -24,6 +26,14 @@ export class UsageStore {
 
     getEvents(sessionIds: string[]): UsageEvent[] {
         return getUsageEvents(this.db, sessionIds)
+    }
+
+    getEventModel(sessionId: string, sourceKey: string): string | null {
+        return getUsageEventModel(this.db, sessionId, sourceKey)
+    }
+
+    iterateCurrentEvents(namespace: string): IterableIterator<UsageEvent> {
+        return iterateCurrentUsageEvents(this.db, namespace)
     }
 
     getScanStates(sessionIds: string[]): Map<string, UsageScanState> {
