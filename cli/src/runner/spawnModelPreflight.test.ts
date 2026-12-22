@@ -1,13 +1,15 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge';
 import { _resetCursorModelsCacheForTests, listCursorModels, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import {
     captureCursorCatalogOriginIdentity,
     getResolvedCursorExecutableIdentity,
     writeSharedCursorModelsCache,
+    _resetCursorCatalogCaptureForTests,
+    _setCursorCatalogCaptureCapturedAtForTests,
     _setOnSharedCursorModelsCacheReadForTests,
     _setSharedCursorModelsCacheCapturedAtForTests
 } from '@/modules/common/cursorModelsSharedCache';
@@ -24,15 +26,19 @@ function ageSharedCache(ageMs: number): void {
     const when = new Date(capturedAt);
     utimesSync(join(testHapiHome, 'cache', 'cursor-models.json'), when, when);
     _setSharedCursorModelsCacheCapturedAtForTests(capturedAt);
+    _setCursorCatalogCaptureCapturedAtForTests(capturedAt);
 }
 
 function installFakeCursorAgent(): { path: string; restore: () => void } {
     const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-'));
-    const path = join(binDir, 'agent');
-    writeFileSync(path, '#!/bin/sh\nexit 0\n');
-    chmodSync(path, 0o755);
+    const windows = process.platform === 'win32';
+    const path = join(binDir, windows ? 'agent.cmd' : 'agent');
+    writeFileSync(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+    if (!windows) {
+        chmodSync(path, 0o755);
+    }
     const previousPath = process.env.PATH;
-    process.env.PATH = `${binDir}:${previousPath ?? ''}`;
+    process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
     return {
         path,
         restore: () => {
@@ -223,6 +229,27 @@ describe('checkSpawnModel', () => {
             seedCursorModelsCache(catalog);
 
             expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+        } finally {
+            fake.restore();
+        }
+    });
+
+    it('lets a new capture with the same model rows refresh an expired catalog', () => {
+        const fake = installFakeCursorAgent();
+        try {
+            const catalog = {
+                success: true as const,
+                availableModels: [{ modelId: 'composer-2.5[thinking]' }],
+                currentModelId: 'composer-2.5[thinking]'
+            };
+            seedCursorModelsCache(catalog);
+            ageSharedCache(2 * 24 * 60 * 60 * 1000);
+            expect(checkSpawnModel('cursor', 'gpt-5')).toEqual({ ok: true });
+
+            _resetCursorCatalogCaptureForTests();
+            seedCursorModelsCache(catalog);
+
+            expect(checkSpawnModel('cursor', 'gpt-5').ok).toBe(false);
         } finally {
             fake.restore();
         }
