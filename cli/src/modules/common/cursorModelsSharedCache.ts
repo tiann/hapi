@@ -71,12 +71,14 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
         if (!isUsableModelsResponse(response)) {
             return null;
         }
-        return {
+        const envelope: SharedCacheEnvelope = {
             version: SHARED_CACHE_VERSION,
             capturedAt: typeof parsed.capturedAt === 'number' ? parsed.capturedAt : undefined,
             cursorExecutable: parsed.cursorExecutable ?? null,
             response
         };
+        onSharedCacheReadForTests?.();
+        return envelope;
     } catch {
         return null;
     }
@@ -121,8 +123,12 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
 }
 
 /** Record the Cursor binary that is about to produce a catalog. */
-export function captureCursorCatalogOriginIdentity(): CursorExecutableIdentity | null {
-    catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+export function captureCursorCatalogOriginIdentity(
+    options: { replace?: boolean } = {}
+): CursorExecutableIdentity | null {
+    if (options.replace !== false || catalogOriginExecutable === undefined) {
+        catalogOriginExecutable = getResolvedCursorExecutableIdentity();
+    }
     return catalogOriginExecutable;
 }
 
@@ -149,6 +155,10 @@ export function getSharedCursorModelsCacheAgeMs(): number | null {
     }
 }
 
+function availableModelIds(response: CursorModelsResponse): string {
+    return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
+}
+
 export function writeSharedCursorModelsCache(
     response: CursorModelsResponse,
     options: WriteSharedCursorModelsCacheOptions = {}
@@ -160,13 +170,18 @@ export function writeSharedCursorModelsCache(
     const path = getSharedCachePath();
     try {
         mkdirSync(dirname(path), { recursive: true });
-        const existing = options.preserveCapture ? readSharedCacheEnvelope() : null;
+        const existing = readSharedCacheEnvelope();
+        const sameRows = Boolean(
+            existing
+            && availableModelIds(existing.response) === availableModelIds(response)
+        );
+        const keepCapture = options.preserveCapture || sameRows;
         const capturedAt = existing?.capturedAt
             ?? (existing ? statSync(path).mtimeMs : Date.now());
         const envelope: SharedCacheEnvelope = {
             version: SHARED_CACHE_VERSION,
-            capturedAt: options.preserveCapture ? capturedAt : Date.now(),
-            cursorExecutable: options.preserveCapture
+            capturedAt: keepCapture ? capturedAt : Date.now(),
+            cursorExecutable: keepCapture
                 ? (existing?.cursorExecutable ?? null)
                 : identityForLiveCatalogWrite(),
             response
@@ -179,10 +194,17 @@ export function writeSharedCursorModelsCache(
 
 export function _resetSharedCursorModelsCacheForTests(): void {
     catalogOriginExecutable = undefined;
+    onSharedCacheReadForTests = null;
     const path = getSharedCachePath();
     if (existsSync(path)) {
         rmSync(path, { force: true });
     }
+}
+
+let onSharedCacheReadForTests: (() => void) | null = null;
+
+export function _setOnSharedCursorModelsCacheReadForTests(hook: (() => void) | null): void {
+    onSharedCacheReadForTests = hook;
 }
 
 export function _setSharedCursorModelsCacheCapturedAtForTests(capturedAt: number): void {
