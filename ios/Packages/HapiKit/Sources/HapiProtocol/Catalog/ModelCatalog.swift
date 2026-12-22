@@ -80,8 +80,8 @@ extension Sequence<CatalogOption> {
             if option.variants.isEmpty {
                 if option.value == value { return option.label }
             } else if let variant = option.variants.first(where: { $0.value == value }) {
-                return variant.label == option.label || variant.label == variant.value
-                    ? variant.label : "\(option.label) · \(variant.label)"
+                let isParamsOnly = variant.value == "\(option.value ?? "")[\(variant.label)]"
+                return isParamsOnly ? "\(option.label) · \(variant.label)" : variant.label
             }
         }
         return nil
