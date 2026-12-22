@@ -54,8 +54,10 @@ describe('LiveTextPublisher', () => {
         live.discard('r')
         vi.advanceTimersByTime(300)
         expect(end).not.toHaveBeenCalled()
+        // Even when the socket had to reconnect in between.
+        live.setWatched(false)
         state.ready = true
-        vi.advanceTimersByTime(100)
+        live.setWatched(true)
         expect(end.mock.calls).toEqual([['r']])
     })
 

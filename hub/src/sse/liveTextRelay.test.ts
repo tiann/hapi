@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from 'bun:test'
+import { describe, expect, it } from 'bun:test'
 import type { SyncEvent } from '../sync/syncEngine'
 import { VisibilityTracker } from '../visibility/visibilityTracker'
 import { LiveTextRelay } from './liveTextRelay'
@@ -50,24 +50,17 @@ describe('LiveTextRelay', () => {
         relay.stop()
     })
 
-    it('ends a stream on hidden pages too, and only its own producer can lose it', () => {
-        jest.useFakeTimers()
-        try {
-            const { tracker, sse, relay, connect, delta } = setup()
-            const viewer = connect('viewer', { sessionId: 's' })
-            const other = connect('other', { sessionId: 's' })
-            delta(0, 'Hello')
-            relay.handleProducerGone('denied socket')
-            jest.advanceTimersByTime(20_000)
-            delta(5, ' again')
-            expect(viewer.texts().at(-1)).toEqual([5, ' again'])
-            tracker.setVisibility('viewer', 'default', 'hidden')
-            sse.refreshLive('viewer')
-            relay.handleProducerGone('cli')
-            jest.advanceTimersByTime(20_000)
-            expect([viewer, other].map(({ events }) => events.at(-1)?.type)).toEqual(['message-delta-end', 'message-delta-end'])
-            relay.stop()
-        } finally { jest.useRealTimers() }
+    it('ends the old streams, on hidden pages too, when another connection takes over', () => {
+        const { tracker, sse, relay, connect, delta } = setup()
+        const viewer = connect('viewer', { sessionId: 's' })
+        const other = connect('other', { sessionId: 's' })
+        delta(0, 'Hello')
+        tracker.setVisibility('viewer', 'default', 'hidden')
+        sse.refreshLive('viewer')
+        relay.handleDelta('s', { streamId: 'b', kind: 'text', offset: 0, text: 'New' }, 'restarted cli')
+        expect(viewer.events.at(-1)?.type).toBe('message-delta-end')
+        expect(other.events.slice(-2).map(({ type }) => type)).toEqual(['message-delta-end', 'message-delta'])
+        relay.stop()
     })
 
     it('skips frames for a backed-up viewer and then sends the full text', async () => {

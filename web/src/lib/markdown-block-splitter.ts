@@ -1,5 +1,5 @@
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
-const DEFINITION = /^ {0,3}\[(?!\^)[^\]]+\]:\s*\S/
+const DEFINITION = /^ {0,3}\[(?!\^)[^\]]+\]:\s*(\S)?/
 const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])\s/
 
 /**
@@ -15,6 +15,7 @@ export class MarkdownBlockSplitter {
     private scanned = 0
     private fence: string | null = null
     private math = false
+    private definitionLabel = ''
     private afterBlank = false
 
     /** True while the open block is inside a code fence. */
@@ -56,8 +57,12 @@ export class MarkdownBlockSplitter {
             this.fence = marker
         } else if (line.trim() === '$$') {
             this.math = !this.math
-        } else if (!this.math && DEFINITION.test(line)) {
-            this.definitions += `${line}\n`
+        } else if (!this.math) {
+            const definition = DEFINITION.exec(line)
+            // The destination may be on the next line.
+            if (definition?.[1]) this.definitions += `${line}\n`
+            else if (this.definitionLabel && line.trim()) this.definitions += `${this.definitionLabel} ${line.trim()}\n`
+            this.definitionLabel = definition && !definition[1] ? line : ''
         }
         this.afterBlank = !line.trim() && this.open.trim() !== ''
     }

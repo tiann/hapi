@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, fireEvent, act, cleanup, screen } from '@testing-library/react'
 import React from 'react'
+import { applyLiveText, completeLiveText, rememberPanelOpen } from '@/lib/live-text-store'
 
 // ReasoningGroup consumes assistant-ui message state. Mock it so the message
 // status and per-part status can be controlled per test.
@@ -8,7 +9,7 @@ const { mockMessage, onNestedScrollFollowChange } = vi.hoisted(() => ({
     mockMessage: {
         status: null as { type: string } | null,
         content: [] as { type: string }[],
-        parts: [] as { type: string; status: { type: string } }[],
+        parts: [] as { type: string; status: { type: string }; sourceMessageId?: string }[],
     },
     onNestedScrollFollowChange: vi.fn(),
 }))
@@ -126,6 +127,20 @@ describe('ReasoningGroup', () => {
             </ReasoningGroup>
         )
         expect(isCollapsed(container)).toBe(false)
+    })
+
+    it('opens as the reader left the live panel that it replaces', () => {
+        window.localStorage.setItem(STORAGE_KEY, 'true')
+        // The live panel was mounted first, so the shared preference is loaded.
+        renderGroup().unmount()
+        applyLiveText('s', { streamId: 'r', kind: 'reasoning', offset: 0, text: 'thinking' })
+        rememberPanelOpen('r', true)
+        completeLiveText('s', { id: 'm', content: { role: 'agent', content: { type: 'codex', data: { type: 'reasoning', id: 'r' } } } })
+        mockMessage.parts = [{ type: 'reasoning', status: { type: 'complete' }, sourceMessageId: 'm' }]
+        const { container } = renderGroup()
+        expect(isCollapsed(container)).toBe(false)
+        fireEvent.click(container.querySelector('button')!)
+        expect(isCollapsed(container)).toBe(true)
     })
 
     it('stays collapsed while streaming when the preference is enabled', () => {

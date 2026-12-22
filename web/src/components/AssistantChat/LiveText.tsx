@@ -6,7 +6,7 @@ import { ReasoningPanel } from '@/components/assistant-ui/reasoning'
 import { useConciseChatMode } from '@/hooks/useConciseChatMode'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
-import { getLiveText, reportLiveTextRenderCost, resetLiveText, subscribeLiveText, type LiveTextView } from '@/lib/live-text-store'
+import { getLiveText, rememberPanelOpen, reportLiveTextRenderCost, resetLiveText, subscribeLiveText, type LiveTextView } from '@/lib/live-text-store'
 
 const SUMMARY_MARKER = 'AGENT_NOTIFY_SUMMARY'
 
@@ -54,7 +54,9 @@ function LiveStream({ view }: { view: LiveTextView }) {
             <OpenBlock text={view.openInFence ? open : withDefinitions(open, view.definitions)} inFence={view.openInFence} className={className} />
         </div>
     )
-    return reasoning ? <ReasoningPanel streaming>{content}</ReasoningPanel> : content
+    return reasoning
+        ? <ReasoningPanel streaming onToggle={(isOpen) => rememberPanelOpen(view.streamId, isOpen)}>{content}</ReasoningPanel>
+        : content
 }
 
 /**

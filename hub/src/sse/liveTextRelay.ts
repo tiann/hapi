@@ -9,15 +9,15 @@ import type { SyncEvent } from '../sync/syncEngine'
 import type { SSEManager } from './sseManager'
 
 const UNWATCH_DELAY_MS = 5_000
-/** How long open streams outlive their CLI's connection. */
-const PRODUCER_GRACE_MS = 10_000
 
 type Timer = ReturnType<typeof setTimeout>
 
 /**
  * Passes live text from a CLI to the clients looking at its session. Nothing
  * here touches the database. Text is kept in memory only while the session is
- * watched, so that further viewers and reconnects can catch up.
+ * watched, so that further viewers and reconnects can catch up. A CLI that
+ * loses its connection does not end its streams: viewers keep reading them until
+ * it comes back or they leave.
  */
 export class LiveTextRelay {
     private readonly streams = new Map<string, Map<string, { kind: LiveTextKind; text: string }>>()
@@ -25,7 +25,6 @@ export class LiveTextRelay {
     private readonly producers = new Map<string, string>()
     private readonly watched = new Set<string>()
     private readonly unwatchTimers = new Map<string, Timer>()
-    private readonly producerTimers = new Map<string, Timer>()
 
     constructor(
         private readonly sse: SSEManager,
@@ -76,30 +75,21 @@ export class LiveTextRelay {
     }
 
     clear(sessionId: string): void {
-        this.clearTimer(this.producerTimers, sessionId)
         this.producers.delete(sessionId)
         for (const streamId of [...this.streams.get(sessionId)?.keys() ?? []]) this.handleEnd(sessionId, streamId)
     }
 
-    handleProducerGone(producer: string): void {
-        for (const [sessionId, current] of this.producers) {
-            if (current !== producer) continue
-            this.setTimer(this.producerTimers, sessionId, PRODUCER_GRACE_MS, () => this.clear(sessionId))
-        }
-    }
-
     stop(): void {
-        for (const timers of [this.unwatchTimers, this.producerTimers]) {
-            for (const timer of timers.values()) clearTimeout(timer)
-            timers.clear()
-        }
+        for (const timer of this.unwatchTimers.values()) clearTimeout(timer)
+        this.unwatchTimers.clear()
         this.streams.clear()
         this.producers.clear()
         this.watched.clear()
     }
 
     private handleViewers(sessionId: string, viewers: number): void {
-        this.clearTimer(this.unwatchTimers, sessionId)
+        clearTimeout(this.unwatchTimers.get(sessionId))
+        this.unwatchTimers.delete(sessionId)
         if (viewers > 0) {
             if (this.watched.has(sessionId)) return
             this.watched.add(sessionId)
@@ -107,11 +97,14 @@ export class LiveTextRelay {
             return
         }
         if (!this.watched.has(sessionId)) return
-        this.setTimer(this.unwatchTimers, sessionId, UNWATCH_DELAY_MS, () => {
+        const timer = setTimeout(() => {
+            this.unwatchTimers.delete(sessionId)
             this.watched.delete(sessionId)
             this.clear(sessionId)
             this.sendWatch(sessionId, false)
-        })
+        }, UNWATCH_DELAY_MS)
+        timer.unref?.()
+        this.unwatchTimers.set(sessionId, timer)
     }
 
     private drop(sessionId: string, streamId: string): boolean {
@@ -119,20 +112,5 @@ export class LiveTextRelay {
         if (!streams?.delete(streamId)) return false
         if (streams.size === 0) this.streams.delete(sessionId)
         return true
-    }
-
-    private setTimer(timers: Map<string, Timer>, sessionId: string, ms: number, run: () => void): void {
-        this.clearTimer(timers, sessionId)
-        const timer = setTimeout(() => {
-            timers.delete(sessionId)
-            run()
-        }, ms)
-        timer.unref?.()
-        timers.set(sessionId, timer)
-    }
-
-    private clearTimer(timers: Map<string, Timer>, sessionId: string): void {
-        clearTimeout(timers.get(sessionId))
-        timers.delete(sessionId)
     }
 }

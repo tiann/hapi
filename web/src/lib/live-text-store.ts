@@ -27,6 +27,8 @@ const MAX_REMEMBERED_MESSAGES = 200
 const NO_VIEWS: readonly LiveTextView[] = []
 const sessions = new Map<string, LiveSession>()
 const messagesShownLive = new Set<string>()
+/** Reasoning panels the reader opened or closed, by stream and later by message. */
+const panelsOpen = new Map<string, boolean>()
 const dirty = new Set<string>()
 let publishTimer: ReturnType<typeof setTimeout> | null = null
 let lastPublishAt = 0
@@ -105,6 +107,8 @@ export function completeLiveText(sessionId: string, message: { id: string; conte
         if (messagesShownLive.size > MAX_REMEMBERED_MESSAGES) {
             messagesShownLive.delete(messagesShownLive.values().next().value!)
         }
+        const open = panelsOpen.get(streamId)
+        if (open !== undefined) rememberPanelOpen(message.id, open)
         // Publish now: the view must know before the chat renders the message.
         dirty.add(sessionId)
         if (publishTimer !== null) clearTimeout(publishTimer)
@@ -118,6 +122,15 @@ export function completeLiveText(sessionId: string, message: { id: string; conte
 /** True when the reader already watched this message being written. */
 export function wasShownLive(messageId: string | undefined): boolean {
     return messageId !== undefined && messagesShownLive.has(messageId)
+}
+
+export function rememberPanelOpen(id: string, open: boolean): void {
+    panelsOpen.set(id, open)
+    if (panelsOpen.size > MAX_REMEMBERED_MESSAGES) panelsOpen.delete(panelsOpen.keys().next().value!)
+}
+
+export function getPanelOpen(id: string | undefined): boolean | undefined {
+    return id === undefined ? undefined : panelsOpen.get(id)
 }
 
 export function resetLiveText(sessionId: string): void {

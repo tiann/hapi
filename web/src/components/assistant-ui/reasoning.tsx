@@ -5,7 +5,7 @@ import {
     type ReasoningMessagePartComponent,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
-import { wasShownLive } from '@/lib/live-text-store'
+import { getPanelOpen, wasShownLive } from '@/lib/live-text-store'
 import { cn } from '@/lib/utils'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
@@ -102,12 +102,20 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
         const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
         return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
     })
-    return <ReasoningPanel streaming={isStreaming}>{children}</ReasoningPanel>
+    // Keep the panel as the reader left it when it replaces live reasoning.
+    const defaultOpen = useAuiState((state) =>
+        getPanelOpen((state.message.parts[startIndex] as { sourceMessageId?: string } | undefined)?.sourceMessageId))
+    return <ReasoningPanel streaming={isStreaming} defaultOpen={defaultOpen}>{children}</ReasoningPanel>
 }
 
-export function ReasoningPanel({ streaming: isStreaming, children }: PropsWithChildren<{ streaming: boolean }>) {
+export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, children }: PropsWithChildren<{
+    streaming: boolean
+    defaultOpen?: boolean
+    onToggle?: (isOpen: boolean) => void
+}>) {
     const { reasoningCollapsed } = useReasoningCollapse()
-    const [isOpen, setIsOpen] = useState(() => !reasoningCollapsed)
+    const [isOpen, setIsOpen] = useState(() => defaultOpen ?? !reasoningCollapsed)
+    const appliedCollapsedRef = useRef(reasoningCollapsed)
     const scrollRef = useRef<HTMLDivElement | null>(null)
     const followLatestRef = useRef(true)
     const pointerActiveRef = useRef(false)
@@ -116,6 +124,8 @@ export function ReasoningPanel({ streaming: isStreaming, children }: PropsWithCh
     const chatContext = useOptionalHappyChatContext()
 
     useEffect(() => {
+        if (appliedCollapsedRef.current === reasoningCollapsed) return
+        appliedCollapsedRef.current = reasoningCollapsed
         const nextOpen = !reasoningCollapsed
         if (nextOpen) {
             followLatestRef.current = true
@@ -141,6 +151,7 @@ export function ReasoningPanel({ streaming: isStreaming, children }: PropsWithCh
             followLatestRef.current = true
         }
         setIsOpen(nextOpen)
+        onToggle?.(nextOpen)
     }
 
     const syncNestedFollow = useCallback(() => {

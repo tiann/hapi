@@ -3,8 +3,11 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from './modes'
 import { unwrapRoleWrappedRecordEnvelope } from './messages'
 import { isObject } from './utils'
 
-/** A stream that outgrows these falls back to its completed message. */
-export const LIVE_TEXT_MAX_CHARS = 1024 * 1024
+/**
+ * A stream that outgrows these falls back to its completed message. Together
+ * they keep a full copy of a session within an SSE connection's write budget.
+ */
+export const LIVE_TEXT_MAX_CHARS = 256 * 1024
 export const LIVE_TEXT_MAX_STREAMS = 8
 
 /**

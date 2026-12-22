@@ -40,9 +40,8 @@ export class LiveTextPublisher {
         if (watched) this.flush()
     }
 
-    /** The hub may have lost its copy, so every open stream starts over. */
+    /** The hub may have lost its copy, so every open stream starts over. Ends still count. */
     restart(): void {
-        this.pendingEnds.clear()
         for (const stream of this.streams.values()) stream.sent = null
     }
 
