@@ -10,34 +10,15 @@ import {
     mergeStagedAttachmentsInOrder,
     opencodeEffortOptionsInvalidationKey,
     resolvePiContextWindow,
+    resolveEffortForModelChange,
     resolveLatestCompletedBoundaryIdForView,
     shouldAutoClearPendingSchedule,
     shouldClearReasoningEffortForModelChange,
     shouldRouteToScratchlist,
-    isRewindForkFallbackError,
 } from './SessionChat'
 import { ApiError } from '@/api/client'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { AttachmentMetadata, DecryptedMessage } from '@/types/api'
-
-describe('isRewindForkFallbackError', () => {
-    it('recognizes the structured safe-Fork boundary code', () => {
-        expect(isRewindForkFallbackError(new ApiError(
-            'native boundary is ambiguous',
-            409,
-            'ambiguous_native_boundary_fork_safe'
-        ))).toBe(true)
-    })
-
-    it('does not classify unsafe or message-only errors as fallback candidates', () => {
-        expect(isRewindForkFallbackError(new ApiError(
-            'native boundary is ambiguous',
-            409,
-            'ambiguous_native_boundary'
-        ))).toBe(false)
-        expect(isRewindForkFallbackError(new Error('ambiguous native boundary'))).toBe(false)
-    })
-})
 
 describe('applyModelChangeWithReasoningRollback', () => {
     it('restores the previous effort when the model switch fails after clearing it', async () => {
@@ -483,6 +464,31 @@ describe('applyGlobalSelectAll', () => {
         expect(selection?.toString()).toBe('assistant reply text')
     })
 
+    it('selects the file preview instead of the conversation inside the files panel', () => {
+        setupThread()
+        const panel = document.createElement('aside')
+        panel.setAttribute('data-session-files-panel', 'true')
+        const header = document.createElement('div')
+        header.textContent = 'Files'
+        const scroll = document.createElement('div')
+        scroll.setAttribute('data-hapi-file-scroll', 'true')
+        scroll.textContent = 'const answer = 42'
+        panel.append(header, scroll)
+        document.body.appendChild(panel)
+
+        // Focus stays on <body> after clicking file text; the selection anchor decides.
+        window.getSelection()?.collapse(scroll.firstChild!, 3)
+        const fromSelection = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, cancelable: true })
+        expect(applyGlobalSelectAll(fromSelection)).toBe(true)
+        expect(window.getSelection()?.toString()).toBe('const answer = 42')
+
+        window.getSelection()?.removeAllRanges()
+        const fromTarget = new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, cancelable: true })
+        Object.defineProperty(fromTarget, 'target', { value: scroll })
+        expect(applyGlobalSelectAll(fromTarget)).toBe(true)
+        expect(window.getSelection()?.toString()).toBe('const answer = 42')
+    })
+
     it('ignores non-Ctrl/Cmd+A shortcuts', () => {
         setupThread()
         for (const event of [
@@ -568,6 +574,13 @@ describe('buildGoalStateMessages', () => {
 })
 
 describe('buildAgyComposerModelOptions', () => {
+    it('groups model effort variants into one family option', () => {
+        expect(buildAgyComposerModelOptions([
+            { modelId: 'gemini-4-argon-medium', name: 'Gemini 4 Argon (Medium)' },
+            { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
+        ])).toEqual([{ value: 'gemini-4-argon', label: 'Gemini 4 Argon' }])
+    })
+
     it('maps the machine catalog into composer options and keeps the id when agy sent no label', () => {
         expect(buildAgyComposerModelOptions([
             { modelId: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash (High)' },
@@ -580,5 +593,32 @@ describe('buildAgyComposerModelOptions', () => {
 
     it('signals "no catalog yet" rather than an empty picker while the machine is still answering', () => {
         expect(buildAgyComposerModelOptions([])).toBeUndefined()
+    })
+})
+
+describe('resolveEffortForModelChange', () => {
+    const claudeModels = [
+        { value: 'opus', effortLevels: ['low', 'high', 'xhigh'] },
+        { value: 'haiku', effortLevels: [] },
+    ]
+
+    it('clears an effort the next Claude model does not offer', () => {
+        expect(resolveEffortForModelChange({ currentEffort: 'xhigh', model: 'haiku', claudeModels })).toEqual({ effort: null })
+    })
+
+    it('leaves the effort alone when the next model keeps it', () => {
+        expect(resolveEffortForModelChange({ currentEffort: 'high', model: 'claude-opus-5-5', claudeModels })).toBeUndefined()
+    })
+
+    it('leaves the effort alone without a catalog (non-Claude sessions, or discovery unavailable)', () => {
+        expect(resolveEffortForModelChange({ currentEffort: 'xhigh', model: 'haiku', claudeModels: [] })).toBeUndefined()
+    })
+
+    it('ignores provider-qualified selections', () => {
+        expect(resolveEffortForModelChange({
+            currentEffort: 'xhigh',
+            model: { provider: 'p', modelId: 'haiku' },
+            claudeModels
+        })).toBeUndefined()
     })
 })

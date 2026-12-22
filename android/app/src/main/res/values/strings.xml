@@ -4,8 +4,12 @@
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">Copy</string>
+    <string name="display_links_heading">Links</string>
     <string name="code_copied">Copied</string>
     <string name="code_plain_fallback">text</string>
+    <string name="mermaid_render_error">Could not render diagram.</string>
+    <string name="code_wrap_enable">Enable word wrap</string>
+    <string name="code_wrap_disable">Disable word wrap</string>
     <string name="diff_binary_file">Binary file not shown</string>
     <string name="diff_show_more">Show %1$d more lines</string>
     <string name="diff_collapse">Collapse</string>
@@ -85,6 +89,20 @@
     <string name="new_session_agent_availability_loading">Checking installed Agents…</string>
     <string name="new_session_retry">Retry</string>
     <string name="new_session_model">Model</string>
+    <string name="new_session_agy_fetching_models">Fetching available models…</string>
+    <string name="new_session_agy_auth_required">Authentication required</string>
+    <string name="new_session_agy_auth_hint">Please run `agy` in a terminal to sign in with Google.</string>
+    <string name="new_session_agy_no_models">No Antigravity models available</string>
+    <string name="new_session_agy_not_listed">no longer listed</string>
+    <string name="new_session_opencode_loading">Discovering OpenCode models…</string>
+    <string name="new_session_opencode_empty">No OpenCode models discovered for this directory</string>
+    <string name="new_session_opencode_default">Default</string>
+    <string name="new_session_error_opencode_models_detail">Failed to load OpenCode models: %1$s</string>
+    <string name="new_session_variant">Variant</string>
+    <string name="new_session_select_variant">Select variant</string>
+    <string name="new_session_cursor_unavailable">No Cursor models yet. Start a Cursor session once, or use Auto.</string>
+    <string name="new_session_grok_auto_unavailable">unavailable</string>
+    <string name="new_session_grok_auto_unavailable_desc">Grok did not enable Auto permissions for this account or CLI build.</string>
     <string name="new_session_effort">Effort</string>
     <string name="new_session_reasoning_effort">Reasoning effort</string>
     <string name="new_session_permission_mode">Permission mode</string>
@@ -106,8 +124,16 @@
 
     <!-- Settings scaffold (B-M4e) -->
     <string name="settings_title">Settings</string>
+    <string name="settings_category_general">General</string>
+    <string name="settings_category_general_summary">Appearance, language, and about</string>
     <string name="settings_back">Back</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_cursor_retry">Automatically retry transient model errors once</string>
+    <string name="settings_section_chat">Chat</string>
+    <string name="settings_follow_up_default">Follow-up default</string>
+    <string name="settings_follow_up_default_description">While the agent is working, Steer delivers a new message into the running turn. Queue holds it until the turn ends.</string>
+    <string name="settings_follow_up_steer">Steer</string>
+    <string name="settings_follow_up_queue">Queue</string>
     <string name="settings_retry">Retry</string>
     <string name="settings_load_error">Could not load this dashboard.</string>
     <string name="settings_owner_only">This dashboard is only available to the hub owner (default namespace).</string>
@@ -121,11 +147,32 @@
     <string name="settings_dynamic_color">Material You colors</string>
     <string name="settings_dynamic_color_description">Derive app colors from your wallpaper.</string>
     <string name="settings_dynamic_color_oled_note">Not available with OLED black.</string>
+    <string name="settings_color_theme">Color theme</string>
+    <string name="settings_color_theme_default">Default</string>
+    <string name="settings_color_theme_notion">Notion</string>
+    <string name="settings_color_theme_one">One</string>
+    <string name="settings_color_theme_proof">Proof</string>
+    <string name="settings_color_theme_raycast">Raycast</string>
+    <string name="settings_color_theme_rose_pine">Rose Pine</string>
+    <string name="settings_color_theme_solarized">Solarized</string>
+    <string name="settings_color_theme_vercel">Vercel</string>
+    <string name="settings_color_theme_vs_code_plus">VS Code Plus</string>
+    <string name="settings_color_theme_xcode">Xcode</string>
+    <string name="settings_color_theme_linear">Linear</string>
+    <string name="settings_color_theme_lobster">Lobster</string>
+    <string name="settings_color_theme_material">Material</string>
+    <string name="settings_color_theme_matrix">Matrix</string>
+    <string name="settings_color_theme_monokai">Monokai</string>
+    <string name="settings_color_theme_night_owl">Night Owl</string>
+    <string name="settings_color_theme_nord">Nord</string>
+    <string name="settings_dynamic_color_preset_note">Not available while a color theme is in use.</string>
 
     <string name="settings_section_language">Language</string>
     <string name="settings_language">App language</string>
     <string name="settings_language_system">Follow system</string>
-
+    <string name="settings_section_summaries">Session status summaries</string>
+    <string name="settings_summary_contract">Emit status summaries</string>
+    <string name="settings_summary_contract_desc">Off by default. When enabled, supported agents are asked to add a trailing AGENT_NOTIFY_SUMMARY line after each turn for notifications and background work records. Applies to new/resumed sessions. (Supported: Claude, Codex, OpenCode, remote Grok, Cursor ACP; not yet supported: local Grok)</string>
     <string name="settings_section_insights">Insights</string>
     <string name="settings_usage_summary">Token usage across agents and models</string>
     <string name="settings_storage_summary">Hub database size on disk</string>
@@ -140,6 +187,16 @@
 
     <!-- Usage dashboard -->
     <string name="settings_usage">Usage</string>
+    <string name="quota_title">CLI account quotas</string>
+    <string name="quota_empty">No online machines with installed CLI accounts.</string>
+    <string name="quota_runner">Update the runner on this machine to view CLI account quotas.</string>
+    <string name="quota_remaining">%1$d%% remaining (%2$d%% used)</string>
+    <string name="quota_resets">Resets %1$s</string>
+    <string name="quota_unauthenticated">Not signed in</string>
+    <string name="quota_custom_provider">Custom endpoint / API key</string>
+    <string name="quota_error">Quota unavailable</string>
+    <string name="quota_older_hub">Update the hub to view CLI account quotas.</string>
+    <string name="quota_stale">Refresh failed. Showing previously loaded quotas.</string>
     <string name="settings_usage_range_7d">7 days</string>
     <string name="settings_usage_range_30d">30 days</string>
     <string name="settings_usage_range_all">All time</string>
@@ -178,10 +235,12 @@
     <string name="channel_permission_requests_desc">An agent is waiting for you to allow or deny a tool call</string>
     <string name="channel_input_requests">Questions for you</string>
     <string name="channel_input_requests_desc">An agent needs you to answer a question in the session</string>
+    <string name="channel_model_errors">Model errors</string>
+    <string name="channel_model_errors_desc">An agent hit a model-side failure that needs attention</string>
     <string name="channel_ready">Agent ready</string>
     <string name="channel_ready_desc">An agent finished and is waiting for input</string>
-    <string name="channel_task_notifications">Task notifications</string>
-    <string name="channel_task_notifications_desc">Task completed or failed, and other updates</string>
+    <string name="channel_other">Other notifications</string>
+    <string name="channel_other_desc">Other updates from HAPI</string>
     <string name="notif_action_allow">Allow</string>
     <string name="notif_action_deny">Deny</string>
     <string name="notif_action_reply">Reply</string>
@@ -205,6 +264,37 @@
     <string name="sessions_filter_all">All</string>
     <string name="sessions_filter_unknown_machine">Unknown machine</string>
     <string name="sessions_offline_banner">Offline — showing cached sessions</string>
+    <string name="sessions_section_recent">Recent</string>
+    <string name="sessions_status_connecting">Connecting…</string>
+    <string name="sessions_status_reconnecting">Reconnecting…</string>
+    <string name="sessions_status_paused">Paused</string>
+    <string name="sessions_offline_updated">Offline · updated %1$s</string>
+    <string name="sessions_offline_retry">Retry</string>
+    <string name="sessions_action_mark_read">Mark as read</string>
+    <string name="sessions_unread">Unread</string>
+    <string name="sessions_presence_connected">Connected</string>
+    <string name="sessions_presence_running">Running</string>
+    <string name="sessions_presence_background">Background tasks running</string>
+    <string name="sessions_presence_stopped">Stopped</string>
+    <string name="sessions_view_sort">Sort by</string>
+    <string name="sessions_view_sort_last_message">Last message</string>
+    <string name="sessions_view_sort_created">Date created</string>
+    <string name="sessions_view_active_first">Active first</string>
+    <string name="sessions_view_status">Show</string>
+    <string name="sessions_view_status_all">All sessions</string>
+    <string name="sessions_view_status_active">Active only</string>
+    <string name="sessions_view_status_archived">Archived only</string>
+    <string name="sessions_view_unread_only">Unread only</string>
+    <string name="sessions_filter_empty_title">No matching sessions</string>
+    <string name="sessions_filter_empty_hint">Change or reset the filters to see more sessions.</string>
+    <string name="sessions_job_left">%1$s left</string>
+    <string name="sessions_job_no_heartbeat">no heartbeat %1$s</string>
+    <string name="sessions_error_mark_read">Couldn’t mark as read</string>
+    <string name="sessions_search_hint">Search sessions</string>
+    <string name="sessions_search_open">Search sessions</string>
+    <string name="sessions_search_close">Close search</string>
+    <string name="sessions_search_no_results">No sessions matching “%1$s”</string>
+    <string name="sessions_search_no_results_hint">Try another term, or clear the search.</string>
     <string name="sessions_empty_loading_title">Loading sessions…</string>
     <string name="sessions_empty_offline_title">Hub unreachable</string>
     <string name="sessions_empty_title">No sessions yet</string>
@@ -223,6 +313,7 @@
     <string name="sessions_action_delete">Delete</string>
     <string name="sessions_error_pin">Pin failed</string>
     <string name="sessions_error_archive">Archive failed</string>
+    <string name="sessions_error_summary">Couldn\'t save the generated title</string>
     <string name="sessions_error_rename">Rename failed</string>
     <string name="sessions_error_delete">Delete failed</string>
     <string name="sessions_error_reopen">Reopen failed</string>
@@ -230,6 +321,12 @@
     <string name="sessions_error_delete_active">Session is still active — archive it first</string>
     <string name="sessions_reopen_failed_fallback">Failed to reopen session</string>
     <string name="sessions_rename_title">Rename session</string>
+    <string name="sessions_action_rename_save">Save</string>
+    <string name="sessions_action_copy_reference">Copy reference</string>
+    <string name="sessions_reference_copied">Reference copied</string>
+    <string name="sessions_rename_suggest">Generate</string>
+    <string name="sessions_rename_suggesting">Generating…</string>
+    <string name="sessions_rename_suggest_error">Failed to generate a title. Please try again.</string>
     <string name="sessions_rename_placeholder">Session name</string>
     <string name="sessions_delete_title">Delete session?</string>
     <string name="sessions_delete_message">“%1$s” and its message history will be removed from the hub permanently. Active sessions must be archived first.</string>
@@ -244,7 +341,6 @@
     <string name="chat_open_settings">Session settings</string>
     <string name="chat_session_actions">Session actions</string>
     <string name="chat_scratchlist_badge">Scratchlist</string>
-    <string name="chat_inactive_bar">Session inactive — send to resume, or</string>
     <string name="chat_retry">Retry</string>
     <string name="chat_loading_messages">Loading messages…</string>
     <string name="chat_loading_older">Loading older messages…</string>
@@ -255,6 +351,47 @@
     <string name="chat_new_messages_one">1 new message ↓</string>
     <string name="chat_new_messages_many">%1$d new messages ↓</string>
 
+    <!-- Session status panel (live goal / todos / subagents / terminals) -->
+    <string name="session_status_title">Session status</string>
+    <string name="session_status_goal">Goal</string>
+    <string name="session_status_tasks">Tasks</string>
+    <string name="session_status_subagents">Subagents</string>
+    <string name="session_status_terminals">Background terminals</string>
+    <string name="session_status_terminals_unavailable">%1$d running · exact command unavailable</string>
+    <string name="session_status_terminals_possible">Possible commands</string>
+    <string name="session_status_goal_active">Active</string>
+    <string name="session_status_goal_paused">Paused</string>
+    <string name="session_status_goal_budget_limited">Limited</string>
+    <string name="session_status_goal_usage_limited">Usage limited</string>
+    <string name="session_status_goal_blocked">Blocked</string>
+    <string name="session_status_goal_complete">Complete</string>
+    <string name="session_status_subagent_running">Running</string>
+    <string name="session_status_subagent_waiting">Waiting</string>
+    <string name="session_status_subagent_error">Error</string>
+    <string name="session_status_task_empty">(empty)</string>
+
+    <!-- Team roster panel (subagent team members / tasks / messages) -->
+    <string name="team_roster_title">Team: %1$s</string>
+    <string name="team_roster_members_one">1 member</string>
+    <string name="team_roster_members_many">%1$d members</string>
+    <string name="team_roster_active_members">(%1$d active)</string>
+    <string name="team_roster_task_progress">%1$d/%2$d tasks</string>
+    <string name="team_roster_members_section">Members</string>
+    <string name="team_roster_tasks_section">Tasks</string>
+    <string name="team_roster_messages_section">Recent Messages</string>
+
+    <!-- Conversation outline panel (jump-to-message list) -->
+    <string name="outline_open">Conversation outline</string>
+    <string name="outline_close">Close outline</string>
+    <string name="outline_title">Outline</string>
+    <string name="outline_load_older">Load earlier</string>
+    <string name="outline_empty">No outline items in loaded messages</string>
+    <string name="outline_search_hint">Search outline</string>
+    <string name="outline_search_label">Search outline items</string>
+    <string name="outline_search_results">%1$d of %2$d items</string>
+    <string name="outline_no_search_results">No matching outline items</string>
+    <string name="outline_empty_message">Empty message</string>
+
     <!-- Chat snackbar notices (semantic ChatNotice resolution) -->
     <string name="chat_notice_no_transcription">No transcription provider configured on hub</string>
     <string name="chat_notice_mic_permission">Microphone permission is needed for dictation</string>
@@ -264,19 +401,41 @@
     <string name="chat_notice_draft_parked">Draft parked to scratchlist</string>
     <string name="chat_notice_scratchlist_full">Scratchlist is full (200 entries)</string>
     <string name="chat_notice_park_failed">Couldn’t park the draft — check the hub connection</string>
+    <string name="chat_notice_scratchlist_stage_failed">Couldn’t prepare the note’s attachments — check the hub connection</string>
+    <string name="chat_notice_scratchlist_rehydrate_failed">Couldn’t re-add some attachments to the composer</string>
     <string name="chat_notice_attachments_uploading">Attachments are still uploading — wait, or retry/remove the failed ones</string>
+    <string name="chat_notice_promoted_attachments_loading">Note attachments are still loading — sending waits for them</string>
     <string name="chat_notice_resume_failed">Session is inactive and could not be resumed</string>
     <string name="chat_notice_abort_failed">Failed to abort</string>
     <string name="chat_notice_rename_failed">Failed to rename session</string>
     <string name="chat_notice_delete_failed">Failed to delete session</string>
     <string name="chat_notice_cancel_failed">Failed to cancel queued message</string>
     <string name="chat_notice_edit_kept_draft">Message cancelled — kept your current draft</string>
+    <string name="chat_notice_edit_schedule_dropped">Schedule dropped — attachments cannot be scheduled</string>
+    <string name="chat_notice_schedule_attachment_conflict">Scheduled sends cannot carry attachments — remove the chips or clear the schedule</string>
     <string name="chat_notice_already_delivered">Already delivered to the agent</string>
     <string name="chat_notice_steer_failed">Failed to steer message</string>
     <string name="chat_notice_request_already_handled">Request was already handled</string>
     <string name="chat_notice_request_failed">Request failed</string>
     <string name="chat_notice_models_failed">Failed to load models</string>
     <string name="chat_notice_config_failed">Failed to update session</string>
+    <string name="chat_notice_fork_failed">Failed to fork conversation</string>
+    <string name="chat_notice_rewind_failed">Failed to rewind conversation</string>
+    <string name="chat_notice_rewind_diverged">Rewind outcome is unknown — this session’s history needs reconciliation</string>
+
+    <!-- Conversation history: fork / rewind message actions (web message.fork.*) -->
+    <string name="chat_history_fork">Fork</string>
+    <string name="chat_history_fork_confirm_title">Fork conversation</string>
+    <string name="chat_history_fork_confirm_description">Create a new session from this point?\nThe current session will not be changed.</string>
+    <string name="chat_history_fork_pending">Forking…</string>
+    <string name="chat_history_rewind">Rewind</string>
+    <string name="chat_history_rewind_confirm_title">Rewind conversation</string>
+    <string name="chat_history_rewind_confirm_description">Rewind this session to this point?\nLater conversation history will be permanently removed. Files will not be changed.</string>
+    <string name="chat_history_rewind_pending">Rewinding…</string>
+    <string name="chat_history_rewind_fallback_title">Rewind unavailable</string>
+    <string name="chat_history_rewind_fallback_description">HAPI did not change this session because its native Codex boundary is ambiguous.\nCreate a new session before this point instead? The current session will not be changed.</string>
+    <string name="chat_history_rewind_fallback_fork">Fork here</string>
+    <string name="chat_history_rewind_fallback_pending">Forking…</string>
 
     <!-- Composer (B-M3a/ce/f) -->
     <string name="chat_composer_placeholder">Message the agent…</string>
@@ -289,17 +448,36 @@
     <string name="chat_composer_mic">Start dictation</string>
     <string name="chat_composer_stop_recording">Stop recording</string>
     <string name="chat_composer_send">Send</string>
+    <string name="chat_composer_send_to_scratchlist">Send to scratchlist</string>
+    <string name="chat_composer_scratchlist_toggle">Scratchlist — park notes &amp; drafts</string>
+    <string name="chat_scratchlist_held_label">held — not sent</string>
+    <string name="chat_scratchlist_mode_hint">Send adds to the scratchlist instead of the chat. Tap the note icon again to leave.</string>
     <string name="chat_composer_abort">Stop the current turn</string>
+    <string name="chat_mention_suggestions">Mention suggestions</string>
+    <string name="chat_skill_suggestions">Skill suggestions</string>
     <string name="chat_send_steer">Send &amp; steer into current turn</string>
+    <string name="chat_send_queue">Send &amp; queue after current turn</string>
+    <string name="chat_schedule_send">Schedule send</string>
+    <string name="chat_schedule_capsule">Scheduled · %1$s</string>
+    <string name="chat_schedule_clear">Clear schedule</string>
+    <string name="chat_attachment_remove">Remove %1$s</string>
+    <string name="chat_schedule_relative_tab">Relative</string>
+    <string name="chat_schedule_specific_tab">Specific</string>
+    <string name="chat_schedule_specific_hint">Max 7 days. Requires the hub running; the CLI catches up the next time it connects after that time.</string>
+    <string name="chat_schedule_error_past">Scheduled time must be in the future.</string>
+    <string name="chat_schedule_error_too_far">Maximum schedule time is 7 days.</string>
+    <string name="chat_schedule_error_invalid">Enter the full date and time (YYYY-MM-DD, HH:mm).</string>
     <string name="chat_queued_one">1 queued message</string>
     <string name="chat_queued_many">%1$d queued messages</string>
-    <string name="chat_queued_scheduled">Scheduled · %1$s</string>
+    <string name="chat_queued_scheduled">Scheduled for %1$s</string>
     <string name="chat_queued_steer">Steer</string>
     <string name="chat_queued_edit">Edit</string>
+    <string name="chat_markdown_image_failed">Image failed to load · Tap to retry</string>
     <string name="chat_picker_title">Attach</string>
     <string name="chat_picker_photos">Photo library</string>
     <string name="chat_picker_camera">Camera</string>
     <string name="chat_picker_files">Files</string>
+    <string name="chat_picker_clipboard">Paste from clipboard</string>
 
     <!-- Dictation errors (B-M3ce) -->
     <string name="chat_dictation_start_failed">Could not start recording</string>
@@ -310,22 +488,60 @@
 
     <!-- Session config sheet (B-M3b) -->
     <string name="chat_config_offline_note">Session is offline — changes apply after it resumes or may be rejected.</string>
+    <string name="chat_config_context">Context</string>
     <string name="chat_config_terminal_note">Session is controlled from the terminal — config changes will be rejected.</string>
     <string name="chat_config_permission_mode">Permission mode</string>
     <string name="chat_config_model">Model</string>
     <string name="chat_config_loading_models">Loading models…</string>
     <string name="chat_config_models_unavailable">Model list unavailable for this session.</string>
     <string name="chat_config_effort">Effort</string>
+    <string name="chat_config_reasoning_effort">Reasoning effort</string>
+    <string name="chat_config_fast_mode">Fast mode</string>
+    <string name="chat_config_fast_mode_standard">Standard</string>
+    <string name="chat_config_fast_mode_fast">Fast</string>
 
     <!-- Chat blocks (B-M2c/d) -->
     <string name="chat_tool_awaiting_approval">Awaiting approval</string>
-    <string name="chat_tool_awaiting_approval_badge">⏳ Awaiting approval</string>
-    <string name="chat_tool_approved">✓ Approved</string>
-    <string name="chat_tool_denied">✕ Denied</string>
+    <string name="chat_tool_awaiting_approval_badge">Awaiting approval</string>
+    <string name="chat_tool_approved">Approved</string>
+    <string name="chat_tool_approved_for_session">Approved for session</string>
+    <string name="chat_tool_approved_allow_all_edits">Approved: allow all edits</string>
+    <string name="chat_tool_denied">Denied</string>
+    <string name="chat_tool_aborted">Aborted</string>
     <string name="chat_tool_resolved">Resolved in Codex</string>
-    <string name="chat_tool_canceled">— Canceled</string>
+    <string name="chat_tool_canceled">Canceled</string>
     <string name="chat_tool_status_pending">pending</string>
     <string name="chat_tool_status_error">error</string>
+    <string name="chat_tool_status_done">Done</string>
+    <string name="chat_tool_status_running">Running</string>
+    <plurals name="chat_group_reads">
+        <item quantity="one">%1$d read</item>
+        <item quantity="other">%1$d reads</item>
+    </plurals>
+    <plurals name="chat_group_searches">
+        <item quantity="one">%1$d search</item>
+        <item quantity="other">%1$d searches</item>
+    </plurals>
+    <plurals name="chat_group_commands">
+        <item quantity="one">%1$d command</item>
+        <item quantity="other">%1$d commands</item>
+    </plurals>
+    <plurals name="chat_group_edits">
+        <item quantity="one">%1$d edit</item>
+        <item quantity="other">%1$d edits</item>
+    </plurals>
+    <plurals name="chat_group_web_requests">
+        <item quantity="one">%1$d web request</item>
+        <item quantity="other">%1$d web requests</item>
+    </plurals>
+    <plurals name="chat_group_other_tools">
+        <item quantity="one">%1$d other tool</item>
+        <item quantity="other">%1$d other tools</item>
+    </plurals>
+    <plurals name="chat_group_failed">
+        <item quantity="one">%1$d failed tool</item>
+        <item quantity="other">%1$d failed tools</item>
+    </plurals>
     <string name="chat_agent_steps_one">1 agent step</string>
     <string name="chat_agent_steps_many">%1$d agent steps</string>
     <string name="chat_group_tools_one">1 tool</string>
@@ -335,9 +551,13 @@
     <string name="chat_edit_n_of_m">Edit %1$d/%2$d</string>
     <string name="chat_empty_snippet">(empty)</string>
     <string name="chat_result">Result</string>
+    <string name="chat_result_waiting">Waiting for output…</string>
+    <string name="chat_result_none">No output</string>
     <string name="chat_result_error">Result · error</string>
-    <string name="chat_reasoning_expanded">💭 Reasoning ▾</string>
-    <string name="chat_reasoning_collapsed">💭 Reasoning ▸</string>
+    <string name="chat_reasoning_expanded">Reasoning</string>
+    <string name="chat_reasoning_collapsed">Reasoning…</string>
+    <string name="chat_reasoning_state_expanded">Expanded</string>
+    <string name="chat_reasoning_state_collapsed">Collapsed</string>
     <string name="chat_not_delivered_retry">Not delivered — tap to retry</string>
     <string name="chat_not_delivered">Not delivered</string>
     <string name="chat_review_title">Code review</string>
@@ -350,17 +570,33 @@
     <string name="chat_perm_abort">Abort</string>
     <string name="chat_perm_allow_for_session">Allow for this session</string>
     <string name="chat_perm_allow_all_edits">Allow all edits</string>
+    <string name="chat_perm_more_options">More options</string>
     <string name="chat_perm_already_handled">Already handled elsewhere</string>
     <string name="chat_perm_type_answer">Type your answer…</string>
-    <string name="chat_perm_type_answer_first">Type an answer first</string>
-    <string name="chat_perm_answer_all">Answer every question first</string>
-    <string name="chat_perm_answer_required">Answer every required question first</string>
-    <string name="chat_perm_submit">Submit</string>
-    <string name="chat_perm_other">Other…</string>
-    <string name="chat_perm_optional_format">%1$s (optional)</string>
     <string name="chat_perm_add_note">Add a note…</string>
     <string name="chat_perm_none_of_the_above">None of the above</string>
     <string name="chat_perm_other_note_optional">Optionally, add details in notes.</string>
+    <string name="chat_perm_open_signin_failed">Could not open the sign-in page. Check that a browser is installed and try again.</string>
+    <string name="chat_question_awaiting">Awaiting response</string>
+    <string name="chat_question_answered">Answered</string>
+    <string name="chat_question_handled">Question handled</string>
+    <string name="chat_question_skipped">Question skipped</string>
+    <string name="chat_question_canceled">Question canceled</string>
+    <string name="chat_question_failed">Question failed</string>
+    <string name="chat_question_submitting">Submitting answer…</string>
+    <string name="chat_question_your_answer">Your answer</string>
+    <string name="chat_question_progress_a11y">Question %1$d of %2$d</string>
+    <string name="chat_question_details">Details</string>
+    <string name="chat_question_unavailable">This question could not be displayed. Open details to inspect the request.</string>
+    <string name="chat_question_select_all">Select all that apply</string>
+    <string name="chat_question_optional">Optional</string>
+    <string name="chat_question_other_answer">Other answer</string>
+    <string name="chat_question_hide_note">Hide note</string>
+    <string name="chat_question_skip">Skip</string>
+    <string name="chat_question_previous">Previous question</string>
+    <string name="chat_question_submit">Submit answer</string>
+    <string name="chat_question_next">Next question</string>
+    <string name="chat_question_recommended">Recommended</string>
 
     <!-- External links (B-M2d) -->
     <string name="chat_link_open_title">Open link?</string>
@@ -466,6 +702,35 @@
     <string name="files_viewer_empty">This file is empty</string>
     <string name="files_viewer_binary">Binary file — no preview available</string>
     <string name="files_viewer_image_unsupported">Preview not available for this image format</string>
+    <string name="files_download">Download file</string>
+    <string name="files_download_named">Download %1$s</string>
+    <string name="files_download_failed">Download failed</string>
+    <string name="files_download_failed_default">Failed to download file.</string>
+    <string name="files_sort">Sort files</string>
+    <string name="files_sort_by">Sort by</string>
+    <string name="files_sort_name">Name</string>
+    <string name="files_sort_modified">Modified time</string>
+    <string name="files_sort_size">File size</string>
+    <string name="files_sort_name_asc">A to Z</string>
+    <string name="files_sort_name_desc">Z to A</string>
+    <string name="files_sort_oldest">Oldest first</string>
+    <string name="files_sort_newest">Newest first</string>
+    <string name="files_sort_smallest">Smallest first</string>
+    <string name="files_sort_largest">Largest first</string>
+    <string name="files_menu_title">File actions</string>
+    <string name="files_menu_copy_path">Copy path</string>
+    <string name="files_menu_copy_absolute_path">Copy absolute path</string>
+    <string name="files_menu_add_to_composer">Add to composer</string>
+
+    <!-- Shared zoomable image viewer (web ImagePreview) -->
+    <string name="files_image_zoom_hint">Tap to zoom</string>
+    <string name="files_image_viewer_previous">Previous image</string>
+    <string name="files_image_viewer_next">Next image</string>
+    <string name="files_image_viewer_counter">%1$d / %2$d</string>
+    <string name="files_image_viewer_zoom_out">Zoom out</string>
+    <string name="files_image_viewer_reset">Reset zoom</string>
+    <string name="files_image_viewer_zoom_in">Zoom in</string>
+    <string name="files_image_viewer_close">Close</string>
 
     <!-- Scratchlist workbench (B-M4d) -->
     <string name="scratchlist_back">Back</string>
@@ -476,12 +741,18 @@
     <string name="scratchlist_new_note">New note</string>
     <string name="scratchlist_edit_note">Edit note</string>
     <string name="scratchlist_to_composer">To composer</string>
+    <string name="scratchlist_action_promote_to_queue">Send to queue</string>
     <string name="scratchlist_attachment_only">Attachment only</string>
     <string name="scratchlist_placeholder">Note, draft, parking-lot idea…</string>
     <string name="scratchlist_add_photo">Add photo</string>
     <string name="scratchlist_delete">Delete</string>
     <string name="scratchlist_cancel">Cancel</string>
     <string name="scratchlist_save">Save</string>
+    <string name="scratchlist_action_move_up">Move note up</string>
+    <string name="scratchlist_action_move_down">Move note down</string>
+    <string name="scratchlist_action_copy">Copy text to clipboard (not images)</string>
+    <string name="scratchlist_action_copied">Copied!</string>
+    <string name="scratchlist_confirm_delete">Delete this scratchlist entry? This cannot be undone.</string>
     <string name="scratchlist_retry">Retry</string>
     <string name="scratchlist_load_failed">Couldn’t load the scratchlist</string>
     <string name="scratchlist_check_connection">Check the connection to your hub and try again.</string>
@@ -492,6 +763,7 @@
     <string name="scratchlist_notice_needs_content">A note needs text or an attachment — use Delete to remove it</string>
     <string name="scratchlist_notice_save_failed">Couldn’t save the note — check the hub connection</string>
     <string name="scratchlist_notice_delete_failed">Couldn’t delete the note — check the hub connection</string>
+    <string name="scratchlist_notice_promote_failed">Couldn’t send the note to the queue — check the hub connection</string>
     <string name="scratchlist_notice_attach_failed">Couldn’t attach the file — check the hub connection</string>
     <string name="scratchlist_notice_remove_attachment_failed">Couldn’t remove the attachment — check the hub connection</string>
     <string name="scratchlist_notice_too_large">That file is over the hub’s per-file size limit</string>
@@ -516,6 +788,11 @@
     <string name="pairing_notice_token_revoked">This device’s pairing was revoked — the hub’s access token changed. Pair again to continue.</string>
     <string name="pairing_notice_retry_exhausted">The hub kept rejecting this device’s session. Pair again to continue.</string>
     <string name="pairing_notice_missing_credentials">The stored credentials for this hub went missing. Pair again to continue.</string>
+    <string name="pairing_passkey_entry">Sign in with a passkey</string>
+    <string name="pairing_passkey_title">Sign in with a passkey</string>
+    <string name="pairing_passkey_hint">Choose a passkey to sign in to its Hub. Web and App passkeys work in both clients.</string>
+    <string name="pairing_passkey_button">Continue with passkey</string>
+    <string name="pairing_notice_passkey_session_invalid">Your passkey sign-in ended — the passkey was deleted, the hub’s access token changed, or the session expired. Sign in again to continue.</string>
 
     <!-- New session form notices (B-M3d) -->
     <string name="new_session_error_worktree_missing">Worktree sessions require an existing repository directory.</string>
@@ -536,6 +813,22 @@
     <string name="chat_history_continue">Continue loading history</string>
     <string name="chat_history_load">Load older messages</string>
     <string name="chat_history_beginning">Beginning of conversation</string>
+    <string name="chat_context_usage">ctx %1$s · %2$d%% left</string>
+    <string name="chat_context_usage_no_window">ctx %1$s</string>
+    <string name="chat_context_details">Context details</string>
+    <string name="chat_message_details">Message details</string>
+    <string name="chat_message_details_close">Close</string>
+    <string name="chat_message_share">Share</string>
+    <string name="chat_share_turn">Share turn as image</string>
+    <string name="chat_share_turn_share">Share</string>
+    <string name="chat_share_turn_preparing">Preparing image…</string>
+    <string name="chat_share_turn_error">Sharing failed</string>
+    <string name="chat_share_turn_empty">This turn has no content to share.</string>
+    <string name="chat_share_turn_just_now">just now</string>
+    <string name="chat_share_turn_minutes_ago">%1$dm ago</string>
+    <string name="chat_share_turn_hours_ago">%1$dh ago</string>
+    <string name="chat_share_turn_days_ago">%1$dd ago</string>
+    <string name="chat_share_turn_footer">Generated by HAPI</string>
     <string name="chat_copy_full_content">Copy full content</string>
     <string name="chat_showing_parts">Showing %1$d of %2$d parts</string>
     <string name="chat_load_more_content">Load more content</string>
@@ -544,6 +837,11 @@
     <string name="tool_custom_answer">Custom answer</string>
     <string name="tool_answer_note">Note</string>
     <string name="chat_view_full_message">View full message</string>
+    <string name="chat_translate_input_on">Translate my messages to English</string>
+    <string name="chat_translate_input_off">Stop translating my messages</string>
+    <string name="chat_translated_label">Translated</string>
+    <string name="chat_translated_show_sent">Show English sent to agent</string>
+    <string name="chat_translated_show_original">Show original</string>
     <string name="chat_full_message">Full message</string>
     <string name="chat_previous_part">Previous part</string>
     <string name="chat_next_part">Next part</string>
@@ -562,12 +860,240 @@
     <string name="chat_view_process">View process · %1$d steps</string>
     <string name="chat_agent_process">Agent process</string>
     <string name="chat_show_image">Show image</string>
+    <string name="media_displayed_image">Displayed image</string>
+    <string name="media_displayed_video">Displayed video</string>
+    <string name="media_displayed_audio">Displayed audio</string>
+    <string name="media_displayed_file">Displayed file</string>
+    <string name="media_displayed_header">%1$s: %2$s</string>
+    <string name="media_displayed_unavailable">%1$s is unavailable. %2$s</string>
+    <string name="media_load_video">Load video</string>
+    <string name="media_load_audio">Load audio</string>
+    <string name="media_prepare_download">Prepare download</string>
+    <string name="media_load_failed">Failed to load inline media</string>
+    <string name="media_playback_failed">Playback failed</string>
+    <string name="media_open">Open</string>
+    <string name="media_save">Save</string>
+    <string name="media_open_failed">No app can open this file.</string>
+    <string name="media_save_failed">Save failed.</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
     <string name="chat_reconnecting_retry">Reconnecting… Tap to retry</string>
-    <string name="sessions_filters">Filters</string>
+    <string name="sessions_filters">Sort &amp; filter</string>
     <string name="sessions_filters_active">Filters applied</string>
-    <string name="sessions_clear_filter">Clear filter</string>
+    <string name="sessions_filters_reset">Reset</string>
+    <string name="sessions_filter_section">Filter</string>
+    <string name="sessions_sort_section">Sort</string>
+    <string name="sessions_filters_done">Done</string>
+    <string name="sessions_filter_machines">Machines</string>
+    <string name="sessions_filter_dates">Activity dates</string>
+    <string name="sessions_filter_any_date">Any date</string>
+    <string name="sessions_filter_clear_dates">Clear date filter</string>
     <string name="sessions_machine_fallback">Machine · %1$s</string>
-    <string name="sessions_filter_summary">Filtered by: %1$s</string>
+    <string name="sessions_time_filter_apply">Apply</string>
+    <string name="sessions_time_filter_clear">Clear</string>
+    <string name="sessions_time_filter_summary">%1$s – %2$s</string>
+    <string name="sessions_time_filter_empty_title">No sessions in this date range</string>
+    <string name="sessions_time_filter_empty_hint">Adjust or clear the date filter to see more sessions.</string>
+    <string name="sessions_time_filter_recent_activity">Recent activity</string>
+    <string name="sessions_action_export">Export conversation</string>
+    <string name="session_export_title">Export conversation</string>
+    <string name="session_export_description">Choose a format, then export the full visible conversation and scratchlist notes.</string>
+    <string name="session_export_format_json">JSON</string>
+    <string name="session_export_format_json_description">Lossless payload with session metadata, messages, and scratchlist notes (attachment metadata only).</string>
+    <string name="session_export_format_markdown">Markdown</string>
+    <string name="session_export_format_markdown_description">Readable view generated from the same export payload.</string>
+    <string name="session_export_save">Save</string>
+    <string name="session_export_save_anyway">Save anyway</string>
+    <string name="session_export_share">Share</string>
+    <string name="session_export_share_anyway">Share anyway</string>
+    <string name="session_export_progress">Exporting…</string>
+    <string name="session_export_warning_title">Large export</string>
+    <string name="session_export_warning_description">This export contains %1$s messages and is estimated at %2$s. That exceeds the recommended threshold of %3$s messages.</string>
+    <string name="session_export_error_too_large">This export is too large to safely prepare (%1$s messages, %2$s; maximum %3$s).</string>
+    <string name="session_export_error_too_large_device">This export exceeds this device\'s %1$s safety limit and cannot be prepared here.</string>
+    <string name="session_export_error_default">Failed to export conversation</string>
+    <string name="session_export_error_write">Could not write the export file.</string>
+    <string name="session_export_saved">Saved %1$s</string>
     <string name="privacy_policy">Privacy Policy</string>
     <string name="privacy_open_failed">No app can open this link.</string>
+    <!-- Incoming Android shares. -->
+    <string name="share_title">Share to session</string>
+    <string name="share_choose_session">Choose a session</string>
+    <string name="share_search_hint">Search sessions</string>
+    <string name="share_copying">Preparing shared file…</string>
+    <string name="share_importing">Adding shared content…</string>
+    <string name="share_unreadable">Cannot read this file. Retry or remove it.</string>
+    <string name="share_too_large">File exceeds the attachment size limit.</string>
+    <string name="share_interrupted">Preparation was interrupted. Retry or remove this file.</string>
+    <string name="share_retry">Retry</string>
+    <string name="share_remove">Remove</string>
+    <string name="share_cancel">Cancel</string>
+    <string name="share_receive_failed">Cannot receive this share. Please share the content again.</string>
+    <string name="share_restore_title">Restore session?</string>
+    <string name="share_restore_message">This session is stopped. Restore it before adding the shared content?</string>
+    <string name="share_restore_confirm">Restore and add</string>
+    <string name="share_restore_label">Stopped · restore before adding</string>
+    <string name="share_target_failed">Cannot open this session. Check the connection and try again.</string>
+    <string name="share_refresh">Refresh sessions</string>
+    <string name="share_no_sessions">No matching sessions</string>
+    <string name="share_offline">Cannot refresh sessions. Check the connection or switch hubs.</string>
+    <string name="share_replace_title">Another share received</string>
+    <string name="share_replace_message">There is already shared content waiting to be added. Keep it and discard the new share, or replace it with the new share?</string>
+    <string name="share_keep_current">Keep current</string>
+    <string name="share_replace_current">Use new share</string>
+    <string name="share_error_title">Share unavailable</string>
+    <string name="share_ok">OK</string>
+    <string name="share_pair_first">Pair a hub to choose a session for the shared content.</string>
+    <string name="chat_notice_read_state_failed">Couldn’t save read status</string>
+
+    <!-- Global connection + runner version-skew banners (Home chrome). -->
+    <string name="connection_reconnecting">Reconnecting…</string>
+    <string name="connection_syncing">Syncing…</string>
+    <string name="connection_reason_heartbeat_timeout">heartbeat timeout</string>
+    <string name="connection_reason_visibility_recovery">resuming after background</string>
+    <string name="connection_reason_connect_timeout">connect timeout</string>
+    <string name="connection_reason_transport_error">stream error</string>
+    <string name="connection_reason_closed">stream closed</string>
+    <string name="connection_reason_http_code">HTTP %1$d</string>
+    <string name="runner_skew_summary_title">%1$d runner(s) out of date</string>
+    <string name="runner_skew_summary_body">Upgrade the HAPI CLI on each host below, then restart that runner. Minimize or snooze this banner to reach sessions underneath.</string>
+    <string name="runner_skew_minimized">%1$d outdated runner(s): %2$s — tap to expand</string>
+    <string name="runner_skew_minimize">Minimize</string>
+    <string name="runner_skew_dismiss_temp">Snooze 1h</string>
+    <string name="runner_skew_restart">Restart runner</string>
+    <string name="runner_skew_restart_unavailable">Upgrade CLI first</string>
+    <string name="runner_skew_restarting">Restarting…</string>
+    <string name="runner_skew_binary_updated_hint">(newer CLI on disk — runner should self-restart soon)</string>
+    <string name="runner_skew_upgrade_cli_first">(no newer CLI on disk yet — install/upgrade on that host)</string>
+    <string name="runner_skew_restart_failed">Failed to restart runner</string>
+
+    <!-- Passkeys: sign-in errors + Settings → Passkeys -->
+    <string name="passkey_error_no_credential">This device has no HAPI passkey.</string>
+    <string name="passkey_error_unavailable">Passkeys aren’t available on this device. Make sure a password manager such as Google Password Manager is set up.</string>
+    <string name="passkey_error_rp_mismatch">The hub asked for a passkey for %1$s, but this app only uses %2$s. Update the hub and try again.</string>
+    <string name="passkey_error_revoked">This passkey stopped working because the hub’s access token changed. Pair with the new access token and add a new passkey.</string>
+    <string name="passkey_error_verification_failed">The hub couldn’t verify the passkey. Try again.</string>
+    <string name="passkey_error_already_registered">This passkey is already registered with the hub.</string>
+    <string name="passkey_error_unreachable">Could not reach the hub. Check your network and try again.</string>
+    <string name="passkey_error_http">The passkey request failed (HTTP %1$d). Try again in a moment.</string>
+    <string name="passkey_error_failed">The passkey request failed.</string>
+    <string name="passkey_error_failed_detail">The passkey request failed: %1$s</string>
+    <string name="settings_passkeys">Passkeys</string>
+    <string name="settings_passkeys_summary">Sign in to this hub without the access token</string>
+    <string name="settings_passkeys_description">Passkeys let this app sign in to this hub without the access token. They are tied to the hub’s current access token: rotating it makes them inactive.</string>
+    <string name="settings_passkeys_add">Add passkey</string>
+    <string name="settings_passkeys_add_message">Name this passkey so you can recognize it later.</string>
+    <string name="settings_passkeys_name_label">Name</string>
+    <string name="settings_passkeys_add_confirm">Continue</string>
+    <string name="settings_passkeys_empty">No passkeys yet.</string>
+    <string name="settings_passkeys_dates">Created %1$s · Last used %2$s</string>
+    <string name="settings_passkeys_dates_unused">Created %1$s · Never used</string>
+    <string name="settings_passkeys_tag_inactive">Inactive</string>
+    <string name="settings_passkeys_unnamed">Unnamed passkey</string>
+    <string name="settings_passkeys_delete_title">Delete passkey</string>
+    <string name="settings_passkeys_delete_message">Delete “%1$s”? Anyone signed in with it will have to sign in again. It may stay in your password manager; remove it there separately.</string>
+    <string name="settings_passkeys_delete_confirm">Delete</string>
+    <string name="settings_passkeys_added">Passkey added.</string>
+    <string name="settings_passkeys_deleted">Passkey deleted.</string>
+    <string name="passkey_find_hub">Find Hub with a passkey</string>
+    <string name="passkey_enter_hub">Enter Hub address manually</string>
+    <string name="passkey_hub_address_required">This passkey does not include its Hub address. Enter the address, then continue with the passkey.</string>
+    <string name="passkey_error_wrong_hub">This passkey belongs to a different Hub. Choose a passkey for this Hub or check the address.</string>
+    <string name="sessions_grouped">Group by project folder</string>
+    <string name="sessions_other_project">Other</string>
+    <string name="sessions_folder_expanded">Expanded</string>
+    <string name="sessions_folder_collapsed">Collapsed</string>
+    <string name="chat_model_error">Model error · %1$s</string>
+    <string name="chat_model_error_recovered">Last message resent · %1$s</string>
+    <string name="chat_model_error_retry_failed">Retry failed · %1$s</string>
+    <string name="chat_model_error_claimed_done">The agent reported completion before this error. Check the work.</string>
+    <string name="chat_model_error_bridge">Bridge &amp; retry</string>
+    <string name="chat_model_error_bridging">Bridging…</string>
+    <string name="chat_model_error_failed">Could not update the model error</string>
+    <!-- Machines settings (web /settings/machines twin) -->
+    <string name="settings_machines">Machines</string>
+    <string name="settings_machines_summary">Give your machines names of your own. Only machines that are currently online are listed.</string>
+    <string name="machines_your">Your machines</string>
+    <string name="machines_empty">No machines online.</string>
+    <string name="machines_rename">Rename %1$s</string>
+    <string name="machines_name_hint">Use hostname</string>
+    <string name="machines_save">Save</string>
+    <string name="machines_rename_error">Could not rename this machine.</string>
+    <string name="machines_status_online">Online</string>
+    <string name="machines_status_offline">Offline</string>
+
+    <!-- Dictation settings (provider + language override) -->
+    <string name="settings_section_dictation">Dictation</string>
+    <string name="settings_dictation_provider">Transcription provider</string>
+    <string name="settings_dictation_language">Language</string>
+    <string name="settings_dictation_language_auto">Auto-detect</string>
+
+    <!-- Cursor reopen gate + migration banner (tiann/hapi#1084, #873; slice C) -->
+    <string name="sessions_reopen_cursor_missing">Cursor chat data is no longer available on the recorded machine.</string>
+    <string name="sessions_reopen_cursor_checking">Checking whether Cursor chat data is still available on the recorded machine.</string>
+    <string name="sessions_reopen_cursor_unverified">Could not verify Cursor chat data (runner may be outdated). Reopen is still available — upgrade the CLI on that machine if reopen fails.</string>
+    <string name="chat_cursor_migration_title">Upgrading Cursor session</string>
+    <string name="chat_cursor_migration_body">Switching this legacy chat to the safer ACP protocol. This takes 15-20 seconds for sessions with long history; your conversation will resume automatically and any draft text will survive.</string>
+    <string name="chat_cursor_migration_ambiguous_title">Cursor session upgrade needs manual review</string>
+    <string name="chat_cursor_migration_ambiguous_body">This chat exists on disk in multiple workspace folders or the on-disk size does not match the synced history, so HAPI refused to transplant it automatically. Check hub logs for the candidate list (search for "[migrator] ambiguous legacy store" or "[migrator] size sanity check refused"), delete the stale drawers under ~/.cursor/chats/, and reopen the session.</string>
+
+    <!-- Interactive remote terminal (#2187) -->
+    <string name="chat_open_terminal">Terminal</string>
+    <string name="terminal_title">Terminal</string>
+    <string name="terminal_status_connected">Connected</string>
+    <string name="terminal_status_connecting">Connecting…</string>
+    <string name="terminal_status_offline">Offline</string>
+    <string name="terminal_font_decrease">A−</string>
+    <string name="terminal_font_increase">A+</string>
+    <string name="terminal_inactive">Session is inactive. Terminal is unavailable.</string>
+    <string name="terminal_unsupported">Remote terminal is unavailable on this host.</string>
+    <string name="terminal_retry">Retry</string>
+    <string name="terminal_exited">Terminal exited.</string>
+    <string name="terminal_exited_with_code">Terminal exited with code %1$d.</string>
+    <string name="terminal_exited_with_code_and_signal">Terminal exited with code %1$d (%2$s).</string>
+    <string name="terminal_input_mode">Terminal input mode</string>
+    <string name="terminal_input_mode_command">Command</string>
+    <string name="terminal_input_mode_direct">Direct</string>
+    <string name="terminal_command_placeholder">Enter a command…</string>
+    <string name="terminal_command_input_label">Command quick keys</string>
+    <string name="terminal_command_run">Run command</string>
+    <string name="terminal_command_shortcuts">Basic commands</string>
+    <string name="terminal_direct_pages">Direct input key pages</string>
+    <string name="terminal_direct_page_control">Control</string>
+    <string name="terminal_direct_page_navigation">Navigation</string>
+    <string name="terminal_direct_page_shell">Shell</string>
+    <string name="terminal_direct_page_symbols">Symbols</string>
+    <string name="terminal_paste">Paste</string>
+    <string name="terminal_direct_type_input">Terminal keyboard input</string>
+    <string name="terminal_direct_type_placeholder">Type here — keys go straight to the terminal</string>
+    <string name="agent_terminal_menu">Agent terminal</string>
+    <string name="agent_terminal_hide">Hide</string>
+    <string name="agent_terminal_status_connected">Agent terminal connected</string>
+    <string name="agent_terminal_status_connecting">Connecting…</string>
+    <string name="agent_terminal_status_idle">Agent terminal idle</string>
+    <string name="agent_terminal_status_error">Error: %1$s</string>
+    <string name="agent_terminal_gate_loading">Loading session…</string>
+    <string name="agent_terminal_gate_not_pty">This session has no agent terminal. Agent terminals are available for PTY sessions only.</string>
+    <string name="agent_terminal_gate_inactive">This session has ended, so its agent terminal is no longer live.</string>
+    <string name="agent_terminal_quick_keys">Agent terminal quick keys</string>
+    <string name="agent_terminal_long_press_format">%1$s (long press: %2$s)</string>
+
+    <!-- Multi-URL failover & weak-network UX. -->
+    <string name="settings_save">Save</string>
+    <string name="settings_hub_fallback_urls">Fallback URLs</string>
+    <string name="settings_hub_fallback_urls_none">None</string>
+    <string name="settings_hub_fallback_urls_description">Comma-separated backup HTTPS endpoints for automatic failover</string>
+    <string name="settings_hub_fallback_urls_dialog_hint">Enter backup hub URLs separated by commas. The app switches automatically if the primary endpoint fails.</string>
+    <string name="settings_hub_fallback_urls_placeholder">backup1.example.com:8443, https://backup2.example.com</string>
+    <string name="settings_hub_fallback_active_note">Active fallback: %1$s</string>
+    <string name="connection_offline">Offline — waiting for network</string>
+    <string name="chat_header_offline">Offline</string>
+    <string name="chat_reconnecting_with_reason">Reconnecting (%1$s)… Tap to retry</string>
+    <string name="chat_syncing_latest_messages">Syncing latest messages…</string>
+    <string name="chat_warning_sync_timeout">Message sync timed out. Check your connection and retry.</string>
+    <string name="chat_warning_network_error">Network error while syncing messages. Tap to retry.</string>
+    <string name="chat_warning_refresh_tool_failed">Some tool updates could not be refreshed. Tap to retry.</string>
+    <string name="chat_warning_older_load_failed">Failed to load older messages. Tap to retry.</string>
+    <string name="chat_warning_sync_failed">Failed to synchronize messages. Tap to retry.</string>
+    <string name="chat_attachment_uploading_percent">Uploading %1$d%%</string>
 </resources>

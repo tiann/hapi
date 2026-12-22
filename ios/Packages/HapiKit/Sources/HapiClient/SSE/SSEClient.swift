@@ -41,6 +41,11 @@ public struct SSEClientConfiguration: Sendable {
     /// Jitter draw added to every backoff delay. Injectable so tests are
     /// deterministic; defaults to uniform over the policy's jitter range.
     public var jitterMs: @Sendable () -> Int
+    /// Optional active liveness probe run when returning to foreground after a
+    /// brief silence (`5 s ..< 45 s`). Returning `false` (e.g. hub reports 404
+    /// for `subscriptionId` or transport error) tears the socket down immediately
+    /// instead of waiting for the 90 s staleness watchdog.
+    public var foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)?
 
     public init(
         baseUrl: URL,
@@ -49,7 +54,8 @@ public struct SSEClientConfiguration: Sendable {
         visibility: String = "visible",
         acceptEncodingIdentity: Bool = false,
         reconnectPolicy: ReconnectPolicy = ReconnectPolicy(),
-        jitterMs: (@Sendable () -> Int)? = nil
+        jitterMs: (@Sendable () -> Int)? = nil,
+        foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)? = nil
     ) {
         self.baseUrl = baseUrl
         self.tokenProvider = tokenProvider
@@ -59,6 +65,7 @@ public struct SSEClientConfiguration: Sendable {
         self.reconnectPolicy = reconnectPolicy
         let range = reconnectPolicy.jitterRangeMs
         self.jitterMs = jitterMs ?? { Int.random(in: range) }
+        self.foregroundLivenessProbe = foregroundLivenessProbe
     }
 }
 
@@ -156,6 +163,7 @@ public actor SSEClient {
     private var pathTask: Task<Void, Never>?
     private var currentAttemptTask: Task<AttemptExit, Never>?
     private var sleepTask: Task<Void, Never>?
+    private var foregroundProbeTask: Task<Void, Never>?
     private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
 
     private var stopped = false
@@ -169,6 +177,7 @@ public actor SSEClient {
     private(set) var handshakeSeen = false
     private(set) var connectStartedAtMs = 0
     private(set) var lastActivityAtMs = 0
+    private var foregroundCheckDeadlineMs: Int?
 
     public init(
         configuration: SSEClientConfiguration,
@@ -218,6 +227,9 @@ public actor SSEClient {
         suspended = false
         drainResumeWaiters()
         sleepTask?.cancel()
+        foregroundProbeTask?.cancel()
+        foregroundProbeTask = nil
+        foregroundCheckDeadlineMs = nil
         currentAttemptTask?.cancel()
         pathTask?.cancel()
         pathTask = nil
@@ -235,21 +247,83 @@ public actor SSEClient {
         // A pending backoff sleep is abandoned; the run loop parks at the
         // top until resume() and then retries immediately.
         sleepTask?.cancel()
+        foregroundProbeTask?.cancel()
+        foregroundProbeTask = nil
+        foregroundCheckDeadlineMs = nil
     }
 
     /// App returned to foreground. A parked retry runs immediately. When a
-    /// connection survived suspension, `staleThresholdCheck` distrusts it if
-    /// it has been silent for ≥ 45 s (`SSETimings.foregroundResumeStalenessMs`)
-    /// — an OS suspend can kill the socket without any error surfacing — and
-    /// reconnects immediately.
+    /// connection survived suspension:
+    /// - an in-flight connect attempt older than 3 s is abandoned immediately;
+    /// - an open socket silent ≥ 45 s (`SSETimings.foregroundResumeStalenessMs`)
+    ///   is torn down and rebuilt immediately;
+    /// - an open socket silent for 5–45 s runs an active liveness probe (if
+    ///   configured) with a 5 s timeout and tightens the next-frame deadline to
+    ///   one heartbeat interval + grace (35 s) so half-open sockets recover fast.
     public func resume(staleThresholdCheck: Bool = true) {
         guard !stopped, suspended else { return }
         suspended = false
         drainResumeWaiters()
-        if staleThresholdCheck, transportOpen,
-           clock.nowMs() - lastActivityAtMs >= SSETimings.foregroundResumeStalenessMs {
+        let now = clock.nowMs()
+        if staleThresholdCheck, !transportOpen, currentAttemptTask != nil,
+           now - connectStartedAtMs >= SSETimings.foregroundResumeConnectingStalenessMs {
             currentAttemptTask?.cancel()
+            return
         }
+        guard staleThresholdCheck, transportOpen else { return }
+        let silenceMs = now - lastActivityAtMs
+        if silenceMs >= SSETimings.foregroundResumeStalenessMs {
+            currentAttemptTask?.cancel()
+        } else if silenceMs >= SSETimings.foregroundResumeProbeAfterMs {
+            foregroundCheckDeadlineMs = max(
+                now + SSETimings.foregroundResumeProbeTimeoutMs,
+                lastActivityAtMs + SSETimings.foregroundResumeHeartbeatGraceMs
+            )
+            if let probe = configuration.foregroundLivenessProbe {
+                startForegroundProbe(
+                    probe: probe,
+                    subscriptionId: subscriptionId,
+                    activityAtStart: lastActivityAtMs
+                )
+            }
+        }
+    }
+
+    private func startForegroundProbe(
+        probe: @escaping @Sendable (_ subscriptionId: String?) async -> Bool,
+        subscriptionId: String?,
+        activityAtStart: Int
+    ) {
+        foregroundProbeTask?.cancel()
+        let clock = self.clock
+        foregroundProbeTask = Task { [weak self] in
+            let isAlive = await withTaskGroup(of: Bool?.self, returning: Bool?.self) { group in
+                group.addTask {
+                    await probe(subscriptionId)
+                }
+                group.addTask {
+                    do {
+                        try await clock.sleep(ms: SSETimings.foregroundResumeProbeTimeoutMs)
+                        return false
+                    } catch {
+                        return nil
+                    }
+                }
+                defer { group.cancelAll() }
+                for await outcome in group {
+                    if let outcome { return outcome }
+                }
+                return nil
+            }
+            guard !Task.isCancelled, isAlive == false else { return }
+            await self?.handleForegroundProbeFailure(activityAtStart: activityAtStart)
+        }
+    }
+
+    private func handleForegroundProbeFailure(activityAtStart: Int) {
+        guard !stopped, !suspended, transportOpen, lastActivityAtMs == activityAtStart else { return }
+        foregroundCheckDeadlineMs = nil
+        currentAttemptTask?.cancel()
     }
 
     /// Seeds the resume cursor before `start()` (e.g. one persisted from a
@@ -349,15 +423,23 @@ public actor SSEClient {
     // MARK: - One connection attempt
 
     private func performAttempt(request: URLRequest) async -> AttemptExit {
+        let signpost = HapiSignpost.begin("SSEAttempt")
+        defer { HapiSignpost.end(signpost) }
         connectStartedAtMs = clock.nowMs()
         lastActivityAtMs = connectStartedAtMs
         transportOpen = false
         handshakeSeen = false
+        foregroundProbeTask?.cancel()
+        foregroundProbeTask = nil
+        foregroundCheckDeadlineMs = nil
         let attemptTask = Task { await self.readAttempt(request: request) }
         currentAttemptTask = attemptTask
         let watchdogTask = Task { await self.runWatchdog(killing: attemptTask) }
         let exit = await attemptTask.value
         watchdogTask.cancel()
+        foregroundProbeTask?.cancel()
+        foregroundProbeTask = nil
+        foregroundCheckDeadlineMs = nil
         currentAttemptTask = nil
         transportOpen = false
         handshakeSeen = false
@@ -384,8 +466,14 @@ public actor SSEClient {
                     lastActivityAtMs = clock.nowMs()
                 case .bytes(let data):
                     // Any received bytes — heartbeats, comments, partial
-                    // frames — count as activity for the staleness clock.
+                    // frames — count as activity for the staleness clock and
+                    // prove the connection survived suspension.
                     lastActivityAtMs = clock.nowMs()
+                    if foregroundCheckDeadlineMs != nil || foregroundProbeTask != nil {
+                        foregroundCheckDeadlineMs = nil
+                        foregroundProbeTask?.cancel()
+                        foregroundProbeTask = nil
+                    }
                     for frame in parser.consume(data) {
                         handleFrame(frame)
                     }
@@ -427,9 +515,14 @@ public actor SSEClient {
                 handshakeSeen = true
                 subscriptionId = payload?.subscriptionId
                 setState(.connected)
+                let verdict = payload?.resume ?? .gap
+                DiagnosticEventLog.shared.record(
+                    category: "sse",
+                    "Connected scope=\(configuration.scope == .global ? "global" : "session") resume=\(verdict == .ok ? "ok" : "gap")"
+                )
                 // Absent verdict = older hub = cannot prove continuity: gap.
                 continuation?.yield(.handshake(
-                    resume: payload?.resume ?? .gap,
+                    resume: verdict,
                     subscriptionId: payload?.subscriptionId
                 ))
             } else {
@@ -459,7 +552,8 @@ public actor SSEClient {
                     attemptTask.cancel()
                     return
                 }
-            } else if now - lastActivityAtMs >= SSETimings.stalenessThresholdMs {
+            } else if now - lastActivityAtMs >= SSETimings.stalenessThresholdMs
+                        || (foregroundCheckDeadlineMs.map { now >= $0 } ?? false) {
                 attemptTask.cancel()
                 return
             }

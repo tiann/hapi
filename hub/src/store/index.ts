@@ -1,18 +1,34 @@
 import { Database } from 'bun:sqlite'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { MachineStore } from './machineStore'
 import { MessageStore } from './messageStore'
 import { addMessage } from './messages'
+import { decodeMessageContent } from './contentCodec'
+import { isUserInputMessage } from './sessionUserActivity'
+import { clearCachedStatements } from './statementCache'
+import { backfillLastUserMessageAt } from './sessionUserActivity'
 import type { StoredMessage } from './types'
 import { PushStore } from './pushStore'
 import { FcmStore } from './fcmStore'
 import { ScratchlistStore } from './scratchlistStore'
+import { SessionJobsStore } from './sessionJobsStore'
+import { SessionRedirectStore } from './sessionRedirectStore'
 import { SessionStore } from './sessionStore'
 import { UserStore } from './userStore'
+import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
+import { TurnStore } from './turnStore'
+import { SESSION_RECEIPTS_TABLE_SQL, SessionReceiptStore } from './sessionReceipts'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
+import {
+    backfillMessageContentSearchLookup,
+    backfillMessageContentSearchShortIndex,
+    createMessageContentSearchTable,
+    rebuildMessageContentSearch
+} from './messageContentSearch'
 
 export type {
     NativeDevicePlatform,
@@ -22,6 +38,7 @@ export type {
     StoredPushSubscription,
     StoredFcmDevice,
     StoredScratchlistEntry,
+    StoredSessionJob,
     StoredSession,
     StoredUser,
     VersionedUpdateResult
@@ -32,8 +49,15 @@ export { MessageStore } from './messageStore'
 export { PushStore } from './pushStore'
 export { FcmStore } from './fcmStore'
 export { ScratchlistStore } from './scratchlistStore'
+export { SessionJobsStore } from './sessionJobsStore'
 export { SessionStore } from './sessionStore'
 export { UserStore } from './userStore'
+export { PasskeyStore } from './passkeyStore'
+export type { StoredPasskeyCredential } from './passkeyStore'
+export { SessionReceiptStore } from './sessionReceipts'
+export type { StoredSessionReceipt } from './sessionReceipts'
+export { TurnStore } from './turnStore'
+export type { SessionTurn, SessionTurnEndReason, SessionTurnTrigger } from './turns'
 export { UsageStore } from './usageStore'
 export { WorkGraphStore } from './workGraphStore'
 export {
@@ -42,20 +66,28 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 26
+export const SCHEMA_VERSION: number = 42
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
     'messages',
+    'message_content_search',
+    'message_content_search_lookup',
+    'message_content_search_short',
     'message_epochs',
     'users',
     'push_subscriptions',
     'fcm_devices',
     'session_scratchlist',
+    'session_jobs',
     'usage_events',
     'usage_scan_state',
     'events',
-    'event_links'
+    'event_links',
+    'session_turns',
+    'session_redirects',
+    'passkey_credentials',
+    'session_receipts'
 ] as const
 
 export class Store {
@@ -67,10 +99,15 @@ export class Store {
     readonly machines: MachineStore
     readonly messages: MessageStore
     readonly users: UserStore
+    readonly passkeys: PasskeyStore
     readonly push: PushStore
     readonly fcm: FcmStore
+    readonly sessionReceipts: SessionReceiptStore
     readonly scratchlist: ScratchlistStore
+    readonly sessionJobs: SessionJobsStore
+    readonly sessionRedirects: SessionRedirectStore
     readonly usage: UsageStore
+    readonly turns: TurnStore
     readonly workGraph: WorkGraphStore
 
     /**
@@ -107,6 +144,19 @@ export class Store {
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
+        // Only in-flight usage scans need to distinguish display-order changes
+        // from transcript rewrites. Valid persisted cursors move with append epochs.
+        this.db.exec(`
+            CREATE TEMP TABLE usage_append_epochs (
+                session_id TEXT PRIMARY KEY,
+                first_epoch INTEGER NOT NULL,
+                last_epoch INTEGER NOT NULL
+            );
+            CREATE TEMP TRIGGER clear_usage_append_epochs AFTER DELETE ON main.sessions
+            BEGIN
+                DELETE FROM usage_append_epochs WHERE session_id = OLD.id;
+            END;
+        `)
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
             for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -121,10 +171,15 @@ export class Store {
         this.machines = new MachineStore(this.db)
         this.messages = new MessageStore(this.db)
         this.users = new UserStore(this.db)
+        this.passkeys = new PasskeyStore(this.db)
         this.push = new PushStore(this.db)
         this.fcm = new FcmStore(this.db)
+        this.sessionReceipts = new SessionReceiptStore(this.db)
         this.scratchlist = new ScratchlistStore(this.db)
+        this.sessionJobs = new SessionJobsStore(this.db)
+        this.sessionRedirects = new SessionRedirectStore(this.db)
         this.usage = new UsageStore(this.db)
+        this.turns = new TurnStore(this.db)
         this.workGraph = new WorkGraphStore(this.db)
     }
 
@@ -133,28 +188,55 @@ export class Store {
      * the persisted session activity timestamp. A duplicate or sibling-stamped
      * acknowledgement leaves the session untouched while returning its existing
      * timestamp for replay-safe in-memory cache synchronization.
+     * `activityAt` defaults to `invokedAt`; it advances session activity at
+     * the acknowledgement time, whatever the row's transcript position.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
-        namespace: string
-    ): number {
+        namespace: string,
+        options?: { agentDelivered?: boolean; activityAt?: number }
+    ): { updatedAt: number; consumed: number } {
+        const activityAt = options?.activityAt ?? invokedAt
         return this.db.transaction(() => {
-            const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
+            // Which of these rows are actually the operator's prompts? Agent
+            // OUTPUT also carries local ids and emits `messages-consumed`
+            // (OpenCode compaction summaries via `sendAgentMessage`), and
+            // counting those as a delivered reply cleared a live blocker.
+            const placeholders = localIds.map(() => '?').join(', ')
+            const pending = localIds.length === 0
+                ? []
+                : this.db.prepare(
+                    `SELECT content FROM messages
+                     WHERE session_id = ? AND local_id IN (${placeholders})
+                       AND invoked_at IS NULL`
+                ).all(sessionId, ...localIds) as Array<{ content: string | Uint8Array }>
+            const operatorPrompts = pending.filter(
+                (row) => isUserInputMessage(decodeMessageContent(row.content))
+            ).length
+            const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt, options)
             if (changes > 0) {
-                this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+                this.sessions.touchSessionUpdatedAt(sessionId, activityAt, namespace)
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
             if (!session) {
                 throw new Error('session not found after messages-consumed transition')
             }
-            if (changes > 0 && session.updatedAt < invokedAt) {
+            if (changes > 0 && session.updatedAt < activityAt) {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
-            return session.updatedAt
+            // `consumed` is 0 for a replayed acknowledgement or unknown local
+            // ids: nothing reached the agent, so callers must not treat it as
+            // a delivery (#1717).
+            // `consumed` counts only operator prompts: a replayed ack, unknown
+            // local ids, and agent output all deliver nothing (#1717).
+            return {
+                updatedAt: session.updatedAt,
+                consumed: operatorPrompts
+            }
         })()
     }
 
@@ -302,8 +384,17 @@ export class Store {
         })()
     }
 
+    /**
+     * Run `fn` in one SQLite transaction. Nested `runInTransaction` calls
+     * become savepoints (bun:sqlite). Throw to roll back.
+     */
+    runInTransaction<T>(fn: () => T): T {
+        return this.db.transaction(fn)()
+    }
+
     close(): void {
         if (this.closed) return
+        clearCachedStatements(this.db)
         this.db.close()
         this.closed = true
 
@@ -318,12 +409,24 @@ export class Store {
 
     private initSchema(): void {
         const currentVersion = this.getUserVersion()
-        // V1/V2/V3 entries cover legacy DBs that pre-date our migration ladder.
-        // Each step is idempotent (column-existence guards inside) so we can
-        // safely run the full V1→V8 chain in the legacy branch where the DB
-        // shape is unknown.
-        const buildStepMigrations = (legacy: boolean): Record<number, () => void> => ({
-            1: () => this.migrateFromV1ToV2(legacy),
+
+        if (currentVersion === SCHEMA_VERSION) {
+            this.assertRequiredTablesPresent()
+            this.ensureUsageScanParserVersion()
+            this.ensureUninvokedLocalMessageIndex()
+            return
+        }
+
+        if (currentVersion === 0 && !this.hasAnyUserTables()) {
+            this.createSchema()
+            this.finishSchemaUpgrade()
+            return
+        }
+
+        // Run the same migration steps on unversioned databases after
+        // checking for the legacy machine schema.
+        const stepMigrations: Record<number, () => void> = {
+            1: () => this.migrateFromV1ToV2(currentVersion === 0),
             2: () => this.migrateFromV2ToV3(),
             3: () => this.migrateFromV3ToV4(),
             4: () => this.migrateFromV4ToV5(),
@@ -343,54 +446,107 @@ export class Store {
             18: () => this.migrateFromV18ToV19(),
             19: () => this.migrateFromV19ToV20(),
             20: () => this.migrateFromV20ToV21(),
+            // Upstream #1115 dual-pin at v21→v22; #1467 A2A events at v22→v23;
+            // iOS push_key at v23→v24; steer delivery_state at v24→v25;
+            // immediate-queue heartbeat index at v25→v26;
+            // upstream future-scheduled index at v26→v27;
+            // upstream session_turns at v27→v28; last_user_message_at at v28→v29;
+            // upstream read-state at v29→v30;
+            // #1404 session_jobs at v31→v32 (after upstream FTS v30→v31); run_id fence at v32→v33;
+            // #1489 wake-on-terminal at v33→v34; session_redirects at v34→v35;
+            // passkey_credentials at v35→v36; null run_id backfill at v36→v37;
+            // upstream per-device push preferences_json at v37→v38, upstream
+            // session receipts at v38→v39 — kept at THEIR real, already-deployed
+            // slots. #1717 blocker-footer identity hardening is appended after
+            // at v39→v40/v40→v41/v41→v42: a database that reached v39 via plain
+            // upstream main (no #1717) must run push-prefs and receipts at the
+            // same version numbers upstream itself used, or an existing v39 row
+            // skips straight past them when this PR's build upgrades it (a real
+            // Blocker — tiann/hapi#2520 review, 2026-12-08).
+            // (jobs remapped again after upstream took 28/29/30).
             21: () => this.migrateFromV21ToV22(),
             22: () => this.migrateFromV22ToV23(),
             23: () => this.migrateFromV23ToV24(),
             24: () => this.migrateFromV24ToV25(),
             25: () => this.migrateFromV25ToV26(),
-        })
-
-        if (currentVersion === 0) {
-            if (this.hasAnyUserTables()) {
-                this.migrateLegacySchemaIfNeeded()
-                // Run the full step ladder BEFORE createSchema so legacy tables
-                // pick up every later-version column (e.g. invoked_at) via ALTER
-                // TABLE.  Without this, createSchema below would try to build
-                // idx_messages_session_position over a column that does not
-                // exist yet, and CREATE TABLE IF NOT EXISTS would not add the
-                // missing column to the existing table.
-                const legacySteps = buildStepMigrations(true)
-                for (let v = 1; v < SCHEMA_VERSION; v++) {
-                    legacySteps[v]?.()
-                }
-                // Backfill any *missing* tables (sessions, machines, ...) that
-                // a partially-built legacy DB may not have yet.
-                this.createSchema()
-                this.setUserVersion(SCHEMA_VERSION)
-                return
-            }
-
-            this.createSchema()
-            this.setUserVersion(SCHEMA_VERSION)
-            return
+            26: () => this.migrateFromV26ToV27(),
+            27: () => this.migrateFromV27ToV28(),
+            28: () => this.migrateFromV28ToV29(),
+            29: () => this.migrateFromV29ToV30(),
+            30: () => this.migrateFromV30ToV31(),
+            31: () => this.migrateFromV31ToV32(),
+            32: () => this.migrateFromV32ToV33(),
+            33: () => this.migrateFromV33ToV34(),
+            34: () => this.migrateFromV34ToV35(),
+            35: () => this.migrateFromV35ToV36(),
+            36: () => this.migrateFromV36ToV37(),
+            // Upstream's own real slots — unchanged from main.
+            37: () => this.migrateFromV37ToV38(),
+            38: () => this.migrateFromV38ToV39(),
+            // #1717 blocker-footer identity hardening, appended after upstream's
+            // v37→v38/v38→v39 rather than displacing them.
+            39: () => this.migrateFromV39ToV40(),
+            40: () => this.migrateFromV40ToV41(),
+            41: () => this.migrateFromV41ToV42(),
         }
 
-        const stepMigrations = buildStepMigrations(false)
-        if (currentVersion < SCHEMA_VERSION && stepMigrations[currentVersion]) {
-            for (let v = currentVersion; v < SCHEMA_VERSION; v++) {
-                const step = stepMigrations[v]
-                if (!step) throw this.buildSchemaMismatchError(currentVersion)
-                step()
-            }
-            this.setUserVersion(SCHEMA_VERSION)
-            return
-        }
-
-        if (currentVersion !== SCHEMA_VERSION) {
+        if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
             throw this.buildSchemaMismatchError(currentVersion)
         }
 
+        const versions = `v${currentVersion} to v${SCHEMA_VERSION}`
+        console.log(`[Store] Migrating database schema from ${versions}...`)
+        if (currentVersion === 0) {
+            this.migrateLegacySchemaIfNeeded()
+            // Patch existing legacy tables before createSchema builds indexes
+            // that depend on newer columns and creates any missing tables.
+            for (let v = 1; v < SCHEMA_VERSION; v++) {
+                stepMigrations[v]?.()
+            }
+            this.createSchema()
+            this.finishSchemaUpgrade()
+        } else {
+            // A v26 database predates all three derived-index refinements. Create
+            // the final schema and rebuild once instead of running the v26→v27
+            // rebuild, v28→v29 short-index backfill, and v29→v30 rebuild in turn.
+            // Keep the individual steps for databases that resume from an
+            // intermediate schema version after an interrupted upgrade.
+            if (currentVersion === 26) {
+                this.migrateFromV26ToV30()
+            }
+            this.runStepMigrations(stepMigrations, currentVersion === 26 ? 29 : currentVersion, currentVersion)
+        }
+        console.log(`[Store] Database schema migration complete (${versions}).`)
+    }
+
+    /**
+     * Runs every step from `from` up to SCHEMA_VERSION, then stamps the
+     * version. The fast path from v26 joins the same ladder at 29: a list of
+     * steps written out beside it would stop short of whatever is added
+     * after it, and a database coming from v26 would be stamped with the new
+     * version without the tables the last step adds.
+     */
+    private runStepMigrations(steps: Record<number, () => void>, from: number, found: number): void {
+        for (let v = from; v < SCHEMA_VERSION; v++) {
+            const step = steps[v]
+            if (!step) throw this.buildSchemaMismatchError(found)
+            step()
+        }
+        this.finishSchemaUpgrade()
+    }
+
+    /**
+     * Stamps SCHEMA_VERSION, once every table this build opens exists: a
+     * version is never stamped for a schema that was not reached. An upgrade
+     * that stopped short, or a fresh schema missing a table, would otherwise
+     * start without it and fail later, at the first query that names it.
+     * Every path that stamps the version goes through here.
+     */
+    private finishSchemaUpgrade(): void {
         this.assertRequiredTablesPresent()
+        this.ensureUsageScanParserVersion()
+        this.ensureUninvokedLocalMessageIndex()
+        this.setUserVersion(SCHEMA_VERSION)
     }
 
     private createSchema(): void {
@@ -402,6 +558,11 @@ export class Store {
                 machine_id TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
+                last_user_message_at INTEGER,
+                content_revision INTEGER NOT NULL DEFAULT 0,
+                read_revision INTEGER NOT NULL DEFAULT 0,
+                read_state_version INTEGER NOT NULL DEFAULT 0,
+                manual_unread INTEGER NOT NULL DEFAULT 0,
                 metadata TEXT,
                 metadata_version INTEGER DEFAULT 1,
                 agent_state TEXT,
@@ -416,6 +577,16 @@ export class Store {
                 team_state_updated_at INTEGER,
                 pinned INTEGER NOT NULL DEFAULT 0,
                 global_pinned INTEGER NOT NULL DEFAULT 0,
+                last_notify_status TEXT,
+                last_notify_at INTEGER,
+                last_notify_note TEXT,
+                last_notify_cleared_at INTEGER,
+                last_notify_received_at INTEGER,
+                last_notify_cleared_author_at INTEGER,
+                last_notify_updated_at INTEGER,
+                blocked_ack_at INTEGER,
+                blocked_ack_reason TEXT,
+                blocked_ack_key TEXT,
                 active INTEGER DEFAULT 0,
                 active_at INTEGER,
                 seq INTEGER DEFAULT 0
@@ -439,6 +610,7 @@ export class Store {
             CREATE INDEX IF NOT EXISTS idx_machines_namespace ON machines(namespace);
 
             CREATE TABLE IF NOT EXISTS messages (
+                content_revision INTEGER NOT NULL DEFAULT 0,
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
                 content TEXT NOT NULL,
@@ -446,6 +618,9 @@ export class Store {
                 seq INTEGER NOT NULL,
                 local_id TEXT,
                 invoked_at INTEGER,
+                received_at INTEGER,
+                agent_delivered INTEGER,
+                swept_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -462,6 +637,12 @@ export class Store {
                 WHERE invoked_at IS NULL
                   AND local_id IS NOT NULL
                   AND scheduled_at IS NULL
+                  AND delivery_state = 'queued';
+            CREATE INDEX IF NOT EXISTS idx_messages_future_scheduled_queued
+                ON messages(session_id, scheduled_at)
+                WHERE invoked_at IS NULL
+                  AND local_id IS NOT NULL
+                  AND scheduled_at IS NOT NULL
                   AND delivery_state = 'queued';
 
             CREATE TABLE IF NOT EXISTS message_epochs (
@@ -499,6 +680,7 @@ export class Store {
                 platform TEXT NOT NULL,
                 device_id TEXT NOT NULL,
                 push_key TEXT,
+                preferences_json TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 UNIQUE(namespace, device_id, platform)
@@ -518,6 +700,43 @@ export class Store {
             );
             CREATE INDEX IF NOT EXISTS idx_session_scratchlist_session_created
                 ON session_scratchlist(session_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS session_jobs (
+                session_id TEXT NOT NULL,
+                job_key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                status TEXT NOT NULL,
+                done REAL,
+                total REAL,
+                remaining REAL,
+                unit TEXT,
+                detail TEXT,
+                run_id TEXT,
+                wake_on_terminal INTEGER NOT NULL DEFAULT 0,
+                wake_prompt TEXT,
+                wake_emitted_run_id TEXT,
+                heartbeat_at INTEGER NOT NULL,
+                started_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (session_id, job_key),
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_jobs_session_status_updated
+                ON session_jobs(session_id, status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS session_redirects (
+                old_id TEXT PRIMARY KEY,
+                new_id TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_redirects_namespace_new
+                ON session_redirects(namespace, new_id);
+
+            ${PASSKEY_CREDENTIALS_TABLE_SQL}
+
+
+            ${SESSION_RECEIPTS_TABLE_SQL}
 
             CREATE TABLE IF NOT EXISTS usage_events (
                 session_id TEXT NOT NULL,
@@ -547,6 +766,7 @@ export class Store {
                 session_id TEXT PRIMARY KEY,
                 message_epoch INTEGER NOT NULL DEFAULT 0,
                 last_seq INTEGER NOT NULL DEFAULT 0,
+                parser_version INTEGER NOT NULL DEFAULT 2,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
 
@@ -598,7 +818,27 @@ export class Store {
                 ON event_links(namespace, from_event_id);
             CREATE INDEX IF NOT EXISTS idx_event_links_namespace_to
                 ON event_links(namespace, to_event_id);
+
+            CREATE TABLE IF NOT EXISTS session_turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER,
+                end_reason TEXT,
+                started_by TEXT NOT NULL,
+                recover_until INTEGER,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_turns_namespace_started
+                ON session_turns(namespace, started_at);
+            CREATE INDEX IF NOT EXISTS idx_session_turns_session_started
+                ON session_turns(session_id, started_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_session_turns_one_open
+                ON session_turns(session_id)
+                WHERE ended_at IS NULL;
         `)
+        createMessageContentSearchTable(this.db)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -922,6 +1162,7 @@ export class Store {
                 session_id TEXT PRIMARY KEY,
                 message_epoch INTEGER NOT NULL DEFAULT 0,
                 last_seq INTEGER NOT NULL DEFAULT 0,
+                parser_version INTEGER NOT NULL DEFAULT 2,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             DELETE FROM usage_events;
@@ -941,6 +1182,7 @@ export class Store {
                 session_id TEXT PRIMARY KEY,
                 message_epoch INTEGER NOT NULL DEFAULT 0,
                 last_seq INTEGER NOT NULL DEFAULT 0,
+                parser_version INTEGER NOT NULL DEFAULT 2,
                 FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
             DELETE FROM usage_scan_state;
@@ -958,6 +1200,7 @@ export class Store {
     }
 
     private migrateFromV21ToV22(): void {
+        // Upstream #1115 dual-pin columns.
         const columns = this.getSessionColumnNames()
         if (columns.size === 0) return
         if (!columns.has('pinned')) {
@@ -1054,6 +1297,187 @@ export class Store {
         `)
     }
 
+    /**
+     * v26→v27: keep the session-list future-scheduled lookup indexed and
+     * initialize the derived message-content search tables.
+     */
+    private migrateFromV26ToV27(): void {
+        this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_messages_future_scheduled_queued
+                ON messages(session_id, scheduled_at)
+                WHERE invoked_at IS NULL
+                  AND local_id IS NOT NULL
+                  AND scheduled_at IS NOT NULL
+                  AND delivery_state = 'queued';
+        `)
+        createMessageContentSearchTable(this.db)
+        if (this.getMessageColumnNames().size === 0) return
+        this.rebuildMessageContentSearchIndex()
+    }
+
+    private migrateFromV26ToV30(): void {
+        this.migrateFromV26ToV27()
+        this.migrateFromV27ToV28()
+        this.migrateFromV28ToV29()
+    }
+
+    /** Complete the derived message-content index lookup added after v27. */
+    private migrateFromV27ToV28(): void {
+        createMessageContentSearchTable(this.db)
+        backfillMessageContentSearchLookup(this.db)
+        if (this.getSessionColumnNames().size === 0) return
+        this.db.exec(`
+            CREATE TABLE IF NOT EXISTS session_turns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER,
+                end_reason TEXT,
+                started_by TEXT NOT NULL,
+                recover_until INTEGER,
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_turns_namespace_started
+                ON session_turns(namespace, started_at);
+            CREATE INDEX IF NOT EXISTS idx_session_turns_session_started
+                ON session_turns(session_id, started_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_session_turns_one_open
+                ON session_turns(session_id)
+                WHERE ended_at IS NULL;
+        `)
+    }
+
+    /** Add the indexed short-query n-gram table to the message-content index. */
+    private migrateFromV28ToV29(): void {
+        createMessageContentSearchTable(this.db)
+        backfillMessageContentSearchShortIndex(this.db)
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0 || columns.has('last_user_message_at')) return
+        this.db.transaction(() => {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_user_message_at INTEGER')
+            if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").get()) {
+                backfillLastUserMessageAt(this.db)
+            }
+        })()
+    }
+
+    /** v29→v30: add read-state revisions. */
+    private migrateFromV29ToV30(): void {
+        const columns = this.getSessionColumnNames()
+        for (const name of ['content_revision', 'read_revision', 'read_state_version', 'manual_unread']) {
+            if (columns.size > 0 && !columns.has(name)) {
+                this.db.exec(`ALTER TABLE sessions ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`)
+            }
+        }
+
+        const messageColumns = this.getMessageColumnNames()
+        if (messageColumns.size > 0 && !messageColumns.has('content_revision')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN content_revision INTEGER NOT NULL DEFAULT 0')
+        }
+    }
+
+    /** v30→v31: create and backfill the message-content search index. */
+    private migrateFromV30ToV31(): void {
+        createMessageContentSearchTable(this.db)
+        if (this.getMessageColumnNames().size > 0) this.rebuildMessageContentSearchIndex()
+    }
+
+    private rebuildMessageContentSearchIndex(): void {
+        console.log('[Store] Rebuilding message search index...')
+        rebuildMessageContentSearch(this.db)
+    }
+
+    /** Blocked-agent session-list chrome (#1717): persist the last
+     *  AGENT_NOTIFY_SUMMARY footer so the list can flag stuck agents without
+     *  re-reading messages. Appended after upstream's real v37→v38/v38→v39
+     *  (push-prefs, session receipts) rather than displacing them — see
+     *  SCHEMA_VERSION migration-ladder comment above. */
+    private migrateFromV39ToV40(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0) return
+        if (!columns.has('last_notify_status')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_status TEXT')
+        }
+        if (!columns.has('last_notify_at')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_at INTEGER')
+        }
+        if (!columns.has('last_notify_note')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_note TEXT')
+        }
+    }
+
+    /** Operator manual-unblock watermark + rationale (#1717). */
+    private migrateFromV40ToV41(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0) return
+        if (!columns.has('blocked_ack_at')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN blocked_ack_at INTEGER')
+        }
+        if (!columns.has('blocked_ack_reason')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN blocked_ack_reason TEXT')
+        }
+    }
+
+    /** Persisted clear boundary (#1717): an incoming footer older than the
+     *  turn that cleared the last one has already been answered. Survives the
+     *  turn ending and a restart, which `activeTurnStartedAt` does not. */
+    private migrateFromV41ToV42(): void {
+        const columns = this.getSessionColumnNames()
+        if (columns.size === 0) return
+        if (!columns.has('last_notify_cleared_at')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_cleared_at INTEGER')
+        }
+        if (!columns.has('last_notify_updated_at')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_updated_at INTEGER')
+        }
+        // The author time of the footer a delivery superseded, in the RUNNER's
+        // clock. Delivery nulls `last_notify_at`, so without this a footer from
+        // the already-answered turn arriving late for the first time has
+        // nothing to be measured against and walks back in. Two footers from
+        // one runner are a sound comparison; this is that, kept across the
+        // clear.
+        // The footer's HUB arrival, kept beside its runner-clock author time.
+        // Each guard then compares inside one clock domain.
+        if (!columns.has('last_notify_received_at')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_received_at INTEGER')
+        }
+        if (!columns.has('last_notify_cleared_author_at')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN last_notify_cleared_author_at INTEGER')
+        }
+        if (!columns.has('blocked_ack_key')) {
+            this.db.exec('ALTER TABLE sessions ADD COLUMN blocked_ack_key TEXT')
+        }
+        // The session-end sweep stamps `invoked_at` on immediate queued rows
+        // the runtime never received, so `invoked_at` alone cannot answer "did
+        // the agent see this reply?". A dedicated marker keeps that distinction
+        // out of `delivery_state`, whose values drive dispatch and replay.
+        const messageColumns = this.getMessageColumnNames()
+        if (messageColumns.size > 0 && !messageColumns.has('swept_at')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN swept_at INTEGER')
+        }
+        // When the HUB received this message, as opposed to `created_at`, which
+        // is the agent runner's own clock preserved through transcript replay.
+        // This is what makes "did the operator's reply reach the agent after
+        // this footer arrived?" answerable: `invoked_at` is a hub stamp, so it
+        // belongs beside another hub stamp. Insertion `seq` cannot serve —
+        // allocation is MAX(seq)+1, so cancelling a queued row frees its number
+        // for reuse — and merge renumbering makes cross-session positions
+        // synthetic rather than real. A timestamp is durable under both.
+        if (messageColumns.size > 0 && !messageColumns.has('received_at')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN received_at INTEGER')
+        }
+        // Whether the delivery actually reached the agent. A locally handled
+        // slash command, a rejected or aborted prompt and a failed steer all
+        // get `invoked_at` stamped while the agent never saw them, so
+        // `invoked_at` alone wrongly reads as "the operator answered this".
+        // NULL means "written before this column existed" and keeps the old
+        // permissive reading, so an upgrade does not un-answer historical work.
+        if (messageColumns.size > 0 && !messageColumns.has('agent_delivered')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN agent_delivered INTEGER')
+        }
+    }
+
     private getSessionColumnNames(): Set<string> {
         const rows = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
         return new Set(rows.map((row) => row.name))
@@ -1067,6 +1491,158 @@ export class Store {
     private getMessageColumnNames(): Set<string> {
         const rows = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>
         return new Set(rows.map((row) => row.name))
+    }
+
+    /**
+     * v31→v32: #1404 session-attached jobs (after upstream took v30→v31 for FTS).
+     * Also repairs session_turns + last_user_message_at for fork DBs that
+     * previously burned those version numbers on an earlier jobs remap —
+     * both ensures are idempotent.
+     */
+    private migrateFromV31ToV32(): void {
+        this.migrateFromV27ToV28()
+        this.migrateFromV28ToV29()
+        this.db.exec(`
+            CREATE TABLE IF NOT EXISTS session_jobs (
+                session_id TEXT NOT NULL,
+                job_key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                status TEXT NOT NULL,
+                done REAL,
+                total REAL,
+                remaining REAL,
+                unit TEXT,
+                detail TEXT,
+                wake_on_terminal INTEGER NOT NULL DEFAULT 0,
+                wake_prompt TEXT,
+                wake_emitted_run_id TEXT,
+                heartbeat_at INTEGER NOT NULL,
+                started_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (session_id, job_key),
+                FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_jobs_session_status_updated
+                ON session_jobs(session_id, status, updated_at DESC);
+        `)
+    }
+
+    /**
+     * v32→v33: supervisor run generation — CAS fence for key reuse (#1424).
+     * Also ensures message-content FTS for fork DBs that already sat at tip 32
+     * (jobs+run_id) before this merge absorbed upstream v30→v31 search.
+     * Also ensures upstream read-state columns for older fork tips.
+     */
+    private migrateFromV32ToV33(): void {
+        this.migrateFromV29ToV30()
+        this.migrateFromV30ToV31()
+        const cols = this.db.prepare('PRAGMA table_info(session_jobs)').all() as Array<{ name: string }>
+        if (cols.length > 0 && !cols.some((c) => c.name === 'run_id')) {
+            this.db.exec('ALTER TABLE session_jobs ADD COLUMN run_id TEXT')
+        }
+    }
+
+    /**
+     * v33→v34: tiann/hapi#1489 — opt-in terminal wake + one-shot claim marker.
+     */
+    private migrateFromV33ToV34(): void {
+        const cols = this.db.prepare('PRAGMA table_info(session_jobs)').all() as Array<{ name: string }>
+        const names = new Set(cols.map((c) => c.name))
+        if (!names.has('wake_on_terminal')) {
+            this.db.exec('ALTER TABLE session_jobs ADD COLUMN wake_on_terminal INTEGER NOT NULL DEFAULT 0')
+        }
+        if (!names.has('wake_prompt')) {
+            this.db.exec('ALTER TABLE session_jobs ADD COLUMN wake_prompt TEXT')
+        }
+        if (!names.has('wake_emitted_run_id')) {
+            this.db.exec('ALTER TABLE session_jobs ADD COLUMN wake_emitted_run_id TEXT')
+        }
+    }
+
+    /**
+     * v34→v35: durable redirects from merged-away session ids to the surviving
+     * row, so links and peer references to a merged session keep resolving.
+     */
+    private migrateFromV34ToV35(): void {
+        this.db.exec(`
+            CREATE TABLE IF NOT EXISTS session_redirects (
+                old_id TEXT PRIMARY KEY,
+                new_id TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_session_redirects_namespace_new
+                ON session_redirects(namespace, new_id);
+        `)
+    }
+
+    /** v35→v36: WebAuthn credentials that can be exchanged for a web JWT. */
+    private migrateFromV35ToV36(): void {
+        this.db.exec(PASSKEY_CREDENTIALS_TABLE_SQL)
+    }
+
+    /**
+     * v36→v37: assign stable run_id values to pre-fence NULL rows so list /
+     * delete-conflict / clear-stale all observe the same generation.
+     */
+    private migrateFromV36ToV37(): void {
+        const cols = this.db.prepare('PRAGMA table_info(session_jobs)').all() as Array<{ name: string }>
+        if (cols.length === 0 || !cols.some((c) => c.name === 'run_id')) return
+        const rows = this.db.prepare(
+            `SELECT session_id, job_key FROM session_jobs WHERE run_id IS NULL`
+        ).all() as Array<{ session_id: string; job_key: string }>
+        const update = this.db.prepare(
+            `UPDATE session_jobs SET run_id = ?
+             WHERE session_id = ? AND job_key = ? AND run_id IS NULL`
+        )
+        for (const row of rows) {
+            update.run(randomUUID(), row.session_id, row.job_key)
+        }
+    }
+
+    /**
+     * v37→v38: per-device push event filter JSON on `fcm_devices`. Upstream's
+     * own real slot — unchanged from main, kept first so a database already
+     * at v37 via plain upstream main runs it the same way here.
+     */
+    private migrateFromV37ToV38(): void {
+        const cols = this.db.prepare('PRAGMA table_info(fcm_devices)').all() as Array<{ name: string }>
+        if (cols.length === 0) return
+        if (!cols.some((c) => c.name === 'preferences_json')) {
+            this.db.exec('ALTER TABLE fcm_devices ADD COLUMN preferences_json TEXT')
+        }
+    }
+
+    /**
+     * v38→v39: session receipts (the hub's promise to post a worker's reply
+     * back into the session that messaged it). Idempotent. Upstream's own
+     * real slot — unchanged from main, same reasoning as v37→v38 above.
+     * Rollback: `DROP TABLE session_receipts; PRAGMA user_version = 38;`
+     */
+    private migrateFromV38ToV39(): void {
+        this.db.exec(SESSION_RECEIPTS_TABLE_SQL)
+    }
+
+    private ensureUsageScanParserVersion(): void {
+        const columns = this.db.prepare('PRAGMA table_info(usage_scan_state)').all() as Array<{ name: string }>
+        if (columns.length === 0) return
+        if (!columns.some((col) => col.name === 'parser_version')) {
+            this.db.exec('ALTER TABLE usage_scan_state ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 2')
+            this.db.exec('DELETE FROM usage_scan_state')
+        }
+    }
+
+    /**
+     * Unversioned so databases already at the current schema version pick it
+     * up without consuming a schema version that upstream may claim.
+     */
+    private ensureUninvokedLocalMessageIndex(): void {
+        if (this.getMessageColumnNames().size === 0) return
+        this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_messages_uninvoked_local
+                ON messages(session_id, seq)
+                WHERE invoked_at IS NULL AND local_id IS NOT NULL
+        `)
     }
 
     private getUserVersion(): number {

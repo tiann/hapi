@@ -61,4 +61,47 @@ describe('Android relay fan-out', () => {
         expect(encryptEnvelope(Buffer.alloc(32), minimal).length).toBeLessThanOrEqual(MAX_ANDROID_RELAY_ENVELOPE_BYTES)
         expect(androidRelayPlaintext({ ...largeSummary, sessionId: 's'.repeat(4000) })).toBeNull()
     })
+
+    it('preserves hubId in minimal fallback and respects per-device preferences', async () => {
+        const store = new Store(':memory:')
+        const keyKeep = Buffer.alloc(32, 3)
+        const keyMuted = Buffer.alloc(32, 4)
+        store.fcm.upsertDevice('ns', {
+            token: 'tok-keep',
+            deviceId: 'dev-keep',
+            platform: 'phone',
+            pushKey: keyKeep.toString('base64'),
+            preferences: { ready: true, permissionRequest: true, inputRequest: true, modelError: true }
+        })
+        store.fcm.upsertDevice('ns', {
+            token: 'tok-muted',
+            deviceId: 'dev-muted',
+            platform: 'phone',
+            pushKey: keyMuted.toString('base64'),
+            preferences: { permissionRequest: false }
+        })
+
+        const requests: EncryptedPushRequest[] = []
+        const service = new AndroidRelayService({ async send(request) { requests.push(request); return 'sent' } }, store)
+        const withHubId: FcmSendPayload = {
+            ...payload,
+            data: { ...payload.data, hubId: 'hub-android-1' }
+        }
+        expect(await service.sendToNamespace('ns', withHubId)).toEqual({ sent: 1, failed: 0, invalidTokens: [] })
+        expect(requests.map((r) => r.token)).toEqual(['tok-keep'])
+        expect(JSON.parse(decryptEnvelope(keyKeep, requests[0].envelope))).toMatchObject({ hubId: 'hub-android-1' })
+
+        const minimalWithHub = androidRelayPlaintext({
+            ...withHubId.data,
+            body: '😀'.repeat(4000),
+            title: '大'.repeat(4000)
+        })!
+        expect(JSON.parse(minimalWithHub)).toMatchObject({
+            type: 'permission-request',
+            sessionId: 's1',
+            requestId: 'r1',
+            hubId: 'hub-android-1'
+        })
+        store.close()
+    })
 })

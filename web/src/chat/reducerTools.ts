@@ -1,4 +1,6 @@
 import type { AgentState } from '@/types/api'
+import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
+import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 import type { ChatBlock, ChatToolCall, NormalizedMessage, ToolCallBlock, ToolPermission, UsageData } from '@/chat/types'
 
 export type PermissionEntry = {
@@ -69,6 +71,7 @@ export function ensureToolBlock(
         nativeKind?: string | null
         progress?: unknown
         permission?: ToolPermission
+        background?: BackgroundWorkRef
         /** Claude entry execution-machine timestamp for the tool_use, if known (see `ChatToolCall.execStartedAt`). */
         agentTimestamp?: number | null
     }
@@ -110,6 +113,10 @@ export function ensureToolBlock(
         }
         if (seed.nativeKind != null) {
             existing.tool = { ...existing.tool, nativeKind: seed.nativeKind }
+        }
+        if (seed.background !== undefined) {
+            const background = mergeBackgroundWorkRef(existing.tool.background, seed.background)
+            if (background !== undefined) existing.tool = { ...existing.tool, background }
         }
         if (seed.progress !== undefined && existing.tool.state === 'running') {
             existing.tool = { ...existing.tool, result: seed.progress }
@@ -157,7 +164,8 @@ export function ensureToolBlock(
         nativeTitle: seed.nativeTitle ?? null,
         nativeKind: seed.nativeKind ?? null,
         ...(seed.progress !== undefined ? { result: seed.progress } : {}),
-        permission: seed.permission
+        permission: seed.permission,
+        ...(seed.background !== undefined ? { background: seed.background } : {})
     }
 
     const block: ToolCallBlock = {
@@ -177,21 +185,6 @@ export function ensureToolBlock(
     toolBlocksById.set(id, block)
     blocks.push(block)
     return block
-}
-
-export function collectToolIdsFromMessages(messages: NormalizedMessage[]): Set<string> {
-    const ids = new Set<string>()
-    for (const msg of messages) {
-        if (msg.role !== 'agent') continue
-        for (const content of msg.content) {
-            if (content.type === 'tool-call') {
-                ids.add(content.id)
-            } else if (content.type === 'tool-result') {
-                ids.add(content.tool_use_id)
-            }
-        }
-    }
-    return ids
 }
 
 export function isChangeTitleToolName(name: string): boolean {

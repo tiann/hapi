@@ -5,6 +5,7 @@ import type {
     AgentTextBlock,
     ChatBlock,
     GeneratedImageBlock,
+    DisplayLinksBlock,
     CliOutputBlock,
     CodexReviewBlock,
     ToolCallBlock,
@@ -53,9 +54,17 @@ function areRoundSummariesEqual(left?: RoundSummary, right?: RoundSummary): bool
     if (!left || !right) return false
     const leftModels = Object.keys(left.modelUsage)
     const rightModels = Object.keys(right.modelUsage)
-    return left.totalCostUsd === right.totalCostUsd
+    return left.provider === right.provider
+        && left.agyUsage?.input_tokens === right.agyUsage?.input_tokens
+        && left.agyUsage?.output_tokens === right.agyUsage?.output_tokens
+        && left.agyUsage?.thinking_tokens === right.agyUsage?.thinking_tokens
+        && left.agyUsage?.cache_read_tokens === right.agyUsage?.cache_read_tokens
+        && left.agyUsage?.total_tokens === right.agyUsage?.total_tokens
+        && left.totalCostUsd === right.totalCostUsd
         && left.numTurns === right.numTurns
         && left.durationMs === right.durationMs
+        && left.generationMs === right.generationMs
+        && left.generationOutputTokens === right.generationOutputTokens
         && areUsageDataEqual(left.usage, right.usage)
         && leftModels.length === rightModels.length
         && leftModels.every(model => right.modelUsage[model] !== undefined
@@ -156,6 +165,7 @@ function areUserTextBlocksEqual(left: UserTextBlock, right: UserTextBlock): bool
 
 function areAgentTextBlocksEqual(left: AgentTextBlock, right: AgentTextBlock): boolean {
     return left.text === right.text
+        && areStringArraysEqual(left.sourceMessageIds, right.sourceMessageIds)
         && left.localId === right.localId
         && left.createdAt === right.createdAt
         && left.meta === right.meta
@@ -164,6 +174,7 @@ function areAgentTextBlocksEqual(left: AgentTextBlock, right: AgentTextBlock): b
 
 function areAgentReasoningBlocksEqual(left: AgentReasoningBlock, right: AgentReasoningBlock): boolean {
     return left.text === right.text
+        && areStringArraysEqual(left.sourceMessageIds, right.sourceMessageIds)
         && left.localId === right.localId
         && left.createdAt === right.createdAt
         && left.meta === right.meta
@@ -188,6 +199,20 @@ function areGeneratedImageBlocksEqual(left: GeneratedImageBlock, right: Generate
         && areInlineMediaSourcesEqual(left.source, right.source)
         && left.meta === right.meta
         && areRoundSummariesEqual(left.roundSummary, right.roundSummary)
+}
+
+function areDisplayLinksBlocksEqual(left: DisplayLinksBlock, right: DisplayLinksBlock): boolean {
+    if (left.localId !== right.localId || left.createdAt !== right.createdAt || left.meta !== right.meta) {
+        return false
+    }
+    if (!areRoundSummariesEqual(left.roundSummary, right.roundSummary)) return false
+    if (left.urls.length !== right.urls.length) return false
+    for (let i = 0; i < left.urls.length; i += 1) {
+        if (left.urls[i]?.href !== right.urls[i]?.href || left.urls[i]?.title !== right.urls[i]?.title) {
+            return false
+        }
+    }
+    return true
 }
 
 function areCodexReviewBlocksEqual(left: CodexReviewBlock, right: CodexReviewBlock): boolean {
@@ -217,6 +242,8 @@ function areToolCallsEqual(left: ToolCallBlock, right: ToolCallBlock, childrenSa
         && left.tool.description === right.tool.description
         && left.tool.createdAt === right.tool.createdAt
         && left.tool.startedAt === right.tool.startedAt
+        && left.tool.startUnavailable === right.tool.startUnavailable
+        && left.tool.executionDurationMs === right.tool.executionDurationMs
         && left.tool.completedAt === right.tool.completedAt
         && left.tool.execStartedAt === right.tool.execStartedAt
         && left.tool.execCompletedAt === right.tool.execCompletedAt
@@ -282,6 +309,11 @@ function reconcileBlock(block: ChatBlock, prevById: ChatBlocksById): ChatBlock {
     if (block.kind === 'generated-image') {
         const prevBlock = prev as GeneratedImageBlock
         return areGeneratedImageBlocksEqual(prevBlock, block) ? prevBlock : block
+    }
+
+    if (block.kind === 'display-links') {
+        const prevBlock = prev as DisplayLinksBlock
+        return areDisplayLinksBlocksEqual(prevBlock, block) ? prevBlock : block
     }
 
     if (block.kind === 'codex-review') {

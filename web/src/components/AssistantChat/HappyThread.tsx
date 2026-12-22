@@ -1,15 +1,21 @@
+import { useSelectedSessionSeen } from '@/hooks/useSelectedSessionSeen'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
 import type { ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
-import type { Session, SessionMetadataSummary } from '@/types/api'
+import type { Session, SessionContentMatch, SessionMetadataSummary } from '@/types/api'
 import type { ConversationOutlineItem } from '@/chat/outline'
-import { getConversationMessageAnchorId } from '@/chat/outline'
+import {
+    findConversationMessageAnchor,
+    findConversationMessageTextRange,
+    getConversationMessageAnchorId
+} from '@/chat/outline'
 import { formatMessageTimestampTitle, formatOutlineTimestamp } from '@/chat/presentation'
 import {
     HappyChatProvider,
+    type HappyChatContextValue,
     type OlderHistoryLoadResult
 } from '@/components/AssistantChat/context'
 import { HappyAssistantMessage } from '@/components/AssistantChat/messages/AssistantMessage'
@@ -17,7 +23,7 @@ import { HappyUserMessage } from '@/components/AssistantChat/messages/UserMessag
 import { HappySystemMessage } from '@/components/AssistantChat/messages/SystemMessage'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
-import { useTerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
+import { getToolCardDisplayPresentation, useToolCardDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { useTranslation } from '@/lib/use-translation'
 import { CloseIcon } from '@/components/icons'
 import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
@@ -29,12 +35,15 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { resolveSessionHeaderMachineLabel } from '@/components/SessionHeader'
-import { formatRelativeTime } from '@/lib/relativeTime'
+import { getSessionProjectLabel, getSessionProjectPath } from '@/lib/sessionProjectLabel'
+import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
+import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { getShareTurnReasoningLabel, selectShareTurnMetadata } from '@/lib/shareTurnMetadata'
-import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { useTransientScrollbar } from '@/hooks/useTransientScrollbar'
 import { queryKeys } from '@/lib/query-keys'
+import { useSessionInputTranslation } from '@/hooks/useSessionInputTranslation'
+import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { matchesSearchQuery } from '@hapi/protocol'
 
 type ScrollAnchor = {
@@ -42,12 +51,19 @@ type ScrollAnchor = {
     topOffset: number
 }
 
+type PrependAnchorMetrics = {
+    bottomOffset: number
+    height: number
+}
+
 type PendingScrollRestore = {
     runId: number
     anchor: ScrollAnchor | null
+    prependFirstCardMetrics: PrependAnchorMetrics | null
     scrollTop: number
     scrollHeight: number
     targetHistoryVersion: number | null
+    preserveTail: boolean
 }
 
 type HistoryLoadSource = 'coverage' | 'user' | 'consumer'
@@ -61,6 +77,8 @@ type HistoryLoaderState = {
     autoPaused: boolean
 }
 
+type SearchTargetPhase = 'idle' | 'loading' | 'waiting-runtime' | 'waiting-render' | 'complete' | 'failed'
+
 type ShareTurnState = {
     id: number
     snapshots: ShareTurnSnapshot[]
@@ -71,6 +89,32 @@ type ShareTurnSnapshot = {
     html: string
     text: string
     role?: 'user' | 'assistant'
+}
+
+type ChatCallback = (...args: never[]) => unknown
+
+type StableChatCallbacks<T extends Record<string, ChatCallback | undefined>> = {
+    [K in keyof T]: NonNullable<T[K]>
+}
+
+/** Keep wrapper identity stable and forward each call to the latest handler. */
+export function useStableChatCallbacks<T extends Record<string, ChatCallback | undefined>>(
+    callbacks: T
+): StableChatCallbacks<T> {
+    const latestRef = useRef(callbacks)
+    latestRef.current = callbacks
+    const wrappersRef = useRef<StableChatCallbacks<T> | null>(null)
+    if (!wrappersRef.current) {
+        const wrappers: Record<string, ChatCallback> = {}
+        for (const key of Object.keys(callbacks)) {
+            wrappers[key] = (...args: never[]) => {
+                const handler = latestRef.current[key] as ChatCallback | undefined
+                return handler ? handler(...args) : undefined
+            }
+        }
+        wrappersRef.current = wrappers as StableChatCallbacks<T>
+    }
+    return wrappersRef.current
 }
 
 export function isNestedScrollEvent(event: Event): boolean {
@@ -122,6 +166,17 @@ export function prependMissingUserSnapshot(
 }
 
 const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id]'
+const SEARCH_TARGET_HIGHLIGHT_CLASS = 'hapi-message-search-target'
+const PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS = 'hapi-message-pending-target'
+const SEARCH_TARGET_MATCH_ATTRIBUTE = 'data-hapi-source-search-match'
+const SEARCH_TARGET_QUERY_RETRY_DELAY_MS = 75
+const MAX_SEARCH_TARGET_QUERY_RETRIES = 80
+const MAX_SEARCH_TARGET_CONTEXT_RETRIES = 3
+const MAX_SEARCH_TARGET_RENDER_RETRIES = 120
+const SEARCH_TARGET_SCROLL_DELAYS_MS = [
+    0, 16, 50, 120, 250, 500, 900, 1400, 2200, 3500, 5000, 7000,
+    10_000, 15_000, 22_000, 30_000, 45_000
+] as const
 // Resume tail-following only once the user has actually reached the bottom.
 // A wider proximity threshold makes a downward-reading user enter tail mode
 // early; the next content/layout update then snaps the viewport to the end.
@@ -186,20 +241,14 @@ export function getScrollIntent(params: {
 }
 
 export function shouldShowScrollToBottomButton(intent: ScrollIntent): boolean {
-    return intent.isScrollingDown && !intent.isNearBottom
+    return !intent.isNearBottom
 }
 
 export function getScrollToBottomButtonVisibility(
-    wasVisible: boolean,
+    _wasVisible: boolean,
     intent: ScrollIntent
 ): boolean {
-    if (intent.isNearBottom || intent.isScrollingUp) {
-        return false
-    }
-    if (intent.isScrollingDown) {
-        return true
-    }
-    return wasVisible
+    return shouldShowScrollToBottomButton(intent)
 }
 
 export function shouldRenderScrollToBottomButton(
@@ -218,8 +267,48 @@ export function shouldCancelInitialScrollSettling(
         && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX
 }
 
-export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
+/**
+ * Recover the raw message id behind a scroll anchor so the store can protect
+ * that row from trimming.
+ *
+ * Parsing the rendered DOM id is not enough: a streamed Pi assistant card
+ * carries its *stream* id there, while the store matches canonical
+ * `message.id` / `localId`. Prefer the source metadata the renderer already
+ * emits, and fall back to the id only for kinds that embed a raw id.
+ */
+export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string | null {
+    if (!anchor) return null
+
+    const element = document.getElementById(anchor.id)
+    if (element) {
+        const own = element
+            .closest('[data-hapi-source-message-id]')
+            ?.getAttribute('data-hapi-source-message-id')
+        if (own) return own
+
+        for (const attribute of ['data-hapi-source-part-message-ids', 'data-hapi-source-message-ids']) {
+            const ids = element.closest(`[${attribute}]`)?.getAttribute(attribute)
+            const first = ids?.split(/\s+/).filter(Boolean)[0]
+            if (first) return first
+        }
+    }
+
+    const withoutPrefix = anchor.id.replace(/^hapi-message-/, '')
+    const parts = withoutPrefix.split(':')
+    return parts.length > 1 ? parts[1]! : null
+}
+
+export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string | null): ScrollAnchor | null {
     const viewportRect = viewport.getBoundingClientRect()
+    const preferred = preferredId ? document.getElementById(preferredId) : null
+    if (preferred && viewport.contains(preferred) && preferred.matches(MESSAGE_ANCHOR_SELECTOR)) {
+        const rect = preferred.getBoundingClientRect()
+        // Message roots are non-overlapping flex-column rows. A row spanning
+        // the viewport's top edge is therefore still the first visible row.
+        if (rect.top <= viewportRect.top && rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
+            return { id: preferred.id, topOffset: rect.top - viewportRect.top }
+        }
+    }
     const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
     for (const message of messages) {
         const rect = message.getBoundingClientRect()
@@ -233,6 +322,22 @@ export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null 
     return null
 }
 
+function capturePrependFirstCardMetrics(
+    viewport: HTMLElement,
+    anchor: ScrollAnchor | null
+): PrependAnchorMetrics | null {
+    const firstMessage = viewport.querySelector<HTMLElement>(MESSAGE_ANCHOR_SELECTOR)
+    if (!anchor || !firstMessage || firstMessage.id !== anchor.id) {
+        return null
+    }
+    const viewportRect = viewport.getBoundingClientRect()
+    const rect = firstMessage.getBoundingClientRect()
+    return {
+        bottomOffset: rect.bottom - viewportRect.top,
+        height: rect.height
+    }
+}
+
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
     const target = document.getElementById(anchor.id)
     if (!target || !viewport.contains(target)) {
@@ -242,13 +347,6 @@ export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor)
     const targetRect = target.getBoundingClientRect()
     viewport.scrollTop += targetRect.top - viewportRect.top - anchor.topOffset
     return true
-}
-
-export function hasAppliedHistoryVersion(
-    pendingHistoryVersion: number,
-    appliedHistoryVersion: number
-): boolean {
-    return appliedHistoryVersion > pendingHistoryVersion
 }
 
 export async function locateOutlineTargetMessage(options: LocateOutlineTargetOptions): Promise<HTMLElement | null> {
@@ -262,6 +360,120 @@ export async function locateOutlineTargetMessage(options: LocateOutlineTargetOpt
         target = options.findTarget(anchorId)
     }
     return target
+}
+
+function createSearchMatchMarkerElement(sourceMessageId: string | null): HTMLElement {
+    const marker = document.createElement('mark')
+    marker.className = SEARCH_TARGET_HIGHLIGHT_CLASS
+    marker.setAttribute(SEARCH_TARGET_MATCH_ATTRIBUTE, 'true')
+    if (sourceMessageId) {
+        marker.setAttribute('data-hapi-source-message-id', sourceMessageId)
+    }
+    return marker
+}
+
+function getSearchMatchTextSegments(range: Range): Array<{ node: Text; start: number; end: number }> {
+    const segments: Array<{ node: Text; start: number; end: number }> = []
+    const root = range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+        ? range.commonAncestorContainer.parentNode
+        : range.commonAncestorContainer
+    if (!root) return segments
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    let current: Node | null
+    while ((current = walker.nextNode())) {
+        const node = current as Text
+        if (!range.intersectsNode(node)) continue
+        const start = node === range.startContainer ? range.startOffset : 0
+        const end = node === range.endContainer ? range.endOffset : node.data.length
+        if (end > start) segments.push({ node, start, end })
+    }
+    return segments
+}
+
+function createSearchMatchMarker(range: Range, sourceMessageId: string | null): HTMLElement | null {
+    const marker = createSearchMatchMarkerElement(sourceMessageId)
+
+    try {
+        range.surroundContents(marker)
+        return marker
+    } catch {
+        // Markdown can split one logical match across several text nodes,
+        // such as `KV <strong>Cache</strong>`. Wrapping the entire range then
+        // throws because it would partially contain the strong element. Wrap
+        // each intersecting text segment instead so the matched text remains
+        // visibly highlighted without disturbing the markdown structure.
+        const markers: HTMLElement[] = []
+        for (const segment of getSearchMatchTextSegments(range)) {
+            const segmentMarker = createSearchMatchMarkerElement(sourceMessageId)
+            const segmentRange = document.createRange()
+            segmentRange.setStart(segment.node, segment.start)
+            segmentRange.setEnd(segment.node, segment.end)
+            try {
+                segmentRange.surroundContents(segmentMarker)
+                markers.push(segmentMarker)
+            } catch {
+                // Continue with other text nodes; a class-only card fallback
+                // below still keeps the target visibly identifiable.
+            }
+        }
+        if (markers.length > 0) return markers[0]!
+
+        const fallback = range.commonAncestorContainer instanceof HTMLElement
+            ? range.commonAncestorContainer
+            : range.commonAncestorContainer.parentElement
+        fallback?.classList.add(SEARCH_TARGET_HIGHLIGHT_CLASS)
+        return fallback
+    }
+}
+
+function findScrollableAncestor(element: HTMLElement): HTMLElement | null {
+    let current = element.parentElement
+    while (current) {
+        const overflowY = window.getComputedStyle(current).overflowY
+        if (
+            current.scrollHeight > current.clientHeight + 1
+            && (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay')
+        ) {
+            return current
+        }
+        current = current.parentElement
+    }
+    return null
+}
+
+function scrollSearchTargetIntoView(target: HTMLElement, preferredViewport?: HTMLElement | null): void {
+    const viewport = preferredViewport ?? findScrollableAncestor(target)
+    if (!viewport) {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        return
+    }
+
+    const targetRect = target.getBoundingClientRect()
+    const viewportRect = viewport.getBoundingClientRect()
+    const targetCenter = (targetRect.top + targetRect.bottom) / 2
+    const viewportCenter = (viewportRect.top + viewportRect.bottom) / 2
+    const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+    const nextScrollTop = Math.min(
+        maxScrollTop,
+        Math.max(0, viewport.scrollTop + targetCenter - viewportCenter)
+    )
+    viewport.scrollTo({ top: nextScrollTop, behavior: 'smooth' })
+}
+
+function removeSearchMatchMarker(marker: HTMLElement, target: HTMLElement): void {
+    if (marker === target) {
+        marker.classList.remove(SEARCH_TARGET_HIGHLIGHT_CLASS)
+        return
+    }
+
+    const parent = marker.parentNode
+    if (!parent) return
+    while (marker.firstChild) {
+        parent.insertBefore(marker.firstChild, marker)
+    }
+    marker.remove()
+    parent.normalize()
 }
 
 export function shouldLoadOlderForViewport(params: {
@@ -531,19 +743,36 @@ export function HappyThread(props: {
     sessionId: string
     metadata: SessionMetadataSummary | null
     disabled: boolean
+    allowInactiveFork?: boolean
     onRefresh: () => void
     onContinuePlan?: () => void
     onRetryMessage?: (localId: string) => void
     historyActionPending?: boolean
+    onBranchConversation?: (messageLocalId?: string, messageId?: string) => void
     onForkConversation?: (messageLocalId?: string) => Promise<void>
     onRewindConversation?: (messageLocalId: string) => Promise<void>
     isLatestCompletedBoundary?: (messageId: string) => boolean
+    assistantForkPoints?: ReadonlyMap<string, string>
     onViewModeChange: (mode: 'tail' | 'history') => void
+    onJumpToTail?: () => void
+    readThroughRevision?: number
     isSyncingTail: boolean
+    /** Cached re-entry: rendering the persisted window while the authoritative latest-page fetch is in flight. */
+    isCatchingUpFromCache?: boolean
+    /**
+     * Cached re-entry of a hydrated tail window (viewMode 'tail', no
+     * requiresLatestReset): the rendered rows are the best available tail and
+     * the initial bottom scroll must not wait for the authoritative fetch.
+     */
+    cachedTailFirstFrame?: boolean
     messagesWarning: string | null
     hasMoreMessages: boolean
+    /** A context window still has messages between it and the session head. */
+    hasMoreNewerMessages?: boolean
     isLoadingMoreMessages: boolean
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
+    /** Walk a context window one page forward; resolves true once caught up. */
+    onLoadNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
     onCancelLoadMore: () => void
     unseenCount: number
     rawMessagesCount: number
@@ -555,6 +784,13 @@ export function HappyThread(props: {
     outlineItems: readonly ConversationOutlineItem[]
     onOutlineOpenChange: (open: boolean) => void
     onOutlineItemClick?: (item: ConversationOutlineItem) => void
+    initialTargetMessageId?: string
+    initialTargetMessageQuery?: string
+    targetHighlightKind?: 'search' | 'pending-request'
+    searchRequestId?: number
+    onLoadMessageContext?: (messageId: string) => Promise<boolean>
+    onInitialTargetConsumed?: () => void
+    onSearchTargetDismissed?: () => void
 }) {
     const { t, locale } = useTranslation()
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
@@ -562,12 +798,18 @@ export function HappyThread(props: {
     const machineLabelsById = useMachineLabels(machines)
     const [shareTurn, setShareTurn] = useState<ShareTurnState>(null)
     const shareDialogOpen = shareTurn !== null
+    const getGeneratedMediaBlob = useCallback(
+        (imageId: string) => props.api.getGeneratedImageBlob(props.sessionId, imageId),
+        [props.api, props.sessionId]
+    )
     const shareTitle = shareTurn ? getSessionTitle(props.session) : ''
     const shareRelativeTimeTick = useMinuteTick(headerMetadata.lastActive && shareDialogOpen)
     const shareMetadataItems = useMemo(() => {
         const agentFlavor = props.session.metadata?.flavor ?? null
         const agentLabel = agentFlavor?.trim() || null
         const machineLabel = resolveSessionHeaderMachineLabel(props.session, machineLabelsById)
+        const projectPath = getSessionProjectPath(props.session.metadata)
+        const projectLabel = projectPath ? getSessionProjectLabel(projectPath) : null
         const modelLabel = getSessionModelLabel(props.session)
         const reasoningLabel = getShareTurnReasoningLabel(
             agentFlavor,
@@ -577,6 +819,7 @@ export function HappyThread(props: {
         )
         const lastActiveAt = props.session.activeAt || props.session.updatedAt || props.session.createdAt
         const lastActiveLabel = lastActiveAt > 0 ? formatRelativeTime(lastActiveAt, t) : null
+        const lastActiveAbsolute = lastActiveLabel ? formatAbsoluteDateTime(lastActiveAt) : null
         const createdAtLabel = formatSessionHeaderTimestamp(props.session.createdAt, locale)
         const updatedAtLabel = formatSessionHeaderTimestamp(props.session.updatedAt, locale)
         const worktreeBranch = props.session.metadata?.worktree?.branch?.trim() || null
@@ -585,10 +828,13 @@ export function HappyThread(props: {
 
         return selectShareTurnMetadata(headerMetadata, {
             agent: agentLabel ? { text: agentLabel, flavor: agentFlavor } : undefined,
+            project: projectLabel ? {
+                text: `${headerMetadata.showLabels ? `${t('session.item.project')}: ` : ''}${projectLabel}`,
+            } : undefined,
             machine: machineLabel ? {
                 text: `${headerMetadata.showLabels ? `${t('session.item.machine')}: ` : ''}${machineLabel}`,
             } : undefined,
-            lastActive: lastActiveLabel ? { text: lastActiveLabel } : undefined,
+            lastActive: lastActiveLabel ? { text: lastActiveLabel, title: lastActiveAbsolute } : undefined,
             model: modelLabel ? {
                 text: `${headerMetadata.showLabels ? `${t(modelLabel.key)}: ` : ''}${modelLabel.value}`,
             } : undefined,
@@ -605,7 +851,8 @@ export function HappyThread(props: {
             } : undefined,
         })
     }, [headerMetadata, locale, machineLabelsById, props.serviceTier, props.session, shareDialogOpen, shareRelativeTimeTick, t])
-    const { terminalToolDisplayMode } = useTerminalToolDisplayMode()
+    const { toolCardDisplayMode } = useToolCardDisplayMode()
+    const { terminalToolDisplayMode } = getToolCardDisplayPresentation(toolCardDisplayMode)
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
         queryFn: async () => props.api.getHubSettings(),
@@ -615,13 +862,50 @@ export function HappyThread(props: {
         retry: false,
     })
     const showSessionSummaryInChat = hubSettingsQuery.data?.sessionSummaryInChat === true
+    const inputTranslation = useSessionInputTranslation(props.api, props.session)
+    const targetSearchQuery = props.initialTargetMessageQuery?.trim() ?? ''
+    const initialSearchTargetId = props.initialTargetMessageId?.trim() ?? ''
+    const hasSearchTarget = Boolean(initialSearchTargetId && targetSearchQuery)
+    const [activeSearchMatchId, setActiveSearchMatchId] = useState<string | null>(null)
+    const activeSearchMatchRequestIdRef = useRef<number | undefined>(undefined)
+    const sessionContentMatchesQuery = useQuery({
+        queryKey: queryKeys.sessionContentSearch(props.sessionId, targetSearchQuery),
+        queryFn: ({ signal }) => props.api.searchSessionContentMatches(
+            props.sessionId,
+            targetSearchQuery,
+            500,
+            signal
+        ),
+        enabled: hasSearchTarget,
+        staleTime: 30_000,
+        retry: false
+    })
+    const searchMatches: SessionContentMatch[] = sessionContentMatchesQuery.data?.matches ?? []
+    const activeSearchTargetId = activeSearchMatchRequestIdRef.current === props.searchRequestId
+        ? activeSearchMatchId ?? initialSearchTargetId
+        : initialSearchTargetId
+    const activeSearchMatchIndex = searchMatches.findIndex((match) => match.messageId === activeSearchTargetId)
+    const searchMatchTotal = sessionContentMatchesQuery.data?.total ?? searchMatches.length
+    const searchMatchTotalLabel = sessionContentMatchesQuery.isLoading
+        ? '…'
+        : searchMatchTotal > searchMatches.length
+            ? `${searchMatches.length}+`
+            : String(searchMatchTotal)
+    const searchMatchCurrentLabel = activeSearchMatchIndex >= 0
+        ? String(activeSearchMatchIndex + 1)
+        : sessionContentMatchesQuery.isLoading
+            ? '…'
+            : '—'
     const runtimeExtras = useAuiState((s) => s.thread.extras) as HappyRuntimeExtras | undefined
     const appliedMessagesVersion = runtimeExtras?.messagesVersion ?? props.messagesVersion
     const appliedHistoryVersion = runtimeExtras?.historyVersion ?? props.historyVersion
     const viewportRef = useRef<HTMLDivElement | null>(null)
     useTransientScrollbar(viewportRef, 'right')
     const contentRef = useRef<HTMLDivElement | null>(null)
+    const messagesRef = useRef<HTMLDivElement | null>(null)
     const [pullToLoadState, setPullToLoadState] = useState<PullToLoadState>('idle')
+    const [searchTargetRetryVersion, setSearchTargetRetryVersion] = useState(0)
+    const [isLocatingSearchTarget, setIsLocatingSearchTarget] = useState(false)
     const [showScrollToBottom, setShowScrollToBottom] = useState(false)
     const pullToLoadStateRef = useRef<PullToLoadState>('idle')
     const shareTurnIdRef = useRef(0)
@@ -670,30 +954,150 @@ export function HappyThread(props: {
         () => Promise.resolve('transient-stop')
     )
     const startHistoryLoadAttemptRef = useRef<(runId: number) => void>(() => {})
-    const needsViewportCoverageRef = useRef<() => boolean>(() => false)
+    const needsViewportCoverageRef = useRef<(options?: { includePreloadMargin?: boolean }) => boolean>(() => false)
+    const checkVisibleReceipt = useSelectedSessionSeen(props.sessionId,
+        !props.isSyncingTail && !props.messagesWarning ? props.readThroughRevision : undefined,
+        props.session.readState?.version, viewportRef, messagesRef)
     const atBottomRef = useRef(true)
     const onViewModeChangeRef = useRef(props.onViewModeChange)
     const forceScrollTokenRef = useRef(props.forceScrollToken)
     const lastScrollTopRef = useRef(0)
     const sessionIdRef = useRef(props.sessionId)
+    const userCancelledInitialTailRef = useRef(false)
+    const initialTargetMessageIdRef = useRef(Boolean(props.initialTargetMessageId?.trim()))
+    initialTargetMessageIdRef.current = Boolean(props.initialTargetMessageId?.trim())
+    const rawMessagesCountRef = useRef(props.rawMessagesCount)
+    rawMessagesCountRef.current = props.rawMessagesCount
+    const messagesVersionRef = useRef(props.messagesVersion)
+    messagesVersionRef.current = props.messagesVersion
+    const appliedMessagesVersionRef = useRef(appliedMessagesVersion)
+    appliedMessagesVersionRef.current = appliedMessagesVersion
     const initialScrollSessionRef = useRef<string | null>(null)
     const initialScrollDeadlineRef = useRef(0)
     const initialScrollTimersRef = useRef<number[]>([])
+    const searchTargetJumpRef = useRef<{
+        messageId: string
+        messageQuery?: string
+        requestId?: number
+        phase: SearchTargetPhase
+    } | null>(null)
+    // Keep automatic initial/tail reconciliation from reclaiming the viewport
+    // after a historical search result has been applied. The lock is released
+    // by an explicit jump to the latest messages or by a new session/target.
+    const searchTargetHistoryLockRef = useRef(false)
+    const hasMoreNewerRef = useRef(props.hasMoreNewerMessages === true)
+    // A forward page can trim 200 rows off the old end of the window. Message
+    // CSS disables browser scroll anchoring, so without restoring an anchor
+    // the unchanged scrollTop lands ~200 messages later.
+    const pendingForwardAnchorRef = useRef<ScrollAnchor | null>(null)
+    const requestForwardPageRef = useRef<() => void>(() => {})
+    const onLoadNewerRef = useRef(props.onLoadNewer)
+    const loadingNewerRef = useRef(false)
+    const searchTargetInputKeyRef = useRef<string | null>(null)
+    const searchTargetValidatedRequestKeyRef = useRef<string | null>(null)
+    const searchTargetRetryTimerRef = useRef<number | null>(null)
+    const searchTargetQueryRetryCountRef = useRef(0)
+    const searchTargetContextRetryCountRef = useRef(0)
+    const searchTargetRenderRetryCountRef = useRef(0)
+    const searchTargetScrollTimersRef = useRef<number[]>([])
+    const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
+    const preserveSearchTargetScrollOnReleaseRef = useRef(false)
+    const pendingRequestTargetCleanupTimerRef = useRef<number | null>(null)
 
     // Smart scroll state: enabled only while the user is intentionally at the bottom.
     const autoScrollEnabledRef = useRef(true)
+    useLayoutEffect(() => {
+        if (!props.initialTargetMessageId) return
+        // A target jump owns the viewport immediately. A passive effect is too
+        // late: ResizeObserver can fire after the smooth scroll starts and pin
+        // the viewport back to the tail before the target effect disables it.
+        searchTargetHistoryLockRef.current = true
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
+        tailScrollInProgressRef.current = false
+    }, [props.initialTargetMessageId, props.searchRequestId, props.targetHighlightKind])
     useEffect(() => {
         onViewModeChangeRef.current = props.onViewModeChange
     }, [props.onViewModeChange])
+    useEffect(() => () => {
+        if (pendingRequestTargetCleanupTimerRef.current !== null) {
+            window.clearTimeout(pendingRequestTargetCleanupTimerRef.current)
+        }
+    }, [])
     useEffect(() => {
         hasMoreMessagesRef.current = props.hasMoreMessages
     }, [props.hasMoreMessages])
-    useEffect(() => {
+    useLayoutEffect(() => {
         isSyncingTailRef.current = props.isSyncingTail
     }, [props.isSyncingTail])
     useLayoutEffect(() => {
         isLoadingMoreRef.current = props.isLoadingMoreMessages
     }, [props.isLoadingMoreMessages])
+
+    useEffect(() => {
+        hasMoreNewerRef.current = props.hasMoreNewerMessages === true
+    }, [props.hasMoreNewerMessages])
+
+    useEffect(() => {
+        onLoadNewerRef.current = props.onLoadNewer
+    }, [props.onLoadNewer])
+
+    useEffect(() => {
+        requestForwardPageRef.current = () => {
+            if (!hasMoreNewerRef.current || loadingNewerRef.current) return
+            const load = onLoadNewerRef.current
+            if (!load) return
+            loadingNewerRef.current = true
+            const viewport = viewportRef.current
+            pendingForwardAnchorRef.current = viewport ? captureScrollAnchor(viewport) : null
+            // Resolved when the page is applied, so a reader who scrolled
+            // during the request keeps the row they are on rather than the
+            // one they started from.
+            void load(() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current))
+                .finally(() => { loadingNewerRef.current = false })
+        }
+    }, [])
+
+    // A coalesced context (streamed cards, collapsed tool groups) can render
+    // shorter than the viewport. Then scrollTop never moves, no scroll event
+    // fires, and the reader is stranded with no way to ask for the next page.
+    //
+    // Keyed on the *applied* runtime version as well: replacing an overflowing
+    // window with a short context would otherwise measure the previous DOM,
+    // return, and never run again because nothing else changes. A resize
+    // observer covers late layout shifts for the same reason.
+    useEffect(() => {
+        if (props.hasMoreNewerMessages !== true) return
+        const viewport = viewportRef.current
+        if (!viewport) return
+
+        let frame = 0
+        const check = () => {
+            if (props.hasMoreNewerMessages !== true) return
+            if (viewport.scrollHeight - viewport.clientHeight > 2) return
+            requestForwardPageRef.current()
+        }
+        const schedule = () => {
+            cancelAnimationFrame(frame)
+            frame = requestAnimationFrame(check)
+        }
+
+        schedule()
+        const observer = new ResizeObserver(schedule)
+        observer.observe(viewport)
+        const content = viewport.firstElementChild
+        if (content) observer.observe(content)
+
+        return () => {
+            cancelAnimationFrame(frame)
+            observer.disconnect()
+        }
+    }, [
+        props.hasMoreNewerMessages,
+        props.historyVersion,
+        props.messagesVersion,
+        appliedHistoryVersion
+    ])
     useEffect(() => {
         onLoadMoreRef.current = props.onLoadMore
     }, [props.onLoadMore])
@@ -701,13 +1105,80 @@ export function HappyThread(props: {
         onCancelLoadMoreRef.current = props.onCancelLoadMore
     }, [props.onCancelLoadMore])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         sessionIdRef.current = props.sessionId
     }, [props.sessionId])
+
+    useLayoutEffect(() => {
+        const inputKey = hasSearchTarget
+            ? `${props.sessionId}\u0000${initialSearchTargetId}\u0000${targetSearchQuery}\u0000${props.searchRequestId ?? 0}`
+            : null
+        if (searchTargetInputKeyRef.current === inputKey) return
+        searchTargetInputKeyRef.current = inputKey
+        activeSearchMatchRequestIdRef.current = props.searchRequestId
+        setActiveSearchMatchId(initialSearchTargetId || null)
+    }, [hasSearchTarget, initialSearchTargetId, props.searchRequestId, props.sessionId, targetSearchQuery])
+
+    const navigateSearchMatch = useCallback((direction: -1 | 1) => {
+        if (searchMatches.length === 0) return
+        const currentIndex = activeSearchMatchIndex >= 0 ? activeSearchMatchIndex : 0
+        const nextIndex = (currentIndex + direction + searchMatches.length) % searchMatches.length
+        const nextMatch = searchMatches[nextIndex]
+        if (nextMatch) {
+            activeSearchMatchRequestIdRef.current = props.searchRequestId
+            // A single result still represents a useful navigation action:
+            // clicking either arrow should re-center the current match after
+            // the user has scrolled away. Reset the completed jump so the
+            // normal locating path runs again even though the message id is
+            // unchanged.
+            if (searchMatches.length === 1 && nextMatch.messageId === activeSearchTargetId) {
+                searchTargetJumpRef.current = null
+                setSearchTargetRetryVersion((version) => version + 1)
+            }
+            setActiveSearchMatchId(nextMatch.messageId)
+        }
+    }, [activeSearchMatchIndex, activeSearchTargetId, props.searchRequestId, searchMatches])
 
     const isInitialScrollSettling = useCallback(() => {
         return initialScrollSessionRef.current === sessionIdRef.current && Date.now() < initialScrollDeadlineRef.current
     }, [])
+
+    const hasBlockingScrollRestore = useCallback((): boolean => {
+        const pending = pendingScrollRef.current
+        if (!pending) {
+            return false
+        }
+        return !pending.preserveTail || historyLoaderRef.current.phase === 'awaiting-render'
+    }, [])
+
+    const isAwaitingInitialTailCommit = useCallback((): boolean => {
+        return initialScrollSessionRef.current !== sessionIdRef.current
+            && !userCancelledInitialTailRef.current
+            && !searchTargetHistoryLockRef.current
+            && !initialTargetMessageIdRef.current
+    }, [])
+
+    const canBypassInitialSettlingForUncoveredTail = useCallback((): boolean => {
+        const viewport = viewportRef.current
+        if (!viewport || viewport.clientHeight <= 0) {
+            return false
+        }
+        return !isSyncingTailRef.current
+            && rawMessagesCountRef.current > 0
+            && appliedMessagesVersionRef.current === messagesVersionRef.current
+            && initialScrollSessionRef.current === sessionIdRef.current
+            && autoScrollEnabledRef.current
+            && atBottomRef.current
+            && !searchTargetHistoryLockRef.current
+            && viewport.scrollHeight <= viewport.clientHeight + 1
+    }, [])
+
+    const isReadyForAutomaticCoverage = useCallback((): boolean => {
+        return !isSyncingTailRef.current
+            && !isLoadingMoreRef.current
+            && appliedMessagesVersionRef.current === messagesVersionRef.current
+            && !(rawMessagesCountRef.current > 0 && isAwaitingInitialTailCommit())
+    }, [isAwaitingInitialTailCommit])
 
     const clearInitialScrollTimers = useCallback(() => {
         for (const timer of initialScrollTimersRef.current) {
@@ -715,6 +1186,103 @@ export function HappyThread(props: {
         }
         initialScrollTimersRef.current = []
     }, [])
+    const clearSearchTargetScrollTimers = useCallback(() => {
+        for (const timer of searchTargetScrollTimersRef.current) {
+            window.clearTimeout(timer)
+        }
+        searchTargetScrollTimersRef.current = []
+    }, [])
+    const clearSearchTargetRetryTimer = useCallback(() => {
+        if (searchTargetRetryTimerRef.current === null) return
+        window.clearTimeout(searchTargetRetryTimerRef.current)
+        searchTargetRetryTimerRef.current = null
+    }, [])
+    const scheduleSearchTargetRetry = useCallback((delay: number) => {
+        if (searchTargetRetryTimerRef.current !== null) return
+        searchTargetRetryTimerRef.current = window.setTimeout(() => {
+            searchTargetRetryTimerRef.current = null
+            setSearchTargetRetryVersion((version) => version + 1)
+        }, delay)
+    }, [])
+    const clearSearchTargetMarker = useCallback(() => {
+        const markers = Array.from(document.querySelectorAll<HTMLElement>(
+            `[${SEARCH_TARGET_MATCH_ATTRIBUTE}="true"]`
+        ))
+        for (const marker of markers) {
+            const parent = marker.parentElement
+            if (parent) {
+                removeSearchMatchMarker(marker, parent)
+            }
+        }
+        // A message without a text-range match uses a class-only card
+        // highlight. It has no marker attribute, so clean it up separately.
+        for (const fallback of Array.from(document.querySelectorAll<HTMLElement>(
+            `.${SEARCH_TARGET_HIGHLIGHT_CLASS}`
+        ))) {
+            fallback.classList.remove(SEARCH_TARGET_HIGHLIGHT_CLASS)
+        }
+    }, [])
+    const releaseSearchTargetHistoryLock = useCallback((options?: { preserveScrollTimers?: boolean }) => {
+        clearSearchTargetRetryTimer()
+        clearSearchTargetMarker()
+        if (options?.preserveScrollTimers) {
+            // Native smooth scrolling is cancelled when loading the target context
+            // reflows the virtual message window. Keep both the viewport lock and
+            // correction schedule briefly so late layout cannot reclaim the viewport.
+            searchTargetHistoryLockRef.current = true
+            if (searchTargetScrollCleanupTimerRef.current !== null) return
+            searchTargetScrollCleanupTimerRef.current = window.setTimeout(() => {
+                searchTargetHistoryLockRef.current = false
+                clearSearchTargetScrollTimers()
+                searchTargetScrollCleanupTimerRef.current = null
+            }, 1_600)
+            return
+        }
+        searchTargetHistoryLockRef.current = false
+        if (searchTargetScrollCleanupTimerRef.current !== null) {
+            window.clearTimeout(searchTargetScrollCleanupTimerRef.current)
+            searchTargetScrollCleanupTimerRef.current = null
+        }
+        clearSearchTargetScrollTimers()
+    }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers])
+    const dismissSearchTarget = useCallback(() => {
+        releaseSearchTargetHistoryLock()
+        setActiveSearchMatchId(null)
+        setIsLocatingSearchTarget(false)
+        props.onSearchTargetDismissed?.()
+    }, [props.onSearchTargetDismissed, releaseSearchTargetHistoryLock])
+    const scheduleSearchTargetScroll = useCallback((
+        targetMessageId: string,
+        query: string | undefined,
+        fallbackTarget: HTMLElement
+    ) => {
+        clearSearchTargetScrollTimers()
+        searchTargetScrollTimersRef.current = SEARCH_TARGET_SCROLL_DELAYS_MS.map((delay) => window.setTimeout(() => {
+            const targetAnchor = findConversationMessageAnchor(targetMessageId, query) ?? fallbackTarget
+            let target = targetAnchor
+            if (query) {
+                const existingMarker = document.querySelector<HTMLElement>(
+                    `[${SEARCH_TARGET_MATCH_ATTRIBUTE}="true"]`
+                )
+                const markerBelongsToTarget = existingMarker
+                    && targetAnchor.contains(existingMarker)
+                if (markerBelongsToTarget) {
+                    target = existingMarker
+                } else {
+                    const range = findConversationMessageTextRange(targetAnchor, query)
+                    if (range) {
+                        target = createSearchMatchMarker(
+                            range,
+                            targetMessageId
+                        ) ?? targetAnchor
+                    }
+                }
+            }
+            if (target.isConnected) {
+                scrollSearchTargetIntoView(target, viewportRef.current)
+            }
+        }, delay))
+    }, [clearSearchTargetScrollTimers])
 
     const clearCoverageCheckTimer = useCallback(() => {
         if (coverageCheckTimerRef.current !== null) {
@@ -782,6 +1350,18 @@ export function HappyThread(props: {
             if (atBottom === atBottomRef.current) {
                 return
             }
+            if (atBottom && searchTargetHistoryLockRef.current) {
+                // A clamped/programmatic scroll can look like the bottom was
+                // reached while the historical search window is being mounted.
+                // Do not let that transient event re-enter tail mode.
+                atBottomRef.current = false
+                // The window stops short of the head, so this bottom is the
+                // end of the loaded context rather than the end of the
+                // conversation. Pull the next page forward instead of
+                // stranding the reader (tiann/hapi#1598 review).
+                requestForwardPageRef.current()
+                return
+            }
             atBottomRef.current = atBottom
             onViewModeChangeRef.current(atBottom ? 'tail' : 'history')
         }
@@ -793,6 +1373,13 @@ export function HappyThread(props: {
         let lastWheelAt = 0
         let wheelIntentUntil = 0
         let wheelLatched = false
+
+        const cancelSearchRecentering = () => {
+            for (const timer of searchTargetScrollTimersRef.current) {
+                window.clearTimeout(timer)
+            }
+            searchTargetScrollTimersRef.current = []
+        }
 
         const hasExplicitUpwardIntent = (intent: ScrollIntent): boolean => {
             return intent.isScrollingUp && (
@@ -832,7 +1419,12 @@ export function HappyThread(props: {
                 clientHeight: viewport.clientHeight,
                 previousScrollTop: lastScrollTopRef.current
             })
-            lastScrollTopRef.current = viewport.scrollTop
+            // Keep the high-water mark across sub-epsilon (<=1px) upward steps so
+            // gentle 120Hz trackpad or fractional Retina scrolls accumulate until
+            // they exceed MANUAL_SCROLL_EPSILON_PX.
+            if (viewport.scrollTop >= lastScrollTopRef.current || intent.isScrollingUp) {
+                lastScrollTopRef.current = viewport.scrollTop
+            }
 
             // A slow older-page request must not restore the position from
             // when it started after the user has already scrolled elsewhere.
@@ -840,9 +1432,27 @@ export function HappyThread(props: {
             // the eventual prepend will preserve that row instead.
             const pending = pendingScrollRef.current
             if (pending && historyLoaderRef.current.runId === pending.runId) {
-                pending.anchor = captureScrollAnchor(viewport)
+                const anchor = captureScrollAnchor(viewport)
+                pending.anchor = anchor
+                pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
                 pending.scrollTop = viewport.scrollTop
                 pending.scrollHeight = viewport.scrollHeight
+            }
+
+            // Same hazard for a pending forward page: restoring the anchor
+            // captured when the request started would drag the user back to
+            // where they were before they scrolled away.
+            if (pendingForwardAnchorRef.current) {
+                pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
+            }
+
+            // A wrap anchor can reach the end of the viewport without the
+            // reader choosing to resume following the latest messages.
+            if (consumeCodeWrapScroll(viewport)) {
+                if (intent.isNearBottom && searchTargetHistoryLockRef.current) {
+                    requestForwardPageRef.current()
+                }
+                return
             }
 
             const needsCoverage = needsViewportCoverageRef.current()
@@ -859,15 +1469,30 @@ export function HappyThread(props: {
             const hadExplicitUpwardIntent = hasExplicitUpwardIntent(intent)
             const explicitUpwardIntent = needsCoverage && consumeExplicitUpwardIntent(intent)
 
-            if (isInitialScrollSettling()) {
-                setShowScrollToBottom(false)
+            if (isInitialScrollSettling() || isAwaitingInitialTailCommit()) {
                 if (shouldCancelInitialScrollSettling(intent, hadExplicitUpwardIntent)) {
+                    userCancelledInitialTailRef.current = true
+                    if (pending && historyLoaderRef.current.runId === pending.runId) {
+                        pending.preserveTail = false
+                    }
+                    setShowScrollToBottom(shouldShowScrollToBottomButton(intent))
                     initialScrollDeadlineRef.current = 0
                     clearInitialScrollTimers()
                     setAutoScrollMode(false)
                     setAtBottomMode(false)
                     if (explicitUpwardIntent) {
                         void requestOlderRef.current('user')
+                    }
+                } else {
+                    setShowScrollToBottom(false)
+                    if (
+                        autoScrollEnabledRef.current
+                        && !searchTargetHistoryLockRef.current
+                        && !hasBlockingScrollRestore()
+                        && !intent.isNearBottom
+                    ) {
+                        viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
+                        lastScrollTopRef.current = viewport.scrollTop
                     }
                 }
                 return
@@ -877,12 +1502,42 @@ export function HappyThread(props: {
             // decides whether this demand may start a request; programmatic
             // scroll events cannot bypass backoff or a paused coverage run.
             if (needsCoverage) {
-                void requestOlderRef.current(explicitUpwardIntent ? 'user' : 'coverage')
+                // A search jump owns the viewport while its historical window
+                // is being displayed. Keep automatic resize/scroll events from
+                // changing that window, but preserve an explicit user gesture.
+                if (explicitUpwardIntent || !searchTargetHistoryLockRef.current) {
+                    void requestOlderRef.current(explicitUpwardIntent ? 'user' : 'coverage')
+                }
+            }
+
+            // Content growth and viewport resizes (mobile keyboard) move the
+            // tail without any user gesture. While tail-follow is active, treat
+            // a non-upward scroll as layout churn and re-pin to the newest
+            // message instead of silently dropping out of tail mode.
+            if (
+                autoScrollEnabledRef.current
+                && !searchTargetHistoryLockRef.current
+                && !intent.isScrollingUp
+                && viewport.scrollTop >= lastScrollTopRef.current
+                && !tailScrollInProgressRef.current
+                && !hasBlockingScrollRestore()
+            ) {
+                setShowScrollToBottom(false)
+                setAutoScrollMode(true)
+                setAtBottomMode(true)
+                if (!intent.isNearBottom) {
+                    viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
+                    lastScrollTopRef.current = viewport.scrollTop
+                }
+                return
             }
 
             if (intent.isScrollingUp && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX) {
+                if (pending && historyLoaderRef.current.runId === pending.runId) {
+                    pending.preserveTail = false
+                }
                 tailScrollInProgressRef.current = false
-                setShowScrollToBottom(false)
+                setShowScrollToBottom(shouldShowScrollToBottomButton(intent))
                 setAutoScrollMode(false)
                 setAtBottomMode(false)
                 return
@@ -942,10 +1597,11 @@ export function HappyThread(props: {
             ) {
                 return
             }
+            cancelSearchRecentering()
             // Native keyboard scrolling can outlive a fixed intent timeout.
             // Keep this gesture armed until consumed, completed, or cancelled.
             keyboardResumeActive = true
-            if (needsViewportCoverageRef.current()) {
+            if (needsViewportCoverageRef.current({ includePreloadMargin: true })) {
                 keyboardResumeActive = false
                 void requestOlderRef.current('user')
             }
@@ -962,6 +1618,7 @@ export function HappyThread(props: {
             if (isNestedScrollEvent(event) || event.button !== 0) {
                 return
             }
+            cancelSearchRecentering()
             armPointerIntent()
         }
 
@@ -979,6 +1636,7 @@ export function HappyThread(props: {
         const handleWindowPointerDown = (event: PointerEvent) => {
             if (isNestedScrollEvent(event)) return
             if (event.button === 0 && isInsideViewport(event.clientX, event.clientY)) {
+                cancelSearchRecentering()
                 armPointerIntent()
             }
         }
@@ -986,6 +1644,7 @@ export function HappyThread(props: {
         const handleWindowMouseDown = (event: MouseEvent) => {
             if (isNestedScrollEvent(event)) return
             if (event.button === 0 && isInsideViewport(event.clientX, event.clientY)) {
+                cancelSearchRecentering()
                 armPointerIntent()
             }
         }
@@ -1013,6 +1672,7 @@ export function HappyThread(props: {
 
         const handleWheel = (event: WheelEvent) => {
             if (isNestedScrollEvent(event)) return
+            cancelSearchRecentering()
             keyboardResumeActive = false
             if (event.deltaY >= 0) {
                 wheelIntentUntil = 0
@@ -1028,7 +1688,7 @@ export function HappyThread(props: {
             }
             lastWheelAt = now
             wheelIntentUntil = now + WHEEL_GESTURE_GAP_MS
-            if (!needsViewportCoverageRef.current() || wheelLatched) {
+            if (!needsViewportCoverageRef.current({ includePreloadMargin: true }) || wheelLatched) {
                 return
             }
             wheelLatched = true
@@ -1037,6 +1697,7 @@ export function HappyThread(props: {
 
         const handleTouchStart = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
+            cancelSearchRecentering()
             keyboardResumeActive = false
             updatePullToLoadState('idle')
             pullStartY = (
@@ -1090,7 +1751,7 @@ export function HappyThread(props: {
         const handleScrollEnd = (event: Event) => {
             if (event.target !== viewport) return
             // Recheck the final geometry before retiring unconsumed demand.
-            if (keyboardResumeActive && needsViewportCoverageRef.current()) {
+            if (keyboardResumeActive && needsViewportCoverageRef.current({ includePreloadMargin: true })) {
                 void requestOlderRef.current('user')
             }
             clearKeyboardIntent()
@@ -1135,13 +1796,15 @@ export function HappyThread(props: {
     }, []) // Stable: no dependencies, reads from refs
 
     const scrollToBottomInstant = useCallback(() => {
+        if (searchTargetHistoryLockRef.current) return
         const viewport = viewportRef.current
         setShowScrollToBottom(false)
         if (viewport) {
             viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
             lastScrollTopRef.current = viewport.scrollTop
+            checkVisibleReceipt()
         }
-    }, [])
+    }, [checkVisibleReceipt])
 
     const scrollToBottomSmooth = useCallback(() => {
         const viewport = viewportRef.current
@@ -1156,6 +1819,22 @@ export function HappyThread(props: {
         }
     }, [])
 
+    const isFollowingTail = useCallback(() => tailScrollInProgressRef.current
+        || (autoScrollEnabledRef.current && atBottomRef.current), [])
+
+    const codeWrapScroll = useMemo(() => ({
+        isFollowingTail,
+        onReflow: () => {
+            const viewport = viewportRef.current
+            if (!viewport) return
+            // Wrapping below the button can change the distance to the tail
+            // without moving scrollTop, so no scroll event will refresh this.
+            setShowScrollToBottom(
+                viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX
+            )
+        }
+    }), [isFollowingTail])
+
     const handleNestedScrollFollowChange = useCallback((followLatest: boolean) => {
         if (!followLatest) {
             clearInitialScrollTimers()
@@ -1165,6 +1844,12 @@ export function HappyThread(props: {
 
     // Scroll to bottom handler for the indicator button
     const scrollToBottom = useCallback(() => {
+        userCancelledInitialTailRef.current = false
+        if (activeSearchTargetId) {
+            dismissSearchTarget()
+        } else {
+            releaseSearchTargetHistoryLock()
+        }
         const viewport = viewportRef.current
         setShowScrollToBottom(false)
         if (viewport) {
@@ -1177,20 +1862,35 @@ export function HappyThread(props: {
             scrollToBottomSmooth()
             lastScrollTopRef.current = viewport.scrollTop
         }
-        if (!atBottomRef.current) {
-            atBottomRef.current = true
+        autoScrollEnabledRef.current = true
+        atBottomRef.current = true
+        if (props.onJumpToTail) {
+            // A historical search window can look like it is already at the
+            // bottom after a clamped/programmatic scroll. Always use the
+            // explicit tail transition so the bounded window is reconciled
+            // with the server's latest messages before the next turn renders.
+            props.onJumpToTail()
+        } else {
             onViewModeChangeRef.current('tail')
         }
-    }, [scrollToBottomSmooth])
+    }, [activeSearchTargetId, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
 
     // Reset state when session changes
     useLayoutEffect(() => {
+        const hasInitialSearchTarget = Boolean(props.initialTargetMessageId?.trim())
+        userCancelledInitialTailRef.current = false
+        searchTargetHistoryLockRef.current = false
         setShowScrollToBottom(false)
         autoScrollEnabledRef.current = true
         tailScrollInProgressRef.current = false
         lastScrollTopRef.current = viewportRef.current?.scrollTop ?? 0
         atBottomRef.current = true
-        onViewModeChangeRef.current('tail')
+        if (hasInitialSearchTarget) {
+            autoScrollEnabledRef.current = false
+            atBottomRef.current = false
+        } else {
+            onViewModeChangeRef.current('tail')
+        }
         forceScrollTokenRef.current = props.forceScrollToken
         pendingScrollRef.current = null
         pullToLoadStateRef.current = 'idle'
@@ -1205,28 +1905,55 @@ export function HappyThread(props: {
         initialScrollSessionRef.current = null
         initialScrollDeadlineRef.current = 0
         clearInitialScrollTimers()
+        clearSearchTargetMarker()
+        clearSearchTargetScrollTimers()
         clearCoverageCheckTimer()
         clearFailureRetryTimer()
+        clearSearchTargetRetryTimer()
+        searchTargetValidatedRequestKeyRef.current = null
+        searchTargetQueryRetryCountRef.current = 0
+        searchTargetContextRetryCountRef.current = 0
+        searchTargetRenderRetryCountRef.current = 0
         settlePendingLoad('transient-stop')
     }, [
         props.sessionId,
         clearInitialScrollTimers,
+        clearSearchTargetMarker,
+        clearSearchTargetRetryTimer,
+        clearSearchTargetScrollTimers,
         clearCoverageCheckTimer,
         clearFailureRetryTimer,
         settlePendingLoad
     ])
 
     useLayoutEffect(() => {
+        // Cached re-entry fast path: a hydrated tail window (usable cursor
+        // kept; not a retained history window — those carry
+        // requiresLatestReset and keep the settle-first gate) already renders
+        // the best available tail rows. Land the initial bottom scroll on the
+        // first frame instead of waiting for the authoritative latest-page
+        // fetch to settle (a 350-450ms network leg), which painted the top of
+        // the window first and then jumped to the bottom. Search-target opens
+        // and history/cold windows keep the original gate below.
+        const cachedTailReady = props.cachedTailFirstFrame === true
         if (
-            initialScrollSessionRef.current === props.sessionId
-            || props.isSyncingTail
+            props.initialTargetMessageId?.trim()
+            || searchTargetHistoryLockRef.current
+            || initialScrollSessionRef.current === props.sessionId
+            || (props.isSyncingTail && !cachedTailReady)
             || props.rawMessagesCount === 0
-            || pendingScrollRef.current
+            || appliedMessagesVersion !== props.messagesVersion
+            || hasBlockingScrollRestore()
         ) {
             return
         }
 
         initialScrollSessionRef.current = props.sessionId
+        if (userCancelledInitialTailRef.current) {
+            initialScrollDeadlineRef.current = 0
+            clearInitialScrollTimers()
+            return
+        }
         autoScrollEnabledRef.current = true
         atBottomRef.current = true
         onViewModeChangeRef.current('tail')
@@ -1238,7 +1965,8 @@ export function HappyThread(props: {
             if (
                 initialScrollSessionRef.current !== props.sessionId
                 || !autoScrollEnabledRef.current
-                || pendingScrollRef.current
+                || searchTargetHistoryLockRef.current
+                || hasBlockingScrollRestore()
             ) {
                 return
             }
@@ -1246,22 +1974,307 @@ export function HappyThread(props: {
         }, delay))
     }, [
         props.sessionId,
+        props.initialTargetMessageId,
         props.isSyncingTail,
+        props.cachedTailFirstFrame,
         props.rawMessagesCount,
         props.messagesVersion,
+        appliedMessagesVersion,
         scrollToBottomInstant,
-        clearInitialScrollTimers
+        clearInitialScrollTimers,
+        hasBlockingScrollRestore
+    ])
+
+    useLayoutEffect(() => {
+        const targetMessageId = activeSearchTargetId
+        if (!targetMessageId) {
+            const preserveScrollTimers = preserveSearchTargetScrollOnReleaseRef.current
+                || searchTargetScrollCleanupTimerRef.current !== null
+            preserveSearchTargetScrollOnReleaseRef.current = false
+            releaseSearchTargetHistoryLock({ preserveScrollTimers })
+            setIsLocatingSearchTarget(false)
+            // The route target is cleared after a successful jump. Reset the
+            // per-target phase so selecting the same search result later can
+            // start a fresh jump instead of being stuck at `complete`.
+            if (searchTargetJumpRef.current !== null) {
+                searchTargetJumpRef.current = null
+                searchTargetValidatedRequestKeyRef.current = null
+                clearSearchTargetRetryTimer()
+                searchTargetQueryRetryCountRef.current = 0
+                searchTargetContextRetryCountRef.current = 0
+                searchTargetRenderRetryCountRef.current = 0
+            }
+            return
+        }
+        const searchRequestKey = `${props.sessionId}\u0000${props.searchRequestId ?? 0}\u0000${targetSearchQuery}`
+        searchTargetHistoryLockRef.current = true
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
+        const previous = searchTargetJumpRef.current
+        if (
+            previous
+            && previous.messageId === targetMessageId
+            && previous.messageQuery === targetSearchQuery
+            && previous.requestId === props.searchRequestId
+            && previous.phase === 'complete'
+        ) {
+            setIsLocatingSearchTarget(false)
+            return
+        }
+        if (
+            previous
+            && previous.messageId === targetMessageId
+            && previous.messageQuery === targetSearchQuery
+            && previous.requestId === props.searchRequestId
+            && previous.phase === 'failed'
+        ) {
+            searchTargetHistoryLockRef.current = false
+            setIsLocatingSearchTarget(false)
+            return
+        }
+        if (
+            props.isSyncingTail
+            || props.isLoadingMoreMessages
+            || (!targetMessageId && props.rawMessagesCount === 0)
+        ) {
+            setIsLocatingSearchTarget(true)
+            return
+        }
+
+        if (
+            !previous
+            || previous.messageId !== targetMessageId
+            || previous.messageQuery !== targetSearchQuery
+            || previous.requestId !== props.searchRequestId
+        ) {
+            clearSearchTargetRetryTimer()
+            clearSearchTargetMarker()
+            clearSearchTargetScrollTimers()
+            preserveSearchTargetScrollOnReleaseRef.current = false
+            searchTargetQueryRetryCountRef.current = 0
+            searchTargetContextRetryCountRef.current = 0
+            searchTargetRenderRetryCountRef.current = 0
+            searchTargetJumpRef.current = {
+                messageId: targetMessageId,
+                messageQuery: targetSearchQuery,
+                requestId: props.searchRequestId,
+                phase: 'idle'
+            }
+        }
+        const jump = searchTargetJumpRef.current
+        if (!jump) {
+            setIsLocatingSearchTarget(false)
+            return
+        }
+        if (jump.phase === 'complete' || jump.phase === 'failed') {
+            setIsLocatingSearchTarget(false)
+            return
+        }
+        setIsLocatingSearchTarget(true)
+        if (jump.phase === 'loading') {
+            return
+        }
+
+        // assistant-ui can still have the previous window's DOM mounted for
+        // one or more renders after the message store publishes a new window.
+        // Do not anchor a search target against that stale DOM: a tail
+        // reconciliation can otherwise clear the route target before the
+        // historical context is rendered, making the jump appear to work and
+        // then snap back to the latest messages.
+        if (
+            appliedMessagesVersion !== props.messagesVersion
+            || appliedHistoryVersion !== props.historyVersion
+        ) {
+            if (searchTargetRenderRetryCountRef.current >= MAX_SEARCH_TARGET_RENDER_RETRIES) {
+                jump.phase = 'failed'
+                dismissSearchTarget()
+                return
+            }
+            if (jump.phase !== 'waiting-render') {
+                jump.phase = 'waiting-runtime'
+            }
+            searchTargetRenderRetryCountRef.current += 1
+            scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+            return
+        }
+
+        // Even when a cached window already renders the target row, refresh
+        // bounded server context once per search request so offline appends or
+        // rewinds update epoch, snapshot head, and forward pagination cursors.
+        const hasValidatedServerContext = !props.onLoadMessageContext
+            || searchTargetValidatedRequestKeyRef.current === searchRequestKey
+        // Pending requests can be synthesized from live agent state without a
+        // stored transcript row. SessionChat has already validated that request,
+        // so a rendered anchor is authoritative; only missing anchors need the
+        // bounded server-context load for unloaded history.
+        const canUseRenderedTarget = hasValidatedServerContext
+            || props.targetHighlightKind === 'pending-request'
+        const target = canUseRenderedTarget
+            ? findConversationMessageAnchor(targetMessageId, targetSearchQuery)
+            : null
+        if (target instanceof HTMLElement) {
+            const targetRange = targetSearchQuery
+                ? findConversationMessageTextRange(target, targetSearchQuery)
+                : null
+            if (
+                targetSearchQuery
+                && !targetRange
+                && searchTargetQueryRetryCountRef.current < MAX_SEARCH_TARGET_QUERY_RETRIES
+            ) {
+                searchTargetQueryRetryCountRef.current += 1
+                scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+                return
+            }
+
+            clearSearchTargetRetryTimer()
+            jump.phase = 'complete'
+            setIsLocatingSearchTarget(false)
+            searchTargetHistoryLockRef.current = true
+            clearInitialScrollTimers()
+            autoScrollEnabledRef.current = false
+            atBottomRef.current = false
+            onViewModeChangeRef.current('history')
+            const matchMarker = targetRange
+                ? createSearchMatchMarker(
+                    targetRange,
+                    targetMessageId
+                )
+                : null
+            if (target instanceof HTMLElement && props.targetHighlightKind === 'pending-request') {
+                let collapsed = target.closest<HTMLDetailsElement>('details')
+                while (collapsed) {
+                    collapsed.open = true
+                    collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null
+                }
+            }
+            scrollSearchTargetIntoView(matchMarker ?? target, viewportRef.current)
+            scheduleSearchTargetScroll(targetMessageId, targetSearchQuery, target)
+            if (!matchMarker) {
+                if (props.targetHighlightKind === 'pending-request') {
+                    for (const previous of Array.from(document.querySelectorAll<HTMLElement>(
+                        `.${PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS}`
+                    ))) {
+                        previous.classList.remove(PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS)
+                    }
+                    void target.offsetWidth
+                    target.classList.add(PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS)
+                    if (pendingRequestTargetCleanupTimerRef.current !== null) {
+                        window.clearTimeout(pendingRequestTargetCleanupTimerRef.current)
+                    }
+                    pendingRequestTargetCleanupTimerRef.current = window.setTimeout(() => {
+                        target.classList.remove(PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS)
+                        pendingRequestTargetCleanupTimerRef.current = null
+                    }, 1_800)
+                } else {
+                    target.classList.add(SEARCH_TARGET_HIGHLIGHT_CLASS)
+                }
+            }
+            preserveSearchTargetScrollOnReleaseRef.current = props.targetHighlightKind === 'pending-request'
+            props.onInitialTargetConsumed?.()
+            return
+        }
+
+        // The context response is committed to the message window before
+        // assistant-ui has necessarily rendered its message components. Keep
+        // the target alive and wait for a later runtime/version or DOM retry;
+        // do not issue a second context request during this hand-off window.
+        if (jump.phase === 'waiting-render') {
+            if (searchTargetRenderRetryCountRef.current >= MAX_SEARCH_TARGET_RENDER_RETRIES) {
+                jump.phase = 'failed'
+                dismissSearchTarget()
+                return
+            }
+            searchTargetRenderRetryCountRef.current += 1
+            scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+            return
+        }
+
+        if (!props.onLoadMessageContext) {
+            jump.phase = 'failed'
+            dismissSearchTarget()
+            return
+        }
+
+        jump.phase = 'loading'
+        setIsLocatingSearchTarget(true)
+        const searchRequestId = props.searchRequestId
+        void props.onLoadMessageContext(targetMessageId).then((loaded) => {
+            const current = searchTargetJumpRef.current
+            if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
+            if (!loaded) {
+                // A false result can be a transient busy/invalidated window.
+                // Retry a few times while preserving the route target instead
+                // of silently consuming it and leaving the user at the tail.
+                if (searchTargetContextRetryCountRef.current < MAX_SEARCH_TARGET_CONTEXT_RETRIES) {
+                    searchTargetContextRetryCountRef.current += 1
+                    current.phase = 'idle'
+                    scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+                } else {
+                    current.phase = 'failed'
+                    dismissSearchTarget()
+                }
+                return
+            }
+            searchTargetValidatedRequestKeyRef.current = searchRequestKey
+            current.phase = 'waiting-render'
+            searchTargetRenderRetryCountRef.current = 0
+            setSearchTargetRetryVersion((version) => version + 1)
+        }).catch(() => {
+            const current = searchTargetJumpRef.current
+            if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
+            if (searchTargetContextRetryCountRef.current < MAX_SEARCH_TARGET_CONTEXT_RETRIES) {
+                searchTargetContextRetryCountRef.current += 1
+                current.phase = 'idle'
+                scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+            } else {
+                current.phase = 'failed'
+                dismissSearchTarget()
+            }
+        })
+    }, [
+        activeSearchTargetId,
+        clearInitialScrollTimers,
+        clearSearchTargetMarker,
+        clearSearchTargetRetryTimer,
+        clearSearchTargetScrollTimers,
+        dismissSearchTarget,
+        releaseSearchTargetHistoryLock,
+        scheduleSearchTargetRetry,
+        scheduleSearchTargetScroll,
+        appliedHistoryVersion,
+        appliedMessagesVersion,
+        props.historyVersion,
+        props.isLoadingMoreMessages,
+        props.isSyncingTail,
+        props.messagesVersion,
+        props.onInitialTargetConsumed,
+        props.onLoadMessageContext,
+        props.rawMessagesCount,
+        props.searchRequestId,
+        searchTargetRetryVersion,
+        targetSearchQuery
     ])
 
     useEffect(() => {
         return () => {
             historyLoaderRef.current.runId += 1
             clearInitialScrollTimers()
+            clearSearchTargetMarker()
+            clearSearchTargetScrollTimers()
             clearCoverageCheckTimer()
             clearFailureRetryTimer()
+            clearSearchTargetRetryTimer()
             settlePendingLoad('transient-stop')
         }
-    }, [clearInitialScrollTimers, clearCoverageCheckTimer, clearFailureRetryTimer, settlePendingLoad])
+    }, [
+        clearInitialScrollTimers,
+        clearSearchTargetMarker,
+        clearSearchTargetRetryTimer,
+        clearSearchTargetScrollTimers,
+        clearCoverageCheckTimer,
+        clearFailureRetryTimer,
+        settlePendingLoad
+    ])
 
     useEffect(() => {
         if (forceScrollTokenRef.current === props.forceScrollToken) {
@@ -1271,11 +2284,19 @@ export function HappyThread(props: {
         scrollToBottom()
     }, [props.forceScrollToken, scrollToBottom])
 
-    const needsViewportCoverage = useCallback((): boolean => {
+    const needsViewportCoverage = useCallback((options?: { includePreloadMargin?: boolean }): boolean => {
         const viewport = viewportRef.current
         const sentinel = topSentinelRef.current
-        if (!viewport || !sentinel) {
+        if (!viewport || !sentinel || viewport.clientHeight <= 0) {
             return false
+        }
+        const isPinnedAtTail = autoScrollEnabledRef.current
+            && atBottomRef.current
+            && !searchTargetHistoryLockRef.current
+            && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AUTO_SCROLL_RESUME_THRESHOLD_PX
+        const includePreloadMargin = options?.includePreloadMargin ?? !isPinnedAtTail
+        if (!includePreloadMargin) {
+            return viewport.scrollHeight <= viewport.clientHeight + 1
         }
         const viewportRect = viewport.getBoundingClientRect()
         const sentinelRect = sentinel.getBoundingClientRect()
@@ -1297,11 +2318,15 @@ export function HappyThread(props: {
         const delay = getHistoryCoverageRetryDelay(initialScrollDeadlineRef.current, Date.now())
         coverageCheckTimerRef.current = window.setTimeout(() => {
             coverageCheckTimerRef.current = null
-            if (needsViewportCoverage()) {
+            if (
+                !searchTargetHistoryLockRef.current
+                && isReadyForAutomaticCoverage()
+                && needsViewportCoverage()
+            ) {
                 void requestOlderRef.current('coverage')
             }
         }, delay)
-    }, [clearCoverageCheckTimer, needsViewportCoverage])
+    }, [clearCoverageCheckTimer, isReadyForAutomaticCoverage, needsViewportCoverage])
 
     const startHistoryLoadAttempt = useCallback((runId: number): void => {
         const state = historyLoaderRef.current
@@ -1332,7 +2357,12 @@ export function HappyThread(props: {
             }
         }
 
-        if (state.source !== 'consumer' && !needsViewportCoverage()) {
+        if (state.source === 'coverage' && !isReadyForAutomaticCoverage()) {
+            finishStoppedAttempt(state, 'transient-stop')
+            return
+        }
+        const includePreloadMargin = state.source === 'user' ? true : undefined
+        if (state.source !== 'consumer' && !needsViewportCoverage({ includePreloadMargin })) {
             finishStoppedAttempt(state, 'transient-stop')
             return
         }
@@ -1352,14 +2382,25 @@ export function HappyThread(props: {
         }
 
         clearFailureRetryTimer()
+        const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+        const preserveTail = state.source === 'coverage'
+            && autoScrollEnabledRef.current
+            && atBottomRef.current
+            && !searchTargetHistoryLockRef.current
+            && distanceFromBottom <= AUTO_SCROLL_RESUME_THRESHOLD_PX
+        const anchor = captureScrollAnchor(viewport)
         pendingScrollRef.current = {
             runId,
-            anchor: captureScrollAnchor(viewport),
+            anchor,
+            prependFirstCardMetrics: capturePrependFirstCardMetrics(viewport, anchor),
             scrollTop: viewport.scrollTop,
             scrollHeight: viewport.scrollHeight,
-            targetHistoryVersion: null
+            targetHistoryVersion: null,
+            preserveTail
         }
-        autoScrollEnabledRef.current = false
+        if (!preserveTail) {
+            autoScrollEnabledRef.current = false
+        }
         historyLoaderRef.current = { ...state, phase: 'loading' }
 
         void (async () => {
@@ -1376,7 +2417,10 @@ export function HappyThread(props: {
                     ) {
                         return false
                     }
-                    if (current.source !== 'consumer' && !needsViewportCoverage()) {
+                    if (
+                        current.source !== 'consumer'
+                        && !needsViewportCoverage({ includePreloadMargin: current.source === 'user' ? true : undefined })
+                    ) {
                         return false
                     }
                     pending.targetHistoryVersion = historyVersion
@@ -1444,6 +2488,7 @@ export function HappyThread(props: {
         })()
     }, [
         clearFailureRetryTimer,
+        isReadyForAutomaticCoverage,
         needsViewportCoverage,
         scheduleCoverageAfterSettling,
         settlePendingLoad
@@ -1451,7 +2496,27 @@ export function HappyThread(props: {
     startHistoryLoadAttemptRef.current = startHistoryLoadAttempt
 
     const requestOlder = useCallback((source: HistoryLoadSource): Promise<OlderHistoryLoadResult> => {
+        const viewport = viewportRef.current
+        const movedAwayFromBottom = viewport != null
+            && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX
+        const disableTailFollowingForUser = () => {
+            initialScrollDeadlineRef.current = 0
+            clearInitialScrollTimers()
+            userCancelledInitialTailRef.current = true
+            autoScrollEnabledRef.current = false
+            if (pendingScrollRef.current && historyLoaderRef.current.runId === pendingScrollRef.current.runId) {
+                pendingScrollRef.current.preserveTail = false
+            }
+        }
+
+        if (source === 'user' && movedAwayFromBottom) {
+            disableTailFollowingForUser()
+        }
+
         if (pendingLoadPromiseRef.current) {
+            if (source === 'user') {
+                disableTailFollowingForUser()
+            }
             return pendingLoadPromiseRef.current
         }
 
@@ -1460,14 +2525,17 @@ export function HappyThread(props: {
             if (state.autoPaused) {
                 return Promise.resolve('terminal-stop')
             }
-            if (isInitialScrollSettling() || !needsViewportCoverage()) {
+            if (
+                !isReadyForAutomaticCoverage()
+                || (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail())
+                || !needsViewportCoverage()
+            ) {
                 return Promise.resolve('transient-stop')
             }
         } else {
-            // Explicit consumers must not be swallowed by the initial
-            // scroll-to-bottom settling window.
-            initialScrollDeadlineRef.current = 0
-            clearInitialScrollTimers()
+            if (!hasMoreMessagesRef.current) {
+                return Promise.resolve('terminal-stop')
+            }
             if (source === 'user' && state.autoPaused) {
                 state = { ...state, autoPaused: false }
                 historyLoaderRef.current = state
@@ -1478,12 +2546,23 @@ export function HappyThread(props: {
             state.phase !== 'idle'
             || isSyncingTailRef.current
             || isLoadingMoreRef.current
-            || !viewportRef.current
+            || !viewport
         ) {
             return Promise.resolve('transient-stop')
         }
         if (!hasMoreMessagesRef.current) {
             return Promise.resolve('terminal-stop')
+        }
+
+        if (source !== 'coverage') {
+            // Explicit consumers must not be swallowed by the initial
+            // scroll-to-bottom settling window once a load actually starts.
+            if (source === 'user') {
+                disableTailFollowingForUser()
+            } else {
+                initialScrollDeadlineRef.current = 0
+                clearInitialScrollTimers()
+            }
         }
 
         clearCoverageCheckTimer()
@@ -1507,6 +2586,8 @@ export function HappyThread(props: {
         clearFailureRetryTimer,
         clearInitialScrollTimers,
         isInitialScrollSettling,
+        canBypassInitialSettlingForUncoveredTail,
+        isReadyForAutomaticCoverage,
         needsViewportCoverage
     ])
     requestOlderRef.current = requestOlder
@@ -1535,10 +2616,16 @@ export function HappyThread(props: {
     }, [loadOlderForOutline, props.onOutlineItemClick, props.onOutlineOpenChange])
 
     useEffect(() => {
+        if (searchTargetHistoryLockRef.current) {
+            clearCoverageCheckTimer()
+            return
+        }
         if (
             !props.hasMoreMessages
             || props.isSyncingTail
             || props.isLoadingMoreMessages
+            || appliedMessagesVersion !== props.messagesVersion
+            || (props.rawMessagesCount > 0 && isAwaitingInitialTailCommit())
         ) {
             clearCoverageCheckTimer()
             return
@@ -1546,7 +2633,7 @@ export function HappyThread(props: {
         if (!needsViewportCoverage()) {
             return
         }
-        if (isInitialScrollSettling()) {
+        if (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail()) {
             scheduleCoverageAfterSettling()
             return
         }
@@ -1555,12 +2642,79 @@ export function HappyThread(props: {
         props.hasMoreMessages,
         props.isSyncingTail,
         props.isLoadingMoreMessages,
+        props.rawMessagesCount,
         props.messagesVersion,
+        appliedMessagesVersion,
+        isAwaitingInitialTailCommit,
         isInitialScrollSettling,
+        canBypassInitialSettlingForUncoveredTail,
         needsViewportCoverage,
         scheduleCoverageAfterSettling,
         clearCoverageCheckTimer
     ])
+
+    useEffect(() => {
+        // Width changes (opening/resizing/closing the files panel, dragging the
+        // sidebar, resizing the window) rewrap every message, so the same
+        // scrollTop shows a different message. Row-level scroll anchoring is
+        // disabled (see index.css), and the tail-follow observer below only
+        // handles a viewport pinned to the bottom. Remember the first visible
+        // message while the user reads, and put it back after a width reflow.
+        const content = contentRef.current
+        const viewport = viewportRef.current
+        if (!content || !viewport || typeof ResizeObserver === 'undefined') {
+            return
+        }
+
+        // While the tail is followed the other observer pins the bottom, so
+        // skip the per-message scan.
+        // Besides the pixel offset, keep how far into the anchored message the
+        // viewport top sits: the message itself rewraps too, so a reader deep
+        // inside a long reply must land at the same relative spot in it.
+        const captureReadingAnchor = (preferredId?: string | null): (ScrollAnchor & { height: number }) | null => {
+            if (isFollowingTail()) return null
+            const captured = captureScrollAnchor(viewport, preferredId)
+            const element = captured ? document.getElementById(captured.id) : null
+            return captured && element ? { ...captured, height: element.getBoundingClientRect().height } : null
+        }
+        let anchor = captureReadingAnchor()
+        let lastWidth = content.getBoundingClientRect().width
+        let frame: number | null = null
+        const handleScroll = () => {
+            if (frame !== null) return
+            frame = requestAnimationFrame(() => {
+                frame = null
+                // Mid-drag, the width may already have changed again: leave the
+                // pre-reflow anchor for the observer to restore first.
+                if (content.getBoundingClientRect().width !== lastWidth) return
+                anchor = captureReadingAnchor(anchor?.id)
+            })
+        }
+        viewport.addEventListener('scroll', handleScroll, { passive: true })
+
+        const observer = new ResizeObserver(() => {
+            const width = content.getBoundingClientRect().width
+            const widthChanged = width !== lastWidth
+            lastWidth = width
+            // A settled search result keeps its history lock, and its row is
+            // the visible anchor, so it stays in view through the reflow too.
+            if (widthChanged && anchor && !isFollowingTail() && !hasBlockingScrollRestore()) {
+                const element = document.getElementById(anchor.id)
+                const height = element?.getBoundingClientRect().height ?? 0
+                const topOffset = anchor.topOffset < 0 && anchor.height > 0 && height > 0
+                    ? anchor.topOffset * (height / anchor.height)
+                    : anchor.topOffset
+                restoreScrollAnchor(viewport, { id: anchor.id, topOffset })
+            }
+            anchor = captureReadingAnchor(anchor?.id)
+        })
+        observer.observe(content)
+        return () => {
+            observer.disconnect()
+            viewport.removeEventListener('scroll', handleScroll)
+            if (frame !== null) cancelAnimationFrame(frame)
+        }
+    }, [hasBlockingScrollRestore, isFollowingTail])
 
     useEffect(() => {
         const content = contentRef.current
@@ -1574,20 +2728,26 @@ export function HappyThread(props: {
             // content may resize). Keep a smooth tail jump aligned with the
             // newest content until it reaches the bottom; otherwise the
             // browser's original smooth-scroll target can become stale.
-            if (tailScrollInProgressRef.current && !pendingScrollRef.current) {
+            if (tailScrollInProgressRef.current && !hasBlockingScrollRestore()) {
                 scrollToBottomSmooth()
             } else if (
                 autoScrollEnabledRef.current
                 && atBottomRef.current
-                && !pendingScrollRef.current
+                && !searchTargetHistoryLockRef.current
+                && !hasBlockingScrollRestore()
             ) {
                 scrollToBottomInstant()
             }
             // Late content growth can leave the viewport near the top without
             // a scroll event. Submit demand through the same controller; an
             // in-flight load, backoff, or paused run remains exclusive.
-            if (!pendingScrollRef.current && needsViewportCoverage()) {
-                if (isInitialScrollSettling()) {
+            if (
+                !searchTargetHistoryLockRef.current
+                && !hasBlockingScrollRestore()
+                && isReadyForAutomaticCoverage()
+                && needsViewportCoverage()
+            ) {
+                if (isInitialScrollSettling() && !canBypassInitialSettlingForUncoveredTail()) {
                     scheduleCoverageAfterSettling()
                 } else {
                     void requestOlderRef.current('coverage')
@@ -1600,9 +2760,23 @@ export function HappyThread(props: {
         scrollToBottomInstant,
         scrollToBottomSmooth,
         isInitialScrollSettling,
+        canBypassInitialSettlingForUncoveredTail,
+        hasBlockingScrollRestore,
+        isReadyForAutomaticCoverage,
         needsViewportCoverage,
         scheduleCoverageAfterSettling
     ])
+
+    useLayoutEffect(() => {
+        const forwardAnchor = pendingForwardAnchorRef.current
+        if (forwardAnchor) {
+            const forwardViewport = viewportRef.current
+            if (forwardViewport && restoreScrollAnchor(forwardViewport, forwardAnchor)) {
+                lastScrollTopRef.current = forwardViewport.scrollTop
+            }
+            pendingForwardAnchorRef.current = null
+        }
+    }, [appliedHistoryVersion])
 
     useLayoutEffect(() => {
         const pending = pendingScrollRef.current
@@ -1617,10 +2791,35 @@ export function HappyThread(props: {
             ) {
                 return
             }
-            const restoredByAnchor = pending.anchor ? restoreScrollAnchor(viewport, pending.anchor) : false
-            if (!restoredByAnchor) {
-                const delta = viewport.scrollHeight - pending.scrollHeight
-                viewport.scrollTop = pending.scrollTop + delta
+            const shouldPreserveTail = pending.preserveTail
+                && autoScrollEnabledRef.current
+                && atBottomRef.current
+                && !searchTargetHistoryLockRef.current
+            if (shouldPreserveTail) {
+                scrollToBottomInstant()
+            } else {
+                let restoredByAnchor = false
+                if (pending.anchor) {
+                    const target = document.getElementById(pending.anchor.id)
+                    if (target && viewport.contains(target)) {
+                        const metrics = pending.prependFirstCardMetrics
+                        if (metrics && metrics.height > 0) {
+                            const viewportRect = viewport.getBoundingClientRect()
+                            const targetRect = target.getBoundingClientRect()
+                            if (targetRect.height > metrics.height + 1) {
+                                viewport.scrollTop += targetRect.bottom - viewportRect.top - metrics.bottomOffset
+                                restoredByAnchor = true
+                            }
+                        }
+                        if (!restoredByAnchor) {
+                            restoredByAnchor = restoreScrollAnchor(viewport, pending.anchor)
+                        }
+                    }
+                }
+                if (!restoredByAnchor) {
+                    const delta = viewport.scrollHeight - pending.scrollHeight
+                    viewport.scrollTop = pending.scrollTop + delta
+                }
             }
             const loaderState = historyLoaderRef.current
             if (loaderState.runId !== pending.runId || loaderState.phase !== 'awaiting-render') {
@@ -1643,13 +2842,19 @@ export function HappyThread(props: {
             settlePendingLoad('loaded')
             return
         }
-        if (atBottomRef.current && autoScrollEnabledRef.current) {
+        if (
+            !searchTargetHistoryLockRef.current
+            && atBottomRef.current
+            && autoScrollEnabledRef.current
+            && !hasBlockingScrollRestore()
+        ) {
             scrollToBottomInstant()
         }
     }, [
         appliedMessagesVersion,
         appliedHistoryVersion,
         scrollToBottomInstant,
+        hasBlockingScrollRestore,
         settlePendingLoad,
         clearFailureRetryTimer
     ])
@@ -1723,38 +2928,129 @@ export function HappyThread(props: {
         })
     }, [props.session])
 
+    const codexPlanProposalId = props.session.active && props.session.metadata?.capabilities?.concurrentClients
+        ? props.session.agentState?.codexPlanProposalId : null
+    const stableCallbacks = useStableChatCallbacks({
+        onRefresh: props.onRefresh,
+        onContinuePlan: props.onContinuePlan,
+        onRetryMessage: props.onRetryMessage,
+        onBranchConversation: props.onBranchConversation,
+        onForkConversation: props.onForkConversation,
+        onRewindConversation: props.onRewindConversation,
+        onShareTurn: handleShareTurn,
+        onNestedScrollFollowChange: handleNestedScrollFollowChange,
+        loadOlderMessagesPreservingScroll: loadOlderFromConsumer
+    })
+    const chatContextValue = useMemo<HappyChatContextValue>(() => ({
+        api: props.api,
+        sessionId: props.sessionId,
+        metadata: props.metadata,
+        terminalToolDisplayMode,
+        showSessionSummaryInChat,
+        inputTranslationEnabled: inputTranslation.enabled,
+        disabled: props.disabled,
+        onRefresh: stableCallbacks.onRefresh,
+        codexPlanProposalId,
+        onContinuePlan: props.onContinuePlan ? stableCallbacks.onContinuePlan : undefined,
+        onRetryMessage: props.onRetryMessage ? stableCallbacks.onRetryMessage : undefined,
+        historyActionPending: props.historyActionPending,
+        allowInactiveFork: props.allowInactiveFork,
+        onBranchConversation: props.onBranchConversation ? stableCallbacks.onBranchConversation : undefined,
+        onForkConversation: props.onForkConversation ? stableCallbacks.onForkConversation : undefined,
+        onRewindConversation: props.onRewindConversation ? stableCallbacks.onRewindConversation : undefined,
+        isLatestCompletedBoundary: props.isLatestCompletedBoundary,
+        assistantForkPoints: props.assistantForkPoints,
+        onShareTurn: stableCallbacks.onShareTurn,
+        hasMoreMessages: props.hasMoreMessages,
+        isSyncingTail: props.isSyncingTail,
+        isLoadingMoreMessages: props.isLoadingMoreMessages,
+        onNestedScrollFollowChange: stableCallbacks.onNestedScrollFollowChange,
+        loadOlderMessagesPreservingScroll: stableCallbacks.loadOlderMessagesPreservingScroll
+    }), [
+        props.api, props.sessionId, props.metadata, terminalToolDisplayMode, showSessionSummaryInChat,
+        inputTranslation.enabled, props.disabled, stableCallbacks, codexPlanProposalId,
+        Boolean(props.onContinuePlan), Boolean(props.onRetryMessage), props.historyActionPending,
+        props.allowInactiveFork, Boolean(props.onBranchConversation), Boolean(props.onForkConversation),
+        Boolean(props.onRewindConversation), props.isLatestCompletedBoundary, props.assistantForkPoints,
+        props.hasMoreMessages, props.isSyncingTail, props.isLoadingMoreMessages
+    ])
+
     return (
-        <HappyChatProvider value={{
-            api: props.api,
-            sessionId: props.sessionId,
-            metadata: props.metadata,
-            terminalToolDisplayMode,
-            showSessionSummaryInChat,
-            disabled: props.disabled,
-            onRefresh: props.onRefresh,
-            codexPlanProposalId: props.session.active && props.session.metadata?.capabilities?.concurrentClients
-                ? props.session.agentState?.codexPlanProposalId : null,
-            onContinuePlan: props.onContinuePlan,
-            onRetryMessage: props.onRetryMessage,
-            historyActionPending: props.historyActionPending,
-            onForkConversation: props.onForkConversation,
-            onRewindConversation: props.onRewindConversation,
-            isLatestCompletedBoundary: props.isLatestCompletedBoundary,
-            onShareTurn: handleShareTurn,
-            hasMoreMessages: props.hasMoreMessages,
-            isSyncingTail: props.isSyncingTail,
-            isLoadingMoreMessages: props.isLoadingMoreMessages,
-            onNestedScrollFollowChange: handleNestedScrollFollowChange,
-            loadOlderMessagesPreservingScroll: loadOlderFromConsumer
-        }}>
+        <HappyChatProvider codeWrapScroll={codeWrapScroll} value={chatContextValue}>
             <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col relative">
-                {!props.isSyncingTail && (
+                {hasSearchTarget ? (
+                    <div
+                        data-testid="search-match-navigation"
+                        role="group"
+                        aria-label={t('misc.searchMatchNavigation')}
+                        className="pointer-events-auto absolute left-3 right-3 top-3 z-20 flex justify-center"
+                    >
+                        <div className="flex min-w-0 max-w-full items-center gap-1 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/95 px-1.5 py-1 text-xs text-[var(--app-fg)] shadow-sm backdrop-blur">
+                            <span className="min-w-0 max-w-[10rem] truncate px-1.5 text-[var(--app-hint)]" title={targetSearchQuery}>
+                                “{targetSearchQuery}”
+                            </span>
+                            <span className="shrink-0 tabular-nums text-[var(--app-hint)]">
+                                {t('misc.searchMatches', {
+                                    current: searchMatchCurrentLabel,
+                                    total: searchMatchTotalLabel
+                                })}
+                            </span>
+                            <button
+                                type="button"
+                                aria-label={t('misc.previousSearchMatch')}
+                                disabled={searchMatches.length === 0}
+                                onClick={() => navigateSearchMatch(-1)}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm leading-none text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] disabled:cursor-default disabled:opacity-35"
+                            >
+                                <span aria-hidden="true">↑</span>
+                            </button>
+                            <button
+                                type="button"
+                                aria-label={t('misc.nextSearchMatch')}
+                                disabled={searchMatches.length === 0}
+                                onClick={() => navigateSearchMatch(1)}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm leading-none text-[var(--app-fg)] hover:bg-[var(--app-secondary-bg)] disabled:cursor-default disabled:opacity-35"
+                            >
+                                <span aria-hidden="true">↓</span>
+                            </button>
+                            <button
+                                type="button"
+                                aria-label={t('misc.closeSearch')}
+                                onClick={dismissSearchTarget}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)]"
+                            >
+                                <CloseIcon className="h-3.5 w-3.5" />
+                            </button>
+                        </div>
+                    </div>
+                ) : null}
+                {isLocatingSearchTarget ? (
+                    <div
+                        data-testid="search-target-status"
+                        role="status"
+                        aria-live="polite"
+                        className={`pointer-events-none absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/90 px-2.5 py-1 text-xs text-[var(--app-hint)] shadow-sm backdrop-blur ${hasSearchTarget ? 'top-12' : 'top-3'}`}
+                    >
+                        <Spinner size="sm" label={null} className="text-current" />
+                        <span>{t('misc.locatingMessage')}</span>
+                    </div>
+                ) : props.isCatchingUpFromCache && props.rawMessagesCount > 0 ? (
+                    <div
+                        data-testid="tail-sync-status"
+                        role="status"
+                        aria-live="polite"
+                        className={`pointer-events-none absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/90 px-2.5 py-1 text-xs text-[var(--app-hint)] shadow-sm backdrop-blur ${hasSearchTarget ? 'top-12' : 'top-3'}`}
+                    >
+                        <Spinner size="sm" label={null} className="text-current" />
+                        <span>{t('misc.syncingLatest')}</span>
+                    </div>
+                ) : !props.isSyncingTail && (
                     props.isLoadingMoreMessages || pullToLoadState !== 'idle'
                 ) ? (
                     <div
                         role="status"
                         aria-live="polite"
-                        className="pointer-events-none absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/90 px-2.5 py-1 text-xs text-[var(--app-hint)] shadow-sm backdrop-blur"
+                        className={`pointer-events-none absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--app-border)] bg-[var(--app-bg)]/90 px-2.5 py-1 text-xs text-[var(--app-hint)] shadow-sm backdrop-blur ${hasSearchTarget ? 'top-12' : 'top-3'}`}
                     >
                         {props.isLoadingMoreMessages ? (
                             <Spinner size="sm" label={null} className="text-current" />
@@ -1799,7 +3095,7 @@ export function HappyThread(props: {
                                     ) : null}
                                 </>
                             )}
-                            <div className="happy-thread-messages flex flex-col gap-3">
+                            <div ref={messagesRef} className="happy-thread-messages flex flex-col gap-3">
                                 <ThreadMessagesById components={THREAD_MESSAGE_COMPONENTS} />
                             </div>
                         </div>
@@ -1836,6 +3132,7 @@ export function HappyThread(props: {
                     metadataItems={shareMetadataItems}
                     sourceSnapshots={shareTurn?.snapshots ?? []}
                     sourceContentWidth={shareTurn?.sourceContentWidth ?? null}
+                    getGeneratedMediaBlob={getGeneratedMediaBlob}
                     onClose={() => setShareTurn(null)}
                 />
             </ThreadPrimitive.Root>

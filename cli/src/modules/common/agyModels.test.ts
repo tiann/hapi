@@ -10,6 +10,7 @@ import {
     _parseAgyModelsOutputForTests,
     _resetAgyModelsCacheForTests,
     listAgyModels,
+    probeAgySignIn,
     setAgyCatalogChangeListener
 } from './agyModels'
 
@@ -168,7 +169,7 @@ describe('listAgyModels live probe', () => {
 
         child.stdout.emit('data', Buffer.from(`${JSON_LISTING}\n`))
         child.stderr.emit('data', Buffer.from('Fetching available models...\n'))
-        child.emit('exit', 0)
+        child.emit('close', 0)
         const result = await resultPromise
         expect(result.success).toBe(true)
         expect(result.availableModels).toEqual([
@@ -190,10 +191,10 @@ describe('listAgyModels live probe', () => {
         const resultPromise = listAgyModels()
 
         rejecting.stderr.emit('data', Buffer.from('flags provided but not defined: -output-format\n'))
-        rejecting.emit('exit', 1)
+        rejecting.emit('close', 1)
         await Promise.resolve()
         plain.stdout.emit('data', Buffer.from('gemini-3.6-flash-low\n'))
-        plain.emit('exit', 0)
+        plain.emit('close', 0)
 
         const result = await resultPromise
         expect(spawnMock).toHaveBeenCalledTimes(2)
@@ -209,7 +210,7 @@ describe('listAgyModels live probe', () => {
         const resultPromise = listAgyModels()
 
         child.stdout.emit('data', Buffer.from(`${JSON_LISTING}\n`))
-        child.emit('exit', 0)
+        child.emit('close', 0)
         await resultPromise
         expect(spawnMock).toHaveBeenCalledTimes(1)
     })
@@ -220,14 +221,14 @@ describe('listAgyModels live probe', () => {
         const resultPromise = listAgyModels()
 
         child.stdout.emit('data', Buffer.from('gemini-3.6-flash-low\n'))
-        child.emit('exit', 0)
+        child.emit('close', 0)
         await expect(resultPromise).resolves.toMatchObject({
             success: true,
             availableModels: [{ modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' }]
         })
     })
 
-    it('kills a timed-out PATH probe once and settles once despite a late exit', async () => {
+    it('kills a timed-out PATH probe once and settles once despite a late close', async () => {
         vi.useFakeTimers()
         const child = fakeChild()
         spawnMock.mockReturnValue(child)
@@ -238,8 +239,28 @@ describe('listAgyModels live probe', () => {
         expect(child.kill).toHaveBeenCalledTimes(1)
         expect(result.success).toBe(true)
         expect(result.availableModels?.length).toBeGreaterThan(0)
-        child.emit('exit', 0)
+        child.emit('close', 0)
         expect(child.kill).toHaveBeenCalledTimes(1)
+    })
+
+    it('returns the listing shortly after agy exits while a background child holds the pipes', async () => {
+        vi.useFakeTimers()
+        const child = fakeChild()
+        spawnMock.mockReturnValue(child)
+        const resultPromise = listAgyModels()
+
+        child.stdout.emit('data', Buffer.from(`${JSON_LISTING}\n`))
+        child.emit('exit', 0)
+        // No close: a descendant still holds stdout and stderr.
+        await vi.advanceTimersByTimeAsync(15_000)
+        const result = await resultPromise
+        expect(child.kill).not.toHaveBeenCalled()
+        expect(result.availableModels).toEqual([
+            { modelId: 'gemini-3.7-flash-high', name: 'Gemini 3.7 Flash (High)' },
+            { modelId: 'gemini-3.7-flash-medium', name: 'Gemini 3.7 Flash (Medium)' },
+            { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' },
+            { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }
+        ])
     })
 
     it('settles once when spawn error races with exit', async () => {
@@ -247,11 +268,93 @@ describe('listAgyModels live probe', () => {
         spawnMock.mockReturnValue(child)
         const resultPromise = listAgyModels()
         child.emit('error', new Error('missing'))
-        child.emit('exit', 1)
+        child.emit('close', 1)
         const result = await resultPromise
         expect(result.success).toBe(true)
         expect(result.availableModels?.length).toBeGreaterThan(0)
     })
+})
+
+describe('Windows ACP startup probe cleanup', () => {
+    it.each(['nonzero exit', 'timeout', 'spawn error', 'missing taskkill PID', 'CLI exit during taskkill', 'CLI exit during probe', 'success'] as const)(
+        'cleans up an unreferenced probe on Windows (%s)',
+        async (outcome) => {
+            const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+            vi.useFakeTimers()
+            const probe = Object.assign(fakeChild(), {
+                pid: 42,
+                unref: vi.fn(),
+                stdout: { on: vi.fn(), destroy: vi.fn() },
+                stderr: { on: vi.fn(), destroy: vi.fn() },
+            })
+            const taskkill = Object.assign(fakeChild(), {
+                pid: outcome === 'missing taskkill PID' ? undefined : 43,
+                unref: vi.fn(),
+            })
+            spawnMock.mockReturnValueOnce(probe).mockReturnValueOnce(taskkill)
+            const abort = new AbortController()
+            const exitListeners = process.listeners('exit')
+            try {
+                const result = probeAgySignIn(abort.signal)
+                if (outcome === 'CLI exit during probe') {
+                    const exit = process.listeners('exit').find((listener) => !exitListeners.includes(listener))
+                    expect(exit).toBeDefined()
+                    exit?.(0)
+                } else {
+                    abort.abort()
+                }
+                await expect(result).resolves.toBe('inconclusive')
+                expect(spawnMock).toHaveBeenLastCalledWith(
+                    expect.stringMatching(/taskkill\.exe$/i),
+                    ['/PID', '42', '/T', '/F'],
+                    expect.objectContaining({ stdio: 'ignore', windowsHide: true })
+                )
+                expect(probe.stdout.destroy).toHaveBeenCalledOnce()
+                expect(probe.stderr.destroy).toHaveBeenCalledOnce()
+                expect(probe.unref).toHaveBeenCalledOnce()
+                expect(taskkill.unref).toHaveBeenCalledOnce()
+
+                if (outcome === 'nonzero exit') taskkill.emit('exit', 1)
+                if (outcome === 'timeout') await vi.runAllTimersAsync()
+                if (outcome === 'spawn error') taskkill.emit('error', new Error('taskkill unavailable'))
+                if (outcome === 'missing taskkill PID') {
+                    expect(probe.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+                    taskkill.emit('error', new Error('taskkill unavailable'))
+                }
+                if (outcome === 'CLI exit during taskkill') {
+                    for (const exit of process.listeners('exit')) {
+                        if (!exitListeners.includes(exit)) exit(0)
+                    }
+                }
+                const treeSucceeded = outcome === 'success' || outcome.startsWith('CLI exit')
+                if (treeSucceeded) {
+                    expect(taskkill.kill).not.toHaveBeenCalled()
+                    expect(probe.kill).not.toHaveBeenCalled()
+                    expect(spawnMock.mock.lastCall?.[2]).toMatchObject({ detached: true })
+                    taskkill.emit('exit', 0)
+                }
+
+                await vi.runAllTimersAsync()
+                expect(process.listeners('exit')).toEqual(exitListeners)
+                if (treeSucceeded) {
+                    expect(probe.kill).not.toHaveBeenCalled()
+                } else {
+                    expect(probe.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+                }
+                if (outcome === 'timeout') {
+                    expect(taskkill.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+                }
+                if (outcome !== 'nonzero exit' && !treeSucceeded) {
+                    taskkill.emit('exit', 1)
+                    expect(probe.kill).toHaveBeenCalledTimes(1)
+                }
+            } finally {
+                await vi.runAllTimersAsync()
+                vi.useRealTimers()
+                platform.mockRestore()
+            }
+        }
+    )
 })
 
 describe('listAgyModels catalog cache', () => {
@@ -269,7 +372,7 @@ describe('listAgyModels catalog cache', () => {
 
     function finish(child: ReturnType<typeof fakeChild>, output: string) {
         child.stdout.emit('data', Buffer.from(output))
-        child.emit('exit', 0)
+        child.emit('close', 0)
     }
 
     async function primeCatalog(output = LIVE_A) {

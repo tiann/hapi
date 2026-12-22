@@ -59,4 +59,11 @@ public actor MessageWindowControllers {
     public func clear(sessionId: String) async {
         await controllers[sessionId]?.clear()
     }
+
+    /// Flushes debounced window snapshots for all open sessions (app background / shutdown).
+    public func flushPersistence() async {
+        for controller in controllers.values {
+            await controller.flushPersistence()
+        }
+    }
 }

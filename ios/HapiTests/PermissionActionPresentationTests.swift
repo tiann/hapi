@@ -156,6 +156,7 @@ final class PermissionActionPresentationTests: XCTestCase {
             ("codex", "exec_command", .abort, true, false),
             ("codex", "Edit", .abort, true, false),
             ("cursor", "CursorBash", .abort, true, false),
+            ("cursor", "CursorCreatePlan", .deny, false, false),
             ("gemini", "GeminiBash", .abort, true, false),
         ] {
             let options = PermissionActionOptions(flavor: flavor, toolName: tool)
@@ -164,6 +165,7 @@ final class PermissionActionPresentationTests: XCTestCase {
             XCTAssertEqual(options.canAllowAllEdits, edits)
             XCTAssertEqual(options.hasMore, session || edits)
         }
+        XCTAssertNil(permissionApproveBody(action: .allow, flavor: "cursor", toolName: "CursorCreatePlan", arguments: nil).decision)
         XCTAssertEqual(PermissionActionOptions(flavor: nil, toolName: "CodexPermission").denyAction, .abort)
         for tool in PermissionGates.editTools {
             XCTAssertTrue(PermissionActionOptions(flavor: "claude", toolName: tool).canAllowAllEdits)
@@ -289,7 +291,7 @@ final class PermissionActionPresentationTests: XCTestCase {
         let (window, host) = try host(Transcript(driver: driver))
         defer { window.isHidden = true }
         func find(_ view: UIView) -> UICollectionView? {
-            (view as? UICollectionView) ?? view.subviews.lazy.compactMap(find).first
+            (view as? UICollectionView) ?? view.subviews.firstMatchResult(find)
         }
         let list = try XCTUnwrap(find(host.view))
         try await eventually { list.numberOfItems(inSection: 0) == 40 }
@@ -355,11 +357,11 @@ final class PermissionActionPresentationTests: XCTestCase {
             ), interactor: driver.interactor)
         }
         for theme in [HapiTheme.light, .dark, .oled] {
-            XCTAssertEqual(measure(row().hapiTheme(theme), width: 358).height, 56, accuracy: 1)
+            XCTAssertEqual(measure(row().hapiTheme(theme), width: 358).height, 44, accuracy: 1)
             for (width, size) in [(CGFloat(180), DynamicTypeSize.large), (288, .accessibility5), (720, .xxxLarge)] {
                 let enabled = measure(row().hapiTheme(theme), width: width, size: size)
                 XCTAssertLessThanOrEqual(enabled.width, width)
-                if width < 320 { XCTAssertGreaterThan(enabled.height, 56) }
+                if width < 320 { XCTAssertGreaterThan(enabled.height, 44) }
                 XCTAssertEqual(measure(row(enabled: false).hapiTheme(theme), width: width, size: size).height,
                                enabled.height, accuracy: 1)
                 for specimen in [row(uncertain: true), row(scheduled: true)] {
@@ -433,7 +435,7 @@ final class PermissionActionPresentationTests: XCTestCase {
     }
 
     private func findScroll(_ view: UIView) -> UIScrollView? {
-        (view as? UIScrollView) ?? view.subviews.lazy.compactMap(findScroll).first
+        (view as? UIScrollView) ?? view.subviews.firstMatchResult(findScroll)
     }
 
     private func eventually(_ condition: () async -> Bool) async throws {

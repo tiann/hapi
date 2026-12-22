@@ -2,10 +2,13 @@ import type { Database } from 'bun:sqlite'
 
 import { hasConversationMessageContent } from '@hapi/protocol/messages'
 import { decodeMessageContent } from './contentCodec'
+import { prepareCached } from './statementCache'
 
 import type { StoredMessage } from './types'
 import {
     addMessage,
+    upsertToolCallMessage,
+    getLiveToolWork,
     syncNativeQueuedMessage,
     addImportedMessage,
     cancelQueuedMessage,
@@ -20,6 +23,7 @@ import {
     getMessagesAfterPosition,
     getNewestMessagePosition,
     getMessageEpoch,
+    getMessageRewriteEpoch,
     bumpMessageEpoch,
     getLocalMessageStates,
     getUninvokedLocalMessages,
@@ -30,23 +34,43 @@ import {
     minFutureScheduledAtBySessionIds,
     countMessages,
     markMessagesInvoked,
+    markMessagesSwept,
     markMessagesIndeterminate,
+    markDispatchingMessagesIndeterminate,
     setMessagesDeliveryState,
     markUninvokedImmediateMessages,
     mergeSessionMessages,
     moveUninvokedScheduledMessages,
     moveUninvokedMessages,
+    type CopyStoredMessageInput,
     copyMessageToSession as copyStoredMessageToSession,
     copyMessagesToSession as copyStoredMessagesToSession,
+    addMessageSweepingLiveSnapshots,
+    deleteLiveTextSnapshots,
     getAllMessages,
+    getInvokedMessages,
     getMessagesAfterSeq,
+    getMessagesPage,
+    getMaxSeq,
+    getMinSeq,
     getMessageSeqById,
+    getMessageById,
     truncateMessagesFromLocalId,
+    truncateOpenCodeRewind,
     type CancelQueuedMessageResult,
     type LookupQueuedMessageResult,
     type LocalMessageState,
     type MessagePosition,
+    type UpsertToolCallResult,
+    type AddMessageSweepResult,
 } from './messages'
+import {
+    hasPotentiallyIncompleteMessageContent,
+    searchMessageContent,
+    searchMessageContentInSession,
+    type MessageContentSearchMatch,
+    type SessionMessageContentSearchResult
+} from './messageContentSearch'
 
 export class MessageStore {
     private readonly db: Database
@@ -55,8 +79,35 @@ export class MessageStore {
         this.db = db
     }
 
-    addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number): StoredMessage {
-        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt)
+    truncateOpenCodeRewind(sessionId: string, cutoffSeq: number, boundaryId: string): number {
+        return truncateOpenCodeRewind(this.db, sessionId, cutoffSeq, boundaryId)
+    }
+
+    addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number, receivedAt?: number): StoredMessage {
+        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt, receivedAt)
+    }
+    addMessageSweepingLiveSnapshots(
+        sessionId: string,
+        content: unknown,
+        localId?: string,
+        scheduledAt?: number | null,
+        createdAt?: number
+    ): AddMessageSweepResult {
+        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt)
+    }
+
+    deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
+        return deleteLiveTextSnapshots(this.db, sessionId, streamId, keepMessageId)
+    }
+
+    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
+        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    }
+
+    /** Whether the session tail still holds unsettled tool work (see
+     *  getLiveToolWork in messages.ts for the liveness contract). */
+    getLiveToolWork(sessionId: string): boolean {
+        return getLiveToolWork(this.db, sessionId)
     }
 
     syncNativeQueuedMessage(sessionId: string, localId: string, text: string): StoredMessage {
@@ -73,7 +124,7 @@ export class MessageStore {
 
     copyMessageToSession(
         sessionId: string,
-        message: Pick<StoredMessage, 'content' | 'createdAt' | 'localId' | 'invokedAt' | 'scheduledAt' | 'deliveryState'>
+        message: CopyStoredMessageInput
     ): StoredMessage {
         // 中文注释：重复会话合并时需要保留源消息的时间戳和排队信息，因此走专门的复制入口而不是普通 addMessage。
         return copyStoredMessageToSession(this.db, sessionId, message)
@@ -81,7 +132,7 @@ export class MessageStore {
 
     copyMessagesToSession(
         sessionId: string,
-        messages: Array<Pick<StoredMessage, 'content' | 'createdAt' | 'localId' | 'invokedAt' | 'scheduledAt' | 'deliveryState'>>
+        messages: CopyStoredMessageInput[]
     ): number {
         return copyStoredMessagesToSession(this.db, sessionId, messages)
     }
@@ -90,12 +141,32 @@ export class MessageStore {
         return getAllMessages(this.db, sessionId)
     }
 
+    getInvokedMessages(sessionId: string): StoredMessage[] {
+        return getInvokedMessages(this.db, sessionId)
+    }
+
     getMessagesAfterSeq(sessionId: string, afterSeq: number): StoredMessage[] {
         return getMessagesAfterSeq(this.db, sessionId, afterSeq)
     }
 
+    getMessagesPage(sessionId: string, afterSeq: number, limit: number): StoredMessage[] {
+        return getMessagesPage(this.db, sessionId, afterSeq, limit)
+    }
+
+    getMaxSeq(sessionId: string): number {
+        return getMaxSeq(this.db, sessionId)
+    }
+
+    getMinSeq(sessionId: string): number | null {
+        return getMinSeq(this.db, sessionId)
+    }
+
     getSeqById(sessionId: string, messageId: string): number | null {
         return getMessageSeqById(this.db, sessionId, messageId)
+    }
+
+    getMessageById(sessionId: string, messageId: string): StoredMessage | null {
+        return getMessageById(this.db, sessionId, messageId)
     }
 
     getMessages(sessionId: string, limit: number = 200): StoredMessage[] {
@@ -129,6 +200,10 @@ export class MessageStore {
 
     getMessageEpoch(sessionId: string): number {
         return getMessageEpoch(this.db, sessionId)
+    }
+
+    getMessageRewriteEpoch(sessionId: string, messageEpoch: number): number {
+        return getMessageRewriteEpoch(this.db, sessionId, messageEpoch)
     }
 
     bumpMessageEpoch(sessionId: string): number {
@@ -165,21 +240,56 @@ export class MessageStore {
 
     // ponytail: scans through leading bookkeeping; index content if that prefix becomes costly.
     hasConversationContent(sessionId: string): boolean {
-        const query = this.db.prepare<{ content: string | Uint8Array }, [string]>(
-            'SELECT content FROM messages WHERE session_id = ? ORDER BY seq ASC'
+        const statement = prepareCached(
+            this.db,
+            'SELECT seq, content FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT 16'
         )
-        try {
-            for (const row of query.iterate(sessionId)) {
-                if (hasConversationMessageContent(decodeMessageContent(row.content))) return true
+        let afterSeq = -1
+        while (true) {
+            const rows = statement.all(sessionId, afterSeq) as Array<{ seq: number; content: string | Uint8Array }>
+            if (rows.length === 0) {
+                return false
             }
-            return false
-        } finally {
-            query.finalize()
+            for (const row of rows) {
+                if (hasConversationMessageContent(decodeMessageContent(row.content))) {
+                    return true
+                }
+            }
+            if (rows.length < 16) {
+                return false
+            }
+            afterSeq = rows[rows.length - 1]!.seq
         }
     }
 
     countMessages(sessionId: string): number {
         return countMessages(this.db, sessionId)
+    }
+
+    searchContent(
+        query: string,
+        namespace: string,
+        limit: number = 50,
+        sessionIds?: readonly string[]
+    ): MessageContentSearchMatch[] {
+        return searchMessageContent(this.db, query, namespace, limit, sessionIds)
+    }
+
+    searchContentInSession(
+        query: string,
+        namespace: string,
+        sessionId: string,
+        limit: number = 500
+    ): SessionMessageContentSearchResult {
+        return searchMessageContentInSession(this.db, query, namespace, sessionId, limit)
+    }
+
+    hasPotentiallyIncompleteContent(
+        namespace: string,
+        query: string,
+        sessionIds?: readonly string[]
+    ): boolean {
+        return hasPotentiallyIncompleteMessageContent(this.db, namespace, query, sessionIds)
     }
 
     cancelQueuedMessage(sessionId: string, messageId: string): CancelQueuedMessageResult {
@@ -198,8 +308,21 @@ export class MessageStore {
         return claimIndeterminateMessage(this.db, sessionId, messageId)
     }
 
-    markMessagesInvoked(sessionId: string, localIds: string[], invokedAt: number): number {
-        return markMessagesInvoked(this.db, sessionId, localIds, invokedAt)
+    markMessagesSwept(sessionId: string, localIds: string[], sweptAt: number): number {
+        return markMessagesSwept(this.db, sessionId, localIds, sweptAt)
+    }
+
+    markMessagesInvoked(
+        sessionId: string,
+        localIds: string[],
+        invokedAt: number,
+        options?: { agentDelivered?: boolean }
+    ): number {
+        return markMessagesInvoked(this.db, sessionId, localIds, invokedAt, options)
+    }
+
+    markDispatchingMessagesIndeterminate(sessionId: string): string[] {
+        return markDispatchingMessagesIndeterminate(this.db, sessionId)
     }
 
     markMessagesIndeterminate(sessionId: string, localIds: string[]): number {
@@ -234,8 +357,9 @@ export class MessageStore {
             localId?: string | null
             createdAt?: number
             invokedAt?: number | null
-        }> = []
+        }> = [],
+        upToSeq?: number
     ): { deleted: number; inserted: number; epoch: number } {
-        return truncateMessagesFromLocalId(this.db, sessionId, localId, replacement)
+        return truncateMessagesFromLocalId(this.db, sessionId, localId, replacement, upToSeq)
     }
 }

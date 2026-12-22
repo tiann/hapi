@@ -40,6 +40,9 @@ object SummaryPatching {
     private val INPUT_REQUEST_TOOLS = setOf(
         "AskUserQuestion",
         "ask_user_question",
+        "CursorAskQuestion",
+        "cursor_ask_question",
+        "CursorCreatePlan",
         "ExitPlanMode",
         "exit_plan_mode",
         "request_user_input",
@@ -123,6 +126,7 @@ object SummaryPatching {
                 "kimi" -> metadata.kimiSessionId
                 "copilot" -> metadata.copilotSessionId
                 "pi" -> metadata.piSessionId
+                "dsh" -> metadata.dshSessionId
                 else -> null
             }
             return flavorSessionId?.trim()?.takeIf { it.isNotEmpty() }
@@ -136,6 +140,7 @@ object SummaryPatching {
             ?: metadata.cursorSessionId
             ?: metadata.kimiSessionId
             ?: metadata.copilotSessionId
+            ?: metadata.dshSessionId
     }
 
     /** `toSessionSummaryMetadata` — list-sized projection of full metadata. */
@@ -149,8 +154,10 @@ object SummaryPatching {
             flavor = metadata.flavor,
             worktree = metadata.worktree,
             agentSessionId = summaryAgentSessionId(metadata),
+            nativeIdDedup = NativeIdDedup.resolve(metadata),
             lifecycleState = metadata.lifecycleState,
             hapiMcpUrl = metadata.hapiMcpUrl,
+            lastModelError = metadata.lastModelError,
         )
     }
 
@@ -167,6 +174,11 @@ object SummaryPatching {
         thinking = session.thinking,
         activeAt = session.activeAt,
         updatedAt = session.updatedAt,
+        contentRevision = session.contentRevision,
+        readState = session.readState,
+        createdAt = session.createdAt,
+        lastUserMessageAt = session.lastUserMessageAt,
+        hasConversationContent = session.hasConversationContent,
         pinned = session.pinned ?: false,
         globalPinned = session.globalPinned ?: false,
         metadata = toSessionSummaryMetadata(session.metadata),
@@ -203,6 +215,8 @@ object SummaryPatching {
      *   (see the class doc for why equality is safe here and only here), then
      *   recompute the derived fields. `pendingRequests`' fallback `since` is
      *   the summary's post-patch `updatedAt`, matching the reference.
+     * - `attachedJob` gates strictly (`>`) on `attachedJobUpdatedAt`, like
+     *   the reference: a lagged heartbeat must not resurrect a clear.
      * - `teamState` is a summary no-op (not rendered on the list).
      * - `activeTurnStartedAt` / `scratchlistUpdatedAt` / `serviceTier` /
      *   `permissionMode` / `collaborationMode` / `copilotAgentMode` have no
@@ -210,10 +224,13 @@ object SummaryPatching {
      */
     fun applySessionSummaryPatch(current: SessionSummary, patch: SessionPatch): SessionSummary {
         var next = current.copy(
+            contentRevision = patch.contentRevision?.let { max(current.contentRevision ?: 0, it) } ?: current.contentRevision,
+            readState = SessionReadState.merge(current.readState, patch.readState),
             active = patch.active ?: current.active,
             thinking = patch.thinking ?: current.thinking,
             activeAt = patch.activeAt ?: current.activeAt,
             updatedAt = patch.updatedAt?.let { max(current.updatedAt, it) } ?: current.updatedAt,
+            lastUserMessageAt = patch.lastUserMessageAt?.let { max(current.lastUserMessageAt ?: 0, it) } ?: current.lastUserMessageAt,
             backgroundTaskCount = patch.backgroundTaskCount ?: current.backgroundTaskCount,
             model = when (val model = patch.model) {
                 is OptionalField.Present -> model.value
@@ -259,6 +276,11 @@ object SummaryPatching {
                 )
             }
         }
+        patch.attachedJob?.let { job ->
+            if (job.version > current.attachedJobUpdatedAt) {
+                next = next.copy(attachedJob = job.value, attachedJobUpdatedAt = job.version)
+            }
+        }
         return next
     }
 
@@ -279,8 +301,11 @@ object SummaryPatching {
             && current.path == next.path
             && current.machineId == next.machineId
             && current.summary?.text == next.summary?.text
+            && current.lastModelError == next.lastModelError
             && current.flavor == next.flavor
             && current.agentSessionId == next.agentSessionId
+            // The list deduplicates by this identity; it can change while the shown id stays.
+            && current.nativeIdDedup == next.nativeIdDedup
             && current.lifecycleState == next.lifecycleState
             && current.worktree?.basePath == next.worktree?.basePath
             && current.worktree?.branch == next.worktree?.branch
@@ -305,9 +330,11 @@ object SummaryPatching {
      * effect is suppressing a re-render that stores an equal-rendering value.
      */
     fun isRenderIrrelevantPatch(current: SessionSummary, next: SessionSummary): Boolean {
-        return current.active == next.active
+        return current.contentRevision == next.contentRevision && current.readState == next.readState &&
+            current.active == next.active
             && current.thinking == next.thinking
             && current.updatedAt == next.updatedAt
+            && current.lastUserMessageAt == next.lastUserMessageAt
             && current.backgroundTaskCount == next.backgroundTaskCount
             && current.model == next.model
             && current.modelReasoningEffort == next.modelReasoningEffort
@@ -328,6 +355,9 @@ object SummaryPatching {
             && current.metadataVersion == next.metadataVersion
             && current.agentStateVersion == next.agentStateVersion
             && current.todosUpdatedAt == next.todosUpdatedAt
+            // Heartbeats move only `heartbeatAt`, which drives the stale state.
+            && current.attachedJob == next.attachedJob
+            && current.attachedJobUpdatedAt == next.attachedJobUpdatedAt
     }
 
     /**

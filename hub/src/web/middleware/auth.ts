@@ -3,6 +3,9 @@ import { z } from 'zod'
 import { jwtVerify } from 'jose'
 
 export type WebAppEnv = {
+    Bindings: {
+        disableRequestIdleTimeout?: (request: Request) => void
+    }
     Variables: {
         userId: number
         namespace: string
@@ -17,7 +20,11 @@ const jwtPayloadSchema = z.object({
 export function createAuthMiddleware(jwtSecret: Uint8Array): MiddlewareHandler<WebAppEnv> {
     return async (c, next) => {
         const path = c.req.path
-        if (path === '/api/auth' || path === '/api/bind') {
+        if (
+            path === '/api/auth'
+            || path === '/api/bind'
+            || path === '/api/passkey/login/verify'
+        ) {
             await next()
             return
         }

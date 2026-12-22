@@ -7,7 +7,7 @@
  * 1. Identity variables of the outer HAPI/pi session (PI_SESSION_ID,
  *    HAPI_SESSION_ID, PM2 metadata, ...) never leak into test children.
  *    These are blanked rather than dropped because `spawnHappyCLI` merges
- *    `{ ...process.env, ...options.env }` — a blank value still wins over the
+ *    `{ ...process.env, ...options.env }` - a blank value still wins over the
  *    inherited one, while a missing key would let the parent value through.
  * 2. Every child carries a unique per-run marker (`HAPI_TEST_MARKER=<tmpHome>`)
  *    that the final audit (see `auditTestProcesses.ts`) can use to recognize
@@ -18,11 +18,6 @@
  * `setup.ts`), so the hub credentials stay intact while session identity and
  * well-known secrets are neutralized.
  */
-
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-
-const TEST_CONFIG_FILE = join(tmpdir(), 'hapi-test-config.json')
 
 /** Marker env key injected into every test child. Value is the run's tmpHome. */
 export const TEST_OWNED_MARKER_KEY = 'HAPI_TEST_MARKER'
@@ -68,7 +63,7 @@ export function buildTestChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): Nod
 
     const tmpHome = baseEnv.HAPI_HOME
     if (!tmpHome) {
-        throw new Error('[test env] Missing HAPI_HOME — setup.ts must point the worker at the temp hub home first')
+        throw new Error('[test env] Missing HAPI_HOME - setup.ts must point the worker at the temp hub home first')
     }
     env[TEST_OWNED_MARKER_KEY] = tmpHome
     return env
@@ -81,7 +76,7 @@ export function buildTestChildEnv(baseEnv: NodeJS.ProcessEnv = process.env): Nod
 export function testOwnedMarker(tmpHome?: string): string {
     const home = tmpHome ?? process.env.HAPI_HOME
     if (!home) {
-        throw new Error('[test env] Missing HAPI_HOME — cannot build test-owned marker')
+        throw new Error('[test env] Missing HAPI_HOME - cannot build test-owned marker')
     }
     return `${TEST_OWNED_MARKER_KEY}=${home}`
 }

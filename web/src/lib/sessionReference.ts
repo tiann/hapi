@@ -54,6 +54,9 @@ function scoreMatchedSession(session: SessionSummary, query: string): number {
 }
 
 /** Empty stubs are not reference targets, regardless of their display title. */
+/** Drag type for a sidebar session row dropped into the composer as a mention. */
+export const SESSION_MENTION_DRAG_MIME = 'application/x-hapi-session-mention'
+
 export function isMentionableSession(session: SessionSummary): boolean {
     return session.hasConversationContent === true
 }
@@ -63,7 +66,7 @@ export function isMentionableSession(session: SessionSummary): boolean {
  * Pool is sidebar-visible rows (`prepareSidebarSessions`) that also have
  * conversation content. Empty stubs stay out even if sidebar shows them.
  * Match filter then reuses share/sidebar `sessionMatchesQuery`.
- * Empty query → active/recent shortlist (excludes archived + empty stubs).
+ * Active sessions lead, with relevance and recency ordering within each group.
  */
 export function matchSessionsForMention(
     sessions: readonly SessionSummary[],
@@ -82,11 +85,7 @@ export function matchSessionsForMention(
         if (!isMentionableSession(session)) continue
 
         if (!normalized) {
-            // Empty / whitespace query: shortlist only — active first, then recent.
-            // Archived stay searchable once the user types (same as share: type to widen).
-            if (session.metadata?.lifecycleState === 'archived') continue
-            const score = session.active ? 1_000_000_000 + session.updatedAt : session.updatedAt
-            scored.push({ session, score })
+            scored.push({ session, score: session.updatedAt })
             continue
         }
 
@@ -95,7 +94,7 @@ export function matchSessionsForMention(
         scored.push({ session, score: scoreMatchedSession(session, normalized) })
     }
 
-    scored.sort((a, b) => b.score - a.score)
+    scored.sort((a, b) => Number(b.session.active) - Number(a.session.active) || b.score - a.score)
     return scored.slice(0, limit).map((entry) => entry.session)
 }
 

@@ -1,5 +1,6 @@
 import type { AttachmentMetadata, MessageStatus } from '@/types/api'
 import type { ThreadGoal } from '@/types/api'
+import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 import type { InlineMediaSource } from '@/chat/inlineMediaSource'
 
 export type UsageData = {
@@ -21,31 +22,39 @@ export type RoundModelUsage = {
     cacheCreationInputTokens?: number
 }
 
+export type AgyUsage = Partial<Record<
+    'input_tokens' | 'output_tokens' | 'thinking_tokens' | 'cache_read_tokens' | 'total_tokens', number
+>>
+
 export type RoundSummary = {
-    provider?: 'codex'
+    provider?: 'codex' | 'agy'
+    agyUsage?: AgyUsage
+    turnId?: string
     usage?: UsageData
     modelUsage: Record<string, RoundModelUsage>
     totalCostUsd?: number
     numTurns?: number
     durationMs?: number
+    generationMs?: number
+    generationOutputTokens?: number
 }
 
 export type AgentEvent =
     | { type: 'switch'; mode: 'local' | 'remote' }
-    | { type: 'message'; message: string }
+    | { type: 'message'; message: string; /** Pi extension custom message label */ customType?: string }
     | { type: 'error'; message: string }
     | { type: 'title-changed'; title: string }
     | { type: 'limit-reached'; endsAt: number; limitType: string }
     | { type: 'limit-warning'; /** 0–1 ratio (e.g. 0.9 = 90%), integer-precision via CLI pipe format */ utilization: number; endsAt: number; limitType: string }
     | { type: 'ready' }
     | { type: 'api-error'; retryAttempt: number; maxRetries: number; error: unknown }
-    | { type: 'turn-duration'; durationMs: number; targetMessageId?: string }
+    | { type: 'turn-duration'; durationMs: number; targetMessageId?: string; provider?: 'codex'; turnId?: string; generationMs?: number; generationOutputTokens?: number }
     | { type: 'turn-summary'; summary: RoundSummary }
-    | { type: 'token-count'; info: unknown; provider?: 'codex'; model?: string | null }
+    | { type: 'token-count'; info: unknown; provider?: 'codex'; turnId?: string; model?: string | null }
     | { type: 'microcompact'; trigger: string; preTokens: number; tokensSaved: number }
     | { type: 'compact'; trigger: string; preTokens: number }
-    // Structured result of Pi's compact RPC; rendered as a dedicated chat block.
-    | { type: 'compact-summary'; summary: string; tokensBefore?: number; estimatedTokensAfter?: number }
+    // Structured compaction outcome with optional native identity and token facts.
+    | { type: 'compact-summary'; summary: string; compactionId?: string; tokensBefore?: number; tokensAfter?: number; estimatedTokensAfter?: number }
     // Claude Code's automatic away-summary recap (TUI window blur 5min+, then focus).
     | { type: 'recap'; text: string }
     | { type: 'thread-goal-updated'; goal: ThreadGoal; threadId?: string; turnId?: string }
@@ -79,9 +88,11 @@ export type ToolResult = {
     tool_use_id: string
     content: unknown
     is_error: boolean
+    commandExecution?: { input: Record<string, unknown>; durationMs?: number }
     uuid: string
     parentUUID: string | null
     permissions?: ToolResultPermission
+    background?: BackgroundWorkRef
 }
 
 export type GeneratedImageContent = {
@@ -92,6 +103,18 @@ export type GeneratedImageContent = {
     uuid: string
     parentUUID: string | null
     source?: InlineMediaSource
+}
+
+export type DisplayLinkItem = {
+    href: string
+    title?: string
+}
+
+export type DisplayLinksContent = {
+    type: 'display-links'
+    urls: DisplayLinkItem[]
+    uuid: string
+    parentUUID: string | null
 }
 
 export type CodexReviewFinding = {
@@ -129,6 +152,7 @@ export type NormalizedAgentContent =
     | ToolUse
     | ToolResult
     | GeneratedImageContent
+    | DisplayLinksContent
     | {
         type: 'codex-review'
         review: CodexReview
@@ -197,6 +221,10 @@ export type ChatToolCall = {
     createdAt: number
     startedAt: number | null
     completedAt: number | null
+    /** Native command duration, independent of message delivery timing. */
+    executionDurationMs?: number
+    /** A result-only command has no observed invocation timestamp. */
+    startUnavailable?: boolean
     /**
      * Execution-machine timestamps (from `NormalizedMessage.agentTimestamp`)
      * for the tool_use/tool_result entries, when available. Kept separate
@@ -214,6 +242,7 @@ export type ChatToolCall = {
     nativeKind?: string | null
     result?: unknown
     permission?: ToolPermission
+    background?: BackgroundWorkRef
 }
 
 export type UserTextBlock = {
@@ -234,6 +263,8 @@ export type UserTextBlock = {
 export type AgentTextBlock = {
     kind: 'agent-text'
     id: string
+    /** Raw HAPI message ids represented by a coalesced streaming block. */
+    sourceMessageIds?: string[]
     localId: string | null
     createdAt: number
     invokedAt?: number | null
@@ -248,6 +279,8 @@ export type AgentTextBlock = {
 export type AgentReasoningBlock = {
     kind: 'agent-reasoning'
     id: string
+    /** Raw HAPI message ids represented by a coalesced streaming block. */
+    sourceMessageIds?: string[]
     localId: string | null
     createdAt: number
     invokedAt?: number | null
@@ -302,6 +335,17 @@ export type GeneratedImageBlock = {
     meta?: unknown
 }
 
+export type DisplayLinksBlock = {
+    kind: 'display-links'
+    id: string
+    localId: string | null
+    createdAt: number
+    invokedAt?: number | null
+    urls: DisplayLinkItem[]
+    roundSummary?: RoundSummary
+    meta?: unknown
+}
+
 export type AgentEventBlock = {
     kind: 'agent-event'
     id: string
@@ -327,4 +371,4 @@ export type ToolCallBlock = {
     meta?: unknown
 }
 
-export type ChatBlock = UserTextBlock | AgentTextBlock | AgentReasoningBlock | CodexReviewBlock | CliOutputBlock | ToolCallBlock | GeneratedImageBlock | AgentEventBlock
+export type ChatBlock = UserTextBlock | AgentTextBlock | AgentReasoningBlock | CodexReviewBlock | CliOutputBlock | ToolCallBlock | GeneratedImageBlock | DisplayLinksBlock | AgentEventBlock

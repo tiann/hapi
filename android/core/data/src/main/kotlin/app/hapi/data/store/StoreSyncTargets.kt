@@ -5,6 +5,7 @@ import app.hapi.data.sse.SyncTargets
 import app.hapi.protocol.wire.SyncEvent
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
@@ -40,6 +41,9 @@ class StoreSyncTargets(
     private val onToastEvent: (SyncEvent.Toast) -> Unit = {},
     /** Handshake hook (subscription id per pipe) — feeds visibility reporting. */
     private val onHandshakeEvent: (SseSubscriptionKey, String?) -> Unit = { _, _ -> },
+    /** Resync lifecycle hook (true = started, false = finished) — feeds the Syncing banner. */
+    private val onResyncEvent: (Boolean) -> Unit = {},
+    internal val resyncQueue: GapResyncQueue = GapResyncQueue(scope),
 ) : SyncTargets {
 
     private val windowEvents: Channel<Pair<SseSubscriptionKey, SyncEvent>>? =
@@ -107,33 +111,87 @@ class StoreSyncTargets(
 
     override fun requestFullResync(scope: SseSubscriptionKey) {
         this.scope.launch {
+            onResyncEvent(true)
             try {
-                sessions.fullResync()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                // Offline: snapshot state stays; the next reconnect retries.
-            }
-            try {
-                machines.refresh()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-            }
-            // A session-pipe gap means that window's replay is unproven:
-            // catch up past any in-flight sync (web `resyncMessages`) AND
-            // reconcile queued optimistic sends against the hub verdict
-            // (web `queued-state-reconciliation` — the drain includes the
-            // ensureAfterCurrent tail sync).
-            if (scope is SseSubscriptionKey.Session) {
-                val store = messageWindows?.peek(scope.sessionId) ?: return@launch
-                try {
-                    store.reconcileQueuedState()
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Exception) {
-                    // Failure lands in the window's warning state.
+                val batch = buildList {
+                    when (scope) {
+                        is SseSubscriptionKey.Session -> {
+                            val sid = scope.sessionId
+                            val store = messageWindows?.peek(sid)
+                            if (store != null) {
+                                add(
+                                    GapResyncTask(
+                                        key = "messages:$sid",
+                                        priority = GapResyncPriority.MESSAGES,
+                                        run = { store.recoverAfterGapResume() },
+                                    ),
+                                )
+                                add(
+                                    GapResyncTask(
+                                        key = "queued-state:$sid",
+                                        priority = GapResyncPriority.MESSAGES,
+                                        run = { store.reconcileQueuedState() },
+                                    ),
+                                )
+                            }
+                            if (sessions is SessionDetailStore) {
+                                add(
+                                    GapResyncTask(
+                                        key = "session-detail:$sid",
+                                        priority = GapResyncPriority.DETAIL,
+                                        run = { sessions.loadSessionDetail(sid) },
+                                    ),
+                                )
+                            }
+                            add(
+                                GapResyncTask(
+                                    key = "sessions-list",
+                                    priority = GapResyncPriority.NORMAL,
+                                    run = { sessions.refresh() },
+                                ),
+                            )
+                            add(
+                                GapResyncTask(
+                                    key = "machines",
+                                    priority = GapResyncPriority.NORMAL,
+                                    run = { machines.refresh() },
+                                ),
+                            )
+                        }
+
+                        is SseSubscriptionKey.Global -> {
+                            if (sessions is SessionDetailStore) {
+                                for (sid in sessions.cachedDetailIds()) {
+                                    add(
+                                        GapResyncTask(
+                                            key = "session-detail:$sid",
+                                            priority = GapResyncPriority.DETAIL,
+                                            run = { sessions.loadSessionDetail(sid) },
+                                        ),
+                                    )
+                                }
+                            }
+                            add(
+                                GapResyncTask(
+                                    key = "sessions-list",
+                                    priority = GapResyncPriority.NORMAL,
+                                    run = { sessions.refresh() },
+                                ),
+                            )
+                            add(
+                                GapResyncTask(
+                                    key = "machines",
+                                    priority = GapResyncPriority.NORMAL,
+                                    run = { machines.refresh() },
+                                ),
+                            )
+                        }
+                    }
                 }
+                val jobs = resyncQueue.enqueueBatch(batch)
+                jobs.awaitAll()
+            } finally {
+                onResyncEvent(false)
             }
         }
     }

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'bun:test'
+import { getFlavorForNativeIdField, getNativeIdFields } from './flavors'
 import type { Session } from './schemas'
 import {
     PENDING_REQUEST_SUMMARY_CAP,
     computePendingRequestKinds,
+    computePendingRequestRefs,
+    computePendingRequests,
     computePendingRequestsCount,
+    computePendingRequestsNewestAt,
     computeTodoProgress,
     getPendingRequestKinds,
     getPendingRequests,
@@ -44,6 +48,16 @@ describe('getPendingRequestKinds', () => {
         expect(kinds).toEqual(['input'])
     })
 
+    it('classifies Cursor questions as input', () => {
+        const kinds = getPendingRequestKinds(makeSession({
+            agentState: {
+                requests: {
+                    req1: { tool: 'CursorAskQuestion', arguments: {} }
+                }
+            }
+        }))
+        expect(kinds).toEqual(['input'])
+    })
     it('classifies other pending tools as permission', () => {
         const kinds = getPendingRequestKinds(makeSession({
             agentState: {
@@ -69,6 +83,10 @@ describe('getPendingRequestKinds', () => {
 })
 
 describe('toSessionSummary', () => {
+    it('carries createdAt for the fixed-order list sort', () => {
+        expect(toSessionSummary(makeSession({ createdAt: 1_234 })).createdAt).toBe(1_234)
+    })
+
     it('includes the pinned state', () => {
         expect(toSessionSummary(makeSession({ pinned: true })).pinned).toBe(true)
         expect(toSessionSummary(makeSession({ globalPinned: true })).globalPinned).toBe(true)
@@ -76,16 +94,17 @@ describe('toSessionSummary', () => {
         expect(toSessionSummary(makeSession()).globalPinned).toBe(false)
     })
 
-    it('uses grokSessionId as the native resume token', () => {
+    it.each([...getNativeIdFields()])('uses %s as the resume token of its flavor', (field) => {
         const summary = toSessionSummary(makeSession({
             metadata: {
                 path: '/proj',
                 host: 'local',
-                flavor: 'grok',
-                grokSessionId: 'grok-session-1'
+                flavor: getFlavorForNativeIdField(field),
+                [field]: `${field}-1`
             }
         }))
-        expect(summary.metadata?.agentSessionId).toBe('grok-session-1')
+
+        expect(summary.metadata?.agentSessionId).toBe(`${field}-1`)
     })
 
     it('uses the native id matching the current flavor instead of a stale id', () => {
@@ -102,19 +121,6 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBe('cursor-session-1')
     })
 
-    it('does not claim a native resume token for fresh-only DSH ACP', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'dsh',
-                codexSessionId: 'stale-codex-id'
-            }
-        }))
-
-        expect(summary.metadata?.agentSessionId).toBeUndefined()
-    })
-
     it('does not fall back to a stale cross-agent id for a known flavor', () => {
         const summary = toSessionSummary(makeSession({
             metadata: {
@@ -128,17 +134,22 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBeUndefined()
     })
 
-    it('includes piSessionId as the native resume token', () => {
-        const summary = toSessionSummary(makeSession({
-            metadata: {
-                path: '/proj',
-                host: 'local',
-                flavor: 'pi',
-                piSessionId: 'pi-session-1'
-            }
-        }))
+    it('carries the hub dedup identity resolved from full metadata, apart from the shown id', () => {
+        const summaryOf = (metadata: Partial<NonNullable<Session['metadata']>>) =>
+            toSessionSummary(makeSession({ metadata: { path: '/proj', host: 'local', machineId: 'm1', ...metadata } })).metadata
 
-        expect(summary.metadata?.agentSessionId).toBe('pi-session-1')
+        expect(summaryOf({ flavor: 'codex', codexSessionId: 'cx-1' })?.nativeIdDedup)
+            .toEqual({ field: 'codexSessionId', value: 'cx-1', machineId: 'm1', bindingId: null })
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        const mixed = summaryOf({ cursorSessionId: 'cu-1', agySessionId: 'agy-1' })
+        expect(mixed?.agentSessionId).toBe('agy-1')
+        expect(mixed?.nativeIdDedup).toEqual({ field: 'cursorSessionId', value: 'cu-1', machineId: 'm1', bindingId: null })
+        // Kimi and DSH ids are shown and resumed but carry no client dedup identity.
+        for (const metadata of [{ kimiSessionId: 'k-1' }, { dshSessionId: 'd-1' }, { flavor: 'kimi', kimiSessionId: 'k-1' }, { flavor: 'dsh', dshSessionId: 'd-1' }]) {
+            const summary = summaryOf(metadata)
+            expect(summary?.agentSessionId).toBeDefined()
+            expect(summary?.nativeIdDedup).toBeUndefined()
+        }
     })
 
     it.each([
@@ -158,12 +169,12 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBeUndefined()
     })
 
-    it('includes pending request kinds and background task count', () => {
+    it.each(['ExitPlanMode', 'CursorCreatePlan'])('includes pending request kinds and background task count for %s', (tool) => {
         const summary = toSessionSummary(makeSession({
             backgroundTaskCount: 2,
             agentState: {
                 requests: {
-                    req1: { tool: 'ExitPlanMode', arguments: {} }
+                    req1: { tool, arguments: {} }
                 }
             }
         }))
@@ -196,6 +207,25 @@ describe('toSessionSummary', () => {
         }))
 
         expect(summary.metadata?.hapiMcpUrl).toBe('http://127.0.0.1:42133/')
+    })
+
+    it('includes externalRefs in summary metadata', () => {
+        const externalRefs = [{
+            kind: 'github_pr' as const,
+            repo: 'tiann/hapi',
+            number: 1160,
+            url: 'https://github.com/tiann/hapi/pull/1160',
+            role: 'primary' as const
+        }]
+        const summary = toSessionSummary(makeSession({
+            metadata: {
+                path: '/proj',
+                host: 'local',
+                externalRefs
+            }
+        }))
+
+        expect(summary.metadata?.externalRefs).toEqual(externalRefs)
     })
 
     it('includes structured pendingRequests for hover-tooltip copy', () => {
@@ -330,6 +360,77 @@ describe('summary derivation helpers', () => {
         expect(computePendingRequestsCount(undefined)).toBe(0)
     })
 
+    it('computePendingRequestsNewestAt ignores the summary cap (#1717)', () => {
+        // `pendingRequests` keeps the five OLDEST, so the carried slice cannot
+        // answer "did anything arrive after the operator dismissed this?".
+        // This watermark is computed over every request for exactly that.
+        const requests: Record<string, { tool: string; arguments: object; createdAt: number }> = {}
+        for (let i = 0; i < 7; i += 1) {
+            requests[`req${i}`] = { tool: 'Bash', arguments: {}, createdAt: 1_000 + i }
+        }
+        expect(computePendingRequestsNewestAt({ requests } as never, 0)).toBe(1_006)
+        expect(computePendingRequests({ requests } as never, 0)).toHaveLength(5)
+    })
+
+    it('does not classify a genuine permission as non-blocking just because its own tool input has an isBlocking field (#1717 cold-review round 36)', () => {
+        // `arguments` on a permission request is the generic adapter's
+        // pass-through of the TOOL's own call input, not a hapi signal. An
+        // MCP tool with its own `isBlocking` parameter called with `false`
+        // must not be read the same way as Codex's async question tool —
+        // the approval still pauses the agent either way.
+        const requests = {
+            'mcp-permission': {
+                tool: 'some_mcp_tool',
+                arguments: { isBlocking: false, path: '/tmp/x' },
+                createdAt: 1_000
+            },
+            'async-question': {
+                tool: 'request_user_input',
+                arguments: { isBlocking: false, questions: ['ok?'] },
+                createdAt: 2_000
+            }
+        }
+        const items = computePendingRequests({ requests } as never, 0)
+        expect(items.find(r => r.id === 'mcp-permission')?.nonBlocking).toBeUndefined()
+        expect(items.find(r => r.id === 'async-question')?.nonBlocking).toBe(true)
+    })
+
+    it('computePendingRequestsNewestAt falls back and handles empty state', () => {
+        expect(computePendingRequestsNewestAt(null, 42)).toBe(0)
+        expect(computePendingRequestsNewestAt(
+            { requests: { a: { tool: 'Bash', arguments: {} } } } as never,
+            777
+        )).toBe(777)
+    })
+
+    it('includes attachedJob when provided via extras', () => {
+        const job = {
+            key: 'beets',
+            label: 'beets import',
+            status: 'running' as const,
+            remaining: 120,
+            unit: 'tracks',
+            heartbeatAt: 9_000,
+            startedAt: 1_000,
+            updatedAt: 9_000
+        }
+        const summary = toSessionSummary(makeSession(), { attachedJob: job })
+        expect(summary.attachedJob).toEqual(job)
+        expect(summary.attachedJobUpdatedAt).toBe(job.updatedAt)
+    })
+
+    it('defaults attachedJob to null', () => {
+        expect(toSessionSummary(makeSession()).attachedJob).toBeNull()
+        expect(toSessionSummary(makeSession()).attachedJobUpdatedAt).toBe(0)
+    })
+
+    it('preserves server-owned Codex import state, including explicit clearing', () => {
+        for (const codexImportedAt of [123, null, undefined]) {
+            expect(toSessionSummaryMetadata({ path: '/work', host: 'test', codexImportedAt })?.codexImportedAt)
+                .toBe(codexImportedAt)
+        }
+    })
+
     it('toSessionSummaryMetadata returns null for null metadata', () => {
         expect(toSessionSummaryMetadata(null)).toBeNull()
         expect(toSessionSummaryMetadata(undefined)).toBeNull()
@@ -342,5 +443,144 @@ describe('summary derivation helpers', () => {
             cursorSessionId: 'cursor-xyz'
         })
         expect(summary?.agentSessionId).toBe('cursor-xyz')
+    })
+
+    it('toSessionSummaryMetadata omits lastModelError.lastUserMessage', () => {
+        const summary = toSessionSummaryMetadata({
+            path: '/p',
+            host: 'h',
+            lastModelError: {
+                eventId: 'evt-1',
+                kind: 'transport_closed',
+                transient: true,
+                rawSnippet: 'WritableIterable is closed',
+                atTs: 1,
+                priorAssistantClaimsDone: false,
+                lastUserMessage: 'secret prompt text that must not leak into list payloads'
+            }
+        })
+        expect(summary?.lastModelError?.eventId).toBe('evt-1')
+        expect(summary?.lastModelError).not.toHaveProperty('lastUserMessage')
+    })
+
+    it('carries current-fork capability into list summaries', () => {
+        const summary = toSessionSummaryMetadata({
+            path: '/p',
+            host: 'h',
+            flavor: 'codex',
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true } }
+        })
+        expect(summary?.conversationHistory).toEqual({ forkCurrent: true, forkAtMessage: true })
+    })
+})
+
+describe('computePendingRequestRefs', () => {
+    it('prefers an undismissed overflow request over an older dismissed one (cold-review round 23)', () => {
+        // 201 pending requests: the oldest 200 (req-000..req-199) are all
+        // dismissed, and the 201st (req-200, newest) is not. Plain
+        // oldest-first truncation to 200 keeps req-000..req-199 and drops
+        // req-200 — the one genuinely unanswered request — off the list
+        // entirely, so `getSessionBlockedState` (which only ever sees this
+        // capped list) reads the session as clear even though
+        // `pendingRequestsCount` says 201.
+        const requests: Record<string, { tool: string; arguments: unknown; createdAt: number }> = {}
+        for (let i = 0; i < 201; i += 1) {
+            requests[`req-${i.toString().padStart(3, '0')}`] = { tool: 'Bash', arguments: {}, createdAt: i }
+        }
+        const session = makeSession({ agentState: { requests } })
+        const dismissedKeys = new Set(
+            Array.from({ length: 200 }, (_, i) => `request:req-${i.toString().padStart(3, '0')}`)
+        )
+
+        const refs = computePendingRequestRefs(session.agentState, session.updatedAt, dismissedKeys)
+        expect(refs).toHaveLength(200)
+        expect(refs.map(r => r.id)).toContain('req-200')
+        // Still oldest-first in the RETURNED order, just not oldest-first in
+        // which ones survived truncation.
+        expect(refs[refs.length - 1]!.id).toBe('req-200')
+    })
+
+    it('falls back to plain oldest-first truncation when nothing is dismissed', () => {
+        const requests: Record<string, { tool: string; arguments: unknown; createdAt: number }> = {}
+        for (let i = 0; i < 201; i += 1) {
+            requests[`req-${i.toString().padStart(3, '0')}`] = { tool: 'Bash', arguments: {}, createdAt: i }
+        }
+        const session = makeSession({ agentState: { requests } })
+
+        const refs = computePendingRequestRefs(session.agentState, session.updatedAt)
+        expect(refs).toHaveLength(200)
+        expect(refs.map(r => r.id)).not.toContain('req-200')
+    })
+
+    it('keeps the newest undismissed question over 200 older undismissed permissions (cold-review round 27)', () => {
+        // Truncation with no dismissedKeys fell back to plain oldest-first,
+        // with no kind awareness at all — so a genuinely higher-priority
+        // question that happened to be newest was indistinguishable from
+        // any other overflow request and got dropped just the same.
+        const requests: Record<string, { tool: string; arguments: unknown; createdAt: number }> = {}
+        for (let i = 0; i < 200; i += 1) {
+            requests[`perm-${i.toString().padStart(3, '0')}`] = { tool: 'Bash', arguments: {}, createdAt: i }
+        }
+        requests['question-1'] = { tool: 'AskUserQuestion', arguments: {}, createdAt: 300 }
+        const session = makeSession({ agentState: { requests } })
+
+        const refs = computePendingRequestRefs(session.agentState, session.updatedAt)
+        expect(refs).toHaveLength(200)
+        expect(refs.map(r => r.id)).toContain('question-1')
+        expect(refs.find(r => r.id === 'question-1')?.kind).toBe('input')
+    })
+
+    it('ranks an undismissed question ahead of an undismissed permission, both ahead of anything dismissed', () => {
+        const requests: Record<string, { tool: string; arguments: unknown; createdAt: number }> = {}
+        for (let i = 0; i < 199; i += 1) {
+            requests[`perm-dismissed-${i.toString().padStart(3, '0')}`] = { tool: 'Bash', arguments: {}, createdAt: i }
+        }
+        requests['perm-undismissed'] = { tool: 'Bash', arguments: {}, createdAt: 200 }
+        requests['question-undismissed'] = { tool: 'AskUserQuestion', arguments: {}, createdAt: 300 }
+        const session = makeSession({ agentState: { requests } })
+        const dismissedKeys = new Set(
+            Array.from({ length: 199 }, (_, i) => `request:perm-dismissed-${i.toString().padStart(3, '0')}`)
+        )
+
+        const refs = computePendingRequestRefs(session.agentState, session.updatedAt, dismissedKeys)
+        expect(refs).toHaveLength(200)
+        expect(refs.map(r => r.id)).toContain('question-undismissed')
+        expect(refs.map(r => r.id)).toContain('perm-undismissed')
+    })
+
+    it('keeps a genuine blocking permission over 200 non-blocking async questions (#1717 cold-review round 29)', () => {
+        // `getPendingBlockedState` returns early the moment `pendingRequestRefs`
+        // is non-empty — filtering to blocking refs THERE, with no fallback
+        // to the uncapped totals if that leaves nothing. 200 accumulated
+        // Codex async questions (non-blocking) filling every cap slot would
+        // push a genuinely pending permission out of this list entirely,
+        // and the session would never show as blocked at all despite it.
+        const requests: Record<string, { tool: string; arguments: unknown; createdAt: number }> = {}
+        for (let i = 0; i < 200; i += 1) {
+            requests[`async-${i.toString().padStart(3, '0')}`] = {
+                tool: 'request_user_input',
+                arguments: { isBlocking: false, questions: ['ok?'] },
+                createdAt: i
+            }
+        }
+        requests['perm-blocking'] = { tool: 'Bash', arguments: {}, createdAt: 300 }
+        const session = makeSession({ agentState: { requests } })
+
+        const refs = computePendingRequestRefs(session.agentState, session.updatedAt)
+        expect(refs).toHaveLength(200)
+        expect(refs.map(r => r.id)).toContain('perm-blocking')
+        expect(refs.find(r => r.id === 'perm-blocking')?.nonBlocking).toBeUndefined()
+    })
+
+    it('returns everything unordered-by-dismissal when the full set already fits the cap', () => {
+        const session = makeSession({
+            agentState: { requests: {
+                'req-a': { tool: 'Bash', arguments: {}, createdAt: 100 },
+                'req-b': { tool: 'Edit', arguments: {}, createdAt: 200 }
+            } }
+        })
+        const dismissedKeys = new Set(['request:req-a'])
+        const refs = computePendingRequestRefs(session.agentState, session.updatedAt, dismissedKeys)
+        expect(refs.map(r => r.id)).toEqual(['req-a', 'req-b'])
     })
 })

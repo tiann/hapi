@@ -28,11 +28,14 @@ import kotlinx.serialization.json.JsonElement
  */
 @Serializable
 data class Session(
+    /** Hub: the session has conversation content (first-field parity with `SessionSchema`). */
+    val hasConversationContent: Boolean = false,
     val id: String,
     val namespace: String,
     val seq: Long,
     val createdAt: Long,
     val updatedAt: Long,
+    val lastUserMessageAt: Long? = null,
     val pinned: Boolean? = null,
     val globalPinned: Boolean? = null,
     val active: Boolean,
@@ -45,6 +48,8 @@ data class Session(
     val thinkingAt: Long,
     val activeTurnStartedAt: Long? = null,
     val backgroundTaskCount: Int? = null,
+    /** Running background tasks; null when the hub sent no list (older hubs, list rows). */
+    val backgroundTasks: List<BackgroundTask>? = null,
     val todos: List<TodoItem>? = null,
     val teamState: JsonElement? = null,
     val todosUpdatedAt: Long? = null,
@@ -56,6 +61,8 @@ data class Session(
     val permissionMode: String? = null,
     val collaborationMode: String? = null,
     val copilotAgentMode: String? = null,
+    val contentRevision: Long? = null,
+    val readState: SessionReadState? = null,
 )
 
 /**

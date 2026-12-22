@@ -1,12 +1,15 @@
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const binModulePath = path.resolve(process.cwd(), 'bin/hapi.cjs');
+const packageVersion = require(path.resolve(process.cwd(), 'package.json')).version;
 const {
-    formatCommand,
     isSupportedPlatform,
     normalizeExecError,
     reportExecutionFailure,
@@ -14,23 +17,126 @@ const {
     reportUnsupportedPlatform,
 } = require(binModulePath);
 
-describe('hapi binary launcher error reporting', () => {
-    it('formats command with shell-safe JSON quoting', () => {
-        const command = formatCommand('/tmp/hapi', ['serve', '--name', 'my agent']);
-        expect(command).toBe('"/tmp/hapi" "serve" "--name" "my agent"');
+describe('hapi binary launcher package versions', () => {
+    const version = '1.2.3';
+    const platformPackage = `@twsxtd/hapi-${process.platform}-${process.arch}`;
+    let root: string;
+    let mainDir: string;
+    let launcherPath: string;
+
+    function installPlatformPackage(installedVersion: string, parent = root): string {
+        const packageDir = path.join(parent, 'node_modules', platformPackage);
+        mkdirSync(packageDir, { recursive: true });
+        writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({
+            name: platformPackage,
+            version: installedVersion,
+        }));
+        return path.join(packageDir, 'bin', process.platform === 'win32' ? 'hapi.exe' : 'hapi');
+    }
+
+    beforeEach(() => {
+        root = realpathSync(mkdtempSync(path.join(tmpdir(), 'hapi-launcher-')));
+        mainDir = path.join(root, 'node_modules', '@twsxtd', 'hapi');
+        launcherPath = path.join(mainDir, 'bin', 'hapi.cjs');
+        mkdirSync(path.dirname(launcherPath), { recursive: true });
+        copyFileSync(binModulePath, launcherPath);
+        writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify({
+            name: '@twsxtd/hapi',
+            version,
+            optionalDependencies: { [platformPackage]: version },
+        }));
     });
 
+    afterEach(() => {
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('resolves a platform binary from the same release', () => {
+        const binaryPath = installPlatformPackage(version);
+
+        expect(require(launcherPath).getBinaryPath()).toBe(binaryPath);
+    });
+
+    it('validates the resolved dependency rather than a stale hoisted copy', () => {
+        installPlatformPackage('1.2.2');
+        const binaryPath = installPlatformPackage(version, mainDir);
+
+        expect(require(launcherPath).getBinaryPath()).toBe(binaryPath);
+    });
+
+    it.each(['1.2.2', '2.0.0'])('rejects platform version %s before executing it', installedVersion => {
+        installPlatformPackage(installedVersion);
+
+        expect(() => require(launcherPath).getBinaryPath())
+            .toThrow(`Expected ${version}, but found ${installedVersion}.`);
+
+        const result = spawnSync(process.execPath, [launcherPath, '--version'], { encoding: 'utf-8' });
+
+        expect(result.status).toBe(1);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toContain(`Platform package version mismatch: ${platformPackage}`);
+        expect(result.stderr).toContain(`Expected ${version}, but found ${installedVersion}.`);
+        expect(result.stderr).toContain(
+            `bun remove -g @twsxtd/hapi && bun add -g @twsxtd/hapi@${version} --registry=https://registry.npmjs.org`
+        );
+        expect(result.stderr).not.toContain('Failed to execute:');
+    });
+
+    it.skipIf(process.platform === 'win32')('passes its own pid to the platform binary as HAPI_LAUNCHER_PID', () => {
+        const binaryPath = installPlatformPackage(version);
+        mkdirSync(path.dirname(binaryPath), { recursive: true });
+        writeFileSync(binaryPath, '#!/bin/sh\necho "$HAPI_LAUNCHER_PID $PPID $*"\n', { mode: 0o755 });
+
+        const result = spawnSync(process.execPath, [launcherPath, 'runner', 'start-sync'], {
+            encoding: 'utf-8',
+            env: { ...process.env, HAPI_LAUNCHER_PID: 'stale' },
+        });
+
+        expect(result.status, result.stderr).toBe(0);
+        const [launcherPid, parentPid, ...args] = result.stdout.trim().split(' ');
+        expect(launcherPid).toMatch(/^\d+$/);
+        expect(launcherPid).toBe(parentPid);
+        expect(args).toEqual(['runner', 'start-sync']);
+    });
+
+    it.skipIf(process.platform === 'win32')('keeps argv out of stderr when the binary fails', () => {
+        const binaryPath = installPlatformPackage(version);
+        mkdirSync(path.dirname(binaryPath), { recursive: true });
+        writeFileSync(binaryPath, '#!/bin/sh\necho "child diagnostic" >&2\nexit 3\n', { mode: 0o755 });
+        const sentinel = 'sekrit-launcher-e2e';
+
+        const result = spawnSync(process.execPath, [launcherPath, 'hub', '--token', sentinel], { encoding: 'utf-8' });
+
+        expect(result.status).toBe(3);
+        expect(result.stderr).toContain('child diagnostic');
+        expect(result.stderr).toContain('Binary exited with status 3.');
+        expect(result.stderr).not.toContain(sentinel);
+    });
+
+    it('still diagnoses a missing optional dependency', () => {
+        expect(require(launcherPath).getBinaryPath()).toBeNull();
+
+        const result = spawnSync(process.execPath, [launcherPath, '--version'], { encoding: 'utf-8' });
+
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(`Missing platform package: ${platformPackage}`);
+        expect(result.stderr).not.toContain('Platform package version mismatch:');
+    });
+});
+
+describe('hapi binary launcher error reporting', () => {
     it('normalizes child process execution errors', () => {
         const normalized = normalizeExecError({
             status: 132,
             signal: 'SIGILL',
+            code: 'ERR',
             message: 'Command failed: /tmp/hapi',
         });
 
         expect(normalized).toEqual({
             status: 132,
             signal: 'SIGILL',
-            message: 'Command failed: /tmp/hapi',
+            code: 'ERR',
         });
     });
 
@@ -42,7 +148,7 @@ describe('hapi binary launcher error reporting', () => {
             {
                 status: 132,
                 signal: 'SIGILL',
-                message: 'Illegal instruction (core dumped)',
+                message: 'Command failed: /tmp/hapi serve --port 3000',
             },
             '/tmp/hapi',
             ['serve', '--port', '3000'],
@@ -51,10 +157,52 @@ describe('hapi binary launcher error reporting', () => {
 
         expect(result).toEqual({ status: 132, signal: 'SIGILL' });
         expect(lines).toEqual([
-            'Failed to execute: "/tmp/hapi" "serve" "--port" "3000"',
+            'Failed to execute: "/tmp/hapi"',
             'Binary terminated by signal SIGILL.',
             'Binary exited with status 132.',
-            'Illegal instruction (core dumped)',
+        ]);
+    });
+
+    it('reports why the binary could not start', () => {
+        const lines: string[] = [];
+
+        const result = reportExecutionFailure(
+            { code: 'EACCES', message: 'spawnSync /tmp/hapi EACCES' },
+            '/tmp/hapi',
+            ['serve'],
+            (line: string) => lines.push(line),
+        );
+
+        expect(result).toEqual({ status: null, signal: null });
+        expect(lines).toEqual([
+            'Failed to execute: "/tmp/hapi"',
+            'Binary could not be started: EACCES.',
+        ]);
+    });
+
+    const sentinel = 'sekrit-token-not-for-stderr';
+    it.each([
+        ['a plain command flag', ['hub', '--relay-token', sentinel]],
+        ['a job run workload', ['job', 'run', 'sess', 'k', '--label=m', '--', 'curl', '-H', `Authorization: Bearer ${sentinel}`]],
+        ['a short flag overlapping a credential', ['job', 'run', 'sess', 'k', '--', 'curl', '-u', `user:${sentinel}`]],
+        ['a leading runtime separator', ['--', 'job', 'run', 'sess', 'k', '--', 'sh', '-c', `echo ${sentinel}`]],
+    ])('omits argv and the raw exec message for %s', (_name, args) => {
+        const lines: string[] = [];
+        const result = reportExecutionFailure(
+            {
+                status: 1,
+                message: `Command failed: /tmp/hapi ${args.join(' ')}`,
+            },
+            '/tmp/hapi',
+            args,
+            (line: string) => lines.push(line),
+        );
+
+        expect(result).toEqual({ status: 1, signal: null });
+        expect(lines.join('\n')).not.toContain(sentinel);
+        expect(lines).toEqual([
+            'Failed to execute: "/tmp/hapi"',
+            'Binary exited with status 1.',
         ]);
     });
 
@@ -93,7 +241,10 @@ describe('hapi binary launcher error reporting', () => {
 
         expect(lines).toContain('Missing platform package: @twsxtd/hapi-linux-x64');
         expect(lines).toContain('Try reinstalling with the official npm registry:');
-        expect(lines).toContain('  npm install -g @twsxtd/hapi --registry=https://registry.npmjs.org');
+        expect(lines).toContain(`  npm install -g @twsxtd/hapi@${packageVersion} --registry=https://registry.npmjs.org`);
+        expect(lines).toContain(
+            `  bun remove -g @twsxtd/hapi && bun add -g @twsxtd/hapi@${packageVersion} --registry=https://registry.npmjs.org`
+        );
         expect(lines).toContain('Or download the binary manually from:');
         expect(lines).toContain('  https://github.com/tiann/hapi/releases');
     });

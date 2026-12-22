@@ -206,12 +206,14 @@ public struct AgentEvent: Equatable, Sendable {
         ])
     }
 
-    public static func compactSummary(summary: String, tokensBefore: Double?, estimatedTokensAfter: Double?) -> AgentEvent {
+    public static func compactSummary(summary: String, tokensBefore: Double?, estimatedTokensAfter: Double?, tokensAfter: Double? = nil, compactionId: String? = nil) -> AgentEvent {
         var object: [String: JSONValue] = [
             "type": .string("compact-summary"),
             "summary": .string(summary),
         ]
         if let tokensBefore { object["tokensBefore"] = .number(tokensBefore) }
+        if let tokensAfter { object["tokensAfter"] = .number(tokensAfter) }
+        if let compactionId { object["compactionId"] = .string(compactionId) }
         if let estimatedTokensAfter { object["estimatedTokensAfter"] = .number(estimatedTokensAfter) }
         return AgentEvent(object: object)
     }
@@ -464,6 +466,34 @@ public struct GeneratedImageContent: Equatable, Sendable {
     }
 }
 
+/// Port of web `DisplayLinkItem` / shared `DisplayLink`.
+public struct DisplayLinkItem: Equatable, Sendable {
+    public var href: String
+    public var title: String?
+
+    public init(href: String, title: String? = nil) {
+        self.href = href
+        self.title = title
+    }
+}
+
+/// Port of `DisplayLinksContent` (normalizeAgent display-links agent content).
+public struct DisplayLinksContent: Equatable, Sendable {
+    public var urls: [DisplayLinkItem]
+    public var uuid: String
+    public var parentUUID: String?
+
+    public init(
+        urls: [DisplayLinkItem],
+        uuid: String,
+        parentUUID: String? = nil
+    ) {
+        self.urls = urls
+        self.uuid = uuid
+        self.parentUUID = parentUUID
+    }
+}
+
 /// Port of `InlineMediaSource` (web/src/chat/inlineMediaSource.ts).
 public struct InlineMediaSource: Equatable, Sendable {
     public enum Ingress: String, Equatable, Sendable {
@@ -581,6 +611,7 @@ public enum NormalizedAgentContent: Equatable, Sendable {
     case toolCall(ToolUseContent)
     case toolResult(ToolResultContent)
     case generatedImage(GeneratedImageContent)
+    case displayLinks(DisplayLinksContent)
     case codexReview(review: CodexReview, uuid: String, parentUUID: String?)
     case summary(String)
     case sidechain(SidechainContent)
@@ -618,6 +649,7 @@ public enum NormalizedAgentContent: Equatable, Sendable {
         case .toolCall(let value): return value.uuid
         case .toolResult(let value): return value.uuid
         case .generatedImage(let value): return value.uuid
+        case .displayLinks(let value): return value.uuid
         case .codexReview(_, let uuid, _): return uuid
         case .summary: return nil
         case .sidechain(let value): return value.uuid
@@ -630,6 +662,7 @@ public enum NormalizedAgentContent: Equatable, Sendable {
         case .toolCall(let value): return value.parentUUID
         case .toolResult(let value): return value.parentUUID
         case .generatedImage(let value): return value.parentUUID
+        case .displayLinks(let value): return value.parentUUID
         case .codexReview(_, _, let parentUUID): return parentUUID
         case .summary: return nil
         case .sidechain(let value): return value.parentUUID
@@ -787,6 +820,14 @@ public struct UserTextBlock: Equatable, Sendable {
     public var status: String?
     public var originalText: String?
     public var meta: JSONValue?
+
+    /// What the user typed when the hub translated the prompt
+    /// (`meta.translatedFrom`, strings only); ``text`` is then the English
+    /// actually sent to the agent. Derived from ``meta`` so reducer output
+    /// (and fixture conformance) is unchanged.
+    public var translatedFrom: String? {
+        meta?.objectValue?["translatedFrom"]?.stringValue
+    }
 }
 
 public struct AgentTextBlock: Equatable, Sendable {
@@ -855,6 +896,31 @@ public struct GeneratedImageBlock: Equatable, Sendable {
     public var meta: JSONValue?
 }
 
+public struct DisplayLinksBlock: Equatable, Sendable {
+    public var id: String
+    public var localId: String?
+    public var createdAt: Int
+    public var invokedAt: Int?
+    public var urls: [DisplayLinkItem]
+    public var meta: JSONValue?
+
+    public init(
+        id: String,
+        localId: String? = nil,
+        createdAt: Int,
+        invokedAt: Int? = nil,
+        urls: [DisplayLinkItem],
+        meta: JSONValue? = nil
+    ) {
+        self.id = id
+        self.localId = localId
+        self.createdAt = createdAt
+        self.invokedAt = invokedAt
+        self.urls = urls
+        self.meta = meta
+    }
+}
+
 public struct AgentEventBlock: Equatable, Sendable {
     public var id: String
     public var createdAt: Int
@@ -886,6 +952,7 @@ public enum ChatBlock: Equatable, Sendable {
     case cliOutput(CliOutputBlock)
     case toolCall(ToolCallBlock)
     case generatedImage(GeneratedImageBlock)
+    case displayLinks(DisplayLinksBlock)
     case agentEvent(AgentEventBlock)
 
     /// The TS `kind` discriminator string.
@@ -898,6 +965,7 @@ public enum ChatBlock: Equatable, Sendable {
         case .cliOutput: return "cli-output"
         case .toolCall: return "tool-call"
         case .generatedImage: return "generated-image"
+        case .displayLinks: return "display-links"
         case .agentEvent: return "agent-event"
         }
     }
@@ -911,6 +979,7 @@ public enum ChatBlock: Equatable, Sendable {
         case .cliOutput(let block): return block.id
         case .toolCall(let block): return block.id
         case .generatedImage(let block): return block.id
+        case .displayLinks(let block): return block.id
         case .agentEvent(let block): return block.id
         }
     }
@@ -924,6 +993,7 @@ public enum ChatBlock: Equatable, Sendable {
         case .cliOutput(let block): return block.createdAt
         case .toolCall(let block): return block.createdAt
         case .generatedImage(let block): return block.createdAt
+        case .displayLinks(let block): return block.createdAt
         case .agentEvent(let block): return block.createdAt
         }
     }
@@ -937,6 +1007,7 @@ public enum ChatBlock: Equatable, Sendable {
         case .cliOutput(let block): return block.invokedAt
         case .toolCall(let block): return block.invokedAt
         case .generatedImage(let block): return block.invokedAt
+        case .displayLinks(let block): return block.invokedAt
         case .agentEvent(let block): return block.invokedAt
         }
     }

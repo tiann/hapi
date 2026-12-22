@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react'
-import { createContext, useContext, useState } from 'react'
+import { createContext, useCallback, useContext, useRef, useState } from 'react'
+import { ChatCodeWrapScrollContext, type ChatCodeWrapScroll } from './code-wrap-scroll-context'
 import type { ApiClient } from '@/api/client'
-import type { TerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
+import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import type { SessionMetadataSummary } from '@/types/api'
+import { haveSameEntries } from '@/lib/stable-entries'
 
 export type OlderHistoryLoadResult = 'loaded' | 'transient-stop' | 'terminal-stop'
 
@@ -13,16 +15,21 @@ export type HappyChatContextValue = {
     terminalToolDisplayMode: TerminalToolDisplayMode
     /** Hub-wide AGENT_NOTIFY_SUMMARY chat display; polled once at chat shell. */
     showSessionSummaryInChat: boolean
+    /** Effective hub input translation for this session; labels in-flight sends "Translating…". */
+    inputTranslationEnabled?: boolean
     disabled: boolean
+    allowInactiveFork?: boolean
     onRefresh: () => void
     codexPlanProposalId?: string | null
     onContinuePlan?: (planId: string) => void
     continuedPlanIds?: ReadonlySet<string>
     onRetryMessage?: (localId: string) => void
     historyActionPending?: boolean
+    onBranchConversation?: (messageLocalId?: string, messageId?: string) => void
     onForkConversation?: (messageLocalId?: string) => Promise<void>
     onRewindConversation?: (messageLocalId: string) => Promise<void>
     isLatestCompletedBoundary?: (messageId: string) => boolean
+    assistantForkPoints?: ReadonlyMap<string, string>
     onShareTurn?: (
         messageElement: HTMLElement | string | null,
         clientY?: number,
@@ -37,24 +44,55 @@ export type HappyChatContextValue = {
 
 const HappyChatContext = createContext<HappyChatContextValue | null>(null)
 
-export function HappyChatProvider(props: { value: HappyChatContextValue; children: ReactNode }) {
+const NO_CONTINUED_PLAN_IDS: ReadonlySet<string> = new Set()
+
+function equalContextValues(a: HappyChatContextValue, b: HappyChatContextValue): boolean {
+    const keys = Object.keys(a) as (keyof HappyChatContextValue)[]
+    if (keys.length !== Object.keys(b).length) return false
+    for (const key of keys) {
+        if (!haveSameEntries(a[key], b[key])) return false
+    }
+    return true
+}
+
+export function HappyChatProvider(props: {
+    value: HappyChatContextValue
+    codeWrapScroll?: ChatCodeWrapScroll
+    children: ReactNode
+}) {
     // Keep dismissal outside virtualized cards so recycling cannot revive a menu.
     const [continued, setContinued] = useState<{ sessionId: string; ids: ReadonlySet<string> }>({
         sessionId: props.value.sessionId, ids: new Set()
     })
-    const ids = continued.sessionId === props.value.sessionId ? continued.ids : new Set<string>()
-    const value: HappyChatContextValue = {
-        ...props.value,
+    const ids = continued.sessionId === props.value.sessionId ? continued.ids : NO_CONTINUED_PLAN_IDS
+    const latestValueRef = useRef(props.value)
+    latestValueRef.current = props.value
+
+    const onContinuePlan = useCallback((planId: string) => {
+        const latest = latestValueRef.current
+        if (!latest.onContinuePlan) return
+        if (latest.disabled || latest.codexPlanProposalId !== planId || ids.has(planId)) return
+        setContinued({ sessionId: latest.sessionId, ids: new Set([...ids, planId]) })
+        latest.onContinuePlan(planId)
+    }, [ids])
+
+    const candidate: HappyChatContextValue = {
+        ...latestValueRef.current,
         continuedPlanIds: ids,
-        onContinuePlan: props.value.onContinuePlan ? (planId) => {
-            if (props.value.disabled || props.value.codexPlanProposalId !== planId || ids.has(planId)) return
-            setContinued({ sessionId: props.value.sessionId, ids: new Set([...ids, planId]) })
-            props.value.onContinuePlan?.(planId)
-        } : undefined
+        onContinuePlan: latestValueRef.current.onContinuePlan ? onContinuePlan : undefined,
     }
+    // Rows subscribe to this context. A fresh object on every chat re-render
+    // would re-render all of them even when only one block changed.
+    const stableValueRef = useRef<HappyChatContextValue | null>(null)
+    if (!stableValueRef.current || !equalContextValues(stableValueRef.current, candidate)) {
+        stableValueRef.current = candidate
+    }
+    const value = stableValueRef.current
     return (
         <HappyChatContext.Provider value={value}>
-            {props.children}
+            <ChatCodeWrapScrollContext.Provider value={props.codeWrapScroll}>
+                {props.children}
+            </ChatCodeWrapScrollContext.Provider>
         </HappyChatContext.Provider>
     )
 }

@@ -9,6 +9,12 @@ import kotlinx.serialization.json.put
 
 /** Port of `web/src/chat/reducerTimeline.ts` — tool pairing, stream coalescing, agent-run cards. */
 
+private data class AgentRunTiming(val turnId: String, val status: String, val nativeStart: Boolean, val nativeFinish: Boolean, val startedAt: Double?, val completedAt: Double?)
+
+private fun applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming) {
+    block.tool = block.tool.copy(startedAt = timing.startedAt, completedAt = timing.completedAt)
+}
+
 class ReduceContext(
     val permissionsById: Map<String, PermissionEntry>,
     val groups: Map<String, List<NormalizedMessage>>,
@@ -173,6 +179,76 @@ private fun isOrphanAgentRunBlock(block: ToolCallBlock): Boolean {
     return true
 }
 
+private fun codexTurnIdOf(block: ChatBlock): String? =
+    asObject(block.meta)?.let { asString(it["codexTurnId"]) }
+
+/**
+ * Merge a native round summary onto the trailing (or turn-id-targeted)
+ * summary-target block group. A summary whose turn id matches an older
+ * revision of the same group never overwrites a newer merge, and summaries
+ * for turns that landed in a LATER group are ignored so rewind/replay does
+ * not smear totals backwards.
+ */
+internal fun attachCodexRoundSummaryToLatestGroup(blocks: MutableList<ChatBlock>, summary: RoundSummary) {
+    var targetIndex = if (summary.turnId != null) {
+        blocks.indexOfLast { isRoundSummaryTarget(it) && codexTurnIdOf(it) == summary.turnId }
+    } else {
+        blocks.size - 1
+    }
+    // Persisted replies from earlier versions have no native turn ids.
+    if (targetIndex == -1 && summary.usage != null) {
+        var index = blocks.size - 1
+        while (index >= 0 && isRoundSummaryTarget(blocks[index])) {
+            if (codexTurnIdOf(blocks[index]) != null) return
+            index -= 1
+        }
+        targetIndex = blocks.size - 1
+    }
+    var firstIndex = -1
+    var index = targetIndex
+    while (index >= 0) {
+        if (!isRoundSummaryTarget(blocks[index])) break
+        firstIndex = index
+        index -= 1
+    }
+    if (firstIndex == -1) return
+
+    val firstBlock = blocks[firstIndex]
+    val previousSummary = roundSummaryOf(firstBlock)
+    if (previousSummary?.turnId != null && summary.turnId != null && previousSummary.turnId != summary.turnId) {
+        var laterIndex = targetIndex + 1
+        while (laterIndex < blocks.size && isRoundSummaryTarget(blocks[laterIndex])) {
+            if (codexTurnIdOf(blocks[laterIndex]) == previousSummary.turnId) return
+            laterIndex += 1
+        }
+    }
+    val previous = if (
+        previousSummary?.provider == "codex" &&
+        (summary.turnId == null || previousSummary.turnId == summary.turnId)
+    ) {
+        previousSummary
+    } else {
+        null
+    }
+    setRoundSummary(
+        firstBlock,
+        RoundSummary(
+            provider = summary.provider ?: previous?.provider,
+            turnId = summary.turnId ?: previous?.turnId,
+            usage = summary.usage ?: previous?.usage,
+            modelUsage = if (summary.usage != null) {
+                summary.modelUsage
+            } else {
+                previous?.modelUsage ?: summary.modelUsage
+            },
+            totalCostUsd = summary.totalCostUsd ?: previous?.totalCostUsd,
+            numTurns = summary.numTurns ?: previous?.numTurns,
+            durationMs = summary.durationMs ?: previous?.durationMs,
+        )
+    )
+}
+
+
 private fun prefixAgentTraceId(agentId: String, kind: String, id: String): String {
     val prefix = "codex-agent:$agentId:"
     return if (id.startsWith(prefix)) id else "$prefix$kind:$id"
@@ -309,6 +385,7 @@ fun reduceTimeline(
     val blocks = mutableListOf<ChatBlock>()
     val toolBlocksById = HashMap<String, ToolCallBlock>()
     val agentRunBlocksByCardId = HashMap<String, ToolCallBlock>()
+    val agentRunTimingByAgentId = HashMap<String, AgentRunTiming>()
     val agentRunCardByAgentId = LinkedHashMap<String, String>()
     val agentRunTraceMessagesByCardId = HashMap<String, MutableList<NormalizedMessage>>()
     val pendingAgentRunCardByFingerprint = LinkedHashMap<String, String>()
@@ -486,14 +563,73 @@ fun reduceTimeline(
                 continue
             }
             if (eventType == "token-count") {
+                val raw = msg.event.raw
+                if (asString(raw["provider"]) == "codex" && msg.usage != null && msg.usage.scopeRole != "child") {
+                    val usage = msg.usage ?: continue
+                    val model = asString(raw["model"])
+                    // Without a model id the cache counters cannot be
+                    // attributed, so they are dropped from the display copy.
+                    val displayUsage = if (model != null) {
+                        usage
+                    } else {
+                        usage.copy(cacheCreationInputTokens = null, cacheReadInputTokens = null)
+                    }
+                    attachCodexRoundSummaryToLatestGroup(
+                        blocks,
+                        RoundSummary(
+                            provider = "codex",
+                            turnId = asString(raw["turnId"]),
+                            usage = displayUsage,
+                            modelUsage = if (model != null) {
+                                linkedMapOf(
+                                    model to RoundModelUsage(
+                                        inputTokens = usage.inputTokens,
+                                        outputTokens = usage.outputTokens,
+                                    )
+                                )
+                            } else {
+                                linkedMapOf()
+                            },
+                            numTurns = 1.0,
+                        )
+                    )
+                }
                 continue
             }
             // abort-restore is a composer side-effect signal, not a chat event.
             if (eventType == "abort-restore") {
                 continue
             }
+            if (eventType == "turn-summary") {
+                val summary = (msg.event as? AgentEvent.TurnSummary)?.summary
+                if (summary != null) {
+                    var firstIndex = -1
+                    var index = blocks.size - 1
+                    while (index >= 0 && isRoundSummaryTarget(blocks[index])) {
+                        firstIndex = index
+                        index -= 1
+                    }
+                    if (firstIndex != -1) {
+                        setRoundSummary(blocks[firstIndex], summary)
+                    }
+                }
+                continue
+            }
             if (eventType == "turn-duration") {
                 val raw = msg.event.raw
+                if (asString(raw["provider"]) == "codex") {
+                    attachCodexRoundSummaryToLatestGroup(
+                        blocks,
+                        RoundSummary(
+                            provider = "codex",
+                            turnId = asString(raw["turnId"]),
+                            modelUsage = linkedMapOf(),
+                            numTurns = 1.0,
+                            durationMs = asNumber(raw["durationMs"]),
+                        )
+                    )
+                    continue
+                }
                 val targetId = asString(raw["targetMessageId"])
                 val durationMs = asNumber(raw["durationMs"])
                 fun isDurationTarget(b: ChatBlock): Boolean =
@@ -585,29 +721,33 @@ fun reduceTimeline(
                 if (agentIdTruthy) {
                     agentRunCardByAgentId[agentId!!] = cardId
                 }
+                var timing = agentId?.let { agentRunTimingByAgentId[it] }
+                timing?.let { applyAgentRunTiming(block, it) }
 
                 if (eventType == "agent-run-start") {
-                    val status = getEventString(event, "status") ?: "running"
+                    val status = timing?.status ?: getEventString(event, "status") ?: "running"
                     val startedAt = getAgentRunStartedAt(event) ?: msg.createdAt.toDouble()
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
                     patch["agentStatus"] = JsonPrimitive(status)
                     patch["statusText"] = JsonPrimitive(
-                        getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: "Starting"
+                        if (timing != null) status else getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: "Starting"
                     )
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
                     val nextState = mapAgentRunStatusToToolState(status)
                     block.tool = block.tool.copy(state = nextState)
-                    if (nextState == ToolState.RUNNING) {
+                    if (nextState == ToolState.RUNNING && timing == null) {
                         setEarliestStartedAt(block, startedAt)
                     }
                     continue
                 }
 
                 if (eventType == "agent-run-update") {
-                    val status = getEventString(event, "status") ?: "running"
-                    val nextState = mapAgentRunStatusToToolState(status)
+                    val agentTurnId = getEventString(event, "agentTurnId")
+                    var status = (if (agentTurnId == null) timing?.status else null)
+                        ?: getEventString(event, "status") ?: "running"
+                    var nextState = mapAgentRunStatusToToolState(status)
                     val startedAt = getAgentRunStartedAt(event)
                     if (
                         shouldIgnoreAgentRunNonTerminalUpdateAfterTerminal(block, nextState, event)
@@ -615,23 +755,49 @@ fun reduceTimeline(
                     ) {
                         continue
                     }
+                    if (agentId != null && agentTurnId != null) {
+                        val previous = timing?.takeIf { it.turnId == agentTurnId }
+                        val previousTerminal = previous != null && isTerminalAgentRunState(mapAgentRunStatusToToolState(previous.status))
+                        val delayedStart = previousTerminal && isNonTerminalAgentRunState(nextState)
+                        if (delayedStart && previous != null) { status = previous.status; nextState = mapAgentRunStatusToToolState(status) }
+                        val unknownStart = event["startedAt"] == JsonNull || event["started_at"] == JsonNull
+                        val unknownFinish = !delayedStart && (event["completedAt"] == JsonNull || event["completed_at"] == JsonNull)
+                        val completedAt = getAgentRunCompletedAt(event)
+                        var recoveredStart = startedAt
+                        if (recoveredStart == null) {
+                            if (previous != null && (!unknownStart || previous.nativeStart)) recoveredStart = previous.startedAt
+                            else if (previous == null && !unknownStart && nextState == ToolState.RUNNING) recoveredStart = msg.createdAt.toDouble()
+                        }
+                        var recoveredFinish = if (nextState == ToolState.RUNNING) null else completedAt
+                        if (nextState != ToolState.RUNNING && recoveredFinish == null) {
+                            if (!unknownFinish || previous?.nativeFinish == true) recoveredFinish = previous?.completedAt
+                            if (recoveredFinish == null && !unknownFinish && !previousTerminal) recoveredFinish = msg.createdAt.toDouble()
+                        }
+                        val recovered = AgentRunTiming(agentTurnId, status, startedAt != null || previous?.nativeStart == true,
+                            nextState != ToolState.RUNNING && (completedAt != null || previous?.nativeFinish == true),
+                            recoveredStart, recoveredFinish)
+                        timing = recovered
+                        agentRunTimingByAgentId[agentId] = recovered
+                        applyAgentRunTiming(block, recovered)
+                    }
                     val patch = LinkedHashMap<String, JsonElement>()
                     patch["agentId"] = agentId?.let(::JsonPrimitive) ?: JsonNull
                     patch["agentStatus"] = JsonPrimitive(status)
                     patch["statusText"] = JsonPrimitive(
-                        getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: status
+                        if (timing != null) status
+                            else getEventString(event, "statusText") ?: getEventString(event, "status_text") ?: status
                     )
                     patch.putAll(getAgentRunDisplayPatch(event))
                     patchAgentRunInput(block, patch)
                     block.tool = block.tool.copy(state = nextState)
-                    if (nextState == ToolState.RUNNING) {
+                    if (nextState == ToolState.RUNNING && timing == null) {
                         setEarliestStartedAt(block, startedAt ?: msg.createdAt.toDouble())
                     }
-                    if (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR) {
+                    if (timing == null && (nextState == ToolState.COMPLETED || nextState == ToolState.ERROR)) {
                         setEarliestStartedAt(block, startedAt)
-                        block.tool = block.tool.copy(
-                            completedAt = getAgentRunCompletedAt(event) ?: msg.createdAt.toDouble()
-                        )
+                        val fallback = if (event["completedAt"] == JsonNull || event["completed_at"] == JsonNull)
+                            block.tool.completedAt else msg.createdAt.toDouble()
+                        block.tool = block.tool.copy(completedAt = getAgentRunCompletedAt(event) ?: fallback)
                     }
                     if (event.containsKey("result")) {
                         block.tool = block.tool.copy(result = event.getValue("result"))
@@ -676,7 +842,8 @@ fun reduceTimeline(
                     refreshAgentRunChildren(traceCardId)
                     if (traceBlock.tool.state != ToolState.COMPLETED && traceBlock.tool.state != ToolState.ERROR) {
                         traceBlock.tool = traceBlock.tool.copy(state = ToolState.RUNNING)
-                        setEarliestStartedAt(traceBlock, startedAt ?: msg.createdAt.toDouble())
+                        timing?.let { applyAgentRunTiming(traceBlock, it) }
+                            ?: setEarliestStartedAt(traceBlock, startedAt ?: msg.createdAt.toDouble())
                     }
                     continue
                 }
@@ -832,6 +999,19 @@ fun reduceTimeline(
                         )
                     }
 
+                    is NormalizedAgentContent.DisplayLinks -> {
+                        blocks.add(
+                            DisplayLinksBlock(
+                                id = "${msg.id}:$idx",
+                                localId = msg.localId,
+                                createdAt = msg.createdAt,
+                                invokedAt = msg.invokedAt,
+                                urls = c.urls,
+                                meta = msg.meta,
+                            )
+                        )
+                    }
+
                     is NormalizedAgentContent.Reasoning -> {
                         val streamId = nonBlankStreamId(c.streamId)
                         if (streamId != null) {
@@ -940,6 +1120,17 @@ fun reduceTimeline(
                                 agentTimestamp = msg.agentTimestamp,
                             )
                         )
+
+                        // A tool_use re-stamped with a different native turn id
+                        // invalidates any summary previously attached to the
+                        // block; the new turn's summary (if any) reattaches later.
+                        val msgCodexTurnId = asObject(msg.meta)?.let { meta -> asString(meta["codexTurnId"]) }
+                        if (msgCodexTurnId != null) {
+                            if (asObject(block.meta) == null || codexTurnIdOf(block) != msgCodexTurnId) {
+                                block.roundSummary = null
+                            }
+                            block.meta = msg.meta
+                        }
 
                         if (block.tool.state == ToolState.PENDING) {
                             block.tool = block.tool.copy(state = ToolState.RUNNING)

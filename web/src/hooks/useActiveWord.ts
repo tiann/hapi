@@ -8,13 +8,14 @@ import { findActiveWord } from '@/utils/findActiveWord'
 export function useActiveWord(
     text: string,
     selection: { start: number; end: number },
-    prefixes: string[] = ['@', '/']
+    prefixes: string[] = ['@', '/'],
+    skillNames?: readonly string[]
 ) {
     return useMemo(() => {
-        const w = findActiveWord(text, selection, prefixes)
+        const w = findActiveWord(text, selection, prefixes, skillNames)
         if (w) {
             return w.activeWord
         }
         return null
-    }, [text, selection.start, selection.end, prefixes])
+    }, [text, selection.start, selection.end, prefixes, skillNames])
 }

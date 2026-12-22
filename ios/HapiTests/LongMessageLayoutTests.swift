@@ -89,7 +89,9 @@ final class LongMessageLayoutTests: XCTestCase {
         host.view.layoutIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
         try XCTUnwrap(driver.open)(source)
-        try await Task.sleep(for: .milliseconds(600))
+        try await waitAtLeast("long-message-sheet", .milliseconds(600)) {
+            host.presentedViewController != nil && model.isInspectingContent
+        }
         let sheet = try XCTUnwrap(host.presentedViewController)
         XCTAssertTrue(sheet.presentationController is UISheetPresentationController)
         XCTAssertTrue(model.isInspectingContent)

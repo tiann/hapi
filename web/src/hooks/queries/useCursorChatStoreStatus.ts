@@ -1,3 +1,4 @@
+import { getNativeChatStore, getNativeSessionId } from '@hapi/protocol'
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { CursorChatStoreStatus, Session, SessionSummary } from '@/types/api'
@@ -17,17 +18,19 @@ export function useCursorChatStoreStatus(args: {
 } {
     const { api, session } = args
     const metadata = session?.metadata
-    const cursorSessionId = metadata && 'cursorSessionId' in metadata
-        ? metadata.cursorSessionId
-        : metadata && 'agentSessionId' in metadata
-            ? metadata.agentSessionId
-            : undefined
+    // Full session metadata ('host' is only there) carries the flavor's own id
+    // field; a list summary carries the already resolved agentSessionId.
+    const nativeSessionId = !metadata
+        ? undefined
+        : 'host' in metadata
+            ? getNativeSessionId(metadata, metadata.flavor)
+            : metadata.agentSessionId
     const shouldProbe = Boolean(
         session
         && !session.active
-        && metadata?.flavor === 'cursor'
-        && cursorSessionId
-        && metadata.path
+        && getNativeChatStore(metadata?.flavor) === 'cursor'
+        && nativeSessionId
+        && metadata?.path
     )
     const enabled = Boolean((args.enabled ?? true) && api && shouldProbe)
     const sessionId = session?.id ?? 'unknown'

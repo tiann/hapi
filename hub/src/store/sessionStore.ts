@@ -1,7 +1,11 @@
 import type { Database } from 'bun:sqlite'
+import type { SessionReadStateRequest } from '@hapi/protocol'
+import { updateSessionReadState } from './sessionReadState'
 
 import type { StoredSession, VersionedUpdateResult } from './types'
 import {
+    clearSessionBlockedAck,
+    clearSessionLastNotify,
     deleteSession,
     getOrCreateSession,
     adoptPreallocatedSession,
@@ -17,12 +21,16 @@ import {
     setSessionPinned,
     setSessionPinMode,
     type SessionPinMode,
+    setSessionBlockedAck,
+    setSessionLastNotify,
     setSessionTeamState,
     setSessionTodos,
     replaceSessionTodos,
     touchSessionUpdatedAt,
     updateSessionAgentState,
-    updateSessionMetadata
+    updateSessionMetadata,
+    compactAnsweredRequestInputs,
+    replaceSessionNotifyAfterTruncate
 } from './sessions'
 
 export class SessionStore {
@@ -30,6 +38,10 @@ export class SessionStore {
 
     constructor(db: Database) {
         this.db = db
+    }
+
+    updateReadState(id: string, namespace: string, request: SessionReadStateRequest) {
+        return updateSessionReadState(this.db, id, namespace, request)
     }
 
     getOrCreateSession(
@@ -65,7 +77,14 @@ export class SessionStore {
         metadata: unknown,
         expectedVersion: number,
         namespace: string,
-        options?: { touchUpdatedAt?: boolean; allowUnarchive?: boolean }
+        options?: {
+            touchUpdatedAt?: boolean
+            allowUnarchive?: boolean
+            allowTitleUpdate?: boolean
+            preservePreallocation?: boolean
+            titleLocked?: boolean
+            inheritTitleLockFrom?: string
+        }
     ): VersionedUpdateResult<unknown | null> {
         return updateSessionMetadata(this.db, id, metadata, expectedVersion, namespace, options)
     }
@@ -79,6 +98,10 @@ export class SessionStore {
         return updateSessionAgentState(this.db, id, agentState, expectedVersion, namespace)
     }
 
+    compactAnsweredRequestInputs(id: string, agentState: unknown): unknown {
+        return compactAnsweredRequestInputs(this.db, id, agentState)
+    }
+
     setSessionTodos(id: string, todos: unknown, todosUpdatedAt: number, namespace: string): boolean {
         return setSessionTodos(this.db, id, todos, todosUpdatedAt, namespace)
     }
@@ -89,6 +112,44 @@ export class SessionStore {
         namespace: string
     ): boolean {
         return replaceSessionTodos(this.db, id, todos, namespace)
+    }
+
+    setSessionLastNotify(
+        id: string,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null },
+        namespace: string
+    ): boolean {
+        return setSessionLastNotify(this.db, id, signal, namespace)
+    }
+
+    setSessionBlockedAck(
+        id: string,
+        ack: { at: number; reason: string; keys?: string[] | null; livePendingKeys?: ReadonlySet<string> },
+        namespace: string
+    ): boolean {
+        return setSessionBlockedAck(this.db, id, ack, namespace)
+    }
+
+    clearSessionBlockedAck(id: string, namespace: string, at?: number): boolean {
+        return clearSessionBlockedAck(this.db, id, namespace, at)
+    }
+
+    clearSessionLastNotify(
+        id: string,
+        namespace: string,
+        clearedAt: number = Date.now()
+    ): boolean {
+        return clearSessionLastNotify(this.db, id, namespace, clearedAt)
+    }
+
+    replaceNotifyAfterTruncate(
+        id: string,
+        namespace: string,
+        signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+        clearedAt: number = Date.now(),
+        clearedAuthorAt: number | null = null
+    ): boolean {
+        return replaceSessionNotifyAfterTruncate(this.db, id, namespace, signal, clearedAt, clearedAuthorAt)
     }
 
     setSessionTeamState(id: string, teamState: unknown, updatedAt: number, namespace: string): boolean {

@@ -14,6 +14,7 @@ final class HomeFilterPresentationTests: XCTestCase {
     @Observable
     fileprivate final class Navigation {
         var path: [String] = []
+        @ObservationIgnored var visibleSession: String?
     }
 
     private struct Harness: View {
@@ -35,19 +36,20 @@ final class HomeFilterPresentationTests: XCTestCase {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {} label: {
-                            Label("Hubs", systemImage: "server.rack").frame(minWidth: 44, minHeight: 44)
+                            Label("Settings", systemImage: "gearshape").frame(minWidth: 44, minHeight: 44)
                         }
                     }
+                    // New Session sits beside the bottom search field, which
+                    // this harness does not render.
                     if model.showsFilterMenu {
                         ToolbarItem(placement: .topBarTrailing) { SessionFilterMenu(model: model) }
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {} label: {
-                            Label("New Session", systemImage: "plus").frame(minWidth: 44, minHeight: 44)
-                        }
-                    }
                 }
-                .navigationDestination(for: String.self) { id in Text(verbatim: id) }
+                .navigationDestination(for: String.self) { id in
+                    Text(verbatim: id)
+                        .onAppear { navigation.visibleSession = id }
+                        .onDisappear { navigation.visibleSession = nil }
+                }
             }
             .hapiTypography()
             .hapiTheme(theme)
@@ -87,9 +89,11 @@ final class HomeFilterPresentationTests: XCTestCase {
         try await settle()
         let filteredOffset = filtered.contentOffset.y
         navigation.path.append("session-20")
-        try await settle()
+        try await waitForSessionListNavigation(in: window) { navigation.visibleSession == "session-20" }
         navigation.path.removeAll()
-        try await settle()
+        try await waitForSessionListNavigation(in: window) {
+            navigation.visibleSession == nil && self.findCollection(window)?.window === window
+        }
         XCTAssertEqual(model.activeMachineFilter, "mac")
         let returned = try XCTUnwrap(findCollection(window))
         XCTAssertEqual(returned.contentOffset.y, filteredOffset, accuracy: 1)
@@ -113,11 +117,11 @@ final class HomeFilterPresentationTests: XCTestCase {
         sessions.sessions.removeAll { $0.id == "a" }
         try await settle()
         XCTAssertFalse(model.filters.isActive, "The view must reconcile session-store changes")
-        XCTAssertFalse(model.showsFilterMenu)
+        XCTAssertFalse(model.showsMachineFilter)
         sessions.sessions.append(mac)
         try await settle()
         XCTAssertNil(model.activeMachineFilter)
-        XCTAssertTrue(model.showsFilterMenu)
+        XCTAssertTrue(model.showsMachineFilter)
     }
 
     func testNativeListRowsKeepOnlyTitleAndProjectStatus() async throws {
@@ -158,6 +162,13 @@ final class HomeFilterPresentationTests: XCTestCase {
             row.pendingRequestsCount = [1, 2, 7, 0, 0, 1][sample]
             row.pendingRequestKinds = sample == 1 ? [.permission] : (sample == 2 ? [.input, .permission] : [.input])
             row.thinking = sample == 0 || sample == 3
+            // One mark per presence: working, waiting, background, stopped,
+            // plus an attached job's progress line.
+            row.backgroundTaskCount = sample == 4 ? 2 : 0
+            if sample == 2 {
+                row.attachedJob = AttachedJob(key: "import", label: "导入历史会话", done: 1_284, total: 3_000,
+                                              heartbeatAt: now, startedAt: now - 3 * 3_600_000, updatedAt: now)
+            }
             row.active = sample != 5
             if sample == 0 || sample == 3 || sample == 4 {
                 row.todoProgress = .init(completed: sample == 4 ? 5 : 3, total: 5)
@@ -200,6 +211,68 @@ final class HomeFilterPresentationTests: XCTestCase {
         }
     }
 
+    /// Folded and open groups under a project header: a folded leader rolls
+    /// member unread onto its title, an open one shows only its member count.
+    func testGroupLayoutSpecimens() async throws {
+        let suite = "home-group-specimens-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Int(Date.now.timeIntervalSince1970 * 1_000)
+        func session(_ id: String, _ name: String, flavor: String = "claude", path: String = "/work/neo-twoyi",
+                     leader: String? = nil, worktree: String? = nil, minutesAgo: Int,
+                     thinking: Bool = false, waiting: Bool = false) -> SessionSummary {
+            var row = HomeFilterTestData.summary(id, machine: "mac")
+            row.metadata?.name = name
+            row.metadata?.flavor = flavor
+            row.metadata?.path = worktree.map { "/work/neo-twoyi-wt/\($0)" } ?? path
+            row.metadata?.groupLeaderId = leader
+            row.metadata?.worktree = worktree.map { WorktreeMetadata(basePath: path, branch: $0, name: $0) }
+            row.updatedAt = now - minutesAgo * 60_000
+            row.thinking = thinking
+            row.pendingRequestsCount = waiting ? 1 : 0
+            row.pendingRequestKinds = waiting ? [.permission] : []
+            // Unseen content: members of both groups have unread replies.
+            row.contentRevision = ["f1", "f2", "f3", "o1", "o2"].contains(id) ? 2 : nil
+            return row
+        }
+        let sessions = HomeFilterTestSessions([
+            session("folded", "silike: 对齐 UIKit/SwiftUI 外观与 iOS 规范", minutesAgo: 0),
+            session("f1", "Audit tab bar", leader: "folded", worktree: "1203-a1", minutesAgo: 1, waiting: true),
+            session("f2", "Port toolbar", leader: "folded", worktree: "1203-a2", minutesAgo: 2, thinking: true),
+            session("f3", "Fix list insets", leader: "folded", worktree: "1203-a3", minutesAgo: 3, thinking: true),
+            session("f4", "Check sheets", leader: "folded", worktree: "1203-a4", minutesAgo: 4, thinking: true),
+            session("plain", "湘办通闪退：/proc/maps 中 exec 映射", minutesAgo: 26),
+            session("asking", "分析 Web 版在 Safari 的启动失败", flavor: "codex", minutesAgo: 27, waiting: true),
+            session("open", "调研：用户态网络栈（web 联网 + iOS）", minutesAgo: 46),
+            session("o1", "Finish Android VpnService support", leader: "open", worktree: "1203-198f",
+                    minutesAgo: 46, thinking: true),
+            session("o2", "Build the numbered iOS VpnService", flavor: "codex", path: "/work/ios-twoyi-13",
+                    leader: "open", minutesAgo: 60),
+            session("o3", "Review and validate work/net-m", flavor: "codex", leader: "open", worktree: "1203-b7be",
+                    minutesAgo: 4),
+        ])
+        let model = SessionListModel(
+            sessionStore: sessions,
+            machineStore: HomeFilterTestMachines([HomeFilterTestData.machine("mac", host: "mac")]),
+            lastSeenStore: LastSeenStore(),
+            openGroupStore: SessionGroupOpenStore(scope: "test", defaults: defaults),
+            hubUrl: "test"
+        )
+        model.toggleMemberList(leaderId: "open", currentlyOpen: false)
+        let folded = try XCTUnwrap(model.listSnapshot.recentItems.lazy.compactMap { item -> SessionGroupSummaryUI? in
+            if case .session(let row, let group, _) = item, row.id == "folded" { return group }
+            return nil
+        }.first)
+        XCTAssertEqual(folded.status, SessionGroupStatus(waiting: 1, working: 3, unread: 3))
+        for (name, theme) in [("groups-dark", HapiTheme.dark), ("groups-light", HapiTheme.light)] {
+            let window = try makeWindow(Harness(model: model, navigation: Navigation(), theme: theme), width: 402)
+            defer { window.isHidden = true }
+            try await settle()
+            XCTAssertNotNil(findCollection(window))
+            try capture(window, name: name)
+        }
+    }
+
     private func makeWindow<V: View>(_ view: V, width: CGFloat) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -212,7 +285,7 @@ final class HomeFilterPresentationTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let list = view as? UICollectionView { return list }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func firstRowTop(_ list: UICollectionView, in window: UIWindow) throws -> CGFloat {
@@ -231,5 +304,29 @@ final class HomeFilterPresentationTests: XCTestCase {
         let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
         let image = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         try XCTUnwrap(image.pngData()).write(to: directory.appendingPathComponent("\(name).png"))
+    }
+}
+
+// A path change can finish before UIKit has attached the incoming view.
+// Wait for the actual destination and transition, never for the expected offset.
+@MainActor
+func waitForSessionListNavigation(
+    in window: UIWindow, file: StaticString = #filePath, line: UInt = #line, shown: () -> Bool
+) async throws {
+    func transitioning(_ controller: UIViewController) -> Bool {
+        guard controller.viewIfLoaded?.window === window else { return false }
+        return controller.transitionCoordinator != nil || controller.children.contains { transitioning($0) }
+    }
+    let root = try XCTUnwrap(window.rootViewController, file: file, line: line)
+    let clock = ContinuousClock()
+    let start = clock.now
+    let deadline = start.advanced(by: .seconds(3))
+    while !shown() || transitioning(root) {
+        guard clock.now < deadline else {
+            XCTFail("Home navigation did not finish. Destination shown: \(shown()), transitioning: \(transitioning(root))",
+                    file: file, line: line)
+            return
+        }
+        try await Task.sleep(for: .milliseconds(20))
     }
 }

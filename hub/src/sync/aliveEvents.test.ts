@@ -27,10 +27,11 @@ describe('alive incremental events', () => {
         const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
         try {
             const session = engine.getOrCreateSession('attach-replay', { path: '/tmp/project', host: 'localhost' }, null, 'default')
-            store.messages.addMessage(session.id, { text: 'queued before attach' }, 'queued-before-attach')
-            const invoked = store.messages.addMessage(session.id, { text: 'already consumed' }, 'already-consumed')
+            const userText = (text: string) => ({ role: 'user' as const, content: { type: 'text' as const, text } })
+            store.messages.addMessage(session.id, userText('queued before attach'), 'queued-before-attach')
+            const invoked = store.messages.addMessage(session.id, userText('already consumed'), 'already-consumed')
             store.messages.markMessagesInvoked(session.id, ['already-consumed'], invoked.createdAt + 1)
-            store.messages.addMessage(session.id, { text: 'future scheduled' }, 'future-scheduled', Date.now() + 60_000)
+            store.messages.addMessage(session.id, userText('future scheduled'), 'future-scheduled', Date.now() + 60_000)
             expect(emitted).toEqual([])
 
             engine.handleSessionAlive({ sid: session.id, time: Date.now() })
@@ -69,6 +70,66 @@ describe('alive incremental events', () => {
         }
 
         expect(update.data).toEqual(expect.objectContaining({ active: true }))
+    })
+
+    it('carries thinkingAt on every emitted patch that includes thinking (cold-review round 27)', () => {
+        // The web list and detail caches gate `thinking`/`thinkingConfirmed`
+        // against `thinkingAt` to survive a stale patch arriving after a
+        // fresher one on the OTHER SSE stream — a gate that can only work
+        // if every emit site that sends `thinking` also sends the ordering
+        // value it is supposed to be judged against.
+        const store = new Store(':memory:')
+        const events: SyncEvent[] = []
+        const cache = new SessionCache(store, createPublisher(events))
+
+        const session = cache.getOrCreateSession(
+            'session-alive-thinking-at',
+            { path: '/tmp/project', host: 'localhost' },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+
+        events.length = 0
+        cache.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true })
+
+        const update = events.find((event) => event.type === 'session-updated')
+        expect(update).toBeDefined()
+        if (!update || update.type !== 'session-updated') {
+            return
+        }
+        expect(update.data).toHaveProperty('thinkingAt')
+        expect(typeof (update.data as { thinkingAt?: unknown }).thinkingAt).toBe('number')
+        expect(update.data).toHaveProperty('thinkingRevision')
+        expect(typeof (update.data as { thinkingRevision?: unknown }).thinkingRevision).toBe('number')
+    })
+
+    it('advances thinkingRevision on every thinking transition, even within the same clamped millisecond (cold-review round 27)', () => {
+        // `thinkingAt` is the CLI's own clamped alive-report time: two
+        // transitions processed within the same clamped-to-"now" millisecond
+        // (bun test executes synchronous calls fast enough for this to
+        // happen routinely) carry the IDENTICAL `thinkingAt`, which the web
+        // caches' ordering gate cannot tell apart with a strict `>` check.
+        // `thinkingRevision` is a counter, not a clock, so it must still
+        // advance even when `thinkingAt` does not.
+        const store = new Store(':memory:')
+        const events: SyncEvent[] = []
+        const cache = new SessionCache(store, createPublisher(events))
+
+        const session = cache.getOrCreateSession(
+            'session-thinking-revision-advance',
+            { path: '/tmp/project', host: 'localhost' },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+
+        cache.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: true })
+        const firstRevision = cache.getSession(session.id)?.thinkingRevision
+        cache.handleSessionAlive({ sid: session.id, time: Date.now(), thinking: false })
+        const secondRevision = cache.getSession(session.id)?.thinkingRevision
+
+        expect(typeof firstRevision).toBe('number')
+        expect(typeof secondRevision).toBe('number')
+        expect(secondRevision).toBeGreaterThan(firstRevision!)
     })
 
     it('emits full active machine object on machine alive', () => {
@@ -195,11 +256,20 @@ describe('alive incremental events', () => {
             }
             expect(engine.getSession(session.id)?.activeTurnStartedAt).toBe(received.message.createdAt)
 
+            // Prefer the incremental markMessageQueued patch. A full session
+            // snapshot (or a by-reference refreshSession emit later mutated in
+            // place) can also show thinking=true and includes activeAt as a
+            // snapshot field — that is not a claim that queued-thinking
+            // refreshed liveness (asserted via activeAtBeforeSend above).
             const update = events.find((event) => {
-                return event.type === 'session-updated'
-                    && typeof event.data === 'object'
-                    && event.data !== null
-                    && (event.data as { thinking?: unknown }).thinking === true
+                if (event.type !== 'session-updated' || typeof event.data !== 'object' || event.data === null) {
+                    return false
+                }
+                const data = event.data as Record<string, unknown>
+                return data.thinking === true
+                    && 'activeTurnStartedAt' in data
+                    && 'updatedAt' in data
+                    && !('id' in data)
             })
             expect(update).toBeDefined()
             if (!update || update.type !== 'session-updated') {
@@ -434,5 +504,95 @@ describe('alive incremental events', () => {
             return
         }
         expect(update.data).toEqual(expect.objectContaining({ thinking: false }))
+    })
+
+    it('judges liveness by hub receive time when the client clock lags (#1986)', () => {
+        const store = new Store(':memory:')
+        const events: SyncEvent[] = []
+        const machines = new MachineCache(store, createPublisher(events))
+        const sessions = new SessionCache(store, createPublisher(events))
+        const machine = machines.getOrCreateMachine(
+            'machine-clock-skew',
+            { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+            null,
+            'default'
+        )
+        const session = sessions.getOrCreateSession(
+            'session-clock-skew',
+            { path: '/tmp/project', host: 'localhost' },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+        const heartbeatAt = Date.now() + 60_000
+        const laggingClientTime = heartbeatAt - 41_800
+
+        const originalNow = Date.now
+        Date.now = () => heartbeatAt
+        try {
+            machines.handleMachineAlive({ machineId: machine.id, time: laggingClientTime })
+            sessions.handleSessionAlive({ sid: session.id, time: laggingClientTime, thinking: false })
+        } finally {
+            Date.now = originalNow
+        }
+        machines.expireInactive(heartbeatAt + 5_000)
+        sessions.expireInactive(heartbeatAt + 5_000)
+
+        expect(machines.getMachine(machine.id)?.active).toBe(true)
+        expect(sessions.getSession(session.id)?.active).toBe(true)
+    })
+
+    it('throttles unchanged idle alive SSE broadcasts to 60s while emitting state changes immediately', () => {
+        const store = new Store(':memory:')
+        const sessionEvents: SyncEvent[] = []
+        const machineEvents: SyncEvent[] = []
+        const sessions = new SessionCache(store, createPublisher(sessionEvents))
+        const machines = new MachineCache(store, createPublisher(machineEvents))
+        const t0 = 1_700_000_000_000
+        let now = t0
+        const originalNow = Date.now
+        Date.now = () => now
+
+        try {
+            const session = sessions.getOrCreateSession(
+                'session-throttle-test',
+                { path: '/tmp/project', host: 'localhost' },
+                { requests: {}, completedRequests: {} },
+                'default'
+            )
+            const machine = machines.getOrCreateMachine(
+                'machine-throttle-test',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+
+            sessionEvents.length = 0
+            machineEvents.length = 0
+            sessions.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            machines.handleMachineAlive({ machineId: machine.id, time: now })
+            expect(sessionEvents.filter((event) => event.type === 'session-updated')).toHaveLength(1)
+            expect(machineEvents.filter((event) => event.type === 'machine-updated')).toHaveLength(1)
+
+            // Unchanged heartbeats within 60s must update liveness without spamming SSE.
+            now = t0 + 30_000
+            sessions.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            machines.handleMachineAlive({ machineId: machine.id, time: now })
+            expect(sessionEvents.filter((event) => event.type === 'session-updated')).toHaveLength(1)
+            expect(machineEvents.filter((event) => event.type === 'machine-updated')).toHaveLength(1)
+
+            // State changes within the 60s window still broadcast immediately.
+            now = t0 + 35_000
+            sessions.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            expect(sessionEvents.filter((event) => event.type === 'session-updated')).toHaveLength(2)
+
+            // Past 60s without state changes, the periodic keep-alive SSE broadcast resumes.
+            now = t0 + 96_000
+            sessions.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            machines.handleMachineAlive({ machineId: machine.id, time: now })
+            expect(sessionEvents.filter((event) => event.type === 'session-updated')).toHaveLength(3)
+            expect(machineEvents.filter((event) => event.type === 'machine-updated')).toHaveLength(2)
+        } finally {
+            Date.now = originalNow
+        }
     })
 })

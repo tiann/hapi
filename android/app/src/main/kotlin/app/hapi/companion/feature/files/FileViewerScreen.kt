@@ -1,7 +1,5 @@
 package app.hapi.companion.feature.files
 
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +22,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -35,20 +36,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hapi.companion.R
+import app.hapi.companion.ui.components.BoundedSvgDecoder
 import app.hapi.companion.ui.components.DiffView
+import app.hapi.companion.ui.components.ZoomableImage
+import app.hapi.companion.ui.components.ZoomableImageContent
+import app.hapi.companion.ui.components.ZoomableImageViewerDialog
 import app.hapi.companion.ui.markdown.CodeBlock
 import app.hapi.companion.ui.markdown.Markdown
 import app.hapi.companion.ui.theme.hapi
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import kotlinx.coroutines.delay
 
 /**
@@ -56,8 +64,12 @@ import kotlinx.coroutines.delay
  * `file.tsx`: diff mode (parsed unified diff in [DiffView], staged/unstaged
  * toggle) ⇄ full mode ([CodeBlock] with its 400-line highlight cap and copy
  * button; markdown gets a Source/Preview toggle over the shared [Markdown]
- * renderer; images decode to a bitmap). Top bar shows the file name with the
- * middle-ellipsized path and a copy-path action.
+ * renderer; images render through Coil — SVG included — and open the shared
+ * zoomable viewer on tap, the web `ImagePreview` wiring). Top bar shows the
+ * file name with the middle-ellipsized path, a copy-path action, and — once
+ * the read carries content — a download action that re-fetches the bytes and
+ * saves them via the SAF `CreateDocument` picker (image mimes keep theirs;
+ * everything else is octet-stream).
  *
  * Chat citations may carry a line number; per-line highlighting inside the
  * single-`Text` [CodeBlock] isn't cheap, so the viewer shows a "Line N" hint
@@ -76,10 +88,26 @@ fun FileViewerScreen(
     }
 
     val state by viewModel.state.collectAsState()
+    val download by viewModel.download.collectAsState()
     val colors = MaterialTheme.hapi
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val downloadBusy = rememberFileDownloadBusy(
+        fetching = download.fetching,
+        ready = download.ready,
+        error = download.error,
+        recoveryChecked = download.recoveryChecked,
+        snackbarHostState = snackbarHostState,
+        onConsumeReady = viewModel::consumeReadyDownload,
+        onCancelPending = viewModel::cancelPendingDownload,
+        onClearError = viewModel::clearDownloadError,
+        onPickerResultReceived = viewModel::markPickerResultReceived,
+        onPickerLaunched = viewModel::markPickerLaunched,
+    )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -104,6 +132,29 @@ fun FileViewerScreen(
                     }
                 },
                 actions = {
+                    // Web `file.tsx`: offered once the read carries content.
+                    if (viewModel.isDownloadable()) {
+                        if (download.fetching) {
+                            // Running = neutral spinner (ToolCallBlockView.ToolStatusIndicator baseline).
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .size(14.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.hapi.textSecondary,
+                            )
+                        } else {
+                            IconButton(
+                                onClick = viewModel::requestDownload,
+                                enabled = !downloadBusy,
+                            ) {
+                                Icon(
+                                    DownloadGlyph,
+                                    contentDescription = stringResource(R.string.files_download),
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = viewModel::refresh) {
                         Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.files_refresh))
                     }
@@ -272,18 +323,40 @@ private fun FileContent(state: FileViewerUiState) {
 
 @Composable
 private fun ImageContent(content: FileContentUiState.Image, fileName: String) {
-    val bitmap = remember(content) {
-        BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap()
+    // Coil instead of raw BitmapFactory: one path for bitmaps and SVG — the
+    // loader registers BoundedSvgDecoder (web feeds the same bytes to <img>
+    // via a data URI, so svg is just another IMAGE_MIME_BY_EXTENSION entry;
+    // bounding protects against Undefined height inside verticalScroll()).
+    val context = LocalContext.current
+    val imageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components { add(BoundedSvgDecoder.Factory()) }
+            .build()
     }
-    if (bitmap == null) {
-        // SVG and other formats BitmapFactory can't decode.
-        HintBlock(stringResource(R.string.files_viewer_image_unsupported))
-    } else {
-        Image(
-            bitmap = bitmap,
+    DisposableEffect(imageLoader) {
+        onDispose { imageLoader.shutdown() }
+    }
+    var viewerOpen by remember(content) { mutableStateOf(false) }
+    var failed by remember(content) { mutableStateOf(false) }
+    val zoomHint = stringResource(R.string.files_image_zoom_hint)
+    if (!failed) {
+        AsyncImage(
+            model = content.bytes,
+            imageLoader = imageLoader,
             contentDescription = fileName,
+            onState = { state -> failed = state is AsyncImagePainter.State.Error },
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = zoomHint) { viewerOpen = true },
+        )
+    } else {
+        HintBlock(stringResource(R.string.files_viewer_image_unsupported))
+    }
+    if (viewerOpen) {
+        ZoomableImageViewerDialog(
+            images = listOf(ZoomableImage(ZoomableImageContent.Loaded(content.bytes, imageLoader), fileName)),
+            onDismiss = { viewerOpen = false },
         )
     }
 }

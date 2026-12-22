@@ -6,6 +6,34 @@ import { collectTitleChanges, ensureToolBlock, extractTitleFromChangeTitleInput,
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { asString, isObject } from '@hapi/protocol'
 
+type AgentRunTiming = { turnId: string; status: string; nativeStart: boolean; nativeFinish: boolean; startedAt: number | null; completedAt: number | null }
+
+function applyAgentRunTiming(block: ToolCallBlock, timing: AgentRunTiming): void {
+    block.tool = { ...block.tool, startedAt: timing.startedAt, completedAt: timing.completedAt,
+        startUnavailable: timing.startedAt === null }
+}
+
+/**
+ * A question tool call's own input can predate what limits its answers (agy
+ * learns whether free text is allowed only when the form arrives), so take
+ * `allowFreeText` from the pending request's input for questions that carry
+ * none. Anything else is left as is.
+ */
+function withRequestFreeTextFlags(input: unknown, requestInput: unknown): unknown {
+    if (!isObject(input) || !isObject(requestInput)) return input
+    const requestQuestions = requestInput.questions
+    if (!Array.isArray(input.questions) || !Array.isArray(requestQuestions)) return input
+    let changed = false
+    const questions = input.questions.map((question, index) => {
+        const requested: unknown = requestQuestions[index]
+        if (!isObject(question) || 'allowFreeText' in question) return question
+        if (!isObject(requested) || typeof requested.allowFreeText !== 'boolean') return question
+        changed = true
+        return { ...question, allowFreeText: requested.allowFreeText }
+    })
+    return changed ? { ...input, questions } : input
+}
+
 function getEventString(event: Record<string, unknown>, key: string): string | null {
     return asString(event[key])
 }
@@ -85,8 +113,19 @@ function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: Roun
         && block.kind !== 'agent-event'
         && !(block.kind === 'cli-output' && block.source === 'user')
 
+    let targetIndex = summary.turnId
+        ? blocks.findLastIndex(block => isSummaryTarget(block) && isObject(block.meta) && block.meta.codexTurnId === summary.turnId)
+        : blocks.length - 1
+    // Persisted replies from earlier versions have no native turn IDs.
+    if (targetIndex === -1 && summary.usage) {
+        for (let index = blocks.length - 1; index >= 0 && isSummaryTarget(blocks[index]); index -= 1) {
+            const meta = blocks[index].meta
+            if (isObject(meta) && typeof meta.codexTurnId === 'string') return
+        }
+        targetIndex = blocks.length - 1
+    }
     let firstIndex = -1
-    for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    for (let index = targetIndex; index >= 0; index -= 1) {
         if (!isSummaryTarget(blocks[index])) break
         firstIndex = index
     }
@@ -94,7 +133,21 @@ function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: Roun
 
     const firstBlock = blocks[firstIndex]
     if (isSummaryTarget(firstBlock)) {
-        firstBlock.roundSummary = summary
+        const previousSummary = firstBlock.roundSummary
+        if (previousSummary?.turnId && summary.turnId && previousSummary.turnId !== summary.turnId) {
+            for (let index = targetIndex + 1; index < blocks.length && isSummaryTarget(blocks[index]); index += 1) {
+                const meta = blocks[index].meta
+                if (isObject(meta) && meta.codexTurnId === previousSummary.turnId) return
+            }
+        }
+        const previous = previousSummary?.provider === 'codex'
+            && (!summary.turnId || previousSummary.turnId === summary.turnId) ? previousSummary : undefined
+        firstBlock.roundSummary = {
+            ...previous,
+            ...summary,
+            modelUsage: summary.usage ? summary.modelUsage : previous?.modelUsage ?? summary.modelUsage,
+            durationMs: summary.durationMs ?? previous?.durationMs
+        }
     }
 }
 
@@ -323,6 +376,7 @@ export function reduceTimeline(
     const toolBlocksById = new Map<string, ToolCallBlock>()
     const agentRunBlocksByCardId = new Map<string, ToolCallBlock>()
     const agentRunCardByAgentId = new Map<string, string>()
+    const agentRunTimingByAgentId = new Map<string, AgentRunTiming>()
     const agentRunTraceMessagesByCardId = new Map<string, TracedMessage[]>()
     const pendingAgentRunCardByFingerprint = new Map<string, string>()
     const textBlocksByStreamId = new Map<string, AgentTextBlock>()
@@ -507,6 +561,7 @@ export function reduceTimeline(
                 const tokenCount = msg.content as {
                     type: 'token-count'
                     provider?: 'codex'
+                    turnId?: string
                     model?: string | null
                 }
                 if (
@@ -515,16 +570,10 @@ export function reduceTimeline(
                     && msg.usage.scope_role !== 'child'
                 ) {
                     const model = tokenCount.model ?? undefined
-                    const displayUsage = model
-                        ? msg.usage
-                        : {
-                            ...msg.usage,
-                            cache_creation_input_tokens: undefined,
-                            cache_read_input_tokens: undefined
-                        }
                     attachCodexRoundSummaryToLatestGroup(blocks, {
                         provider: 'codex',
-                        usage: displayUsage,
+                        turnId: tokenCount.turnId,
+                        usage: msg.usage,
                         modelUsage: model
                             ? {
                                 [model]: {
@@ -552,18 +601,38 @@ export function reduceTimeline(
                     && !(block.kind === 'cli-output' && block.source === 'user')
                 let firstIndex = -1
                 for (let index = blocks.length - 1; index >= 0; index -= 1) {
-                    if (!isSummaryTarget(blocks[index])) break
+                    const block = blocks[index]
+                    if (block.kind === 'user-text' || (block.kind === 'cli-output' && block.source === 'user')) break
+                    // Ignore trailing notices, but never cross a rendered response
+                    // boundary after locating the latest assistant group.
+                    if (block.kind === 'agent-event') {
+                        if (firstIndex !== -1) break
+                        continue
+                    }
+                    if (!isSummaryTarget(block)) break
                     firstIndex = index
                 }
                 if (firstIndex !== -1) {
-                    const firstBlock = blocks[firstIndex]
-                    if (isSummaryTarget(firstBlock)) {
-                        firstBlock.roundSummary = summary
-                    }
+                    const summaryTarget = blocks[firstIndex]
+                    if (isSummaryTarget(summaryTarget)) summaryTarget.roundSummary = summary
                 }
                 continue
             }
             if (msg.content.type === 'turn-duration') {
+                if (msg.content.provider === 'codex') {
+                    // The pair rides conditionally: a later usage summary must
+                    // not wipe a duration summary's generation fields.
+                    const durationContent = msg.content as { generationMs?: unknown; generationOutputTokens?: unknown }
+                    const generationMs = typeof durationContent.generationMs === 'number' ? durationContent.generationMs : undefined
+                    const generationOutputTokens = typeof durationContent.generationOutputTokens === 'number' ? durationContent.generationOutputTokens : undefined
+                    const generation = generationMs !== undefined && generationOutputTokens !== undefined
+                        ? { generationMs, generationOutputTokens } : {}
+                    attachCodexRoundSummaryToLatestGroup(blocks, {
+                        provider: 'codex', turnId: msg.content.turnId as string, modelUsage: {}, numTurns: 1, durationMs: msg.content.durationMs as number,
+                        ...generation
+                    })
+                    continue
+                }
                 const targetId = msg.content.targetMessageId
                 const durationMs = msg.content.durationMs as number
                 type DurationBearingBlock = AgentTextBlock | AgentReasoningBlock | CliOutputBlock | ToolCallBlock
@@ -649,27 +718,31 @@ export function reduceTimeline(
                 if (agentId) {
                     agentRunCardByAgentId.set(agentId, cardId)
                 }
+                let timing = agentId ? agentRunTimingByAgentId.get(agentId) : undefined
+                if (timing) applyAgentRunTiming(block, timing)
 
                 if (msg.content.type === 'agent-run-start') {
-                    const status = getEventString(event, 'status') ?? 'running'
+                    const status = timing?.status ?? getEventString(event, 'status') ?? 'running'
                     const startedAt = getAgentRunStartedAt(event) ?? msg.createdAt
                     patchAgentRunInput(block, {
                         agentId,
                         agentStatus: status,
-                        statusText: getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? 'Starting',
+                        statusText: timing ? status : getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? 'Starting',
                         ...getAgentRunDisplayPatch(event)
                     })
                     const nextState = mapAgentRunStatusToToolState(status)
                     block.tool = { ...block.tool, state: nextState }
-                    if (nextState === 'running') {
+                    if (nextState === 'running' && !timing) {
                         setEarliestStartedAt(block, startedAt)
                     }
                     continue
                 }
 
                 if (msg.content.type === 'agent-run-update') {
-                    const status = getEventString(event, 'status') ?? 'running'
-                    const nextState = mapAgentRunStatusToToolState(status)
+                    const agentTurnId = getEventString(event, 'agentTurnId')
+                    let status = timing && !agentTurnId
+                        ? timing.status : getEventString(event, 'status') ?? 'running'
+                    let nextState = mapAgentRunStatusToToolState(status)
                     const startedAt = getAgentRunStartedAt(event)
                     if (
                         shouldIgnoreAgentRunNonTerminalUpdateAfterTerminal(block, nextState, event)
@@ -677,19 +750,48 @@ export function reduceTimeline(
                     ) {
                         continue
                     }
+                    if (agentId && agentTurnId) {
+                        const previous = timing?.turnId === agentTurnId ? timing : undefined
+                        const previousTerminal = previous && isTerminalAgentRunState(mapAgentRunStatusToToolState(previous.status))
+                        const delayedStart = previousTerminal && isNonTerminalAgentRunState(nextState)
+                        if (delayedStart) { status = previous.status; nextState = mapAgentRunStatusToToolState(status) }
+                        const unknownStart = event.startedAt === null || event.started_at === null
+                        const unknownFinish = !delayedStart && (event.completedAt === null || event.completed_at === null)
+                        const completedAt = getAgentRunCompletedAt(event)
+                        let recoveredStart = startedAt
+                        if (recoveredStart === null) {
+                            if (previous && (!unknownStart || previous.nativeStart)) recoveredStart = previous.startedAt
+                            else if (!previous && !unknownStart && nextState === 'running') recoveredStart = msg.createdAt
+                        }
+                        let recoveredFinish = nextState === 'running' ? null : completedAt
+                        if (nextState !== 'running' && recoveredFinish === null) {
+                            if (!unknownFinish || previous?.nativeFinish) recoveredFinish = previous?.completedAt ?? null
+                            if (recoveredFinish === null && !unknownFinish && !previousTerminal) recoveredFinish = msg.createdAt
+                        }
+                        timing = { turnId: agentTurnId, status, nativeStart: startedAt !== null || previous?.nativeStart === true,
+                            nativeFinish: nextState !== 'running' && (completedAt !== null || previous?.nativeFinish === true),
+                            startedAt: recoveredStart, completedAt: recoveredFinish }
+                        agentRunTimingByAgentId.set(agentId, timing)
+                        applyAgentRunTiming(block, timing)
+                    }
                     patchAgentRunInput(block, {
                         agentId,
                         agentStatus: status,
-                        statusText: getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? status,
+                        statusText: timing ? status
+                            : getEventString(event, 'statusText') ?? getEventString(event, 'status_text') ?? status,
                         ...getAgentRunDisplayPatch(event)
                     })
                     block.tool = { ...block.tool, state: nextState }
-                    if (nextState === 'running') {
+                    if (nextState === 'running' && !timing) {
                         setEarliestStartedAt(block, startedAt ?? msg.createdAt)
                     }
-                    if (nextState === 'completed' || nextState === 'error') {
+                    if (!timing && (nextState === 'completed' || nextState === 'error')) {
                         setEarliestStartedAt(block, startedAt)
-                        block.tool = { ...block.tool, completedAt: getAgentRunCompletedAt(event) ?? msg.createdAt }
+                        // An explicit unknown finish (history replay) restores
+                        // status without turning delivery time into runtime.
+                        const fallback = event.completedAt === null || event.completed_at === null
+                            ? block.tool.completedAt : msg.createdAt
+                        block.tool = { ...block.tool, completedAt: getAgentRunCompletedAt(event) ?? fallback }
                     }
                     if ('result' in event) {
                         block.tool = { ...block.tool, result: event.result }
@@ -731,7 +833,8 @@ export function reduceTimeline(
                     refreshAgentRunChildren(traceCardId)
                     if (traceBlock.tool.state !== 'completed' && traceBlock.tool.state !== 'error') {
                         traceBlock.tool.state = 'running'
-                        setEarliestStartedAt(traceBlock, startedAt ?? msg.createdAt)
+                        if (timing) applyAgentRunTiming(traceBlock, timing)
+                        else setEarliestStartedAt(traceBlock, startedAt ?? msg.createdAt)
                     }
                     continue
                 }
@@ -852,6 +955,10 @@ export function reduceTimeline(
                     if (streamId) {
                         const existing = textBlocksByStreamId.get(streamId)
                         if (existing) {
+                            existing.sourceMessageIds ??= []
+                            if (!existing.sourceMessageIds.includes(msg.id)) {
+                                existing.sourceMessageIds.push(msg.id)
+                            }
                             existing.text = c.text
                             existing.usage = msg.usage
                             existing.model = msg.model
@@ -863,13 +970,11 @@ export function reduceTimeline(
 
                     const block: AgentTextBlock = {
                         kind: 'agent-text',
-                        // Streamed snapshots under one stream id arrive as
-                        // separate message rows that the window keeps swapping
-                        // for newer rows. Deriving the id from the stream id
-                        // (unique per stream) keeps the block identity stable
-                        // across snapshots so the rendered component is
-                        // updated in place instead of being remounted.
+                        // Stream-stable identity keeps the rendered component
+                        // mounted while retaining every raw message ID for
+                        // content-search navigation.
                         id: streamId ?? `${msg.id}:${idx}`,
+                        sourceMessageIds: [msg.id],
                         localId: msg.localId,
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
@@ -901,11 +1006,28 @@ export function reduceTimeline(
                     continue
                 }
 
+                if (c.type === 'display-links') {
+                    blocks.push({
+                        kind: 'display-links',
+                        id: `${msg.id}:${idx}`,
+                        localId: msg.localId,
+                        createdAt: msg.createdAt,
+                        invokedAt: msg.invokedAt,
+                        urls: c.urls,
+                        meta: msg.meta
+                    })
+                    continue
+                }
+
                 if (c.type === 'reasoning') {
                     const streamId = nonBlank(c.streamId)
                     if (streamId) {
                         const existing = reasoningBlocksByStreamId.get(streamId)
                         if (existing) {
+                            existing.sourceMessageIds ??= []
+                            if (!existing.sourceMessageIds.includes(msg.id)) {
+                                existing.sourceMessageIds.push(msg.id)
+                            }
                             existing.text = c.text
                             existing.usage = msg.usage
                             existing.model = msg.model
@@ -915,13 +1037,17 @@ export function reduceTimeline(
                         }
                     }
 
+                    // Claude Code stores thinking with an empty body when the
+                    // content is not displayed. An empty block renders nothing
+                    // but still splits adjacent tool calls out of their group.
+                    if (c.text.trim().length === 0) continue
+
                     const block: AgentReasoningBlock = {
                         kind: 'agent-reasoning',
-                        // Same as agent-text above: a stream-stable id keeps
-                        // the reasoning panel mounted while its snapshots
-                        // arrive, so the smooth streaming continues from the
-                        // previous text instead of replaying from a remount.
+                        // Keep the reasoning panel mounted across snapshots,
+                        // while preserving every source row for search jumps.
                         id: streamId ?? `${msg.id}:${idx}`,
+                        sourceMessageIds: [msg.id],
                         localId: msg.localId,
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
@@ -983,7 +1109,8 @@ export function reduceTimeline(
                         continue
                     }
 
-                    const permission = context.permissionsById.get(c.id)?.permission
+                    const permissionEntry = context.permissionsById.get(c.id)
+                    const permission = permissionEntry?.permission
 
                     const block = ensureToolBlock(blocks, toolBlocksById, c.id, {
                         createdAt: msg.createdAt,
@@ -993,7 +1120,7 @@ export function reduceTimeline(
                         localId: msg.localId,
                         meta: msg.meta,
                         name: c.name,
-                        input: c.input,
+                        input: withRequestFreeTextFlags(c.input, permissionEntry?.input),
                         description: c.description,
                         nativeTitle: c.nativeTitle,
                         nativeKind: c.nativeKind,
@@ -1001,6 +1128,11 @@ export function reduceTimeline(
                         permission,
                         agentTimestamp: msg.agentTimestamp
                     })
+
+                    if (isObject(msg.meta) && typeof msg.meta.codexTurnId === 'string') {
+                        if (!isObject(block.meta) || block.meta.codexTurnId !== msg.meta.codexTurnId) block.roundSummary = undefined
+                        block.meta = msg.meta
+                    }
 
                     if (block.tool.state === 'pending') {
                         block.tool = { ...block.tool, state: 'running' }
@@ -1014,6 +1146,7 @@ export function reduceTimeline(
                     // null exec timestamp is a no-op, leaving exec start unset so
                     // toolDurationMs falls back to hub times on both sides.
                     setEarliestStartedAt(block, msg.createdAt)
+                    if (block.tool.startUnavailable) block.tool = { ...block.tool, startUnavailable: false }
                     setEarliestExecStartedAt(block, msg.agentTimestamp ?? null)
 
                     if (isSubagentToolName(c.name) && !context.consumedGroupIds.has(msg.id)) {
@@ -1068,6 +1201,9 @@ export function reduceTimeline(
                         return permissionFromResult ?? permissionEntry?.permission
                     })()
 
+                    const existing = toolBlocksById.get(c.tool_use_id)
+                    const keepsCompletedResult = c.background?.moment === 'start'
+                        && existing?.tool.background?.moment === 'complete'
                     const block = ensureToolBlock(blocks, toolBlocksById, c.tool_use_id, {
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
@@ -1075,10 +1211,11 @@ export function reduceTimeline(
                         model: msg.model,
                         localId: msg.localId,
                         meta: msg.meta,
-                        name: permissionEntry?.toolName ?? 'Tool',
-                        input: permissionEntry?.input ?? null,
+                        name: permissionEntry?.toolName ?? (c.commandExecution ? 'CodexBash' : 'Tool'),
+                        input: existing?.tool.input ?? permissionEntry?.input ?? c.commandExecution?.input ?? null,
                         description: null,
-                        permission
+                        permission,
+                        background: c.background
                         // NOTE: no agentTimestamp seed here. execStartedAt must
                         // only ever originate from a tool_use entry; the tool_use
                         // path backfills it via setEarliestExecStartedAt. Seeding
@@ -1090,13 +1227,17 @@ export function reduceTimeline(
 
                     block.tool = {
                         ...block.tool,
-                        result: c.content,
-                        completedAt: msg.createdAt,
+                        ...(c.commandExecution ? {
+                            executionDurationMs: c.commandExecution.durationMs ?? block.tool.executionDurationMs,
+                            ...(!existing ? { startedAt: null, startUnavailable: true } : {})
+                        } : {}),
+                        result: keepsCompletedResult ? existing?.tool.result : c.content,
+                        completedAt: keepsCompletedResult ? existing?.tool.completedAt ?? msg.createdAt : msg.createdAt,
                         // Only a real Claude timestamp — never the hub receive
                         // time — so toolDurationMs never subtracts two clocks.
                         // Null here leaves the tool on the hub-time fallback.
-                        execCompletedAt: msg.agentTimestamp ?? null,
-                        state: c.is_error ? 'error' : 'completed'
+                        execCompletedAt: keepsCompletedResult ? existing?.tool.execCompletedAt ?? null : msg.agentTimestamp ?? null,
+                        state: keepsCompletedResult ? existing?.tool.state ?? 'completed' : (c.is_error ? 'error' : 'completed')
                     }
                     continue
                 }

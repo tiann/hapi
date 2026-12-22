@@ -1,35 +1,106 @@
 import SwiftUI
 
+/// Context passed when the user taps a diff line for inline review commenting.
+public struct DiffLineSelection: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let filePath: String
+    public let hunkHeader: String
+    public let line: DiffLine
+    public let lineNumber: Int
+    public let snippet: String
+
+    public init(
+        filePath: String,
+        hunkHeader: String,
+        line: DiffLine,
+        lineNumber: Int,
+        snippet: String
+    ) {
+        self.id = "\(filePath)|\(lineNumber)|\(DiffTextView.lineKindKey(line.kind))"
+        self.filePath = filePath
+        self.hunkHeader = hunkHeader
+        self.line = line
+        self.lineNumber = lineNumber
+        self.snippet = snippet
+    }
+}
+
 /// Unified-diff renderer: per-line rows with a two-column line-number gutter,
 /// `+`/`-` colored backgrounds, hunk headers, file headers with +/- stats,
-/// horizontal scrolling, and an optional compact mode that shows the first N
-/// rows with an expand control.
+/// horizontal scrolling, optional tap-to-comment inline review hooks, and an
+/// optional compact mode that shows the first N rows with an expand control.
 public struct DiffTextView: View {
     public let files: [DiffFile]
     public let compact: Bool
     public let compactLineLimit: Int
+    /// Keys (`DiffTextView.lineKey(lineNumber:kind:)`) that currently have
+    /// inline review comments attached.
+    public let commentedLineKeys: Set<String>
+    /// Optional line tap handler for inline code review commenting.
+    public let onSelectLine: ((DiffLineSelection) -> Void)?
 
     @State private var expanded = false
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
 
-    public init(files: [DiffFile], compact: Bool = false, compactLineLimit: Int = 12) {
+    public init(
+        files: [DiffFile],
+        compact: Bool = false,
+        compactLineLimit: Int = 12,
+        commentedLineKeys: Set<String> = [],
+        onSelectLine: ((DiffLineSelection) -> Void)? = nil
+    ) {
         self.files = files
         self.compact = compact
         self.compactLineLimit = compactLineLimit
+        self.commentedLineKeys = commentedLineKeys
+        self.onSelectLine = onSelectLine
     }
 
-    public init(file: DiffFile, compact: Bool = false, compactLineLimit: Int = 12) {
-        self.init(files: [file], compact: compact, compactLineLimit: compactLineLimit)
+    public init(
+        file: DiffFile,
+        compact: Bool = false,
+        compactLineLimit: Int = 12,
+        commentedLineKeys: Set<String> = [],
+        onSelectLine: ((DiffLineSelection) -> Void)? = nil
+    ) {
+        self.init(
+            files: [file],
+            compact: compact,
+            compactLineLimit: compactLineLimit,
+            commentedLineKeys: commentedLineKeys,
+            onSelectLine: onSelectLine
+        )
     }
 
     /// Parses `unifiedDiff` and renders every file it contains.
-    public init(unifiedDiff: String, compact: Bool = false, compactLineLimit: Int = 12) {
+    public init(
+        unifiedDiff: String,
+        compact: Bool = false,
+        compactLineLimit: Int = 12,
+        commentedLineKeys: Set<String> = [],
+        onSelectLine: ((DiffLineSelection) -> Void)? = nil
+    ) {
         self.init(
             files: UnifiedDiffParser.parse(unifiedDiff),
             compact: compact,
-            compactLineLimit: compactLineLimit
+            compactLineLimit: compactLineLimit,
+            commentedLineKeys: commentedLineKeys,
+            onSelectLine: onSelectLine
         )
+    }
+
+    public nonisolated static func lineKindKey(_ kind: DiffLine.Kind) -> String {
+        switch kind {
+        case .addition: "addition"
+        case .deletion: "deletion"
+        case .context: "context"
+        case .noNewlineMarker: "marker"
+        }
+    }
+
+    public nonisolated static func lineKey(lineNumber: Int, kind: DiffLine.Kind) -> String {
+        "\(lineNumber):\(lineKindKey(kind))"
     }
 
     // MARK: Rows
@@ -37,7 +108,7 @@ public struct DiffTextView: View {
     private enum RowKind {
         case fileHeader(DiffFile)
         case hunkHeader(String)
-        case line(DiffLine)
+        case line(DiffLine, selection: DiffLineSelection?)
         case binaryNote
     }
 
@@ -60,12 +131,39 @@ public struct DiffTextView: View {
             }
             for hunk in file.hunks {
                 append(.hunkHeader(hunk.header))
-                for line in hunk.lines {
-                    append(.line(line))
+                for (index, line) in hunk.lines.enumerated() {
+                    let selection: DiffLineSelection?
+                    if line.kind != .noNewlineMarker,
+                       let number = line.newNumber ?? line.oldNumber {
+                        let start = max(0, index - 2)
+                        let end = min(hunk.lines.count - 1, index + 2)
+                        let snippet = hunk.lines[start...end]
+                            .filter { $0.kind != .noNewlineMarker }
+                            .map { snippetPrefix($0.kind) + " " + $0.text }
+                            .joined(separator: "\n")
+                        selection = DiffLineSelection(
+                            filePath: file.newPath ?? file.oldPath ?? file.displayPath,
+                            hunkHeader: hunk.header,
+                            line: line,
+                            lineNumber: number,
+                            snippet: snippet
+                        )
+                    } else {
+                        selection = nil
+                    }
+                    append(.line(line, selection: selection))
                 }
             }
         }
         return rows
+    }
+
+    private func snippetPrefix(_ kind: DiffLine.Kind) -> String {
+        switch kind {
+        case .addition: "+"
+        case .deletion: "-"
+        case .context, .noNewlineMarker: " "
+        }
     }
 
     /// Width (in characters) of one gutter column.
@@ -150,12 +248,29 @@ public struct DiffTextView: View {
                 .foregroundStyle(theme.textHint)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-        case .line(let line):
-            lineRow(line, gutterDigits: gutterDigits)
+        case .line(let line, let selection):
+            let hasComment: Bool = {
+                guard let selection else { return false }
+                return commentedLineKeys.contains(
+                    Self.lineKey(lineNumber: selection.lineNumber, kind: line.kind)
+                )
+            }()
+            if let onSelectLine, let selection {
+                Button {
+                    onSelectLine(selection)
+                } label: {
+                    lineRow(line, gutterDigits: gutterDigits, hasComment: hasComment)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                lineRow(line, gutterDigits: gutterDigits, hasComment: hasComment)
+            }
         }
     }
 
-    private func lineRow(_ line: DiffLine, gutterDigits: Int) -> some View {
+    private func lineRow(_ line: DiffLine, gutterDigits: Int, hasComment: Bool) -> some View {
         let (background, foreground, prefix): (Color?, Color, String) = {
             switch line.kind {
             case .addition:
@@ -175,17 +290,24 @@ public struct DiffTextView: View {
                 + paddedNumber(line.newNumber, width: gutterDigits)
                 + "  "
         )
-        text.foregroundColor = theme.textHint
+        text.foregroundColor = hasComment ? theme.link : theme.textHint
         text.font = typography.captionMonoFont
         var content = AttributedString(prefix + " " + line.text)
         content.foregroundColor = foreground
         text.append(content)
 
-        return Text(text)
-            .font(typography.codeFont)
-            .padding(.horizontal, 12)
-            .padding(.vertical, typography.codeLineSpacing / 2)
-            .background(background ?? Color.clear)
+        return HStack(spacing: 4) {
+            if hasComment {
+                Image(systemName: "text.bubble.fill")
+                    .font(.caption2)
+                    .foregroundStyle(theme.link)
+            }
+            Text(text)
+                .font(typography.codeFont)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, typography.codeLineSpacing / 2)
+        .background(hasComment ? theme.link.opacity(0.12) : (background ?? Color.clear))
     }
 
     private func paddedNumber(_ number: Int?, width: Int) -> String {

@@ -34,8 +34,8 @@ data class VersionedValue<T>(
  *   an explicit wire `null` clears the target field while absence leaves it
  *   untouched.
  *
- * Note `activeTurnStartedAt` and `scratchlistUpdatedAt` are carried but never
- * assigned by `applySessionDetailPatch` — replicating the reference client
+ * Note `scratchlistUpdatedAt` is carried but never assigned by
+ * `applySessionDetailPatch` — replicating the reference client
  * (see `app.hapi.protocol.patch.SessionPatching`).
  */
 data class SessionPatch(
@@ -44,6 +44,7 @@ data class SessionPatch(
     val activeTurnStartedAt: OptionalField<Long?> = OptionalField.Absent,
     val activeAt: Long? = null,
     val updatedAt: Long? = null,
+    val lastUserMessageAt: Long? = null,
     val metadata: VersionedValue<SessionMetadata>? = null,
     val agentState: VersionedValue<AgentState>? = null,
     val todos: VersionedValue<List<TodoItem>>? = null,
@@ -56,17 +57,27 @@ data class SessionPatch(
     val collaborationMode: String? = null,
     val copilotAgentMode: String? = null,
     val backgroundTaskCount: Int? = null,
+    /** Running background tasks, sent beside [backgroundTaskCount]; null when absent. */
+    val backgroundTasks: List<BackgroundTask>? = null,
     /** Bare refetch trigger for `GET /sessions/:id/scratchlist`; carries no data. */
     val scratchlistUpdatedAt: Long? = null,
+    /**
+     * tiann/hapi#1404: the list row's primary attached job; a null value
+     * clears it. Summary-only — the detail [Session] has no such field.
+     */
+    val attachedJob: VersionedValue<AttachedJob>? = null,
+    val contentRevision: Long? = null,
+    val readState: SessionReadState? = null,
 )
 
 object SessionPatches {
     private val KNOWN_KEYS = setOf(
-        "active", "thinking", "activeTurnStartedAt", "activeAt", "updatedAt",
+        "contentRevision", "readState",
+        "active", "thinking", "activeTurnStartedAt", "activeAt", "updatedAt", "lastUserMessageAt",
         "metadata", "agentState", "todos", "teamState",
         "model", "modelReasoningEffort", "effort", "serviceTier",
         "permissionMode", "collaborationMode", "copilotAgentMode",
-        "backgroundTaskCount", "scratchlistUpdatedAt",
+        "backgroundTaskCount", "backgroundTasks", "scratchlistUpdatedAt", "attachedJob",
     )
 
     /**
@@ -90,11 +101,14 @@ object SessionPatches {
         if (obj.isEmpty() || obj.keys.any { it !in KNOWN_KEYS }) return null
         return try {
             SessionPatch(
+                contentRevision = obj["contentRevision"]?.let { it.longOrNull?.takeIf { n -> n >= 0 } ?: return null },
+                readState = obj["readState"]?.let { HapiJson.decodeFromJsonElement(SessionReadState.serializer(), it) },
                 active = obj["active"]?.let { it.boolOrNull ?: return null },
                 thinking = obj["thinking"]?.let { it.boolOrNull ?: return null },
                 activeTurnStartedAt = optionalNullableLong(obj, "activeTurnStartedAt") ?: return null,
                 activeAt = obj["activeAt"]?.let { it.longOrNull ?: return null },
                 updatedAt = obj["updatedAt"]?.let { it.longOrNull ?: return null },
+                lastUserMessageAt = obj["lastUserMessageAt"]?.let { it.longOrNull ?: return null },
                 metadata = obj["metadata"]?.let { wrapper ->
                     versioned(wrapper) { value ->
                         if (value is JsonNull) null
@@ -134,7 +148,17 @@ object SessionPatches {
                     if (mode == "fleet") "interactive" else mode
                 },
                 backgroundTaskCount = obj["backgroundTaskCount"]?.let { it.intOrNull ?: return null },
+                backgroundTasks = obj["backgroundTasks"]?.let { raw ->
+                    val items = raw as? JsonArray ?: return null
+                    items.map { HapiJson.decodeFromJsonElement(BackgroundTask.serializer(), it) }
+                },
                 scratchlistUpdatedAt = obj["scratchlistUpdatedAt"]?.let { it.longOrNull ?: return null },
+                attachedJob = obj["attachedJob"]?.let { wrapper ->
+                    versioned(wrapper) { value ->
+                        if (value is JsonNull) null
+                        else HapiJson.decodeFromJsonElement(AttachedJob.serializer(), value)
+                    } ?: return null
+                },
             )
         } catch (_: Exception) {
             null

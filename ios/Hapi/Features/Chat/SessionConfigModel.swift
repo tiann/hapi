@@ -14,7 +14,7 @@ final class SessionConfigModel {
 
     var config: SessionConfigState { interactor.config }
     var isApplying: Bool { interactor.configOpPending }
-    var modelLoadFailed: Bool { interactor.codexModels == .failed }
+    var modelLoadFailed: Bool { config.modelLoadFailed }
     var showsModel: Bool { config.modelOptions != nil || config.modelOptionsLoading }
     var showsEffort: Bool { config.effortOptions?.isEmpty == false }
     var showsCollaborationMode: Bool { config.flavor == "codex" }
@@ -86,5 +86,37 @@ final class SessionConfigModel {
 
     func loadModels() {
         interactor.loadModelOptions()
+    }
+
+    /// Sequentially applies a local `AgentProfile`'s model, effort, and permission
+    /// mode when each field differs and is supported by the active session.
+    func applyProfile(_ profile: AgentProfile) {
+        Task { @MainActor in
+            if let modelValue = profile.model,
+               config.modelOptions?.contains(where: { $0.value == modelValue }) == true,
+               modelValue != currentModel {
+                await waitUntilIdle()
+                selectModel(modelValue)
+            }
+            if let effortValue = profile.effort,
+               canSelectEffort(effortValue),
+               effortValue != currentEffort {
+                await waitUntilIdle()
+                selectEffort(effortValue)
+            }
+            if let mode = profile.permissionMode,
+               config.permissionModes.contains(where: { $0.mode == mode }),
+               mode != permission {
+                await waitUntilIdle()
+                selectPermission(mode)
+            }
+        }
+    }
+
+    private func waitUntilIdle() async {
+        for _ in 0..<40 {
+            if !isApplying { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 }

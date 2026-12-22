@@ -11,18 +11,26 @@ import SwiftUI
 public struct CodeBlockView: View {
     public let language: String?
     public let code: String
+    /// When true (an unclosed streaming fence), keep plain monospaced text and
+    /// skip invoking the syntax highlighter until the fence closes.
+    public let deferHighlighting: Bool
 
     @Environment(\.hapiTheme) private var theme
     @Environment(\.hapiTypography) private var typography
     @Environment(\.hapiSyntaxHighlighter) private var highlighter
     @Environment(\.hapiPasteboard) private var pasteboard
 
-    @State private var highlighted: AttributedString?
-    @State private var showCopied = false
+    /// Keyed by `highlightID` so a recycled hosting cell never shows another
+    /// code block's highlighted text or copied checkmark.
+    @State private var highlighted: (id: String, text: AttributedString)?
+    @State private var copiedHighlightID: String?
 
-    public init(language: String?, code: String) {
+    private var showCopied: Bool { copiedHighlightID == highlightID }
+
+    public init(language: String?, code: String, deferHighlighting: Bool = false) {
         self.language = language
         self.code = code
+        self.deferHighlighting = deferHighlighting
     }
 
     private var displayLanguage: String {
@@ -30,31 +38,50 @@ public struct CodeBlockView: View {
         return language.lowercased()
     }
 
-    /// Recompute highlighting when content or palette changes.
+    /// Recompute highlighting when content, deferral state, or palette changes.
     private var highlightID: String {
-        "\(displayLanguage)|\(theme.isDark ? "d" : "l")|\(code.count)|\(code.hashValue)"
+        "\(displayLanguage)|\(theme.isDark ? "d" : "l")|\(deferHighlighting ? "s" : "f")|\(code.count)|\(code.hashValue)"
     }
 
     public var body: some View {
+        let currentID = highlightID
+        let cached = deferHighlighting ? nil : highlighter.cachedHighlight(code, language: language, dark: theme.isDark)
+        let resolved: AttributedString? = deferHighlighting
+            ? nil
+            : (cached ?? (highlighted?.id == currentID ? highlighted?.text : nil))
+        let taskID = (deferHighlighting || cached != nil) ? "" : currentID
         VStack(alignment: .leading, spacing: 0) {
             header
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(highlighted ?? AttributedString(code))
-                    .font(typography.codeFont)
-                    .lineSpacing(typography.codeLineSpacing)
-                    .foregroundStyle(theme.textPrimary)
-                    .textSelection(.enabled)
-                    .padding(12)
+                Group {
+                    if let resolved {
+                        Text(resolved)
+                    } else {
+                        Text(verbatim: code)
+                    }
+                }
+                .font(typography.codeFont)
+                .lineSpacing(typography.codeLineSpacing)
+                .foregroundStyle(theme.textPrimary)
+                .textSelection(.enabled)
+                .padding(12)
             }
         }
         .background(theme.codeBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .task(id: highlightID) {
-            highlighted = await highlighter.highlightAsync(
+        .task(id: taskID) {
+            guard !taskID.isEmpty else { return }
+            let result = await highlighter.highlightAsync(
                 code,
                 language: language,
                 dark: theme.isDark
             )
+            guard !Task.isCancelled else { return }
+            if let result {
+                highlighted = (currentID, result)
+            } else if highlighted != nil {
+                highlighted = nil
+            }
         }
     }
 
@@ -70,11 +97,14 @@ public struct CodeBlockView: View {
                 // call valid regardless of the SDK's Button-action isolation.
                 let pasteboard = pasteboard
                 let code = code
+                let targetID = highlightID
                 Task { @MainActor in
                     pasteboard.copy(code)
-                    showCopied = true
+                    copiedHighlightID = targetID
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    showCopied = false
+                    if copiedHighlightID == targetID {
+                        copiedHighlightID = nil
+                    }
                 }
             } label: {
                 Image(systemName: showCopied ? "checkmark" : "doc.on.doc")

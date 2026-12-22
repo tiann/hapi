@@ -18,8 +18,10 @@ data class NewSessionForm(
     val directory: String = "",
     /** Flavor id from [AgentFlavor.CREATABLE]. */
     val agent: String = "claude",
-    /** `'auto'` = no explicit model (claude presets / codex catalog ids). */
+    /** `'auto'` = no explicit model. Flavor-specific meaning: claude presets, codex/opencode/grok/copilot/kimi/pi catalog ids, agy catalog ids, cursor ACP wire ids (`auto` is still sent for cursor). */
     val model: String = "auto",
+    /** Cursor only: the dual picker's base row (web `cursorSelectedBase`); wire lives in [model]. */
+    val cursorSelectedBase: String = "auto",
     /** Claude launch effort; `'auto'` = omit. */
     val effort: String = "auto",
     /** Codex reasoning effort; `'default'` = omit. */
@@ -66,10 +68,87 @@ object NewSessionLogic {
         flavor == "claude" || flavor == "grok" || usesCodexFamilyPermissionModes(flavor)
 
     /**
+     * Flavors whose create-form permission choice lives in the single
+     * `permissionMode` field that launch preferences remember (web
+     * `usesSharedPermissionModeState`). Grok renders the same native select
+     * but its Auto option depends on a machine capability, so its mode stays
+     * out of the remembered launch settings on both platforms.
+     */
+    fun usesSharedPermissionModeState(flavor: String?): Boolean =
+        usesNativePermissionSelect(flavor) && flavor != "grok"
+
+    // ------------------------------------------------- launch preferences --
+
+    /**
+     * Capture of the form's launch defaults at spawn success (web builds
+     * `preferredLaunchSettings` inline in `handleCreate`): the model/effort
+     * fields verbatim, the permission mode only for shared-mode flavors.
+     */
+    fun launchPreferenceFrom(form: NewSessionForm): PreferredLaunchSettings = PreferredLaunchSettings(
+        model = form.model,
+        effort = form.effort,
+        modelReasoningEffort = form.modelReasoningEffort,
+        permissionMode = form.permissionMode.takeIf { usesSharedPermissionModeState(form.agent) },
+    )
+
+    /**
+     * Validation pass over a stored preference before prefill (web
+     * `resolvePreferredLaunchSettings`):
+     * - claude's static lists reject stale ids → sentinels; every other
+     *   flavor passes the stored model through for the live-catalog
+     *   reconciliation ([reconcileCodexSelections] is codex's settled-catalog
+     *   equivalent; the remaining flavors have no v1 picker, so their value
+     *   is always `'auto'` anyway);
+     * - opencode's reasoning effort validates against the static list minus
+     *   `xhigh` (web drops that row for opencode);
+     * - a stored permission mode that is absent from the flavor's launch
+     *   catalog falls back to `'default'` — never to a stale toggle; non
+     *   shared-mode flavors resolve to null (not remembered).
+     */
+    fun resolvePreferredLaunchSettings(
+        agent: String?,
+        stored: PreferredLaunchSettings?,
+    ): PreferredLaunchSettings {
+        val model = if (agent == "claude") {
+            stored?.model?.takeIf { it in NewSessionCatalogs.CLAUDE_MODELS.map(OptionItem::value) } ?: "auto"
+        } else {
+            stored?.model ?: "auto"
+        }
+        val effort = if (agent == "claude") {
+            stored?.effort?.takeIf { it in NewSessionCatalogs.CLAUDE_EFFORTS.map(OptionItem::value) } ?: "auto"
+        } else {
+            stored?.effort ?: "auto"
+        }
+        val modelReasoningEffort = if (agent == "opencode") {
+            stored?.modelReasoningEffort
+                ?.takeIf { it in NewSessionCatalogs.CODEX_REASONING_EFFORTS.map(OptionItem::value) - "xhigh" }
+                ?: "default"
+        } else {
+            stored?.modelReasoningEffort ?: "default"
+        }
+        val permissionMode = if (usesSharedPermissionModeState(agent)) {
+            stored?.permissionMode
+                ?.takeIf { mode -> PermissionModes.forFlavor(agent).any { it.wireId == mode } }
+                ?: "default"
+        } else {
+            null
+        }
+        return PreferredLaunchSettings(
+            model = model,
+            effort = effort,
+            modelReasoningEffort = modelReasoningEffort,
+            permissionMode = permissionMode,
+        )
+    }
+
+    /**
      * Exact spawn body (`POST /api/machines/:id/spawn`), field-for-field port
      * of the web `handleCreate` mapping:
-     * - `model`/`effort` only for flavors whose picker exists in this v1
-     *   (claude static list, codex machine catalog; others send no model);
+     * - `model` for every flavor picker: claude presets, codex/opencode/grok/
+     *   copilot/kimi/pi/agy catalog ids (only when not `'auto'`); cursor always
+     *   sends — `'auto'` or the exact wire id;
+     * - `effort` for claude/grok/pi when not `'auto'`; `modelReasoningEffort`
+     *   for codex/opencode when not `'default'`;
      * - `yolo` only for flavors still on the YOLO toggle (not
      *   `usesNativePermissionSelect`) — **including `false`**;
      * - `permissionMode` for every `usesNativePermissionSelect` flavor —
@@ -87,19 +166,23 @@ object NewSessionLogic {
      */
     fun buildSpawnRequest(form: NewSessionForm, codexFastTierVisible: Boolean): SpawnSessionRequest {
         val agent = form.agent
-        val resolvedModel = when {
-            // v1 model pickers: claude (static presets) and codex (machine
-            // catalog). Other flavors' discovery endpoints are TODO(M3d+),
-            // so their model is never sent.
-            (agent == "claude" || agent == "codex") && form.model != "auto" -> form.model
+        val resolvedModel = when (agent) {
+            // Cursor pins Auto explicitly instead of omitting `--model`.
+            "cursor" -> form.model.trim().ifEmpty { "auto" }
+            "claude", "codex", "opencode", "agy", "grok", "copilot", "kimi", "pi" ->
+                form.model.trim().takeIf { it.isNotEmpty() && it != "auto" }
             else -> null
         }
         return SpawnSessionRequest(
             directory = form.trimmedDirectory,
             agent = agent,
             model = resolvedModel,
-            effort = if (agent == "claude" && form.effort != "auto") form.effort else null,
-            modelReasoningEffort = if (agent == "codex" && form.modelReasoningEffort != "default") {
+            effort = if ((agent == "claude" || agent == "grok" || agent == "pi") && form.effort != "auto") {
+                form.effort
+            } else {
+                null
+            },
+            modelReasoningEffort = if ((agent == "codex" || agent == "opencode") && form.modelReasoningEffort != "default") {
                 form.modelReasoningEffort
             } else {
                 null
@@ -278,7 +361,7 @@ object NewSessionLogic {
             sessionType = draft.sessionType,
             worktreeName = draft.worktreeName,
         )
-        val allowedModes = PermissionModes.forLaunch(base.agent).map { it.wireId }
+        val allowedModes = PermissionModes.forFlavor(base.agent).map { it.wireId }
         val sessionType = if (base.sessionType == SESSION_TYPE_WORKTREE) SESSION_TYPE_WORKTREE else SESSION_TYPE_SIMPLE
         return base.copy(
             permissionMode = if (base.permissionMode in allowedModes) base.permissionMode else "default",

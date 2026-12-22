@@ -45,8 +45,9 @@ struct PairingLogicTests {
         )
     }
 
-    private func healthJSON(protocolVersion: Int = 1, status: String = "ok") -> String {
-        "{\"status\":\"\(status)\",\"protocolVersion\":\(protocolVersion),\"capabilities\":{\"workGraph\":true}}"
+    private func healthJSON(protocolVersion: Int = 1, status: String = "ok", hubId: String? = nil) -> String {
+        let hubIdField = hubId.map { ",\"hubId\":\"\($0)\"" } ?? ""
+        return "{\"status\":\"\(status)\",\"protocolVersion\":\(protocolVersion)\(hubIdField),\"capabilities\":{\"workGraph\":true}}"
     }
 
     // MARK: - Success
@@ -55,7 +56,7 @@ struct PairingLogicTests {
         let world = try makeWorld()
         defer { world.tearDown() }
         let jwt = freshJWT()
-        await world.performer.enqueue(status: 200, json: healthJSON())
+        await world.performer.enqueue(status: 200, json: healthJSON(hubId: "hub-uuid-1"))
         await world.performer.enqueue(status: 200, json: authResponseJSON(token: jwt))
 
         let paired = try await world.service.pair(
@@ -70,6 +71,7 @@ struct PairingLogicTests {
         #expect(stored.jwt == jwt)
         #expect(world.registry.hubs == ["https://hub.example.com"])
         #expect(world.registry.activeHub == "https://hub.example.com")
+        #expect(world.registry.hubId(for: "https://hub.example.com") == "hub-uuid-1")
 
         // Wire order: unauthenticated GET /health, then POST /api/auth with
         // the token passed through verbatim (opaque, incl. the namespace).

@@ -2,6 +2,7 @@ import { ApiClient, ApiSessionClient } from '@/lib';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { AgentSessionBase } from '@/agent/sessionBase';
 import type { CopilotMode, PermissionMode } from './types';
+import { withNativeSessionId } from '@hapi/protocol';
 import type { CopilotAgentMode } from '@hapi/protocol';
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
 
@@ -41,10 +42,7 @@ export class CopilotSession extends AgentSessionBase<CopilotMode> {
             mode: opts.mode,
             sessionLabel: 'CopilotSession',
             sessionIdLabel: 'Copilot',
-            applySessionIdToMetadata: (metadata, sessionId) => ({
-                ...metadata,
-                copilotSessionId: sessionId
-            }),
+            applySessionIdToMetadata: (metadata, sessionId) => withNativeSessionId(metadata, 'copilot', sessionId),
             permissionMode: opts.permissionMode
         });
 
@@ -62,6 +60,10 @@ export class CopilotSession extends AgentSessionBase<CopilotMode> {
 
     setModel = (model: string | null): void => {
         this.model = model;
+    };
+
+    setEffort = (effort: string | null): void => {
+        this.effort = effort;
     };
 
     setAgentMode = (mode: CopilotAgentMode): void => {
@@ -95,6 +97,7 @@ export class CopilotSession extends AgentSessionBase<CopilotMode> {
         this.client.keepAlive(this.thinking, this.mode, {
             permissionMode: this.permissionMode,
             model: this.model,
+            effort: this.effort,
             copilotAgentMode: this.agentMode
         });
     };

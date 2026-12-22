@@ -92,6 +92,13 @@ vi.mock('./cursorUserMessageQueue', () => ({
     enqueueCursorUserMessage: vi.fn()
 }));
 
+vi.mock('@/claude/utils/startHappyServer', () => ({
+    startDisplayLinksLoopback: vi.fn(async () => ({
+        url: 'http://127.0.0.1:9/',
+        stop: vi.fn(),
+    })),
+}));
+
 import { runCursor } from './runCursor';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 

@@ -11,29 +11,34 @@ extension APIClient {
     /// `POST /api/devices/register` (upsert).
     ///
     /// iOS extends the FCM body with `platform: "ios"` (the hub routes those
-    /// tokens through APNs instead of FCM) and the per-install end-to-end
+    /// tokens through APNs instead of FCM), the per-install end-to-end
     /// `pushKey` (base64 of 32 random bytes, see ``PushDeviceKey``) the hub
-    /// uses to encrypt every ``PushEnvelope``.
+    /// uses to encrypt every ``PushEnvelope``, and optional per-device
+    /// `preferences` controlling which event categories trigger push delivery.
+    @discardableResult
     public func registerDevice(
         token: String,
         deviceId: String,
         pushKey: String,
-        platform: String = "ios"
-    ) async throws {
+        platform: String = "ios",
+        preferences: PushNotificationPreferences? = nil
+    ) async throws -> DeviceRegisterResponse {
         struct DeviceRegisterRequest: Encodable {
             let token: String
             let platform: String
             let deviceId: String
             let pushKey: String
+            let preferences: PushNotificationPreferences?
         }
-        try await requestVoid(
+        return try await request(
             .post,
             "/api/devices/register",
             body: DeviceRegisterRequest(
                 token: token,
                 platform: platform,
                 deviceId: deviceId,
-                pushKey: pushKey
+                pushKey: pushKey,
+                preferences: preferences
             )
         )
     }

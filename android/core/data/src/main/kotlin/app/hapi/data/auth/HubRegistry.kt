@@ -33,6 +33,19 @@ class InMemoryHubRegistryStorage(initial: String? = null) : HubRegistryStorage {
     }
 }
 
+/**
+ * Logical hub identity decoupled from transport endpoints:
+ * [id] (equal to [primaryUrl]) stays the stable persistence primary key across
+ * credentials, snapshots, drafts, and navigation, while [fallbackUrls] supply
+ * ordered failover origins for [app.hapi.data.net.HubEndpointRouter].
+ */
+@Serializable
+data class HubProfile(
+    val id: String,
+    val primaryUrl: String,
+    val fallbackUrls: List<String> = emptyList(),
+)
+
 /** Persisted registry snapshot: paired hubs in user order + the active one. */
 @Serializable
 data class HubRegistryState(
@@ -40,7 +53,38 @@ data class HubRegistryState(
     val hubs: List<String> = emptyList(),
     /** Normalized origin of the active hub; always an element of [hubs] (or null when empty). */
     val activeHubUrl: String? = null,
-)
+    /**
+     * Optional per-hub fallback origins keyed by profile id (`primaryUrl`).
+     * Defaulted so legacy JSON snapshots without this key decode cleanly.
+     */
+    val fallbackUrlsByHub: Map<String, List<String>> = emptyMap(),
+) {
+    /** Logical hub profiles; persistence primary key remains `profile.id`. */
+    val profiles: List<HubProfile>
+        get() = hubs.map { primary ->
+            HubProfile(
+                id = primary,
+                primaryUrl = primary,
+                fallbackUrls = fallbackUrlsByHub[primary].orEmpty(),
+            )
+        }
+
+    /** Currently active hub profile, or null when unpaired. */
+    val activeProfile: HubProfile?
+        get() = activeHubUrl?.let { primary ->
+            HubProfile(
+                id = primary,
+                primaryUrl = primary,
+                fallbackUrls = fallbackUrlsByHub[primary].orEmpty(),
+            )
+        }
+
+    /** Fallback URLs configured for [hubUrl], or empty when none. */
+    fun fallbackUrlsFor(hubUrl: String): List<String> {
+        val normalized = HubUrls.normalize(hubUrl) ?: hubUrl
+        return fallbackUrlsByHub[normalized].orEmpty()
+    }
+}
 
 /**
  * Ordered multi-hub roster + active-hub selection. A client may be paired
@@ -80,7 +124,11 @@ class HubRegistry(private val storage: HubRegistryStorage) {
      * already present and [makeActive]. Returns the normalized origin, or null
      * when [hubUrl] is not a valid HTTPS URL.
      */
-    suspend fun addHub(hubUrl: String, makeActive: Boolean = true): String? {
+    suspend fun addHub(
+        hubUrl: String,
+        makeActive: Boolean = true,
+        fallbackUrls: List<String>? = null,
+    ): String? {
         val normalized = HubUrls.normalize(hubUrl) ?: return null
         mutate { current ->
             val hubs = if (normalized in current.hubs) current.hubs else current.hubs + normalized
@@ -88,9 +136,42 @@ class HubRegistry(private val storage: HubRegistryStorage) {
                 makeActive -> normalized
                 else -> current.activeHubUrl ?: normalized
             }
-            HubRegistryState(hubs = hubs, activeHubUrl = active)
+            val nextFallbacks = if (fallbackUrls != null) {
+                val cleaned = normalizeFallbackList(normalized, fallbackUrls, excludedOrigins = hubs.toSet())
+                if (cleaned.isEmpty()) current.fallbackUrlsByHub - normalized
+                else current.fallbackUrlsByHub + (normalized to cleaned)
+            } else {
+                current.fallbackUrlsByHub
+            }
+            HubRegistryState(
+                hubs = hubs,
+                activeHubUrl = active,
+                fallbackUrlsByHub = nextFallbacks,
+            )
         }
         return normalized
+    }
+
+    /**
+     * Updates the ordered fallback origins for an existing hub profile.
+     * Returns the normalized, deduplicated list stored (excluding the primary
+     * URL and invalid/cleartext entries). Does not alter `activeHubUrl`.
+     */
+    suspend fun setFallbackUrls(hubUrl: String, rawFallbacks: List<String>): List<String> {
+        val normalized = HubUrls.normalize(hubUrl) ?: return emptyList()
+        var stored: List<String> = emptyList()
+        mutate { current ->
+            if (normalized !in current.hubs) return@mutate current
+            val cleaned = normalizeFallbackList(normalized, rawFallbacks, excludedOrigins = current.hubs.toSet())
+            stored = cleaned
+            val nextFallbacks = if (cleaned.isEmpty()) {
+                current.fallbackUrlsByHub - normalized
+            } else {
+                current.fallbackUrlsByHub + (normalized to cleaned)
+            }
+            current.copy(fallbackUrlsByHub = nextFallbacks)
+        }
+        return stored
     }
 
     /**
@@ -105,7 +186,11 @@ class HubRegistry(private val storage: HubRegistryStorage) {
             removed = true
             val hubs = current.hubs - normalized
             val active = if (current.activeHubUrl == normalized) hubs.firstOrNull() else current.activeHubUrl
-            HubRegistryState(hubs = hubs, activeHubUrl = active)
+            HubRegistryState(
+                hubs = hubs,
+                activeHubUrl = active,
+                fallbackUrlsByHub = current.fallbackUrlsByHub - normalized,
+            )
         }
         return removed
     }
@@ -138,6 +223,46 @@ class HubRegistry(private val storage: HubRegistryStorage) {
             ?.let(HubUrls::normalize)
             ?.takeIf { it in hubs }
             ?: hubs.firstOrNull()
-        return HubRegistryState(hubs = hubs, activeHubUrl = active)
+        val hubSet = hubs.toSet()
+        val fallbacks = buildMap {
+            for ((rawKey, rawList) in state.fallbackUrlsByHub) {
+                val primary = HubUrls.normalize(rawKey) ?: continue
+                if (primary !in hubSet) continue
+                val cleaned = normalizeFallbackList(primary, rawList, excludedOrigins = hubSet)
+                if (cleaned.isNotEmpty()) put(primary, cleaned)
+            }
+        }
+        return HubRegistryState(hubs = hubs, activeHubUrl = active, fallbackUrlsByHub = fallbacks)
+    }
+
+    companion object {
+        /**
+         * Parses a user-entered comma- or newline-separated fallback URL string
+         * (e.g. `"backup1.example.com:8443, https://backup2.example.com"`).
+         * Entries without an explicit scheme default to `https://`.
+         */
+        fun parseFallbackUrlsInput(raw: String): List<String> =
+            raw.split(',', '\n', ';')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .mapNotNull(::normalizeFallbackEntry)
+                .distinct()
+
+        private fun normalizeFallbackList(
+            primary: String,
+            rawFallbacks: List<String>,
+            excludedOrigins: Set<String> = emptySet(),
+        ): List<String> =
+            rawFallbacks
+                .mapNotNull(::normalizeFallbackEntry)
+                .filter { it != primary && it !in excludedOrigins }
+                .distinct()
+
+        private fun normalizeFallbackEntry(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val candidate = if ("://" in trimmed) trimmed else "https://$trimmed"
+            return HubUrls.normalize(candidate)
+        }
     }
 }

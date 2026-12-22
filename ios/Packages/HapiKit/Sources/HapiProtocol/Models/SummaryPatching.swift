@@ -31,6 +31,9 @@ public enum SummaryPatching {
     private static let inputRequestTools: Set<String> = [
         "AskUserQuestion",
         "ask_user_question",
+        "CursorAskQuestion",
+        "cursor_ask_question",
+        "CursorCreatePlan",
         "ExitPlanMode",
         "exit_plan_mode",
         "request_user_input",
@@ -115,7 +118,7 @@ public enum SummaryPatching {
             switch AgentFlavor(rawValue: flavor) {
             case .claude: flavorSessionId = metadata.claudeSessionId
             case .codex: flavorSessionId = metadata.codexSessionId
-            case .dsh: flavorSessionId = nil
+            case .dsh: flavorSessionId = metadata.dshSessionId
             case .gemini: flavorSessionId = metadata.geminiSessionId
             case .opencode: flavorSessionId = metadata.opencodeSessionId
             case .grok: flavorSessionId = metadata.grokSessionId
@@ -141,6 +144,7 @@ public enum SummaryPatching {
             metadata.cursorSessionId,
             metadata.kimiSessionId,
             metadata.copilotSessionId,
+            metadata.dshSessionId,
         ]
         return legacyFallbacks.compactMap { $0 }.first
     }
@@ -150,12 +154,15 @@ public enum SummaryPatching {
         guard let metadata else { return nil }
         return SessionSummaryMetadata(
             name: metadata.name,
+            promptTitle: metadata.promptTitle,
             path: metadata.path,
             machineId: metadata.machineId,
             summary: metadata.summary.map { SessionSummaryMetadata.Summary(text: $0.text) },
             flavor: metadata.flavor,
             worktree: metadata.worktree,
+            groupLeaderId: metadata.groupLeaderId,
             agentSessionId: summaryAgentSessionId(metadata),
+            nativeIdDedup: NativeIdDedup.resolve(metadata),
             lifecycleState: metadata.lifecycleState,
             hapiMcpUrl: metadata.hapiMcpUrl
         )
@@ -168,11 +175,16 @@ public enum SummaryPatching {
     /// (`upsertSessionSummary` in the web reference does exactly that).
     public static func toSessionSummary(_ session: Session) -> SessionSummary {
         SessionSummary(
+            contentRevision: session.contentRevision,
+            readState: session.readState,
+            hasConversationContent: session.hasConversationContent ?? false,
             id: session.id,
             active: session.active,
             thinking: session.thinking,
             activeAt: session.activeAt,
             updatedAt: session.updatedAt,
+            createdAt: session.createdAt,
+            lastUserMessageAt: session.lastUserMessageAt,
             pinned: session.pinned ?? false,
             globalPinned: session.globalPinned ?? false,
             metadata: toSessionSummaryMetadata(session.metadata),
@@ -184,6 +196,7 @@ public enum SummaryPatching {
             pendingRequestKinds: computePendingRequestKinds(session.agentState),
             pendingRequests: computePendingRequests(session.agentState, fallbackSince: session.updatedAt),
             backgroundTaskCount: session.backgroundTaskCount ?? 0,
+            derivedToolWork: session.derivedToolWork == true,
             futureScheduledMessageCount: 0,
             nextScheduledAt: nil,
             model: session.model,
@@ -211,6 +224,8 @@ public enum SummaryPatching {
     ///   (see the type doc for why equality is safe here and only here), then
     ///   recompute the derived fields. `pendingRequests`' fallback `since` is
     ///   the summary's post-patch `updatedAt`, matching the reference.
+    /// - `attachedJob` gates strictly (`>`) on `attachedJobUpdatedAt`, like
+    ///   the reference: a lagged heartbeat must not resurrect a clear.
     /// - `teamState` is a summary no-op (not rendered on the list).
     /// - `activeTurnStartedAt` / `scratchlistUpdatedAt` / `serviceTier` /
     ///   `permissionMode` / `collaborationMode` / `copilotAgentMode` have no
@@ -220,11 +235,15 @@ public enum SummaryPatching {
         _ patch: SessionPatch
     ) -> SessionSummary {
         var next = current
+        if let revision = patch.contentRevision { next.contentRevision = max(current.contentRevision ?? 0, revision) }
+        next.readState = SessionReadState.merge(current.readState, patch.readState)
         next.active = patch.active ?? current.active
         next.thinking = patch.thinking ?? current.thinking
         next.activeAt = patch.activeAt ?? current.activeAt
         next.updatedAt = patch.updatedAt.map { max(current.updatedAt, $0) } ?? current.updatedAt
+        next.lastUserMessageAt = patch.lastUserMessageAt.map { max(current.lastUserMessageAt ?? 0, $0) } ?? current.lastUserMessageAt
         next.backgroundTaskCount = patch.backgroundTaskCount ?? current.backgroundTaskCount
+        if let derivedToolWork = patch.derivedToolWork { next.derivedToolWork = derivedToolWork }
         if let field = patch.model { next.model = field.wireValue }
         if let field = patch.modelReasoningEffort { next.modelReasoningEffort = field.wireValue }
         if let field = patch.effort { next.effort = field.wireValue }
@@ -247,6 +266,10 @@ public enum SummaryPatching {
             next.metadata = toSessionSummaryMetadata(metadata.value)
             next.metadataVersion = metadata.version
         }
+        if let job = patch.attachedJob, job.version > (current.attachedJobUpdatedAt ?? 0) {
+            next.attachedJob = job.value
+            next.attachedJobUpdatedAt = job.version
+        }
         return next
     }
 
@@ -261,11 +284,15 @@ public enum SummaryPatching {
     ) -> Bool {
         guard let current, let next else { return current == nil && next == nil }
         if current.name != next.name { return false }
+        if current.promptTitle != next.promptTitle { return false }
         if current.path != next.path { return false }
         if current.machineId != next.machineId { return false }
         if current.summary?.text != next.summary?.text { return false }
         if current.flavor != next.flavor { return false }
+        if current.groupLeaderId != next.groupLeaderId { return false }
         if current.agentSessionId != next.agentSessionId { return false }
+        // The list deduplicates by this identity; it can change while the shown id stays.
+        if current.nativeIdDedup != next.nativeIdDedup { return false }
         if current.lifecycleState != next.lifecycleState { return false }
         if current.worktree?.basePath != next.worktree?.basePath { return false }
         if current.worktree?.branch != next.worktree?.branch { return false }
@@ -289,10 +316,14 @@ public enum SummaryPatching {
     /// `undefined !== null` distinction for `modelReasoningEffort`; the only
     /// effect is suppressing a re-render that stores an equal-rendering value.
     public static func isRenderIrrelevantPatch(current: SessionSummary, next: SessionSummary) -> Bool {
+        if current.contentRevision != next.contentRevision || current.readState != next.readState { return false }
+        if current.hasConversationContent != next.hasConversationContent { return false }
         if current.active != next.active { return false }
         if current.thinking != next.thinking { return false }
         if current.updatedAt != next.updatedAt { return false }
+        if current.lastUserMessageAt != next.lastUserMessageAt { return false }
         if current.backgroundTaskCount != next.backgroundTaskCount { return false }
+        if (current.derivedToolWork == true) != (next.derivedToolWork == true) { return false }
         if current.model != next.model { return false }
         if current.modelReasoningEffort != next.modelReasoningEffort { return false }
         if current.effort != next.effort { return false }
@@ -310,6 +341,9 @@ public enum SummaryPatching {
         if current.metadataVersion != next.metadataVersion { return false }
         if current.agentStateVersion != next.agentStateVersion { return false }
         if current.todosUpdatedAt != next.todosUpdatedAt { return false }
+        // Heartbeats move only `heartbeatAt`, which drives the stale state.
+        if current.attachedJob != next.attachedJob { return false }
+        if current.attachedJobUpdatedAt != next.attachedJobUpdatedAt { return false }
         return true
     }
 

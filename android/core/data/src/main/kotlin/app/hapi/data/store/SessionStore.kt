@@ -1,15 +1,18 @@
 package app.hapi.data.store
 
+import app.hapi.protocol.wire.SessionReadState
 import app.hapi.data.api.HapiApi
 import app.hapi.data.sse.SseSubscriptionKey
 import app.hapi.protocol.patch.applySessionDetailPatch
 import app.hapi.protocol.wire.HapiJson
+import app.hapi.protocol.wire.MetadataSummary
 import app.hapi.protocol.wire.ReopenSessionResponse
 import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionPatch
 import app.hapi.protocol.wire.SessionPatches
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SummaryPatching
+import app.hapi.protocol.wire.SummaryText
 import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.sortSessionSummaries
 import java.io.File
@@ -37,7 +40,7 @@ import kotlinx.serialization.json.JsonElement
  * the production implementation; ViewModel tests substitute fakes).
  */
 interface SessionListStore {
-    /** Sorted with `sortSessionSummaries` (globalPinned > pinned > active > pending > recency). */
+    /** Sorted with `sortSessionSummaries` (manual pins, then user-input recency). */
     val sessions: StateFlow<List<SessionSummary>>
 
     /** `GET /api/sessions` — replaces the list wholesale. Throws on failure. */
@@ -61,6 +64,15 @@ interface SessionListStore {
     /** `PATCH /sessions/:id` rename, optimistic `metadata.name`; rolls forward on failure. */
     suspend fun renameSession(sessionId: String, name: String)
 
+    /** `PATCH /sessions/:id/summary` (1–255 chars), optimistic `metadata.summary`. */
+    suspend fun updateSessionSummary(sessionId: String, text: String)
+
+    /** `POST /sessions/:id/title-suggestion` — the hub-generated title text. */
+    suspend fun suggestSessionTitle(sessionId: String): String
+
+    /** Hub health capability `titleSuggestion` (fetched once per store). */
+    suspend fun titleSuggestionAvailable(): Boolean
+
     /** `DELETE /sessions/:id`, optimistic removal; 409 while active (restore + rethrow). */
     suspend fun deleteSession(sessionId: String)
 
@@ -79,6 +91,9 @@ interface SessionListStore {
 interface SessionDetailStore : SessionListStore {
     /** Live view of one cached detail; null until [loadSessionDetail] (or a full-session SSE payload). */
     fun sessionDetail(sessionId: String): Flow<Session?>
+
+    /** Snapshot of session ids currently present in the detail cache (used by Global SSE gap resync). */
+    fun cachedDetailIds(): List<String> = emptyList()
 
     /** Synchronous read of the cached detail (send/permission body building). */
     fun currentDetail(sessionId: String): Session?
@@ -167,8 +182,11 @@ class SessionStore(
 
     override suspend fun loadSessionDetail(sessionId: String): Session {
         val session = api.getSession(sessionId).session
-        _details.update { it + (sessionId to session) }
-        return session
+        _details.update { current -> current + (sessionId to session.copy(
+            contentRevision = listOfNotNull(current[sessionId]?.contentRevision, session.contentRevision).maxOrNull(),
+            readState = SessionReadState.merge(current[sessionId]?.readState, session.readState),
+        )) }
+        return _details.value[sessionId] ?: session
     }
 
     override fun releaseDetail(sessionId: String) {
@@ -190,7 +208,18 @@ class SessionStore(
     override suspend fun refresh() {
         refreshMutex.withLock {
             val response = api.getSessions()
-            updateSummaries { sortSessionSummaries(response.sessions) }
+            updateSummaries { current ->
+                // A user-input SSE patch can overtake an in-flight REST snapshot.
+                val cachedRows = current.associateBy { it.id }
+                sortSessionSummaries(response.sessions.map { row ->
+                    val cached = cachedRows[row.id]
+                    row.copy(
+                        contentRevision = listOfNotNull(cached?.contentRevision, row.contentRevision).maxOrNull(),
+                        readState = SessionReadState.merge(cached?.readState, row.readState),
+                        lastUserMessageAt = maxOf(cached?.lastUserMessageAt ?: 0, row.lastUserMessageAt ?: 0).takeIf { it > 0 },
+                    )
+                })
+            }
         }
     }
 
@@ -209,9 +238,11 @@ class SessionStore(
         }
     }
 
+    override fun cachedDetailIds(): List<String> = _details.value.keys.toList()
+
     override suspend fun fullResync() {
         refresh()
-        for (sessionId in _details.value.keys.toList()) {
+        for (sessionId in cachedDetailIds()) {
             try {
                 loadSessionDetail(sessionId)
             } catch (cancellation: CancellationException) {
@@ -306,6 +337,54 @@ class SessionStore(
         }
     }
 
+    /**
+     * `PATCH /sessions/:id/summary` — optimistic `metadata.summary` on both
+     * caches (same shape as [renameSession]'s `metadata.name` write); rolls
+     * forward on failure.
+     */
+    override suspend fun updateSessionSummary(sessionId: String, text: String) {
+        updateSummaries { list ->
+            val index = list.indexOfFirst { it.id == sessionId }
+            if (index < 0) return@updateSummaries list
+            val current = list[index]
+            val metadata = current.metadata ?: return@updateSummaries list
+            list.toMutableList().also {
+                it[index] = current.copy(metadata = metadata.copy(summary = SummaryText(text)))
+            }
+        }
+        updateDetailLocal(sessionId) { detail ->
+            detail.metadata?.let {
+                detail.copy(metadata = it.copy(summary = MetadataSummary(text, System.currentTimeMillis())))
+            } ?: detail
+        }
+        try {
+            api.updateSessionSummary(sessionId, text)
+        } catch (error: Exception) {
+            scheduleRefresh()
+            if (_details.value.containsKey(sessionId)) {
+                scope.launch { runCatching { loadSessionDetail(sessionId) } }
+            }
+            throw error
+        }
+    }
+
+    override suspend fun suggestSessionTitle(sessionId: String): String =
+        api.suggestSessionTitle(sessionId).title
+
+    /** Cached after the first successful health read; failures retry next call (web refetches per mount). */
+    private var titleSuggestionCapability: Boolean? = null
+
+    override suspend fun titleSuggestionAvailable(): Boolean {
+        titleSuggestionCapability?.let { return it }
+        val available = try {
+            api.health().capabilities?.titleSuggestion == true
+        } catch (error: Exception) {
+            return false
+        }
+        titleSuggestionCapability = available
+        return available
+    }
+
     override suspend fun deleteSession(sessionId: String) {
         val removed = _sessions.value.firstOrNull { it.id == sessionId }
         val removedDetail = _details.value[sessionId]
@@ -362,7 +441,10 @@ class SessionStore(
         // parse, then the REST fallback.
         val full = parseFullSession(data)?.takeIf { it.id == sessionId }
         if (full != null) {
-            _details.update { it + (sessionId to full) }
+            _details.update { current -> current + (sessionId to full.copy(
+                contentRevision = listOfNotNull(current[sessionId]?.contentRevision, full.contentRevision).maxOrNull(),
+                readState = SessionReadState.merge(current[sessionId]?.readState, full.readState),
+            )) }
             upsertSummary(full)
             return
         }
@@ -410,11 +492,16 @@ class SessionStore(
             val index = list.indexOfFirst { it.id == session.id }
             val existing = if (index >= 0) list[index] else null
             // The projection cannot derive the hub-computed scheduled-message
-            // fields — carry them over from the previous row (web
-            // `upsertSessionSummary`).
+            // fields or the attached job — carry them over from the previous
+            // row (web `upsertSessionSummary`).
             val summary = SummaryPatching.toSessionSummary(session).copy(
+                contentRevision = listOfNotNull(existing?.contentRevision, session.contentRevision).maxOrNull(),
+                readState = SessionReadState.merge(existing?.readState, session.readState),
+                lastUserMessageAt = session.lastUserMessageAt?.let { maxOf(existing?.lastUserMessageAt ?: 0, it) } ?: existing?.lastUserMessageAt,
                 futureScheduledMessageCount = existing?.futureScheduledMessageCount ?: 0,
                 nextScheduledAt = existing?.nextScheduledAt,
+                attachedJob = existing?.attachedJob,
+                attachedJobUpdatedAt = existing?.attachedJobUpdatedAt ?: 0,
             )
             val next = list.toMutableList()
             if (index >= 0) next[index] = summary else next.add(summary)

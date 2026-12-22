@@ -76,6 +76,18 @@ export function countScratchlistEntries(db: Database, sessionId: string): number
     return row?.n ?? 0
 }
 
+/** Return session ids that have at least one scratchlist entry in a namespace. */
+export function listScratchlistSessionIdsByNamespace(db: Database, namespace: string): string[] {
+    const rows = db.prepare(
+        `SELECT DISTINCT scratchlist.session_id
+         FROM session_scratchlist AS scratchlist
+         INNER JOIN sessions AS session ON session.id = scratchlist.session_id
+         WHERE session.namespace = ?
+         ORDER BY scratchlist.session_id`
+    ).all(namespace) as Array<{ session_id: string }>
+    return rows.map((row) => row.session_id)
+}
+
 export function getScratchlistEntry(
     db: Database,
     sessionId: string,
@@ -242,9 +254,8 @@ export function deleteScratchlistEntry(
  *      (`mergeSessionHistory`) symmetric and avoids leaving stale
  *      duplicates on the old row when it stays alive.
  *
- * Wrapped in BEGIN/COMMIT so the move is atomic w.r.t. concurrent
- * writers. Returns counts so the caller can decide whether to fire
- * SSE patches.
+ * Runs as a standalone transaction or a savepoint when nested.
+ * Returns counts so the caller can decide whether to fire SSE patches.
  */
 export function transferScratchlistEntries(
     db: Database,
@@ -255,8 +266,7 @@ export function transferScratchlistEntries(
         return { moved: 0, collided: 0 }
     }
 
-    try {
-        db.exec('BEGIN')
+    return db.transaction(() => {
         const before = db.prepare(
             'SELECT COUNT(*) AS n FROM session_scratchlist WHERE session_id = ?'
         ).get(fromSessionId) as { n: number } | undefined
@@ -270,10 +280,6 @@ export function transferScratchlistEntries(
                 'DELETE FROM session_scratchlist WHERE session_id = ?'
             ).run(fromSessionId)
         }
-        db.exec('COMMIT')
         return { moved, collided }
-    } catch (error) {
-        db.exec('ROLLBACK')
-        throw error
-    }
+    })()
 }

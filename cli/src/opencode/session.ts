@@ -1,8 +1,11 @@
+import { withNativeSessionId } from '@hapi/protocol';
 import { ApiClient, ApiSessionClient } from '@/lib';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { AgentSessionBase } from '@/agent/sessionBase';
 import type { OpencodeHookEvent, OpencodeMode, PermissionMode } from './types';
 import type { LocalLaunchExitReason } from '@/agent/localLaunchPolicy';
+import type { LocalHistoryPublisher } from './localHistory';
+import { OpenCodeRuntimeBlockedError, OpenCodeRuntimeGate } from './rewind';
 
 type LocalLaunchFailure = {
     message: string;
@@ -13,6 +16,12 @@ export class OpencodeSession extends AgentSessionBase<OpencodeMode> {
     readonly startedBy: 'runner' | 'terminal';
     readonly startingMode: 'local' | 'remote';
     localLaunchFailure: LocalLaunchFailure | null = null;
+    localHistoryPublisher: LocalHistoryPublisher | null = null;
+    readonly runtimeGate: OpenCodeRuntimeGate;
+    private dequeueRelease: (() => void) | undefined;
+    takeDequeuedRuntimeRelease(): (() => void) | undefined {
+        const release = this.dequeueRelease; this.dequeueRelease = undefined; return release;
+    }
 
     private hookEventHandlers: Array<(event: OpencodeHookEvent) => void> = [];
 
@@ -29,6 +38,7 @@ export class OpencodeSession extends AgentSessionBase<OpencodeMode> {
         startingMode: 'local' | 'remote';
         permissionMode?: PermissionMode;
         modelReasoningEffort?: string | null;
+        runtimeGate?: OpenCodeRuntimeGate;
     }) {
         super({
             api: opts.api,
@@ -41,15 +51,26 @@ export class OpencodeSession extends AgentSessionBase<OpencodeMode> {
             mode: opts.mode,
             sessionLabel: 'OpencodeSession',
             sessionIdLabel: 'OpenCode',
-            applySessionIdToMetadata: (metadata, sessionId) => ({
-                ...metadata,
-                opencodeSessionId: sessionId
-            }),
+            applySessionIdToMetadata: (metadata, sessionId) => withNativeSessionId(metadata, 'opencode', sessionId),
             permissionMode: opts.permissionMode,
             modelReasoningEffort: opts.modelReasoningEffort
         });
 
         this.startedBy = opts.startedBy;
+        this.runtimeGate = opts.runtimeGate ?? new OpenCodeRuntimeGate();
+        this.queue.beforeDequeue = () => {
+            // A plain Stop preserves queued input: refuse to shift+ACK a batch
+            // while a cancellation drain is in flight, so the launcher re-loops
+            // (its cancellation-idle fence parks it) and dequeues after the
+            // Stop settles instead of dropping an ACKed batch on its
+            // aborted-continue.
+            if (this.runtimeGate.hasCancellationActivity()) throw new OpenCodeRuntimeBlockedError();
+            // An aborted collectBatch (an onBatchConsumed throw) leaves the
+            // previous admission unreleased and the launcher never reaches
+            // takeDequeuedRuntimeRelease: take it before acquiring the next.
+            this.dequeueRelease?.();
+            this.dequeueRelease = this.runtimeGate.enterRuntime();
+        };
         this.startingMode = opts.startingMode;
         this.permissionMode = opts.permissionMode;
         this.modelReasoningEffort = opts.modelReasoningEffort;

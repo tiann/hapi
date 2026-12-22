@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { applySuggestion } from '@/utils/applySuggestion'
 import { findActiveWord } from '@/utils/findActiveWord'
 import {
     COMPOSER_MENTION_MIRROR_CHAR,
@@ -186,6 +187,235 @@ describe('insertPlainTextInComposerSegments', () => {
             false
         )
         expect(serializeComposerSegments(multi.segments)).toBe('l1\nl2')
+    })
+})
+
+describe('skill completion in both composers', () => {
+    const prefixes = ['@', '/', '$']
+
+    function complete(draft: string, caret: number, suggestion: string, skillNames?: readonly string[]) {
+        const selection = { start: caret, end: caret }
+        const plain = applySuggestion(draft, selection, suggestion, prefixes, true, skillNames)
+        const rich = insertPlainTextInComposerSegments(parseComposerSegments(draft), selection, suggestion, prefixes, true, skillNames)
+        expect(serializeComposerSegments(rich.segments)).toBe(plain.text)
+        expect(rich.selection).toEqual({ start: plain.cursorPosition, end: plain.cursorPosition })
+        return plain
+    }
+
+    it.each([' ', '\t', '\u00a0'])('keeps prose through two consecutive completions before %j', (separator) => {
+        const suffix = `${separator}then keep this text`
+        const first = complete(`Use $rev${suffix}`, 'Use $re'.length, '$review')
+        const before = first.text.slice(0, first.cursorPosition)
+        const after = first.text.slice(first.cursorPosition)
+        const prose = `${before}it`
+        expect(findActiveWord(prose + after, { start: prose.length, end: prose.length }, prefixes)).toBeUndefined()
+        const secondQuery = `${prose} $li`
+        const second = complete(secondQuery + after, secondQuery.length, '$list')
+        expect(second.text).toBe(`Use $review it $list ${suffix}`)
+        expect(second.cursorPosition).toBe('Use $review it $list '.length)
+    })
+
+    it.each(['，继续修复', '。继续修复', '、继续修复', '！继续修复', '：继续修复'])('preserves a suffix starting with %s', (suffix) => {
+        expect(complete(`$rev${suffix}`, '$rev'.length, '$review')).toEqual({
+            text: `$review ${suffix}`,
+            cursorPosition: '$review '.length,
+        })
+    })
+
+    it.each([' ', '\t', '\u00a0'])('reuses %j at the end without growing the draft', (separator) => {
+        const expected = `$review${separator}`
+        expect(complete(`$rev${separator}`, '$rev'.length, '$review')).toEqual({
+            text: expected,
+            cursorPosition: expected.length,
+        })
+    })
+
+    it('does not keep adding spaces when the suffix is already separated', () => {
+        expect(complete('$rev  keep this text', '$rev'.length, '$review')).toEqual({
+            text: '$review  keep this text',
+            cursorPosition: '$review '.length,
+        })
+    })
+
+    it('leaves the caret on the skill line before a Unicode line break', () => {
+        expect(complete('$rev\u2028next line', '$rev'.length, '$review')).toEqual({
+            text: '$review \u2028next line',
+            cursorPosition: '$review '.length,
+        })
+    })
+
+    it('completes the second adjacent skill without changing the first', () => {
+        expect(complete('$rev$li', '$rev$li'.length, '$list')).toEqual({
+            text: '$rev$list ',
+            cursorPosition: '$rev$list '.length,
+        })
+    })
+
+    it.each(['—', '.', '，'])('replaces a matching skill name containing %s before a distinct suffix', (punctuation) => {
+        const name = `$review${punctuation}docs`
+        const suffix = '，继续修复'
+        expect(complete(name.toUpperCase() + suffix, '$review'.length, name)).toEqual({
+            text: `${name} ${suffix}`,
+            cursorPosition: name.length + 1,
+        })
+    })
+
+    it('preserves an unmatched suffix even when it starts like the selected name', () => {
+        expect(complete('$review—docsLater', '$review'.length, '$review—docs')).toEqual({
+            text: '$review—docs —docsLater',
+            cursorPosition: '$review—docs '.length,
+        })
+    })
+
+    it.each(['$review', '$review—d'])('replaces a partial punctuated name with the caret after %s', (query) => {
+        const draft = '$review—doc，继续修复'
+        expect(complete(draft, query.length, '$review—docs', ['review—docs'])).toEqual({
+            text: '$review—docs ，继续修复',
+            cursorPosition: '$review—docs '.length,
+        })
+    })
+
+    it('does not absorb a prose dash with no matching name text after it', () => {
+        expect(complete('$review— continue', '$review'.length, '$review—docs')).toEqual({
+            text: '$review—docs — continue',
+            cursorPosition: '$review—docs '.length,
+        })
+    })
+
+    it.each([['(', ')'], ['<', '>'], ['［', '］']])('preserves prose inside %s%s when a partial skill name overlaps it', (opening, closing) => {
+        const suggestion = `$review${opening}quick${closing}`
+        const note = `${opening}quick check${closing}`
+        expect(complete(`Use $review${note}`, 'Use $review'.length, suggestion)).toEqual({
+            text: `Use ${suggestion} ${note}`,
+            cursorPosition: `Use ${suggestion} `.length,
+        })
+    })
+
+    it('does not replace unrelated text after the caret and a skill-name separator', () => {
+        expect(complete('Use $review.unrelated prose', 'Use $review.'.length, '$review.docs', ['review.docs'])).toEqual({
+            text: 'Use $review.docs unrelated prose',
+            cursorPosition: 'Use $review.docs '.length,
+        })
+    })
+
+    it.each([' step', ', check the logs', ''])('preserves a partial dotted suffix before %j', (suffix) => {
+        expect(complete(`Use $review.Next${suffix}`, 'Use $review'.length, '$review.nextjs')).toEqual({
+            text: `Use $review.nextjs .Next${suffix}`,
+            cursorPosition: 'Use $review.nextjs '.length,
+        })
+    })
+
+    it.each([['dcos', 'd'], ['d0cs', 'd'], ['doocs', 'do'], ['dos', 'do']])('corrects %s within a punctuated skill being edited', (typed, query) => {
+        expect(complete(`Use $review—${typed} before deploy`, `Use $review—${query}`.length, '$review—docs', ['review—docs'])).toEqual({
+            text: 'Use $review—docs  before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it.each([['.Next', 'review.next'], ['，继续', 'review，继续']])('retains %s when accepting a different skill before the punctuation', (suffix, name) => {
+        for (const caret of ['Use $rev'.length, 'Use $review'.length]) {
+            expect(complete(`Use $review${suffix} step`, caret, '$review', ['review', name])).toEqual({
+                text: `Use $review ${suffix} step`,
+                cursorPosition: 'Use $review '.length,
+            })
+        }
+    })
+
+    it.each(['.Next', '，继续', '(quick)'])('preserves %s after an unread em-dash qualifier', (suffix) => {
+        const skill = 'review—docs'
+        expect(complete(`Use $${skill}${suffix} step`, 'Use $review'.length, `$${skill}`, [`${skill}${suffix.toLowerCase()}`, skill])).toEqual({
+            text: `Use $${skill} ${suffix} step`,
+            cursorPosition: `Use $${skill} `.length,
+        })
+    })
+
+    it('can replace a dotted name when the caret is already inside it', () => {
+        expect(complete('Use $review.next before deploy', 'Use $review.n'.length, '$review', ['review', 'review.next'])).toEqual({
+            text: 'Use $review  before deploy',
+            cursorPosition: 'Use $review '.length,
+        })
+    })
+
+    it.each([['(', ')'], ['<', '>'], ['［', '］']])('preserves a complete %s%s note when accepting the shorter skill', (opening, closing) => {
+        const note = `${opening}quick${closing}`
+        expect(complete(`Use $review${note} before deploy`, 'Use $review'.length, '$review', ['review', `review${note}`])).toEqual({
+            text: `Use $review ${note} before deploy`,
+            cursorPosition: 'Use $review '.length,
+        })
+    })
+
+    it('can replace a bracketed name when the caret is already inside it', () => {
+        expect(complete('Use $review(quick) before deploy', 'Use $review(q'.length, '$review', ['review', 'review(quick)'])).toEqual({
+            text: 'Use $review  before deploy',
+            cursorPosition: 'Use $review '.length,
+        })
+    })
+
+    it('does not consume a different catalogued name after a bare period', () => {
+        expect(complete('Use $review.Next step', 'Use $review.'.length, '$review.docs', ['review.next', 'review.docs'])).toEqual({
+            text: 'Use $review.docs Next step',
+            cursorPosition: 'Use $review.docs '.length,
+        })
+    })
+
+    it('can reselect an exact catalogued name after a bare period', () => {
+        expect(complete('Use $review.next step', 'Use $review.'.length, '$review.next', ['review.next', 'review.docs'])).toEqual({
+            text: 'Use $review.next  step',
+            cursorPosition: 'Use $review.next '.length,
+        })
+    })
+
+    it.each(['.', '—'])('preserves a partially matching suffix after a bare %s', (separator) => {
+        const query = `Use $review${separator}`
+        const suggestion = `$review${separator}nextjs`
+        expect(complete(`${query}Next step`, query.length, suggestion, [`review${separator}next`, suggestion.slice(1)])).toEqual({
+            text: `Use ${suggestion} Next step`,
+            cursorPosition: `Use ${suggestion} `.length,
+        })
+    })
+
+    it('does not correct text to the right of a bare punctuation separator', () => {
+        expect(complete('Use $review—d0cs before deploy', 'Use $review—'.length, '$review—docs', ['review—docs'])).toEqual({
+            text: 'Use $review—docs d0cs before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it('completes a skill immediately after a catalogued punctuated skill', () => {
+        expect(complete('$review—docs$li', '$review—docs$li'.length, '$list', ['review—docs', 'list'])).toEqual({
+            text: '$review—docs$list ',
+            cursorPosition: '$review—docs$list '.length,
+        })
+    })
+
+    it.each(['$review', '$review—d'])('replaces the longest complete catalogued reference after %s', (query) => {
+        expect(complete('Use $review—docs—v2 before deploy', `Use ${query}`.length, '$review—docs', ['review—docs', 'review—docs—v2'])).toEqual({
+            text: 'Use $review—docs  before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it.each(['，', '、', '！', ','])('retains prose after %s when it only begins like a skill name', (separator) => {
+        const note = `${separator}继续。`
+        const name = `review${separator}继续修复`
+        expect(complete(`Use $review${note}`, 'Use $review'.length, `$${name}`, [name])).toEqual({
+            text: `Use $${name} ${note}`,
+            cursorPosition: `Use $${name} `.length,
+        })
+    })
+
+    it('does not consume an unknown suffix after a complete short skill', () => {
+        expect(complete('Use $review—docs—other before deploy', 'Use $review'.length, '$review—docs', ['review—docs', 'review—docs—v2'])).toEqual({
+            text: 'Use $review—docs —other before deploy',
+            cursorPosition: 'Use $review—docs '.length,
+        })
+    })
+
+    it('completes an explicitly typed multiword name without trimming following prose', () => {
+        expect(complete('$release can please', '$release ca'.length, '$release candidate', ['release candidate'])).toEqual({
+            text: '$release candidate  please',
+            cursorPosition: '$release candidate '.length,
+        })
     })
 })
 

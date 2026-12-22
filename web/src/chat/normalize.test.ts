@@ -122,6 +122,27 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
+    it('keeps the Codex generation pair on the turn-duration event only when both are valid', () => {
+        const normalize = (data: Record<string, unknown>) => normalizeDecryptedMessage(makeMessage({
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'turn_duration', flavor: 'codex', turn_id: 'turn', durationMs: 4_000, ...data } }
+        }))
+        expect(normalize({ generationMs: 2_200, generationOutputTokens: 50 })).toMatchObject({
+            content: { type: 'turn-duration', provider: 'codex', durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50 }
+        })
+        for (const generation of [
+            {}, { generationMs: 2_200 }, { generationOutputTokens: 50 },
+            ...[0, -1, NaN, Infinity, '5', 0.5, Number.MAX_SAFE_INTEGER + 1].flatMap(value => [
+                { generationMs: value, generationOutputTokens: 50 },
+                { generationMs: 2_200, generationOutputTokens: value }
+            ])
+        ]) {
+            const normalized = normalize(generation)
+            expect(normalized?.content).not.toHaveProperty('generationMs')
+            expect(normalized?.content).not.toHaveProperty('generationOutputTokens')
+        }
+    })
+
     it('drops fractional and unsafe token counters and turn counts while retaining valid model fields', () => {
         const message = makeMessage({
             role: 'agent',
@@ -1014,6 +1035,51 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
+    it('carries a background descriptor through a Claude tool result', () => {
+        const background = {
+            moment: 'start', terminal: { status: 'running' }
+        }
+        const message = makeMessage({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'user',
+                    uuid: 'u-bg',
+                    message: {
+                        role: 'user',
+                        content: [{ type: 'tool_result', tool_use_id: 'call-bg', content: 'running', background }]
+                    }
+                }
+            }
+        })
+
+        const normalized = normalizeDecryptedMessage(message)
+
+        expect(normalized?.role === 'agent' && normalized.content[0]).toMatchObject({
+            type: 'tool-result', tool_use_id: 'call-bg', background
+        })
+    })
+
+    it('carries a completion descriptor through a wire tool-call-result', () => {
+        const background = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 3 }
+        }
+        const message = makeMessage({
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: { type: 'tool-call-result', callId: 'call-bg', output: 'done', background }
+            }
+        })
+
+        const normalized = normalizeDecryptedMessage(message)
+
+        expect(normalized?.role === 'agent' && normalized.content[0]).toMatchObject({
+            type: 'tool-result', tool_use_id: 'call-bg', background
+        })
+    })
+
     it('normalizes Codex review JSON messages as structured review content', () => {
         const message = makeMessage({
             role: 'agent',
@@ -1107,6 +1173,19 @@ describe('normalizeDecryptedMessage', () => {
                 type: 'text',
                 text: '{"findings": ['
             }]
+        })
+    })
+
+    it.each([
+        { entries: [], expected: [] },
+        { entries: [{ content: 'Retired', status: 'cancelled' }], expected: [{ step: 'Retired', status: 'cancelled' }] }
+    ])('keeps ACP clears and cancellations: $entries', ({ entries, expected }) => {
+        const message = makeMessage({ role: 'agent', content: { type: 'codex', data: { type: 'plan', entries } } })
+        expect(normalizeDecryptedMessage(message)).toMatchObject({
+            role: 'agent', content: [
+                { type: 'tool-call', id: 'cursor-plan-state', input: { plan: expected } },
+                { type: 'tool-result', content: { plan: expected } }
+            ]
         })
     })
 
@@ -1313,7 +1392,7 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
-    it('normalizes Codex context_compacted as a compact event', () => {
+    it('normalizes reported Codex boundary facts for the common presentation', () => {
         const message = makeMessage({
             role: 'agent',
             content: {
@@ -1329,9 +1408,9 @@ describe('normalizeDecryptedMessage', () => {
         expect(normalizeDecryptedMessage(message)).toMatchObject({
             role: 'event',
             content: {
-                type: 'compact',
-                trigger: 'auto',
-                preTokens: 1234
+                type: 'compact-summary',
+                summary: '',
+                tokensBefore: 1234
             }
         })
     })

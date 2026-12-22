@@ -547,6 +547,80 @@ public enum MarkdownTransforms {
         guard shouldLinkPath(target) else { return nil }
         return FilePathLink(path: target, line: lineNumber(fromSuffixOf: withoutMeta))
     }
+
+    // MARK: - Session citation links (remark-session-path-links.ts + sessionReference.ts)
+
+    private static let explicitSessionPathRegex = try! NSRegularExpression(
+        pattern: #"^(?:\.?/)?(?:[\w.-]+/)*sessions/([^/?#]+)/?$"#
+    )
+
+    private static let bareSessionPathRegex = try! NSRegularExpression(
+        pattern: #"(?:^|[\s(])((?:\.?/)?(?:[\w.-]+/)*sessions/[A-Za-z0-9_~%-]+)(?=[\s),;:!?]|$(?!\.)|(?=\.(?:[\s),;:!?]|$)))"#
+    )
+
+    /// Parse a session id from a relative `/sessions/<id>` (or BASE_URL-prefixed) href
+    /// (`parseSessionPathHref`, `web/src/lib/sessionReference.ts`).
+    /// Rejects scheme-bearing URLs and dotted tails (e.g. `routes/sessions/chat.tsx`).
+    public static func sessionLinkTarget(forExplicitHref href: String) -> SessionPathLink? {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !HrefPolicy.hasScheme(trimmed) else { return nil }
+        guard let match = explicitSessionPathRegex.firstMatch(in: trimmed, range: fullRange(of: trimmed)),
+              let idRange = Range(match.range(at: 1), in: trimmed)
+        else { return nil }
+        guard let decoded = String(trimmed[idRange]).removingPercentEncoding,
+              !decoded.isEmpty,
+              !decoded.contains(".")
+        else { return nil }
+        return SessionPathLink(sessionId: decoded)
+    }
+
+    /// Detect bare `/sessions/<id>` citations in plain text (`remark-session-path-links.ts`).
+    /// Must run before `detectFilePathRanges` so session references take priority without
+    /// stealing dotted file paths like `web/src/routes/sessions/chat.tsx`.
+    public static func detectSessionPathRanges(in text: String) -> [(range: Range<String.Index>, link: SessionPathLink)] {
+        guard text.contains("sessions/") else { return [] }
+        var results: [(Range<String.Index>, SessionPathLink)] = []
+        let matches = bareSessionPathRegex.matches(in: text, range: fullRange(of: text))
+        for match in matches {
+            guard let pathRange = Range(match.range(at: 1), in: text) else { continue }
+            let path = String(text[pathRange])
+            guard let link = sessionLinkTarget(forExplicitHref: path) else { continue }
+            results.append((pathRange, link))
+        }
+        return results
+    }
+}
+
+// MARK: - SessionPathLink
+
+/// A detected HAPI session citation (`/sessions/<id>`), carried through
+/// `AttributedString` link attributes as `hapi-session://?id=<sessionId>`.
+public struct SessionPathLink: Equatable, Hashable, Sendable {
+    public var sessionId: String
+
+    public init(sessionId: String) {
+        self.sessionId = sessionId
+    }
+
+    public static let urlScheme = "hapi-session"
+
+    public var url: URL? {
+        var components = URLComponents()
+        components.scheme = Self.urlScheme
+        components.host = ""
+        components.queryItems = [URLQueryItem(name: "id", value: sessionId)]
+        return components.url
+    }
+
+    /// Parse a `hapi-session://?id=` URL back into a link.
+    public init?(url: URL) {
+        guard url.scheme?.lowercased() == Self.urlScheme else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let id = components.queryItems?.first(where: { $0.name == "id" })?.value,
+              !id.isEmpty
+        else { return nil }
+        self.sessionId = id
+    }
 }
 
 // MARK: - FilePathLink

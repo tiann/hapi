@@ -1,12 +1,11 @@
 import type { MessageDeliveryMode } from '@hapi/protocol'
 
 /**
- * The one-shot UI intent associated with a composer submission.  It is not
- * the wire delivery mode: `default` is resolved against the current session
- * state at the SessionChat boundary, while `queue` is an explicit operator
- * request not to steer an in-flight Pi turn.
+ * The one-shot UI intent associated with a composer submission. `default`
+ * follows the hub's follow-up default; `queue` and `steer` override it for
+ * this message only.
  */
-export type ComposerSendIntent = 'default' | 'queue'
+export type ComposerSendIntent = 'default' | MessageDeliveryMode
 
 /** Structural shape shared by React's mutable ref and the runtime adapter. */
 export type ComposerSendIntentRef = { current: ComposerSendIntent }
@@ -33,23 +32,23 @@ export function getRetryDeliveryMode(
     return deliveryMode === 'steer' ? 'queue' : (deliveryMode ?? 'queue')
 }
 
-/** Convert retry delivery into the composer's one-shot intent representation. */
+/**
+ * Convert a failed send into the composer's one-shot intent. A send that
+ * followed the hub default (no explicit mode) follows it again.
+ */
 export function getRestoredComposerSendIntent(
     deliveryMode: MessageDeliveryMode | undefined,
 ): ComposerSendIntent {
-    return getRetryDeliveryMode(deliveryMode)
+    return deliveryMode === undefined ? 'default' : getRetryDeliveryMode(deliveryMode)
 }
 
 /**
- * Resolve the web composer intent into the durable message delivery mode.
+ * Resolve the web composer intent into the requested delivery mode.
  *
- * Every composer submission queues by default — for every flavor. The Pi
- * automatic steer (deliveryMode 'steer' while the main session is thinking)
- * was removed in favor of the explicit per-queued-message Steer action
- * (issue #1466), matching Codex/Claude behavior: a mid-turn message waits,
- * and the operator presses Steer to deliver it into the running turn.
- * Scheduled messages, scratchlist additions, and retries always queued
- * already.
+ * `undefined` asks the hub to apply its follow-up default (Settings → Chat):
+ * the message is queued and, under Steer, offered to the running turn. An
+ * explicit intent overrides the default; a scheduled message and a
+ * scratchlist addition always queue.
  */
 export function resolveMessageDeliveryMode(input: {
     agentFlavor: string | null | undefined
@@ -57,7 +56,7 @@ export function resolveMessageDeliveryMode(input: {
     intent: ComposerSendIntent
     scheduledAt?: number | null
     routesToScratchlist?: boolean
-}): MessageDeliveryMode {
-    void input
-    return 'queue'
+}): MessageDeliveryMode | undefined {
+    if (input.scheduledAt != null || input.routesToScratchlist) return 'queue'
+    return input.intent === 'default' ? undefined : input.intent
 }

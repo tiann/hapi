@@ -5,7 +5,9 @@ import {
     findBestCliSkuForAcpWire,
     isCursorAcpCatalogModelId,
     isCursorAcpWireModelId as isSharedCursorAcpWireModelId,
-    isCursorAutoModelId
+    isCursorAutoModelId,
+    parseCursorSkuParamHints,
+    PI_THINKING_LEVELS
 } from '@hapi/protocol'
 import type { CursorModelSummary } from '@/types/api'
 
@@ -91,6 +93,37 @@ export function parseCursorWireParams(modelId: string): Record<string, string> {
         params[segment.slice(0, eq).trim()] = segment.slice(eq + 1).trim()
     }
     return params
+}
+
+const cursorReasoningLevels: readonly string[] = [...PI_THINKING_LEVELS, 'ultra']
+
+export function getCursorReasoningOptions(
+    options: readonly { value: string }[], current: string | null | undefined,
+): { value: string }[] {
+    if (!current) return []
+    const isWire = isCursorAcpWireModelId(current)
+    const parse = isWire ? parseCursorWireParams : parseCursorSkuParamHints
+    const readVariant = (value: string) => {
+        const { effort, reasoning, ...settings } = parse(value)
+        const level = effort ?? reasoning
+        const rank = cursorReasoningLevels.indexOf(level === 'extra-high' ? 'xhigh' : level === 'none' ? 'off' : level)
+        return { rank, settings }
+    }
+    const selected = readVariant(current)
+    if (selected.rank < 0) return []
+
+    const variants = new Map([[selected.rank, { value: current }]])
+    const settings = Object.entries(selected.settings)
+    for (const option of options) {
+        if (isCursorAcpWireModelId(option.value) !== isWire) continue
+        const candidate = readVariant(option.value)
+        if (candidate.rank < 0 || variants.has(candidate.rank)) continue
+        if (Object.keys(candidate.settings).length !== settings.length) continue
+        if (settings.every(([key, value]) => candidate.settings[key] === value)) {
+            variants.set(candidate.rank, option)
+        }
+    }
+    return [...variants].sort(([left], [right]) => left - right).map(([, option]) => option)
 }
 
 /** Raw label for a variant row. No fast/effort/reasoning formatting. */
@@ -410,24 +443,3 @@ export function formatCursorModelPickerLabel(modelId: string, _name?: string | n
     return variant ? `${base} · ${variant}` : base
 }
 
-/**
- * iOS-style "configure my model" view: when a non-Default base is selected, hide
- * every other base row so the user sees Default + selected + (optional Variant
- * section below). Caller appends a "Change model…" toggle to re-expand.
- *
- * Default-row passthrough recognizes both `'auto'` (the in-picker token) and
- * `null` (the underlying base option value) so callers don't need to normalize.
- */
-export function filterCursorModelOptionsForCompactView(
-    modelOptions: readonly { value: string | null; label: string }[],
-    selectedModelBase: string | null | undefined
-): readonly { value: string | null; label: string }[] {
-    if (!selectedModelBase || selectedModelBase === 'auto') {
-        return modelOptions
-    }
-    return modelOptions.filter(
-        (option) => option.value === null
-            || option.value === 'auto'
-            || option.value === selectedModelBase
-    )
-}

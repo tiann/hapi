@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { isMachineCapabilitySkewed, cliBinaryUpdatedOnDisk } from '@hapi/protocol/runnerCapabilities'
+import { apiErrorMessage } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useTranslation } from '@/lib/use-translation'
@@ -34,7 +35,7 @@ export function listSkewedMachines(machines: Machine[]): Machine[] {
  * Manual Restart asks hub to stop-runner (escape hatch when version handoff
  * is stuck or HAPI_DISABLE_VERSION_HANDOFF=1). Normal upgrades self-restart.
  */
-export function RunnerVersionSkewBanner({ topClassName }: { topClassName?: string } = {}) {
+export function RunnerVersionSkewBanner({ inStatusStack = false }: { inStatusStack?: boolean } = {}) {
     const { api } = useAppContext()
     const { machines } = useMachines(api, true)
     const { t } = useTranslation()
@@ -92,7 +93,10 @@ export function RunnerVersionSkewBanner({ topClassName }: { topClassName?: strin
         try {
             await api.restartMachineRunner(machine.id)
         } catch (error) {
-            setRestartError(error instanceof Error ? error.message : t('runner.skew.restartFailed'))
+            // Prefer the hub's own error string; otherwise the (already
+            // sanitized) status message, so proxy errors stay diagnosable.
+            const fallback = error instanceof Error ? error.message : t('runner.skew.restartFailed')
+            setRestartError(apiErrorMessage(error, fallback))
         } finally {
             setRestartingId(null)
         }
@@ -102,7 +106,7 @@ export function RunnerVersionSkewBanner({ topClassName }: { topClassName?: strin
         return null
     }
 
-    const topClass = topClassName ?? (isOnline ? 'top-2' : 'top-10')
+    const placement = inStatusStack ? 'mx-4 mt-2 shrink-0' : `fixed left-4 right-4 z-40 ${isOnline ? 'top-2' : 'top-10'}`
     const hosts = skewed.map(machineDisplayHost).join(', ')
 
     if (minimized) {
@@ -110,7 +114,7 @@ export function RunnerVersionSkewBanner({ topClassName }: { topClassName?: strin
             <div
                 data-testid="runner-version-skew-banner"
                 data-state="minimized"
-                className={`fixed left-4 right-4 z-40 ${topClass}`}
+                className={placement}
             >
                 <button
                     type="button"
@@ -129,7 +133,7 @@ export function RunnerVersionSkewBanner({ topClassName }: { topClassName?: strin
             data-testid="runner-version-skew-banner"
             data-state="expanded"
             role="alert"
-            className={`fixed left-4 right-4 z-40 max-h-[40vh] overflow-y-auto rounded-lg border-2 border-amber-500 bg-amber-50 p-3 shadow-lg dark:bg-amber-950/90 ${topClass}`}
+            className={`${placement} max-h-[40vh] overflow-y-auto rounded-lg border-2 border-amber-500 bg-amber-50 p-3 shadow-lg dark:bg-amber-950/90`}
         >
             <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">

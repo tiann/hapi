@@ -21,20 +21,17 @@ describe('resolveVisibleModelEffortSelectedValue', () => {
         expect(resolveVisibleModelEffortSelectedValue({
             options: newBaseOptions,
             selectedModelVariant: 'claude-opus-4-8[fast=true]',
-            cursorDrillDownDefaultVariant: 'claude-opus-4-8',
             model: 'claude-opus-4-8'
         })).toBe('claude-opus-4-8[fast=true]');
     });
 
-    it('ignores stale session variant after multi-variant base switch', () => {
-        // Previous base left selectedModelVariant=composer-2.5-fast; new drill-down
-        // already applied claude-opus-4-8 as default while parent state lags.
-        expect(resolveVisibleModelEffortSelectedValue({
+    it('highlights no variant while browsing a base that is not applied', () => {
+        const selected = resolveVisibleModelEffortSelectedValue({
             options: newBaseOptions,
             selectedModelVariant: 'composer-2.5-fast',
-            cursorDrillDownDefaultVariant: 'claude-opus-4-8',
             model: 'composer-2.5'
-        })).toBe('claude-opus-4-8');
+        });
+        expect(newBaseOptions.some((option) => option.value === selected)).toBe(false);
     });
 });
 

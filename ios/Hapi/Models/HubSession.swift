@@ -34,6 +34,8 @@ final class HubSession {
     /// Per-session scratchlist cache (A-M4b), fed the `scratchlistUpdatedAt`
     /// invalidation signal from the session-patch application below.
     let scratchlist: ScratchlistStore
+    /// Per-session inline diff review comment drafts (persisted across files).
+    let diffReview: DiffReviewStore
     /// `POST /api/visibility` reporter (M3b): fed every pipe's handshake
     /// subscription id, flipped with the scene phase.
     let visibility: VisibilityReporter
@@ -48,6 +50,7 @@ final class HubSession {
     /// foreground-suppression rule (Android `openChatSessionId`): a push for
     /// the chat the user is looking at is pure noise.
     private(set) var openChatSessionId: String?
+    var isActiveChatReconnecting: Bool { activeChat?.reconnectNotice.isVisible ?? false }
 
     struct SessionRemoval: Equatable {
         let sessionId: String
@@ -56,16 +59,33 @@ final class HubSession {
     }
     private(set) var sessionRemoval: SessionRemoval?
 
+    private struct ComposerHandoff {
+        let sourceSessionId: String
+        let sessionId: String
+        let source: ChatInteractor
+    }
+    @ObservationIgnored private var composerHandoff: ComposerHandoff?
+    @ObservationIgnored private var attachmentRecoverySessionIds: Set<String> = []
+    @ObservationIgnored private var deferredAttachmentRemovals: Set<String> = []
+    @ObservationIgnored private var deferredReviewRemovals: Set<String> = []
+
     /// Fired once when the hub terminally rejects the stored credentials
     /// (access token rotated/revoked). `AppModel` reacts by dropping the hub
     /// back to pairing with a banner.
     @ObservationIgnored var onTerminalAuthFailure: (@MainActor () -> Void)?
+
+    /// Stable per-hub, per-namespace persistence scope for session-group UI state.
+    var groupStateScope: String {
+        "\(hubUrl):\(readNamespace ?? "default")"
+    }
 
     @ObservationIgnored private let router: SyncEventRouter
     @ObservationIgnored private var sse: SSEClient?
     @ObservationIgnored private var consumeTask: Task<Void, Never>?
     @ObservationIgnored private var reportedAuthFailure = false
     @ObservationIgnored private var isShutDown = false
+    @ObservationIgnored private var readStateTask: Task<Void, Never>?
+    @ObservationIgnored private let readNamespace: String?
 
     /// The chat currently on screen (at most one in this UI), forwarded the
     /// scene-phase transitions so its session-scope SSE parks in background.
@@ -75,6 +95,9 @@ final class HubSession {
     /// way). Keyed by session id; never reused across hubs because the whole
     /// `HubSession` — cursors included — dies on hub switch.
     @ObservationIgnored private var chatCursors: [String: String] = [:]
+    /// Stable per-session shell `terminalId`s surviving Terminal screen close
+    /// and reopen so the hub replays its retained 256 KB PTY scrollback buffer.
+    @ObservationIgnored private var shellTerminalIds: [String: String] = [:]
 
     init?(
         hubUrl: String,
@@ -100,7 +123,11 @@ final class HubSession {
         let machineStore = MachineStore(api: api, snapshotDirectory: snapshotDirectory)
         self.sessionStore = sessionStore
         self.machineStore = machineStore
-        self.lastSeenStore = LastSeenStore(snapshotDirectory: snapshotDirectory)
+        let storedJWT = (try? credentialStore.credentials(forHub: hubUrl))?.jwt
+        let readNamespace = storedJWT.flatMap { JWT.claims(from: $0)?.ns }
+        self.readNamespace = readNamespace
+        self.lastSeenStore = LastSeenStore(snapshotDirectory: snapshotDirectory,
+                                          namespace: readNamespace)
         self.windows = MessageWindowControllers(
             provider: api,
             snapshots: WindowSnapshotStore(
@@ -110,6 +137,7 @@ final class HubSession {
         )
         let scratchlist = ScratchlistStore(api: api)
         self.scratchlist = scratchlist
+        self.diffReview = DiffReviewStore(scope: "\(hubUrl):\(readNamespace ?? "default")")
         // `scratchlistUpdatedAt` on a session patch (either SSE pipe — both
         // route through this store) is a bare refetch trigger for that
         // session's scratchlist (A-M4b).
@@ -121,7 +149,37 @@ final class HubSession {
         })
         self.router = SyncEventRouter(sessions: sessionStore, machines: machineStore)
         sessionStore.onSessionRemoved = { [weak self] sessionId in
-            self?.sessionRemoval = SessionRemoval(sessionId: sessionId)
+            guard let self else { return }
+            self.shellTerminalIds.removeValue(forKey: sessionId)
+            if self.composerHandoff?.sourceSessionId == sessionId { return }
+            if self.diffReview.currentSessionId(for: sessionId) != sessionId { return }
+            // A resume may merge/delete the source before its HTTP response
+            // arrives. Let the handoff preserve the pending composer or review editor.
+            if self.attachmentRecoverySessionIds.contains(sessionId) {
+                self.deferredAttachmentRemovals.insert(sessionId)
+            } else if self.diffReview.isSending(sessionId: sessionId) {
+                self.deferredReviewRemovals.insert(sessionId)
+            } else {
+                self.sessionRemoval = SessionRemoval(sessionId: sessionId)
+            }
+        }
+    }
+
+    func sendDiffReview(sessionId: String, via sender: DiffReviewPromptSender?) async {
+        let source = diffReview.currentSessionId(for: sessionId)
+        await diffReview.send(sessionId: source) { prompt, target in
+            if let sender { return await sender(prompt) }
+            do {
+                try await api.sendMessage(sessionId: target, text: prompt)
+                return (true, target)
+            } catch {
+                return (false, target)
+            }
+        }
+        if diffReview.currentSessionId(for: source) != source {
+            deferredReviewRemovals.remove(source)
+        } else if !diffReview.isSending(sessionId: source), deferredReviewRemovals.remove(source) != nil {
+            sessionRemoval = SessionRemoval(sessionId: source)
         }
     }
 
@@ -136,6 +194,7 @@ final class HubSession {
         ChatSession(
             sessionId: sessionId,
             baseURL: baseURL,
+            api: api,
             authManager: authManager,
             windows: windows,
             sessionStore: sessionStore,
@@ -171,16 +230,62 @@ final class HubSession {
     /// sheet — all against this hub's client, stores, and window registry.
     /// Drafts persist per hub + session in `UserDefaults`.
     func makeChatInteractor(sessionId: String) -> ChatInteractor {
+        let handoff = composerHandoff?.sessionId == sessionId ? composerHandoff : nil
+        if handoff != nil { composerHandoff = nil }
+        let composer = handoff?.source.prepareComposerHandoff()
         let interactor = ChatInteractor(
             sessionId: sessionId,
             api: api,
             sessionStore: sessionStore,
             windows: windows,
-            drafts: UserDefaultsChatDrafts(scope: hubUrl)
+            drafts: UserDefaultsChatDrafts(scope: hubUrl),
+            machineStore: machineStore,
+            attachments: composer?.attachments
         )
+        if let composer { interactor.setComposerText(composer.text) }
+        var didSupersede = false
+        interactor.onAttachmentSessionSuperseded = { [weak self] target, source in
+            didSupersede = true
+            guard let self, !self.isShutDown else { return }
+            self.composerHandoff = ComposerHandoff(sourceSessionId: sessionId, sessionId: target, source: source)
+        }
+        interactor.onAttachmentSessionRecovery = { [weak self] recovering in
+            guard let self, !self.isShutDown else { return }
+            if recovering {
+                didSupersede = false
+                self.attachmentRecoverySessionIds.insert(sessionId)
+            } else {
+                self.attachmentRecoverySessionIds.remove(sessionId)
+                if self.deferredAttachmentRemovals.remove(sessionId) != nil, !didSupersede {
+                    self.sessionRemoval = SessionRemoval(sessionId: sessionId)
+                }
+            }
+        }
         // Scratchlist seams (A-M4b): toolbar badge count + park/insert.
         interactor.scratchlist = scratchlist
         return interactor
+    }
+
+    // MARK: - Remote terminal identity
+
+    /// Returns the retained shell `terminalId` for `sessionId`, creating one
+    /// on first use so reopening the Terminal screen reattaches to the same
+    /// hub PTY and replays its buffered scrollback.
+    func shellTerminalId(for sessionId: String) -> String {
+        if let existing = shellTerminalIds[sessionId] {
+            return existing
+        }
+        let fresh = UUID().uuidString.lowercased()
+        shellTerminalIds[sessionId] = fresh
+        return fresh
+    }
+
+    /// Replaces the cached shell `terminalId` with a fresh identifier (used by
+    /// "Restart Shell" after closing the previous PTY).
+    func rotateShellTerminalId(for sessionId: String) -> String {
+        let fresh = UUID().uuidString.lowercased()
+        shellTerminalIds[sessionId] = fresh
+        return fresh
     }
 
     // MARK: - Lifecycle (driven by AppModel from scenePhase)
@@ -196,6 +301,27 @@ final class HubSession {
         }
         activeChat?.enterForeground()
         visibility.setForeground(true)
+        lastSeenStore.setForeground(true)
+        readStateTask?.cancel()
+        readStateTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let namespace: String
+                if let known = readNamespace { namespace = known }
+                else {
+                    let token = try await authManager.validToken()
+                    guard let resolved = JWT.claims(from: token)?.ns else { return }
+                    namespace = resolved
+                }
+                guard !Task.isCancelled else { return }
+                let api = self.api
+                await lastSeenStore.configure(namespace: namespace) { id, state in
+                    let token = try await api.authManager.validToken()
+                    guard JWT.claims(from: token)?.ns == namespace else { throw AuthError.reauthenticationRequired }
+                    return try await api.updateSessionReadState(id: id, state: state).readState
+                }
+            } catch { /* Offline: persisted reads remain queued for the next foreground. */ }
+        }
     }
 
     /// Parks the SSE retry loop; a live connection is left to the OS. Also
@@ -207,19 +333,26 @@ final class HubSession {
         }
         activeChat?.enterBackground()
         visibility.setForeground(false)
+        lastSeenStore.setForeground(false)
         let sessionStore = sessionStore
         let machineStore = machineStore
         let lastSeenStore = lastSeenStore
+        let windows = windows
         Task {
             await sessionStore.flushPersistence()
             await machineStore.flushPersistence()
             await lastSeenStore.flushPersistence()
+            await windows.flushPersistence()
         }
     }
 
     /// Tears everything down. The session is unusable afterwards.
     func shutdown() {
         isShutDown = true
+        composerHandoff = nil
+        shellTerminalIds.removeAll()
+        readStateTask?.cancel()
+        lastSeenStore.shutdown()
         onTerminalAuthFailure = nil
         // Hub switch can outrun the chat view's disappear; stop is idempotent.
         activeChat?.stop()
@@ -227,6 +360,8 @@ final class HubSession {
         openChatSessionId = nil
         consumeTask?.cancel()
         consumeTask = nil
+        let windows = windows
+        Task { await windows.flushPersistence() }
         if let sse {
             self.sse = nil
             Task { await sse.stop() }
@@ -238,6 +373,7 @@ final class HubSession {
 
     private func startGlobalSSE() {
         let auth = authManager
+        let api = self.api
         let configuration = SSEClientConfiguration(
             baseUrl: baseURL,
             tokenProvider: { [weak self] in
@@ -258,7 +394,10 @@ final class HubSession {
                     return nil
                 }
             },
-            scope: .global
+            scope: .global,
+            foregroundLivenessProbe: { subscriptionId in
+                await Self.probeForegroundLiveness(api: api, subscriptionId: subscriptionId)
+            }
         )
         let client = SSEClient(configuration: configuration, pathObserver: NWPathObserver())
         sse = client
@@ -294,5 +433,26 @@ final class HubSession {
         let callback = onTerminalAuthFailure
         shutdown()
         callback?()
+    }
+
+    nonisolated static func probeForegroundLiveness(
+        api: APIClient,
+        subscriptionId: String?
+    ) async -> Bool {
+        if let subscriptionId, !subscriptionId.isEmpty {
+            do {
+                try await api.setVisibility(subscriptionId: subscriptionId, visibility: .visible)
+                return true
+            } catch let error as APIError where error.status == 404 {
+                // Hub already dropped this subscription — tear down and reconnect immediately.
+                return false
+            } catch let error as APIError where error.status == 503 {
+                // Visibility tracker unavailable on hub; fall back to /health.
+                return (try? await api.health()) != nil
+            } catch {
+                return false
+            }
+        }
+        return (try? await api.health()) != nil
     }
 }

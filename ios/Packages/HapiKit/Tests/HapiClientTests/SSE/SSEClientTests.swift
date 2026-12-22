@@ -23,7 +23,8 @@ struct SSEClientTests {
         tokens: [String?] = ["tok-1"],
         pathObserver: FakePathObserver? = nil,
         transport: FakeTransport = FakeTransport(),
-        clock: ManualClock = ManualClock()
+        clock: ManualClock = ManualClock(),
+        foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)? = nil
     ) async -> Harness {
         let tokenSource = TokenSource(tokens)
         let configuration = SSEClientConfiguration(
@@ -31,7 +32,8 @@ struct SSEClientTests {
             tokenProvider: { tokenSource.next() },
             scope: scope,
             visibility: visibility,
-            jitterMs: { 0 }
+            jitterMs: { 0 },
+            foregroundLivenessProbe: foregroundLivenessProbe
         )
         let client = SSEClient(
             configuration: configuration,
@@ -259,6 +261,63 @@ struct SSEClientTests {
         await h.client.stop()
     }
 
+    @Test func resumeAfterBriefSilenceRunsProbeAndReconnectsOnFailure() async throws {
+        actor ProbeCapture {
+            var lastSubscriptionId: String?
+            func record(_ id: String?) { lastSubscriptionId = id }
+        }
+        let capture = ProbeCapture()
+        let h = await makeHarness(foregroundLivenessProbe: { subId in
+            await capture.record(subId)
+            return false
+        })
+        let first = try #require(await h.transport.nextConnection())
+        first.open()
+        first.sendHandshake(resume: "ok", subscriptionId: "sub-dead")
+        #expect(await waitUntil { !h.box.handshakes.isEmpty })
+
+        await h.client.suspend()
+        h.clock.advance(byMs: 15_000) // in the 5..45 s active probe window
+        await h.client.resume()
+
+        _ = try #require(await h.transport.nextConnection())
+        #expect(await capture.lastSubscriptionId == "sub-dead")
+        #expect(first.isTerminated)
+        await h.client.stop()
+    }
+
+    @Test func resumeAfterBriefSilenceTightensDeadlineWhenNoBytesArrive() async throws {
+        let h = await makeHarness(foregroundLivenessProbe: { _ in true })
+        let first = try #require(await h.transport.nextConnection())
+        first.open()
+        first.sendHandshake(resume: "ok", subscriptionId: "sub-half-open")
+        #expect(await waitUntil { !h.box.handshakes.isEmpty })
+
+        await h.client.suspend()
+        h.clock.advance(byMs: 15_000)
+        await h.client.resume()
+        #expect(await h.transport.expectNoConnection())
+
+        // Advance past the 35 s post-resume heartbeat grace (still far below the 90 s staleness timeout).
+        await advanceOnceSleeperParked(h.clock, byMs: 25_000)
+        _ = try #require(await h.transport.nextConnection())
+        #expect(first.isTerminated)
+        await h.client.stop()
+    }
+
+    @Test func resumeWithHungConnectAttemptAbandonsAfterThreeSeconds() async throws {
+        let h = await makeHarness()
+        let first = try #require(await h.transport.nextConnection())
+        // Connection never opened before backgrounding.
+        await h.client.suspend()
+        h.clock.advance(byMs: 4_000)
+        await h.client.resume()
+
+        _ = try #require(await h.transport.nextConnection())
+        #expect(first.isTerminated)
+        await h.client.stop()
+    }
+
     // MARK: - Event delivery
 
     @Test func eventsAreYieldedInArrivalOrder() async throws {
@@ -321,9 +380,19 @@ struct SSEClientTests {
         #expect(!moved)
         connection.sendEvent("{\"type\":\"messages-invalidated\",\"sessionId\":\"s-2\"}", id: "good-2")
         #expect(await waitUntil { await h.client.lastEventId == "good-2" })
-        #expect(h.box.syncEvents.count == 2)
+        // The cursor advances on yield, before the collector necessarily appends the event.
+        #expect(await waitUntil { h.box.syncEvents.last == .messagesInvalidated(namespace: nil, sessionId: "s-2") })
+        let events = h.box.syncEvents
+        #expect(events.count == 2)
+        #expect(events == [
+            .sessionRemoved(namespace: "ns", sessionId: "s-1"),
+            .messagesInvalidated(namespace: nil, sessionId: "s-2"),
+        ])
         #expect(await h.client.state == .connected)
         await h.client.stop()
+        // The idle transition follows all delivered events on the same consumer stream.
+        #expect(await waitUntil { h.box.states.last == .idle })
+        #expect(h.box.syncEvents == events)
     }
 
     // MARK: - Auth

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import type { Database } from 'bun:sqlite'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
 import type { EventPublisher } from './eventPublisher'
@@ -242,6 +243,38 @@ describe('mergeSessionHistory (deleteOldSession=false) - scratchlist transfer', 
     })
 })
 
+describe('scratchlist transfer transaction nesting', () => {
+    it('rolls back a failed nested transfer without aborting the outer transaction', () => {
+        const { store, cache } = setup()
+        const { oldSession: source, newSession: target } = makeSessions(cache)
+        store.scratchlist.create(source.id, 'source only', { entryId: 'source-only' })
+        store.scratchlist.create(source.id, 'source copy', { entryId: 'shared' })
+        store.scratchlist.create(target.id, 'target copy', { entryId: 'shared' })
+        const db = (store as unknown as { db: Database }).db
+        db.exec(`
+            CREATE TRIGGER fail_scratchlist_transfer_cleanup
+            BEFORE DELETE ON session_scratchlist
+            WHEN OLD.session_id = '${source.id}'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced scratchlist transfer failure');
+            END
+        `)
+
+        store.runInTransaction(() => {
+            expect(() => store.scratchlist.transfer(source.id, target.id))
+                .toThrow('forced scratchlist transfer failure')
+            const outerWrite = store.scratchlist.create(target.id, 'outer write', { entryId: 'outer-write' })
+            expect(outerWrite.outcome).toBe('created')
+        })
+
+        expect(store.scratchlist.list(source.id).map((entry) => entry.entryId).sort())
+            .toEqual(['shared', 'source-only'])
+        expect(store.scratchlist.list(target.id).map((entry) => entry.entryId).sort())
+            .toEqual(['outer-write', 'shared'])
+        expect(store.scratchlist.get(target.id, 'shared')?.text).toBe('target copy')
+    })
+})
+
 describe('cascade-delete safety (regression)', () => {
     it('without the transfer, the cascade would have nuked them - confirm by deleting the new session at the end', async () => {
         // This is a smoke test for the ON DELETE CASCADE on
@@ -266,5 +299,94 @@ describe('cascade-delete safety (regression)', () => {
         if (cached) cached.active = false
         await cache.deleteSession(newSession.id)
         expect(store.scratchlist.list(newSession.id)).toEqual([])
+    })
+})
+
+describe('mergeSessions preserves lastModelError alert state', () => {
+    it('carries unresolved lastModelError from old row onto new (incl hub watermarks)', async () => {
+        const { store, cache } = setup()
+        const { oldSession, newSession } = makeSessions(cache)
+        const eventId = 'evt-merge-1800000000001'
+        const atTs = 1_800_000_000_001
+
+        const result = store.sessions.updateSessionMetadata(
+            oldSession.id,
+            {
+                ...(oldSession.metadata ?? { path: '/tmp/project', host: 'localhost' }),
+                lastModelError: {
+                    eventId,
+                    kind: 'quota_exhausted',
+                    transient: false,
+                    rawSnippet: 'Error: T: [resource_exhausted]',
+                    atTs,
+                    priorAssistantClaimsDone: false,
+                    acknowledgedAt: 1_800_000_000_002,
+                    notifiedAt: 1_800_000_000_003
+                }
+            },
+            oldSession.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        cache.getSession(oldSession.id) // ensure cache exists
+        // Pull store write into cache via refresh path used by mergeSessions.
+        const refreshedOld = store.sessions.getSession(oldSession.id)
+        expect(refreshedOld?.metadata && (refreshedOld.metadata as { lastModelError?: { atTs: number } }).lastModelError?.atTs).toBe(atTs)
+
+        // Re-load old session into cache from store (mergeSessions reads stored rows).
+        await cache.mergeSessions(oldSession.id, newSession.id, 'default')
+
+        const merged = cache.getSession(newSession.id)?.metadata?.lastModelError
+        expect(merged?.eventId).toBe(eventId)
+        expect(merged?.atTs).toBe(atTs)
+        expect(merged?.acknowledgedAt).toBe(1_800_000_000_002)
+        expect(merged?.notifiedAt).toBe(1_800_000_000_003)
+        expect(merged?.kind).toBe('quota_exhausted')
+    })
+
+    it('keeps the new row eventId when atTs is lower than the old row (clock skew)', async () => {
+        const { store, cache } = setup()
+        const { oldSession, newSession } = makeSessions(cache)
+
+        store.sessions.updateSessionMetadata(
+            oldSession.id,
+            {
+                ...(oldSession.metadata ?? { path: '/tmp/project', host: 'localhost' }),
+                lastModelError: {
+                    eventId: 'evt-old-high-clock',
+                    kind: 'quota_exhausted',
+                    transient: false,
+                    rawSnippet: 'old',
+                    atTs: 9_000,
+                    priorAssistantClaimsDone: false,
+                    notifiedAt: 9_001
+                }
+            },
+            oldSession.metadataVersion,
+            'default'
+        )
+        store.sessions.updateSessionMetadata(
+            newSession.id,
+            {
+                ...(newSession.metadata ?? { path: '/tmp/project', host: 'localhost' }),
+                lastModelError: {
+                    eventId: 'evt-new-low-clock',
+                    kind: 'transport_closed',
+                    transient: true,
+                    rawSnippet: 'new',
+                    atTs: 1_000,
+                    priorAssistantClaimsDone: false
+                }
+            },
+            newSession.metadataVersion,
+            'default'
+        )
+
+        await cache.mergeSessions(oldSession.id, newSession.id, 'default')
+
+        const merged = cache.getSession(newSession.id)?.metadata?.lastModelError
+        expect(merged?.eventId).toBe('evt-new-low-clock')
+        expect(merged?.atTs).toBe(1_000)
+        expect(merged?.kind).toBe('transport_closed')
     })
 })

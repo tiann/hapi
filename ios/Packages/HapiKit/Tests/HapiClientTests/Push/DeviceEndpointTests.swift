@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking  // URLSession types live here on Linux
 #endif
 import HapiClient
+import HapiProtocol
 import Testing
 
 @Suite("Device registration endpoints")
@@ -59,5 +60,30 @@ struct DeviceEndpointTests {
         let apiError = try #require(error as? APIError)
         #expect(apiError.status == 400)
         #expect(apiError.code == "Invalid body")
+    }
+
+    @Test func registerSendsPreferencesAndDecodesHubId() async throws {
+        let harness = try makeHarness(jwt: freshJWT())
+        await harness.performer.enqueue(json: #"{"ok":true,"hubId":"hub-uuid-42"}"#)
+
+        let response = try await harness.client.registerDevice(
+            token: "a1b2c3",
+            deviceId: "device-uuid-1",
+            pushKey: "KZFhIWo=",
+            preferences: PushNotificationPreferences(
+                ready: false,
+                permissionRequest: true,
+                inputRequest: false,
+                modelError: true
+            )
+        )
+
+        #expect(response == DeviceRegisterResponse(ok: true, hubId: "hub-uuid-42"))
+        let request = await harness.performer.requests.first
+        let body = try #require(bodyString(request))
+        #expect(
+            body
+                == #"{"deviceId":"device-uuid-1","platform":"ios","preferences":{"inputRequest":false,"modelError":true,"permissionRequest":true,"ready":false},"pushKey":"KZFhIWo=","token":"a1b2c3"}"#
+        )
     }
 }

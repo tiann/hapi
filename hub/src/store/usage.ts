@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite'
+import { prepareCached } from './statementCache'
 
 export type UsageEventKind = 'delta' | 'cumulative'
 
@@ -24,6 +25,8 @@ export type UsageScanState = {
     messageEpoch: number
     lastSeq: number
 }
+
+export const USAGE_SCAN_PARSER_VERSION = 2
 
 type UsageEventRow = {
     session_id: string
@@ -161,17 +164,20 @@ export function recordUsageScan(
         }
 
         db.prepare(`
-            INSERT INTO usage_scan_state (session_id, message_epoch, last_seq)
-            VALUES (?, ?, ?)
+            INSERT INTO usage_scan_state (session_id, message_epoch, last_seq, parser_version)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(session_id) DO UPDATE SET
                 message_epoch = excluded.message_epoch,
                 last_seq = CASE
                     WHEN usage_scan_state.message_epoch = excluded.message_epoch
+                        AND usage_scan_state.parser_version = excluded.parser_version
                         THEN MAX(usage_scan_state.last_seq, excluded.last_seq)
                     ELSE excluded.last_seq
-                END
+                END,
+                parser_version = excluded.parser_version
             WHERE excluded.message_epoch >= usage_scan_state.message_epoch
-        `).run(sessionId, messageEpoch, lastSeq)
+                OR usage_scan_state.parser_version < excluded.parser_version
+        `).run(sessionId, messageEpoch, lastSeq, USAGE_SCAN_PARSER_VERSION)
     })()
 }
 
@@ -204,6 +210,34 @@ export function getUsageEvents(db: Database, sessionIds: string[]): UsageEvent[]
     return rows.map(toUsageEvent)
 }
 
+export function getUsageEventModel(db: Database, sessionId: string, sourceKey: string): string | null {
+    const row = prepareCached(db,
+        'SELECT model FROM usage_events WHERE session_id = ? AND source_key = ?'
+    ).get(sessionId, sourceKey) as { model: string | null } | undefined
+    return row?.model ?? null
+}
+
+export function* iterateCurrentUsageEvents(db: Database, namespace: string): IterableIterator<UsageEvent> {
+    const statement = db.prepare(`
+        SELECT usage_events.*
+        FROM usage_events
+        JOIN sessions ON sessions.id = usage_events.session_id
+        JOIN usage_scan_state ON usage_scan_state.session_id = sessions.id
+        LEFT JOIN message_epochs ON message_epochs.session_id = sessions.id
+        WHERE sessions.namespace = ?
+            AND usage_scan_state.parser_version = ?
+            AND usage_scan_state.message_epoch = COALESCE(message_epochs.epoch, 0)
+        ORDER BY usage_events.created_at ASC, usage_events.source_seq ASC
+    `)
+    try {
+        for (const row of statement.iterate(namespace, USAGE_SCAN_PARSER_VERSION) as Iterable<UsageEventRow>) {
+            yield toUsageEvent(row)
+        }
+    } finally {
+        statement.finalize()
+    }
+}
+
 export function getUsageScanStates(db: Database, sessionIds: string[]): Map<string, UsageScanState> {
     if (sessionIds.length === 0) return new Map()
 
@@ -212,7 +246,8 @@ export function getUsageScanStates(db: Database, sessionIds: string[]): Map<stri
         SELECT session_id, message_epoch, last_seq
         FROM usage_scan_state
         WHERE session_id IN (${placeholders})
-    `).all(...sessionIds) as Array<{ session_id: string; message_epoch: number; last_seq: number }>
+          AND parser_version = ?
+    `).all(...sessionIds, USAGE_SCAN_PARSER_VERSION) as Array<{ session_id: string; message_epoch: number; last_seq: number }>
 
     return new Map(rows.map((row) => [row.session_id, {
         messageEpoch: row.message_epoch,

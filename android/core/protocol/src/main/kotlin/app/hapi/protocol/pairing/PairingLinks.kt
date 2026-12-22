@@ -23,10 +23,11 @@ object PairingLinks {
     fun parse(raw: String): BindLink? = BindLink.parse(raw) ?: parseWebUrl(raw)
 
     /**
-     * Parses the web direct-access QR: any absolute HTTPS URL whose query
-     * carries non-blank `hub` (itself an HTTPS URL) and `token` params. The
-     * host is deliberately not pinned to `app.hapi.run` — self-hosters may
-     * serve the web app from their own origin. Returns null otherwise.
+     * Parses the web direct-access QR: any absolute HTTPS URL whose fragment
+     * (preferred) or query carries non-blank `hub` (itself an HTTPS URL) and
+     * `token` params. The host is deliberately not pinned to `app.hapi.run` —
+     * self-hosters may serve the web app from their own origin. Returns null
+     * otherwise.
      */
     fun parseWebUrl(raw: String): BindLink? {
         val uri = try {
@@ -38,9 +39,18 @@ object PairingLinks {
         if (scheme != "https") return null
         if ((uri.host ?: uri.authority).isNullOrBlank()) return null
 
-        val params = BindLink.parseFormQuery(uri.rawQuery ?: return null) ?: return null
-        val hub = params["hub"]?.takeIf { it.isNotBlank() } ?: return null
-        val token = params["token"]?.takeIf { it.isNotBlank() } ?: return null
+        val fragmentParams = uri.rawFragment?.takeIf { it.isNotEmpty() }?.let {
+            BindLink.parseFormQuery(it) ?: return null
+        }
+        val queryParams = uri.rawQuery?.takeIf { it.isNotEmpty() }?.let {
+            BindLink.parseFormQuery(it) ?: return null
+        }
+        if (fragmentParams == null && queryParams == null) return null
+
+        val hub = (if (fragmentParams != null && "hub" in fragmentParams) fragmentParams["hub"] else queryParams?.get("hub"))
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val token = (if (fragmentParams != null && "token" in fragmentParams) fragmentParams["token"] else queryParams?.get("token"))
+            ?.takeIf { it.isNotBlank() } ?: return null
         if (!BindLink.isHttpsUrl(hub)) return null
         return BindLink(hubUrl = hub, accessToken = token)
     }

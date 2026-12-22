@@ -6,6 +6,7 @@ import {
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import { cn } from '@/lib/utils'
+import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import {
@@ -93,7 +94,8 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     startIndex = 0,
     endIndex,
 }) => {
-    const [isOpen, setIsOpen] = useState(false)
+    const { reasoningCollapsed } = useReasoningCollapse()
+    const [isOpen, setIsOpen] = useState(() => !reasoningCollapsed)
     const scrollRef = useRef<HTMLDivElement | null>(null)
     const followLatestRef = useRef(true)
     const pointerActiveRef = useRef(false)
@@ -104,17 +106,15 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
         const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
         return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
     })
-    const { reasoningCollapsed } = useReasoningCollapse()
     const chatContext = useOptionalHappyChatContext()
 
     useEffect(() => {
-        if (!isStreaming) return
         const nextOpen = !reasoningCollapsed
         if (nextOpen) {
             followLatestRef.current = true
         }
         setIsOpen(nextOpen)
-    }, [isStreaming, reasoningCollapsed])
+    }, [reasoningCollapsed])
 
     useEffect(() => {
         if (isOpen || followLatestRef.current) return
@@ -145,7 +145,8 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
         chatContext?.onNestedScrollFollowChange?.(followLatest)
     }, [chatContext])
 
-    const handleScroll = (_event: UIEvent<HTMLDivElement>) => {
+    const handleScroll = (event: UIEvent<HTMLDivElement>) => {
+        if (consumeCodeWrapScroll(event.currentTarget)) return
         syncNestedFollow()
     }
 

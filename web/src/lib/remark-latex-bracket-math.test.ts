@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { unified, type PluggableList } from 'unified'
+import type { Root } from 'mdast'
+import { getSourceSpan } from './markdown-source-spans'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { toHtml } from 'hast-util-to-html'
@@ -32,6 +34,37 @@ const pluginVariants = [
 ] as const
 
 describe('remarkLatexBracketMath', () => {
+    it('retains raw spans on text surrounding an inline formula', () => {
+        const source = String.raw`AT&amp;T \(x\) **editor://open?file=Note\*\*，`
+        const processor = unified().use(remarkParse).use([remarkLatexBracketMath] as PluggableList)
+        const tree = processor.runSync(processor.parse(source), source) as Root
+        const paragraph = tree.children[0]
+        expect(paragraph.type).toBe('paragraph')
+        if (paragraph.type !== 'paragraph') throw new Error('Expected a paragraph')
+        const texts = paragraph.children.filter((child) => child.type === 'text')
+        expect(texts.map((child) => getSourceSpan(child))).toEqual([
+            { start: 0, end: source.indexOf(String.raw`\(`) },
+            { start: source.indexOf(String.raw`\)`) + 2, end: source.length },
+        ])
+    })
+
+    it('does not enable trusted math rendering through an inherited option', () => {
+        const original = Object.getOwnPropertyDescriptor(Object.prototype, 'trust')
+        Object.defineProperty(Object.prototype, 'trust', { value: true, writable: true, configurable: true })
+        try {
+            const html = render(String.raw`\(\href{javascript:alert(1)}{click}\)`)
+            expect(html).toContain('class="katex"')
+            expect(html).not.toContain('<a ')
+            expect(html).not.toContain('href="javascript:')
+        } finally {
+            if (original) {
+                Object.defineProperty(Object.prototype, 'trust', original)
+            } else {
+                Reflect.deleteProperty(Object.prototype, 'trust')
+            }
+        }
+    })
+
     it('is included before remarkMath in every production plugin variant', () => {
         for (const [, plugins] of pluginVariants) {
             const bracketIndex = plugins.indexOf(remarkLatexBracketMath)

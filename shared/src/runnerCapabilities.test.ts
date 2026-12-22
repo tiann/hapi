@@ -12,9 +12,11 @@ describe('runnerCapabilities', () => {
     it('requires machine RPCs that session creation hard-depends on', () => {
         expect(REQUIRED_MACHINE_CAPABILITIES).toContain(MACHINE_CAPABILITIES.AgentAvailability)
         expect(REQUIRED_MACHINE_CAPABILITIES).toContain(MACHINE_CAPABILITIES.CursorChatStoreStatus)
+        expect(CURRENT_MACHINE_CAPABILITIES).toContain(MACHINE_CAPABILITIES.UsageQuery)
         expect(CURRENT_MACHINE_CAPABILITIES).toEqual(expect.arrayContaining([
             ...REQUIRED_MACHINE_CAPABILITIES,
             MACHINE_CAPABILITIES.ClaudeTranscriptStatus,
+            MACHINE_CAPABILITIES.WorkspaceFileAccess,
         ]))
         // Optional probe (#1933): advertised by current runners, not required
         // (soft-fail on skew like Cursor #1084), so older runners still reopen.

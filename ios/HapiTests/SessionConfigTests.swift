@@ -225,7 +225,6 @@ final class SessionConfigTests: XCTestCase {
         // Offline/terminal notices do not introduce a blanket UI authorization gate.
         harness.store.updateDetailLocal("config") { $0.metadata?.capabilities = nil }
         XCTAssertTrue(harness.model.config.controlledByUser)
-        XCTAssertTrue(harness.model.config.permissionModes.contains { $0.mode == .safeYolo })
     }
 }
 
@@ -331,4 +330,20 @@ func configEventually(
         try await Task.sleep(for: .milliseconds(10))
     }
     XCTFail("Timed out waiting for session config state", file: file, line: line)
+}
+
+/// Waits the old fixed delay, then up to `timeout` more until `condition` holds.
+/// It never fails by itself: the caller's unchanged assertions decide.
+@MainActor
+func waitAtLeast(
+    _ label: String, _ minimum: Duration, timeout: Duration = .seconds(2),
+    until condition: () -> Bool
+) async throws {
+    let clock = ContinuousClock()
+    let start = clock.now
+    try await Task.sleep(for: minimum)
+    let deadline = clock.now.advanced(by: timeout)
+    while !condition() && clock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
 }

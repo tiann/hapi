@@ -17,6 +17,8 @@ final class AVAudioRecorderDictation: DictationRecorder {
 
     private var recorder: AVAudioRecorder?
     private var output: URL?
+    private var interruptionObserver: NSObjectProtocol?
+    private var interruptionHandler: (@MainActor () -> Void)?
 
     enum RecorderError: LocalizedError {
         case alreadyRecording
@@ -32,10 +34,37 @@ final class AVAudioRecorderDictation: DictationRecorder {
         }
     }
 
+    deinit {
+        if let observer = interruptionObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func setInterruptionHandler(_ handler: (@MainActor () -> Void)?) {
+        interruptionHandler = handler
+    }
+
+    func currentAudioLevel() -> Float {
+        guard let audioRecorder = recorder, audioRecorder.isRecording else { return 0 }
+        audioRecorder.updateMeters()
+        let power = audioRecorder.averagePower(forChannel: 0)
+        // Map -55 dB ... -5 dB onto 0 ... 1 with a slight curve so normal speech
+        // visibly animates without pinning at 100%.
+        let minDb: Float = -55
+        let maxDb: Float = -5
+        let clamped = min(max(power, minDb), maxDb)
+        let normalized = (clamped - minDb) / (maxDb - minDb)
+        return pow(normalized, 1.3)
+    }
+
     func start() throws {
         guard recorder == nil else { throw RecorderError.alreadyRecording }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+        try session.setCategory(
+            .playAndRecord,
+            mode: .default,
+            options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
+        )
         try session.setActive(true)
 
         let url = FileManager.default.temporaryDirectory
@@ -48,11 +77,13 @@ final class AVAudioRecorderDictation: DictationRecorder {
         ]
         do {
             let audioRecorder = try AVAudioRecorder(url: url, settings: settings)
+            audioRecorder.isMeteringEnabled = true
             guard audioRecorder.record() else {
                 throw RecorderError.couldNotStart
             }
             recorder = audioRecorder
             output = url
+            installInterruptionObserver()
         } catch {
             try? FileManager.default.removeItem(at: url)
             deactivateSession()
@@ -61,6 +92,7 @@ final class AVAudioRecorderDictation: DictationRecorder {
     }
 
     func stop() throws -> Data? {
+        removeInterruptionObserver()
         guard let audioRecorder = recorder, let url = output else { return nil }
         recorder = nil
         output = nil
@@ -74,6 +106,7 @@ final class AVAudioRecorderDictation: DictationRecorder {
     }
 
     func cancel() {
+        removeInterruptionObserver()
         guard let audioRecorder = recorder else { return }
         recorder = nil
         audioRecorder.stop()
@@ -85,7 +118,37 @@ final class AVAudioRecorderDictation: DictationRecorder {
         deactivateSession()
     }
 
+    private func installInterruptionObserver() {
+        removeInterruptionObserver()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else {
+                return
+            }
+            MainActor.assumeIsolated {
+                guard let self, self.recorder != nil else { return }
+                self.cancel()
+                self.interruptionHandler?()
+            }
+        }
+    }
+
+    private func removeInterruptionObserver() {
+        if let observer = interruptionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            interruptionObserver = nil
+        }
+    }
+
     private func deactivateSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        // Reset back to ambient + mixWithOthers so returning to the app later
+        // does not silently pause the user's background music or podcasts.
+        try? session.setCategory(.ambient, options: [.mixWithOthers])
     }
 }

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { releaseStdinForChild } from '@/utils/stdinLifecycle';
 import type { RuntimeReady } from './runtime';
 import type { SharedLaunchOptions } from './launch';
 
@@ -10,6 +11,7 @@ vi.mock('node:child_process', () => ({ spawn: state.spawn, execFileSync: vi.fn()
 vi.mock('@/api/api', () => ({ ApiClient: { create: async () => ({ getSession: async () => ({ id: 'sid', namespace: 'ns', active: state.existing, metadata: { path: '/work' } }) }) } }));
 vi.mock('@/persistence', () => ({ readRunnerState: async () => null }));
 vi.mock('@/utils/process', () => ({ isProcessAlive: () => true, killProcessByChildProcess: state.kill }));
+vi.mock('@/utils/stdinLifecycle', () => ({ releaseStdinForChild: vi.fn() }));
 vi.mock('./registry', () => ({ findRuntime: async () => state.existing ? runtime : undefined, runtimeAlive: () => true }));
 vi.mock('./runtime', () => ({ runSharedRuntime: state.run }));
 vi.mock('../codexAppServerClient', () => ({ CodexAppServerClient: class {
@@ -44,6 +46,7 @@ describe('shared frontend execution ownership', () => {
         const child = state.spawn.mock.results[0].value as EventEmitter; child.emit('exit', code);
         await result;
         expect((state.run.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
+        expect(releaseStdinForChild).toHaveBeenCalledBefore(state.spawn);
     });
     it('detaches a secondary TUI without acquiring or ending execution ownership', async () => {
         state.existing = true;
@@ -51,6 +54,7 @@ describe('shared frontend execution ownership', () => {
         await vi.waitFor(() => expect(state.spawn).toHaveBeenCalledOnce());
         (state.spawn.mock.results[0].value as EventEmitter).emit('exit', 0);
         await running; expect(state.run).not.toHaveBeenCalled(); expect(state.kill).not.toHaveBeenCalled();
+        expect(releaseStdinForChild).toHaveBeenCalledBefore(state.spawn);
         expect(state.spawn.mock.calls[0][0]).toBe('/resolved/codex');
     });
     it('uses the ordinary Runner-owned wrapper without spawning a TUI', async () => {

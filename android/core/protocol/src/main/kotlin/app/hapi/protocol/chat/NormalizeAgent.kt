@@ -36,6 +36,77 @@ private fun normalizeToolResultPermissions(value: JsonElement?): ToolResultPermi
     )
 }
 
+/** Port of shared `stripDisplayLinkHrefPadding`: ASCII padding only. */
+internal fun stripDisplayLinkHrefPadding(href: String): String {
+    return href.replace(Regex("^[\\t\\n\\u000B\\u000C\\r ]+"), "").replace(Regex("[\\t\\n\\u000B\\u000C\\r ]+$"), "")
+}
+
+/** Port of shared `isDisplayableHttpHref` (http/https only). */
+fun isDisplayableHttpHref(href: String): Boolean {
+    val trimmed = stripDisplayLinkHrefPadding(href)
+    if (trimmed.isEmpty() || trimmed.length > 2048) return false
+    // Match shared: reject C0 + C1 controls so tab-in-port / NEL (U+0085) hrefs
+    // never diverge between WHATWG publish, java.net.URL, and Foundation trim.
+    if (trimmed.any { ch -> ch.code <= 0x1F || ch.code in 0x7F..0x9F }) return false
+    // Raw `\` diverges web vs iOS navigation — reject (shared parity).
+    if (trimmed.contains('\\')) return false
+    // Require a non-empty authority in the original href (`https://host/...`).
+    // Capture through `/` `?` `#` (not spaces) so multi-@ checks see the full
+    // authority — shared parity; java.net.URL cannot host-parse spaced multi-@.
+    val authorityPrefix = Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE).find(trimmed)
+        ?: return false
+    // Multiple raw `@` in the authority: WHATWG picks the last as host while
+    // java.net.URL leaves host empty — reject at publish/accept (shared parity).
+    // Single userinfo `@` (`user:pass@host`) remains valid.
+    val authority = authorityPrefix.value.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+    if (authority.trim().isEmpty()) return false
+    if (authority.split('@').size > 2) return false
+    // Unencoded brackets/braces/pipes/delims in path/query/hash diverge web vs
+    // Foundation — require percent-encoding there. IPv6 hosts keep brackets in
+    // the authority; URL parsing validates the literal (shared parity).
+    val afterAuthority = trimmed.substring(authorityPrefix.range.last + 1)
+    if (afterAuthority.any { it in "[]{}\"<>|^`" }) return false
+    // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
+    // rewrites it to `%25` — reject so published cards open the same path.
+    if (Regex("%(?![0-9A-Fa-f]{2})").containsMatchIn(trimmed)) return false
+    return try {
+        // Validation copy only — keep original href bytes on DisplayLinkItem.
+        // java.net.URI rejects unescaped spaces and path brackets that WHATWG
+        // `new URL()` (web/shared) accepts; java.net.URL matches that surface.
+        @Suppress("DEPRECATION")
+        val url = java.net.URL(trimmed.replace(" ", "%20").replace("\u00A0", "%C2%A0"))
+        val scheme = url.protocol?.lowercase()
+        (scheme == "http" || scheme == "https") && !url.host.isNullOrBlank()
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/** Port of shared `safeParseDisplayLinksInput`. */
+internal fun parseDisplayLinksInput(value: JsonElement?): List<NormalizedAgentContent.DisplayLinkItem> {
+    val items = value as? JsonArray ?: return emptyList()
+    val urls = mutableListOf<NormalizedAgentContent.DisplayLinkItem>()
+    for (item in items.take(20)) {
+        when (item) {
+            is JsonPrimitive -> {
+                if (!item.isString) continue
+                val href = stripDisplayLinkHrefPadding(item.content)
+                if (!isDisplayableHttpHref(href)) continue
+                urls.add(NormalizedAgentContent.DisplayLinkItem(href = href))
+            }
+            is JsonObject -> {
+                val rawHref = asString(item["href"].orNull() ?: item["url"]) ?: continue
+                val href = stripDisplayLinkHrefPadding(rawHref)
+                if (!isDisplayableHttpHref(href)) continue
+                val title = asString(item["title"])?.trim()?.takeIf { it.isNotEmpty() }
+                urls.add(NormalizedAgentContent.DisplayLinkItem(href = href, title = title))
+            }
+            else -> Unit
+        }
+    }
+    return urls
+}
+
 private fun normalizeAgentEvent(value: JsonElement?): AgentEvent? {
     val record = asObject(value) ?: return null
     if (asString(record["type"]) == null) return null
@@ -110,6 +181,7 @@ private fun normalizeCodexTokenUsage(value: JsonElement?, data: JsonObject?): Us
 
 private fun normalizePlanStatus(value: JsonElement?): String {
     val raw = asString(value)?.trim()?.lowercase()?.replace(Regex("[\\s-]"), "_") ?: ""
+    if (raw == "cancelled") return "cancelled"
     if (raw == "completed" || raw == "complete" || raw == "done") return "completed"
     if (raw == "in_progress" || raw == "inprogress" || raw == "active" || raw == "running") return "in_progress"
     return "pending"
@@ -656,6 +728,13 @@ fun normalizeAgentRecord(
             }, meta)
         }
         if (dataType == "system" && subtype == "turn_duration") {
+            val summary = normalizeRoundSummary(data["resultSummary"])
+            if (summary != null) {
+                return eventMessage(messageId, localId, createdAt, buildJsonObject {
+                    put("type", "turn-summary")
+                    put("summary", roundSummaryToJson(summary))
+                }, meta)
+            }
             return eventMessage(messageId, localId, createdAt, buildJsonObject {
                 put("type", "turn-duration")
                 put("durationMs", jsNumber(asNumber(data["durationMs"]) ?: 0.0))
@@ -804,8 +883,63 @@ fun normalizeAgentRecord(
         val data = asObject(record["data"]) ?: return null
         val dataType = asString(data["type"]) ?: return null
 
+        // Native turns stamp their id onto the message metadata so later
+        // round summaries can target the exact turn's block group.
+        val turnId = asString(data["turn_id"].orNull() ?: data["turnId"])
+        @Suppress("NAME_SHADOWING")
+        val meta = if (turnId == null) {
+            meta
+        } else {
+            buildJsonObject {
+                asObject(meta)?.forEach { (key, value) -> put(key, value) }
+                put("codexTurnId", turnId)
+            }
+        }
+
+        if (dataType == "turn_duration") {
+            val durationMs = nonNegativeNumber(data["durationMs"])
+            val scope = asObject(data["scope"])
+            val scopeRole = asString(
+                data["scope_role"].orNull() ?: data["scopeRole"].orNull() ?: scope?.get("role")
+            )
+            // Only top-level native turn durations are billable round signals:
+            // imported history, child-scope turns, unstamped or invalid
+            // durations are dropped entirely.
+            if (asString(data["flavor"]) != "codex" || asString(data["hapiUsageScope"]) == "imported-history" ||
+                scopeRole == "child" || turnId == null || durationMs == null
+            ) {
+                return null
+            }
+            return eventMessage(messageId, localId, createdAt, buildJsonObject {
+                put("type", "turn-duration")
+                put("provider", "codex")
+                put("durationMs", jsNumber(durationMs))
+                put("turnId", turnId)
+            }, meta)
+        }
+
         if (dataType == "agent-run-start" || dataType == "agent-run-update" || dataType == "agent-run-trace") {
             return eventMessage(messageId, localId, createdAt, data, meta)
+        }
+
+        if (dataType == "display-links") {
+            val urls = parseDisplayLinksInput(data["urls"])
+            if (urls.isEmpty()) return null
+            val uuid = asString(data["id"]) ?: messageId
+            return NormalizedMessage.Agent(
+                id = messageId,
+                localId = localId,
+                createdAt = createdAt,
+                isSidechain = false,
+                content = listOf(
+                    NormalizedAgentContent.DisplayLinks(
+                        urls = urls,
+                        uuid = uuid,
+                        parentUUID = null,
+                    )
+                ),
+                meta = meta,
+            )
         }
 
         if (dataType == "generated-image") {
@@ -891,9 +1025,10 @@ fun normalizeAgentRecord(
 
         if (dataType == "context_compacted") {
             return eventMessage(messageId, localId, createdAt, buildJsonObject {
-                put("type", "compact")
-                put("trigger", asString(data["trigger"]) ?: "auto")
-                put("preTokens", jsNumber(asNumber(data["preTokens"].orNull() ?: data["pre_tokens"]) ?: 0.0))
+                put("type", "compact-summary")
+                put("summary", "")
+                asString(data["id"])?.let { put("compactionId", it) }
+                asNumber(data["preTokens"].orNull() ?: data["pre_tokens"])?.let { put("tokensBefore", jsNumber(it)) }
             }, meta)
         }
 
@@ -903,7 +1038,9 @@ fun normalizeAgentRecord(
                 return eventMessage(messageId, localId, createdAt, buildJsonObject {
                     put("type", "compact-summary")
                     put("summary", summary)
+                    asString(data["compactionId"])?.let { put("compactionId", it) }
                     asNumber(data["tokensBefore"])?.let { put("tokensBefore", jsNumber(it)) }
+                    asNumber(data["tokensAfter"])?.let { put("tokensAfter", jsNumber(it)) }
                     asNumber(data["estimatedTokensAfter"])?.let { put("estimatedTokensAfter", jsNumber(it)) }
                 }, meta)
             }
@@ -914,6 +1051,11 @@ fun normalizeAgentRecord(
             return eventMessage(messageId, localId, createdAt, buildJsonObject {
                 put("type", "token-count")
                 data["info"]?.let { put("info", it) }
+                if (asString(data["flavor"]) == "codex") {
+                    put("provider", "codex")
+                    turnId?.let { put("turnId", it) }
+                    asString(data["model"])?.let { put("model", it) }
+                }
             }, meta, usage = usage)
         }
 
@@ -990,8 +1132,10 @@ fun normalizeAgentRecord(
         }
 
         if (dataType == "plan") {
-            val plan = normalizePlanEntries(data["entries"].orNull() ?: data["items"].orNull() ?: data)
-            if (plan.isEmpty()) return null
+            val entries = data["entries"].orNull() ?: data["items"].orNull() ?: data
+            val plan = normalizePlanEntries(entries)
+            // An explicitly empty list clears the card.
+            if (plan.isEmpty() && (entries as? JsonArray)?.isEmpty() != true) return null
             val uuid = asString(data["id"]) ?: messageId
             val planJson = planToJson(plan)
             return NormalizedMessage.Agent(

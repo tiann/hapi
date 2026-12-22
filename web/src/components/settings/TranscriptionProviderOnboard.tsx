@@ -3,7 +3,12 @@ import { ApiError, type ApiClient, type TranscriptionCredentialStatus, type Tran
 import { useTranslation } from '@/lib/use-translation'
 import { SelectControl } from '@/components/ui/select-control'
 import { Button } from '@/components/ui/button'
-import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, hasOpenAICompatibleCredentials, type DictationProviderPreset } from './transcriptionProviders'
+import {
+    VOICE_MAX_DURATION_DEFAULT_SECONDS,
+    VOICE_MAX_DURATION_MAX_SECONDS,
+    VOICE_MAX_DURATION_MIN_SECONDS
+} from '@hapi/protocol/voice'
+import { DICTATION_PROVIDER_PRESETS, dictationOnboardProviders, type DictationProviderPreset } from './transcriptionProviders'
 
 type DictationProvider = DictationProviderPreset | 'deepgram' | 'openai-compatible'
 type AssistantProvider = 'elevenlabs' | 'gemini-live' | 'qwen-realtime'
@@ -56,6 +61,17 @@ function statusForProvider(
     return status[provider]
 }
 
+function isAbsoluteHttpUrl(value: string): boolean {
+    try {
+        const url = new URL(value)
+        // The hub appends /audio/transcriptions to the raw URL, so a query or fragment would absorb it.
+        if (url.search || url.hash || value.includes('?') || value.includes('#')) return false
+        return url.protocol === 'http:' || url.protocol === 'https:'
+    } catch {
+        return false
+    }
+}
+
 function errorMessage(err: unknown, fallback: string): string {
     if (err instanceof ApiError && err.body) {
         try {
@@ -79,16 +95,19 @@ export function TranscriptionProviderOnboard(props: {
     const [apiKey, setApiKey] = useState('')
     const [baseUrl, setBaseUrl] = useState('')
     const [model, setModel] = useState('')
+    const [maxDurationInput, setMaxDurationInput] = useState('')
+    const [maxDurationBusy, setMaxDurationBusy] = useState(false)
+    const [maxDurationError, setMaxDurationError] = useState<string | null>(null)
+    const [maxDurationMessage, setMaxDurationMessage] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
+    // True until the first credential request settles, so seeded endpoint values cannot overwrite edits.
+    const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
     const [message, setMessage] = useState<string | null>(null)
 
     const providers: CloudProvider[] = props.mode === 'assistant'
         ? ASSISTANT_PROVIDERS
-        : dictationOnboardProviders(
-            status?.deepgram.configured ?? false,
-            hasOpenAICompatibleCredentials(status)
-        )
+        : dictationOnboardProviders(status?.deepgram.configured ?? false)
 
     useEffect(() => {
         setProvider(props.mode === 'assistant' ? ASSISTANT_PROVIDERS[0]! : DICTATION_PROVIDER_PRESETS[0]!)
@@ -116,8 +135,11 @@ export function TranscriptionProviderOnboard(props: {
             if (next.openaiCompatible.modelEditable && next.openaiCompatible.model) {
                 setModel(next.openaiCompatible.model)
             }
+            setMaxDurationInput(String(next.elevenLabsMaxDurationSeconds?.value ?? VOICE_MAX_DURATION_DEFAULT_SECONDS))
         } catch {
             setStatus(null)
+        } finally {
+            setLoading(false)
         }
     }, [props.api])
 
@@ -170,12 +192,29 @@ export function TranscriptionProviderOnboard(props: {
         if (next.openaiCompatible.modelEditable) {
             setModel(next.openaiCompatible.model ?? '')
         }
+        setMaxDurationInput(String(next.elevenLabsMaxDurationSeconds?.value ?? VOICE_MAX_DURATION_DEFAULT_SECONDS))
     }
 
     const save = async () => {
-        setBusy(true)
         setError(null)
         setMessage(null)
+        if (provider === 'openai-compatible') {
+            // Effective value = what the form will send, else what the hub already supplies (settings or env).
+            const effectiveBaseUrl = (baseUrlEditable ? baseUrl.trim() : '') || compatible?.baseUrl || ''
+            const effectiveModel = (modelEditable ? model.trim() : '') || compatible?.model || ''
+            const missing: string[] = []
+            if (!effectiveBaseUrl) missing.push(t('settings.voice.credentials.baseUrl'))
+            if (!effectiveModel) missing.push(t('settings.voice.credentials.model'))
+            if (missing.length > 0) {
+                setError(t('settings.voice.credentials.endpointIncomplete', { fields: missing.join(', ') }))
+                return
+            }
+            if (!isAbsoluteHttpUrl(effectiveBaseUrl)) {
+                setError(t('settings.voice.credentials.baseUrlInvalid'))
+                return
+            }
+        }
+        setBusy(true)
         try {
             const next = await props.api.updateTranscriptionCredentials(buildUpdate(false))
             setStatus(next)
@@ -204,6 +243,53 @@ export function TranscriptionProviderOnboard(props: {
             setError(errorMessage(err, t('settings.voice.credentials.saveFailed')))
         } finally {
             setBusy(false)
+        }
+    }
+
+    const maxDurationStatus = status?.elevenLabsMaxDurationSeconds
+    const maxDurationEditable = maxDurationStatus?.editable !== false
+
+    const saveMaxDuration = async () => {
+        const parsed = Number(maxDurationInput)
+        if (
+            !Number.isInteger(parsed)
+            || parsed < VOICE_MAX_DURATION_MIN_SECONDS
+            || parsed > VOICE_MAX_DURATION_MAX_SECONDS
+        ) {
+            setMaxDurationError(t('settings.voice.credentials.maxDuration.invalid', {
+                min: String(VOICE_MAX_DURATION_MIN_SECONDS),
+                max: String(VOICE_MAX_DURATION_MAX_SECONDS),
+            }))
+            return
+        }
+        setMaxDurationBusy(true)
+        setMaxDurationError(null)
+        setMaxDurationMessage(null)
+        try {
+            const next = await props.api.updateTranscriptionCredentials({ elevenLabsMaxDurationSeconds: parsed })
+            setStatus(next)
+            setMaxDurationInput(String(next.elevenLabsMaxDurationSeconds?.value ?? parsed))
+            setMaxDurationMessage(t('settings.voice.credentials.maxDuration.saved'))
+        } catch (err) {
+            setMaxDurationError(errorMessage(err, t('settings.voice.credentials.saveFailed')))
+        } finally {
+            setMaxDurationBusy(false)
+        }
+    }
+
+    const resetMaxDuration = async () => {
+        setMaxDurationBusy(true)
+        setMaxDurationError(null)
+        setMaxDurationMessage(null)
+        try {
+            const next = await props.api.updateTranscriptionCredentials({ elevenLabsMaxDurationSeconds: null })
+            setStatus(next)
+            setMaxDurationInput(String(next.elevenLabsMaxDurationSeconds?.value ?? VOICE_MAX_DURATION_DEFAULT_SECONDS))
+            setMaxDurationMessage(t('settings.voice.credentials.maxDuration.saved'))
+        } catch (err) {
+            setMaxDurationError(errorMessage(err, t('settings.voice.credentials.saveFailed')))
+        } finally {
+            setMaxDurationBusy(false)
         }
     }
 
@@ -252,7 +338,7 @@ export function TranscriptionProviderOnboard(props: {
                             value={baseUrl}
                             onChange={(event) => setBaseUrl(event.target.value)}
                             placeholder="http://127.0.0.1:8000/v1"
-                            disabled={busy || !baseUrlEditable}
+                            disabled={busy || loading || !baseUrlEditable}
                             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
                         />
                     </label>
@@ -263,7 +349,7 @@ export function TranscriptionProviderOnboard(props: {
                             value={model}
                             onChange={(event) => setModel(event.target.value)}
                             placeholder="whisper-large-v3"
-                            disabled={busy || !modelEditable}
+                            disabled={busy || loading || !modelEditable}
                             className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
                         />
                     </label>
@@ -288,11 +374,52 @@ export function TranscriptionProviderOnboard(props: {
                 <p className="text-xs text-[var(--app-hint)]">{t('settings.voice.credentials.envLocked')}</p>
             ) : null}
 
+            {provider === 'elevenlabs' ? (
+                <div className="space-y-2 border-t border-[var(--app-divider)] pt-3">
+                    <label className="block space-y-1">
+                        <span className="text-sm font-medium text-[var(--app-fg)]">
+                            {t('settings.voice.credentials.maxDuration.label')}
+                        </span>
+                        <input
+                            type="number"
+                            min={VOICE_MAX_DURATION_MIN_SECONDS}
+                            max={VOICE_MAX_DURATION_MAX_SECONDS}
+                            step={1}
+                            value={maxDurationInput}
+                            onChange={(event) => setMaxDurationInput(event.target.value)}
+                            disabled={maxDurationBusy || !maxDurationEditable}
+                            className="w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-1.5 text-sm text-[var(--app-fg)]"
+                        />
+                    </label>
+                    <p className="text-xs text-[var(--app-hint)]">
+                        {t('settings.voice.credentials.maxDuration.hint', {
+                            min: String(VOICE_MAX_DURATION_MIN_SECONDS),
+                            max: String(VOICE_MAX_DURATION_MAX_SECONDS),
+                        })}
+                    </p>
+                    {!maxDurationEditable ? (
+                        <p className="text-xs text-[var(--app-hint)]">{t('settings.voice.credentials.envLocked')}</p>
+                    ) : null}
+                    {maxDurationError ? <p className="text-xs text-red-500">{maxDurationError}</p> : null}
+                    {maxDurationMessage ? <p className="text-xs text-[var(--app-hint)]">{maxDurationMessage}</p> : null}
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                        <Button type="button" size="sm" disabled={maxDurationBusy || !maxDurationEditable} onClick={() => void saveMaxDuration()}>
+                            {t('settings.voice.credentials.maxDuration.save')}
+                        </Button>
+                        {maxDurationStatus?.source === 'settings' ? (
+                            <Button type="button" size="sm" variant="outline" disabled={maxDurationBusy} onClick={() => void resetMaxDuration()}>
+                                {t('settings.voice.credentials.maxDuration.reset')}
+                            </Button>
+                        ) : null}
+                    </div>
+                </div>
+            ) : null}
+
             {error ? <p className="text-xs text-red-500">{error}</p> : null}
             {message ? <p className="text-xs text-[var(--app-hint)]">{message}</p> : null}
 
             <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button type="button" size="sm" disabled={busy || selected?.editable === false} onClick={() => void save()}>
+                <Button type="button" size="sm" disabled={busy || loading || selected?.editable === false} onClick={() => void save()}>
                     {t('settings.voice.credentials.save')}
                 </Button>
                 {(() => {

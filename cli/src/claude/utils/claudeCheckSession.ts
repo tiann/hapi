@@ -2,7 +2,8 @@ import { logger } from "@/ui/logger";
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { getProjectPath } from "./path";
+import { getClaudeProjectsDir, getProjectPath } from "./path";
+import { findClaudeSessionFileSync } from "./transcriptEntry";
 
 function encodeProjectId(workingDirectory: string): string {
     return resolve(workingDirectory).replace(/[^a-zA-Z0-9]/g, '-');
@@ -93,8 +94,9 @@ function candidateProjectDirs(workspacePath: string, home?: string): string[] {
 /**
  * On-disk probe for a Claude Code transcript (Cursor #841 spirit).
  * Checks the workspace project slug, a realpath alternate when different,
- * then a cross-project scan under ~/.claude/projects (Claude CLI does the
- * same for --resume by UUID).
+ * then a cross-project scan (Claude CLI does the same for --resume by UUID,
+ * and Claude Code relocates transcripts when a session enters or leaves a
+ * git worktree).
  */
 export function inspectClaudeTranscript(opts: {
     sessionId: string
@@ -106,6 +108,19 @@ export function inspectClaudeTranscript(opts: {
         return { onDisk: false };
     }
 
+    const usingProcessConfig = !opts.home || Boolean(process.env.CLAUDE_CONFIG_DIR);
+    if (usingProcessConfig) {
+        // Mainline lookup: follow a worktree-relocated transcript instead of
+        // trusting the launch dir alone.
+        const relocated = findClaudeSessionFileSync(sessionId, {
+            projectDir: getProjectPath(opts.workspacePath)
+        });
+        if (transcriptLooksValid(relocated)) {
+            return { onDisk: true };
+        }
+        logger.debug(`[claudeCheckSession] Path ${relocated} does not exist or lacks uuid lines`);
+    }
+
     for (const projectDir of candidateProjectDirs(opts.workspacePath, opts.home)) {
         const sessionFile = join(projectDir, `${sessionId}.jsonl`);
         if (transcriptLooksValid(sessionFile)) {
@@ -115,7 +130,7 @@ export function inspectClaudeTranscript(opts: {
     }
 
     // Cross-project: Claude --resume <uuid> searches every project drawer.
-    const projectsRoot = claudeProjectsRoot(opts.home);
+    const projectsRoot = usingProcessConfig ? getClaudeProjectsDir() : claudeProjectsRoot(opts.home);
     try {
         for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
             if (!entry.isDirectory()) continue;

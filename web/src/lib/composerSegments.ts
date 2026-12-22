@@ -1,6 +1,7 @@
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { truncateGraphemes } from '@/lib/graphemes'
-import { findActiveWord } from '@/utils/findActiveWord'
+import { getSuggestionSpacing } from '@/utils/applySuggestion'
+import { findActiveWord, getSuggestionReplaceEnd } from '@/utils/findActiveWord'
 
 /** Object Replacement Character — one mirror slot per session atom. */
 export const COMPOSER_MENTION_MIRROR_CHAR = '\uFFFC'
@@ -227,21 +228,21 @@ export function insertPlainTextInComposerSegments(
     selection: ComposerSelection,
     text: string,
     prefixes: string[] = ['@', '/', '$'],
-    addSpace: boolean = true
+    addSpace: boolean = true,
+    skillNames: readonly string[] = []
 ): { segments: ComposerSegment[]; selection: ComposerSelection } {
     const mirror = mirrorComposerSegments(segments)
-    const active = findActiveWord(mirror, selection, prefixes)
+    const active = findActiveWord(mirror, selection, prefixes, skillNames)
     const replaceStart = active?.offset ?? selection.start
-    const replaceEnd = active?.endOffset ?? selection.end
+    const replaceEnd = active ? getSuggestionReplaceEnd(mirror, active, text, skillNames) : selection.end
     const { before } = splitMirrorAt(segments, replaceStart)
     const { after } = splitMirrorAt(segments, replaceEnd)
     const afterMirror = mirrorComposerSegments(after)
-    const needsTrailingSpace =
-        addSpace && (afterMirror.length === 0 || afterMirror[0] !== ' ')
-    const insert = needsTrailingSpace ? `${text} ` : text
+    const { space, advanceCaret } = getSuggestionSpacing(afterMirror, active?.word.startsWith('$') ?? false, addSpace)
+    const insert = text + space
     const inserted: ComposerSegment[] = [...before, { type: 'text', text: insert }]
     const next = coalesceComposerSegments([...inserted, ...after])
-    const caret = mirrorComposerSegments(coalesceComposerSegments(inserted)).length
+    const caret = mirrorComposerSegments(coalesceComposerSegments(inserted)).length + advanceCaret
     return {
         segments: next,
         selection: { start: caret, end: caret },

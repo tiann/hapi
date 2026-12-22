@@ -30,7 +30,7 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
     const { t } = useTranslation()
     const completedTasks = data.tasks.filter((task) => task.status === 'completed').length
     const hasLiveElapsed = data.terminals.length > 0
-        || data.subagents.some((subagent) => subagent.endedAt === null && subagent.startedAt !== null)
+        || data.subagents.some((subagent) => subagent.state !== 'error' && subagent.endedAt === null && subagent.startedAt !== null)
     const [now, setNow] = useState(() => Date.now())
 
     useEffect(() => {
@@ -70,7 +70,8 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                     <Section title={t('session.status.subagents')}>
                         <div className="flex flex-col gap-1.5">
                             {data.subagents.map((subagent) => {
-                                const elapsed = elapsedSince(subagent.startedAt, subagent.endedAt ?? now)
+                                const elapsed = subagent.state === 'error' && subagent.endedAt === null
+                                    ? null : elapsedSince(subagent.startedAt, subagent.endedAt ?? now)
                                 return (
                                     <div key={subagent.id} className="min-w-0 text-sm">
                                         <div className="flex min-w-0 items-baseline gap-1.5">
@@ -91,7 +92,7 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                     </Section>
                 ) : null}
 
-                {data.terminals.length > 0 || data.undiscoveredTerminalCount > 0 ? (
+                {data.terminals.length > 0 ? (
                     <Section title={t('session.status.terminals')}>
                         <div className="flex flex-col gap-1.5">
                             {data.terminals.map((terminal) => {
@@ -109,21 +110,6 @@ export function SessionStatusPanel({ data }: { data: SessionStatusData }) {
                                     </div>
                                 )
                             })}
-                            {data.undiscoveredTerminalCount > 0 ? (
-                                <>
-                                    <div className="text-xs text-[var(--app-hint)]">
-                                        {t('session.status.terminalsUnavailable', { count: data.undiscoveredTerminalCount })}
-                                    </div>
-                                    {data.possibleTerminalCommands.length > 0 ? (
-                                        <div className="text-[11px] text-[var(--app-hint)]">
-                                            {t('session.status.terminalsPossible')}
-                                            {data.possibleTerminalCommands.map((command, index) => (
-                                                <code key={`${command}:${index}`} className="block overflow-hidden text-ellipsis whitespace-nowrap" title={command}>{command}</code>
-                                            ))}
-                                        </div>
-                                    ) : null}
-                                </>
-                            ) : null}
                         </div>
                     </Section>
                 ) : null}

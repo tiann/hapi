@@ -7,9 +7,12 @@ import { createPortal } from 'react-dom'
  *
  * Goes on top of an existing affordance (button, link, icon). The host
  * element should be `position: relative` so this absolute child anchors
- * to it. Pulses while `pulsing` is true to draw the eye, then settles
- * to a static dot once the user has engaged with it (the parent's
- * useFue hook flips `pulsing` to false during the acknowledge window).
+ * to it. Pulses a few times while `pulsing` is true to draw the eye,
+ * then holds still; it stays a static dot once the user has engaged with
+ * it (the parent's useFue hook flips `pulsing` to false during the
+ * acknowledge window). The pulse does not loop: an unacknowledged dot can
+ * sit on screen for days, often over a blurred toolbar, and a looping
+ * pulse keeps the whole page repainting every frame for that long.
  *
  * Visual: 8px circle, defaulting to amber. Caller can override `color`
  * with any Tailwind bg-* class to match the feature's theme.
@@ -19,6 +22,8 @@ import { createPortal } from 'react-dom'
  * the wiring in ComposerButtons): user is either being onboarded OR
  * being told how many items they have stashed, never both.
  */
+export const FUE_PULSE_CYCLES = 3
+
 export function FueDot(props: {
     pulsing?: boolean
     color?: string
@@ -32,6 +37,7 @@ export function FueDot(props: {
             aria-label={props.ariaLabel}
             aria-hidden={props.ariaLabel ? undefined : true}
             className={`absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full ${color} shadow-sm ${props.pulsing ? 'animate-pulse' : ''} ${props.className ?? ''}`.trim()}
+            style={props.pulsing ? { animationIterationCount: FUE_PULSE_CYCLES } : undefined}
         />
     )
 }
@@ -185,6 +191,10 @@ export function FueCallout(props: {
             ref={panelRef}
             role="dialog"
             aria-label={props.title}
+            // Portals to document.body, so ancestor-containment checks (blur
+            // collapse, Radix dialog outside-interaction) can't see this as
+            // "inside". Callers detect it via this marker instead.
+            data-fue-callout="true"
             style={
                 pos
                     ? {
@@ -192,6 +202,14 @@ export function FueCallout(props: {
                           top: pos.top,
                           left: pos.left,
                           width: panelWidth,
+                          // A modal host (e.g. Radix Dialog) sets
+                          // document.body's pointer-events to none and only
+                          // re-enables its own content node — this portal is
+                          // a separate sibling of that node, so without this
+                          // override its buttons would inherit "none" and be
+                          // un-clickable by a real pointer while the modal is
+                          // open. Harmless outside a modal context.
+                          pointerEvents: 'auto',
                           ...props.style,
                       }
                     : { position: 'fixed', visibility: 'hidden', width: panelWidth }

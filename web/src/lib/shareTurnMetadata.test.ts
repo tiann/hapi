@@ -5,6 +5,7 @@ import { getShareTurnReasoningLabel, selectShareTurnMetadata } from './shareTurn
 describe('selectShareTurnMetadata', () => {
     const available = {
         agent: { text: 'codex', flavor: 'codex' },
+        project: { text: 'Project: coding/hapi' },
         machine: { text: 'Machine: workstation' },
         lastActive: { text: '2 minutes ago' },
         model: { text: 'Model: gpt-5.6-sol' },
@@ -17,7 +18,7 @@ describe('selectShareTurnMetadata', () => {
 
     it('uses the desktop session-header order and default visibility', () => {
         expect(selectShareTurnMetadata(DEFAULT_SESSION_HEADER_METADATA, available).map((item) => item.key)).toEqual([
-            'agent', 'machine', 'lastActive', 'model', 'reasoning', 'fastMode', 'worktree',
+            'agent', 'project', 'machine', 'lastActive', 'model', 'reasoning', 'fastMode', 'worktree',
         ])
     })
 
@@ -36,8 +37,46 @@ describe('selectShareTurnMetadata', () => {
         }).map((item) => item.key)).toEqual(['createdAt', 'updatedAt'])
     })
 
+    it('controls the shared Agent icon and text independently', () => {
+        const iconOnly = {
+            ...DEFAULT_SESSION_HEADER_METADATA,
+            agent: false,
+            agentIcon: true,
+            machine: false,
+            lastActive: false,
+            model: false,
+            reasoning: false,
+            fastMode: false,
+            createdAt: false,
+            updatedAt: false,
+            worktree: false,
+        }
+        expect(selectShareTurnMetadata(iconOnly, { agent: available.agent })).toEqual([{
+            key: 'agent',
+            text: 'codex',
+            flavor: 'codex',
+            showIcon: true,
+            showText: false,
+        }])
+
+        const textOnly = {
+            ...iconOnly,
+            agent: true,
+            agentIcon: false,
+        }
+        expect(selectShareTurnMetadata(textOnly, { agent: available.agent })).toEqual([{
+            key: 'agent',
+            text: 'codex',
+            flavor: 'codex',
+            showIcon: false,
+            showText: true,
+        }])
+
+        expect(selectShareTurnMetadata({ ...iconOnly, agent: false, agentIcon: false }, { agent: available.agent })).toEqual([])
+    })
+
     it('uses Pi effort for shared reasoning metadata', () => {
-        expect(getShareTurnReasoningLabel('pi', null, 'max', true)).toBe('reasoning max')
+        expect(getShareTurnReasoningLabel('pi', null, 'max', true)).toBe('effort max')
         expect(getShareTurnReasoningLabel('pi', null, 'max', false)).toBe('max')
     })
 })

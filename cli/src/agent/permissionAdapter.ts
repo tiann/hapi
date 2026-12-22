@@ -2,10 +2,12 @@ import type { AgentBackend, PermissionRequest, PermissionResponse } from './type
 import type { AgentState, SessionPermissionMode } from '@/api/types';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { logger } from '@/ui/logger';
-import { deriveToolInput, deriveToolName } from '@/agent/utils';
+import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/agent/utils';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
 import {
     resolveToolAutoApprovalDecision,
+    type AutoApprovalContext,
     type AutoApprovalDecision
 } from '@/modules/common/permission/BasePermissionHandler';
 
@@ -37,8 +39,15 @@ export class PermissionAdapter {
         private readonly session: ApiSessionClient,
         private readonly backend: AgentBackend,
         private readonly getPermissionMode?: () => SessionPermissionMode | undefined,
-        private readonly interceptPermissionResponse?: (response: PermissionResponseMessage) => Promise<boolean>
+        private readonly interceptPermissionResponse?: (response: PermissionResponseMessage) => Promise<boolean>,
+        /**
+         * Cursor overlay path: ACP titles alone are not MCP provenance. The
+         * launcher supplies trusted context only for the exact per-session
+         * `hapi_<sessionId>_display_links` tool it installed.
+         */
+        private readonly getAutoApprovalContext?: (toolName: string) => AutoApprovalContext | undefined
     ) {
+        settleRequestsOfPreviousAgentProcess(this.backend, this.session);
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
         this.session.rpcHandlerManager.registerHandler<PermissionResponseMessage, void>(
             RPC_METHODS.Permission,
@@ -60,9 +69,15 @@ export class PermissionAdapter {
             kind: request.kind,
             rawInput: request.rawInput
         });
-        const input = deriveToolInput(request);
+        const input = sanitizePermissionToolInput(toolName, deriveToolInput(request));
         const mode = this.getPermissionMode?.();
-        const autoDecision = resolveToolAutoApprovalDecision(mode, toolName, request.toolCallId);
+        const autoDecision = resolveToolAutoApprovalDecision(
+            mode,
+            toolName,
+            request.toolCallId,
+            undefined,
+            this.getAutoApprovalContext?.(toolName)
+        );
 
         if (autoDecision) {
             void this.autoApproveRequest(request, toolName, input, autoDecision);
@@ -77,6 +92,7 @@ export class PermissionAdapter {
                 ...currentState.requests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: input,
                     createdAt: Date.now()
                 }
@@ -115,6 +131,7 @@ export class PermissionAdapter {
                 ...currentState.completedRequests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: input,
                     createdAt: timestamp,
                     completedAt: timestamp,
@@ -145,7 +162,7 @@ export class PermissionAdapter {
             kind: pending.kind,
             rawInput: pending.rawInput
         });
-        const toolInput = deriveToolInput(pending);
+        const toolInput = sanitizePermissionToolInput(toolName, deriveToolInput(pending));
 
         const outcome = this.mapDecisionToOutcome(pending, decision);
         if (decision === 'abort') {
@@ -169,6 +186,7 @@ export class PermissionAdapter {
                     ...currentState.completedRequests,
                     [response.id]: {
                         tool: toolName,
+                        toolCallId: pending.toolCallId,
                         arguments: toolInput,
                         createdAt: requestEntry?.createdAt ?? Date.now(),
                         completedAt: Date.now(),
