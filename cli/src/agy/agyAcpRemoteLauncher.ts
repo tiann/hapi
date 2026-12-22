@@ -584,6 +584,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // of the next turn's prompt cannot spoof the next turn's prompt or steer).
     private readonly priorTurnUnseenUserTexts = new Map<string, number>();
     private priorTurnUnseenUnknownCount = 0;
+    private readonly priorTurnTruncatedStepIndices = new Set<number>();
+    private readonly priorTurnIngestedStepIndices = new Set<number>();
     private lastUnseenScanStepIndex = -1;
     // Latest step_index seen when an unfinished wakeup hit `maxIdleMs`, so
     // tracking resumes as soon as late output appends a newer step.
@@ -1372,8 +1374,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             if (this.acpSessionId !== acpSessionId) {
                 this.lastTranscriptStepIndex = -1;
-                this.priorTurnUnseenUserTexts.clear();
-                this.priorTurnUnseenUnknownCount = 0;
+                this.clearPriorTurnUnseenState();
                 this.lastUnseenScanStepIndex = -1;
                 this.pausedWakeupStepIndex = null;
                 this.lastTurnTranscriptState = null;
@@ -2012,10 +2013,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         let resolved = false;
         let steerCounted = false;
         let forgetEcho = () => {};
+        const accept = () => {
+            if (resolved) return;
+            resolved = true;
+            if (!session.queue.commitReservation(taken)) return;
+            this.messageBuffer.addMessage(taken.item.message, 'user');
+            session.client.emitMessagesConsumed([localId], { steered: true });
+        };
+        const holdIndeterminate = () => {
+            if (resolved) return;
+            if (session.queue.markReservationIndeterminate(taken)) {
+                session.client.emitSteerIndeterminate([localId]);
+            }
+        };
         const markIndeterminate = () => {
             if (resolved) return;
             resolved = true;
-            forgetEcho();
             if (session.queue.markReservationIndeterminate(taken)) {
                 session.client.emitSteerIndeterminate([localId]);
             }
@@ -2078,6 +2091,39 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // If the transcript is unreadable or stale, leave the boundary unknown
         // so this steer uses the existing echo and turn-end paths.
         const steerAfterStepIndex = readFreshAgyTranscriptLatestStepIndex(this.brainDir, acpSessionId);
+        const steerSignal: AgyTurn['steerSignals'][number] = {
+            text: normalizeEcho(promptTextForEcho(steerPrompt)),
+            echo: '',
+            accept,
+            transcriptText: promptTextForTranscript(steerPrompt),
+            afterStepIndex: steerAfterStepIndex,
+            echoed: false,
+            recorded: false,
+            cancelled: false
+        };
+        forgetEcho = () => {
+            turn.steerSignals = turn.steerSignals.filter((entry) => entry !== steerSignal);
+        };
+        // Keep an indeterminate dispatch in `turn.steerSignals` through final
+        // reconciliation so a competing identical steer cannot claim its row or
+        // echo, while still letting unambiguous evidence settle this steer.
+        const recordIndeterminateDispatch = () => {
+            steerSignal.cancelled = true;
+            if (!turn.steerSignals.includes(steerSignal)) {
+                turn.steerSignals.push(steerSignal);
+            }
+            if (this.turn === turn) {
+                this.backendLost = true;
+                holdIndeterminate();
+                turn.cancelledSteers.push(markIndeterminate);
+                if (!turn.abandonSteers.includes(markIndeterminate)) {
+                    turn.abandonSteers.push(markIndeterminate);
+                }
+                this.watchSteerTranscript(turn);
+            } else {
+                markIndeterminate();
+            }
+        };
         let steer: ReturnType<AcpSdkBackend['beginSoftSteerPrompt']>;
         try {
             steer = backend.beginSoftSteerPrompt(
@@ -2097,7 +2143,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             );
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
-                markIndeterminate();
+                recordIndeterminateDispatch();
                 return { steered: false, error: 'Steer outcome is being reconciled' };
             }
             // No open request to fold into (the turn just ended): keep it queued.
@@ -2113,26 +2159,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // agy echoes a steer (user_message_chunk) when it folds it into the
         // turn, which is the moment it belongs in the transcript; the request
         // itself is only answered when the turn ends.
-        const accept = () => {
-            if (resolved) return;
-            resolved = true;
-            session.queue.commitReservation(taken);
-            this.messageBuffer.addMessage(taken.item.message, 'user');
-            session.client.emitMessagesConsumed([localId], { steered: true });
-        };
-        forgetEcho = () => {
-            turn.steerSignals = turn.steerSignals.filter((entry) => entry.accept !== accept);
-        };
-        const steerSignal: AgyTurn['steerSignals'][number] = {
-            text: normalizeEcho(promptTextForEcho(steerPrompt)),
-            echo: '',
-            accept,
-            transcriptText: promptTextForTranscript(steerPrompt),
-            afterStepIndex: steerAfterStepIndex,
-            echoed: false,
-            recorded: false,
-            cancelled: false
-        };
         turn.steerSignals.push(steerSignal);
         turn.steerAnswers.push(steer.answered.then((answer) => {
             // A cancelled or indeterminate answer arrives before late output
@@ -2145,7 +2171,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // now, before HAPI drains output and puts it back in the queue, so
             // any buffered echo or pending transcript row waiting on it can
             // settle immediately.
-            if (answer === 'refused' && !resolved) {
+            if (answer === 'refused' && !resolved && !steerSignal.cancelled) {
                 forgetEcho();
                 if (this.turn === turn) {
                     this.matchBufferedSteerEchoes(turn);
@@ -2163,10 +2189,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             await steer.dispatched;
         } catch (error) {
             if (isAcpIndeterminateError(error)) {
-                markIndeterminate();
+                recordIndeterminateDispatch();
                 return { steered: false, error: 'Steer outcome is being reconciled' };
             }
             await restoreQueued();
+            if (this.turn === turn) {
+                this.matchBufferedSteerEchoes(turn);
+                this.reconcilePendingSteerTranscriptRows(turn);
+            }
             return { steered: false, error: 'Failed to steer into the active turn' };
         }
 
@@ -2380,18 +2410,47 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         );
     }
 
+    private clearPriorTurnUnseenState(): void {
+        this.priorTurnUnseenUserTexts.clear();
+        this.priorTurnUnseenUnknownCount = 0;
+        this.priorTurnTruncatedStepIndices.clear();
+        this.priorTurnIngestedStepIndices.clear();
+    }
+
     private reconcilePriorUnseenBeforeTurn(acpSessionId: string, freshBoundary: number | null): void {
         if (freshBoundary === null) return;
         if (this.priorTurnUnseenUserTexts.size === 0 && this.priorTurnUnseenUnknownCount === 0) {
+            this.clearPriorTurnUnseenState();
             this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
             return;
         }
-        const read = readFreshAgyTranscriptStepsAfter(this.brainDir, acpSessionId, this.lastUnseenScanStepIndex);
+        // Re-check any unresolved truncated prior steps alongside steps newly
+        // covered up to `freshBoundary`, without re-consuming rows already
+        // attributed in an earlier turn.
+        let scanAfter = this.lastUnseenScanStepIndex;
+        for (const stepIndex of this.priorTurnTruncatedStepIndices) {
+            if (stepIndex <= freshBoundary && stepIndex - 1 < scanAfter) {
+                scanAfter = stepIndex - 1;
+            }
+        }
+        if (scanAfter >= freshBoundary) return;
+
+        const read = readFreshAgyTranscriptStepsAfter(this.brainDir, acpSessionId, scanAfter);
         if (!read.ok) return;
         for (const step of [...read.steps].sort((a, b) => a.step_index - b.step_index)) {
             if (step.step_index > freshBoundary) continue;
-            if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') continue;
-            if (isTruncatedUserInputContent(step)) continue;
+            const isTrackedTruncated = this.priorTurnTruncatedStepIndices.has(step.step_index);
+            if (!isTrackedTruncated && step.step_index <= this.lastUnseenScanStepIndex) continue;
+            if (!isTrackedTruncated && this.priorTurnIngestedStepIndices.has(step.step_index)) continue;
+            if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') {
+                this.priorTurnTruncatedStepIndices.delete(step.step_index);
+                continue;
+            }
+            if (isTruncatedUserInputContent(step)) {
+                this.priorTurnTruncatedStepIndices.add(step.step_index);
+                continue;
+            }
+            this.priorTurnTruncatedStepIndices.delete(step.step_index);
             const parsed = parseAgyUserRequest(step.content);
             if (parsed.kind === 'invalid') continue;
             if (parsed.kind === 'empty') {
@@ -2401,6 +2460,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.consumePriorTurnUnseenRow(parsed.text);
         }
         this.lastUnseenScanStepIndex = Math.max(this.lastUnseenScanStepIndex, freshBoundary);
+        for (const stepIndex of this.priorTurnIngestedStepIndices) {
+            if (stepIndex <= this.lastUnseenScanStepIndex) {
+                this.priorTurnIngestedStepIndices.delete(stepIndex);
+            }
+        }
+        if (this.priorTurnUnseenUserTexts.size === 0 && this.priorTurnUnseenUnknownCount === 0) {
+            this.clearPriorTurnUnseenState();
+        }
     }
 
     /**
@@ -2410,6 +2477,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      */
     private recordUnseenTurnUserRows(turn: AgyTurn): void {
         const acpSessionId = this.acpSessionId;
+        if (acpSessionId && turn.promptAfterStepIndex !== null) {
+            this.reconcilePriorUnseenBeforeTurn(acpSessionId, turn.promptAfterStepIndex);
+        }
         if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null && acpSessionId && turn.promptAfterStepIndex !== null) {
             const read = readFreshAgyTranscriptStepsAfter(
                 this.brainDir,
@@ -2417,25 +2487,57 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 Math.max(turn.promptAfterStepIndex, turn.steerTranscriptCursor)
             );
             if (read.ok) {
+                let blockedByInTurnTruncated = false;
                 for (const step of [...read.steps].sort((a, b) => a.step_index - b.step_index)) {
                     if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') continue;
+                    const blocked = blockedByInTurnTruncated || this.priorTurnTruncatedStepIndices.size > 0;
                     if (isTruncatedUserInputContent(step)) {
                         if (
-                            this.priorTurnUnseenUserTexts.size === 0
+                            !blocked
+                            && this.priorTurnUnseenUserTexts.size === 0
                             && this.priorTurnUnseenUnknownCount === 0
                             && !this.couldAnySteerOwnStep(turn, step.step_index)
                         ) {
                             turn.promptStepIndex = step.step_index;
+                            this.clearPriorTurnUnseenState();
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                            break;
+                        }
+                        blockedByInTurnTruncated = true;
+                        continue;
+                    }
+                    const parsed = parseAgyUserRequest(step.content);
+                    if (parsed.kind === 'invalid') continue;
+                    if (blocked) {
+                        if (
+                            parsed.kind === 'text'
+                            && turn.promptTranscriptText.length > 0
+                            && parsed.text === turn.promptTranscriptText
+                            && partitionTranscriptRequest(parsed.text, this.priorTurnUnseenUserTexts).kind === 'none'
+                        ) {
+                            turn.promptStepIndex = step.step_index;
+                            this.clearPriorTurnUnseenState();
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                            break;
+                        }
+                        if (
+                            !blockedByInTurnTruncated
+                            && parsed.kind === 'empty'
+                            && this.priorTurnUnseenUnknownCount === 0
+                            && turn.promptTranscriptText.length === 0
+                            && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
+                        ) {
+                            turn.promptStepIndex = step.step_index;
+                            this.clearPriorTurnUnseenState();
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             break;
                         }
                         continue;
                     }
-                    const parsed = parseAgyUserRequest(step.content);
-                    if (parsed.kind === 'invalid') continue;
                     if (parsed.kind === 'empty') {
                         if (this.priorTurnUnseenUnknownCount > 0) {
                             this.priorTurnUnseenUnknownCount -= 1;
+                            turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             continue;
                         }
                         if (
@@ -2443,14 +2545,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                             && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
                         ) {
                             turn.promptStepIndex = step.step_index;
-                            this.priorTurnUnseenUserTexts.clear();
-                            this.priorTurnUnseenUnknownCount = 0;
+                            this.clearPriorTurnUnseenState();
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                             break;
                         }
                         continue;
                     }
-                    if (this.consumePriorTurnUnseenRow(parsed.text)) continue;
+                    if (this.consumePriorTurnUnseenRow(parsed.text)) {
+                        turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                        continue;
+                    }
                     if (
                         (turn.promptTranscriptText.length > 0 && parsed.text === turn.promptTranscriptText)
                         || (
@@ -2461,8 +2565,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         )
                     ) {
                         turn.promptStepIndex = step.step_index;
-                        this.priorTurnUnseenUserTexts.clear();
-                        this.priorTurnUnseenUnknownCount = 0;
+                        this.clearPriorTurnUnseenState();
                         turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                         break;
                     }
@@ -2548,6 +2651,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             turn.promptAfterStepIndex ?? -1,
             turn.steerTranscriptCursor
         );
+        const pendingSteps = new Set(turn.pendingSteerTranscriptRows.map((row) => row.stepIndex));
+        for (const stepIndex of turn.ingestedUserStepIndices) {
+            if (stepIndex > this.lastUnseenScanStepIndex && !pendingSteps.has(stepIndex)) {
+                this.priorTurnIngestedStepIndices.add(stepIndex);
+            }
+        }
     }
 
     /** Returns whether steers are still waiting for their transcript step. */
@@ -2557,6 +2666,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!acpSessionId || promptAfter === null) return false;
         const hasAnyUnrecorded = turn.steerSignals.some((entry) => entry.transcriptText.length > 0 && !entry.recorded);
         if (!hasAnyUnrecorded && turn.pendingSteerTranscriptRows.length === 0) return false;
+
+        if (turn.promptStepIndex === null) {
+            this.reconcilePriorUnseenBeforeTurn(acpSessionId, promptAfter);
+        }
 
         const read = readFreshAgyTranscriptStepsAfter(
             this.brainDir,
@@ -2569,10 +2682,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
 
         const steps = [...read.steps].sort((a, b) => a.step_index - b.step_index);
-        let blockedByTruncatedStep = false;
+        let blockedByInTurnTruncatedStep = false;
+        const isBlocked = () => blockedByInTurnTruncatedStep
+            || (turn.promptStepIndex === null && this.priorTurnTruncatedStepIndices.size > 0);
         for (const step of steps) {
             if (step.type !== 'USER_INPUT' || step.source !== 'USER_EXPLICIT') {
-                if (!blockedByTruncatedStep) {
+                if (!isBlocked()) {
                     turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                 }
                 continue;
@@ -2582,13 +2697,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 // prompt or an earlier turn (including deferred truncated rows
                 // whose full content arrives later) and must never confirm a steer.
                 turn.ingestedUserStepIndices.add(step.step_index);
-                if (!blockedByTruncatedStep) {
+                if (!isBlocked()) {
                     turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                 }
                 continue;
             }
             if (turn.ingestedUserStepIndices.has(step.step_index)) {
-                if (!blockedByTruncatedStep) {
+                if (!isBlocked()) {
                     turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                 }
                 continue;
@@ -2604,7 +2719,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         // Prompt boundary is already established and verified dispatch
                         // boundaries rule out every pending steer for this step.
                         turn.ingestedUserStepIndices.add(step.step_index);
-                        if (!blockedByTruncatedStep) {
+                        if (!blockedByInTurnTruncatedStep) {
                             turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                         }
                         continue;
@@ -2613,12 +2728,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // step is pending, this truncated step is provably this turn's
                     // own prompt row, so later complete steer rows can settle.
                     if (
-                        !blockedByTruncatedStep
+                        !isBlocked()
                         && this.priorTurnUnseenUserTexts.size === 0
                         && this.priorTurnUnseenUnknownCount === 0
                         && !this.couldAnySteerOwnStep(turn, step.step_index)
                     ) {
                         turn.promptStepIndex = step.step_index;
+                        this.clearPriorTurnUnseenState();
                         turn.ingestedUserStepIndices.add(step.step_index);
                         turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                         continue;
@@ -2626,24 +2742,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     // Otherwise this truncated row could still establish the prompt
                     // boundary once transcript_full.jsonl supplies its full content:
                     // keep it eligible instead of ingesting and skipping past it.
-                    blockedByTruncatedStep = true;
+                    blockedByInTurnTruncatedStep = true;
                     continue;
                 }
                 // Keep retrying this truncated step without advancing the
                 // contiguous cursor past it, while still allowing later
                 // complete rows to be inspected.
-                blockedByTruncatedStep = true;
+                blockedByInTurnTruncatedStep = true;
                 continue;
             }
 
             const parsed = parseAgyUserRequest(step.content);
             if (turn.promptStepIndex === null) {
-                if (blockedByTruncatedStep) {
-                    // An earlier truncated step may turn out to be this turn's
-                    // prompt (making this row a steer) or a prior-turn row.
-                    // Only let a non-ambiguous verified text prompt advance the
-                    // boundary here; leave other rows uningested until the
-                    // earlier truncated step resolves.
+                if (isBlocked()) {
+                    // An earlier truncated step (from a prior turn or earlier in
+                    // this turn) may turn out to explain a prior-turn row or be
+                    // this turn's prompt. Only let a non-ambiguous verified prompt
+                    // advance the boundary here; leave other rows uningested until
+                    // the earlier truncated step resolves.
                     if (
                         parsed.kind === 'text'
                         && turn.promptTranscriptText.length > 0
@@ -2651,9 +2767,21 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         && partitionTranscriptRequest(parsed.text, this.priorTurnUnseenUserTexts).kind === 'none'
                     ) {
                         turn.promptStepIndex = step.step_index;
-                        this.priorTurnUnseenUserTexts.clear();
-                        this.priorTurnUnseenUnknownCount = 0;
+                        this.clearPriorTurnUnseenState();
                         turn.ingestedUserStepIndices.add(step.step_index);
+                        blockedByInTurnTruncatedStep = false;
+                        turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
+                    } else if (
+                        !blockedByInTurnTruncatedStep
+                        && parsed.kind === 'empty'
+                        && this.priorTurnUnseenUnknownCount === 0
+                        && turn.promptTranscriptText.length === 0
+                        && !this.couldAnyImageSteerOwnStep(turn, step.step_index)
+                    ) {
+                        turn.promptStepIndex = step.step_index;
+                        this.clearPriorTurnUnseenState();
+                        turn.ingestedUserStepIndices.add(step.step_index);
+                        turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
                     }
                     continue;
                 }
@@ -2673,8 +2801,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         // Only prior image/unknown rows (not non-empty text rows in
                         // priorTurnUnseenUserTexts) can produce an empty row.
                         turn.promptStepIndex = step.step_index;
-                        this.priorTurnUnseenUserTexts.clear();
-                        this.priorTurnUnseenUnknownCount = 0;
+                        this.clearPriorTurnUnseenState();
                     }
                     continue;
                 }
@@ -2696,14 +2823,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     )
                 ) {
                     turn.promptStepIndex = step.step_index;
-                    this.priorTurnUnseenUserTexts.clear();
-                    this.priorTurnUnseenUnknownCount = 0;
+                    this.clearPriorTurnUnseenState();
                 }
                 continue;
             }
 
             turn.ingestedUserStepIndices.add(step.step_index);
-            if (!blockedByTruncatedStep) {
+            if (!blockedByInTurnTruncatedStep) {
                 turn.steerTranscriptCursor = Math.max(turn.steerTranscriptCursor, step.step_index);
             }
             if (step.step_index <= turn.promptStepIndex) {
