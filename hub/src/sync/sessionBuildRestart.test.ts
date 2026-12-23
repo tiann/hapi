@@ -557,6 +557,28 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.delivered).toEqual(['l1@2000'])
     })
 
+    it('can be retried by hand when the runner went back to the build of the process that did not stop', async () => {
+        world.session('a')
+        pastBoot()
+        world.exitDelay = 1_000
+        await world.settle()
+        expect(world.state('a')?.state).toBe('failed')
+        world.run('a', 'm1', OLD)
+        world.engine.getMachine('m1')!.metadata!.startedCliMtimeMs = OLD
+        world.engine.getMachine('m1')!.metadata!.installedCliMtimeMs = OLD
+        const store = world.engine as unknown as { writeHubMetadata: (id: string, fields: unknown) => void }
+        store.writeHubMetadata('a', { buildRestart: { ...world.record('a'), fromPid: world.engine.getSession('a')?.metadata?.hostPid } })
+        world.exitDelay = 0
+        world.advance(20_000)
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('busy')
+        await world.settle()
+        expect(world.record('a')?.state).toBe('failed')
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('started')
+        await world.settle()
+        expect(world.record('a')).toBeUndefined()
+        expect(world.calls.filter((call) => call.startsWith('spawn'))).toHaveLength(1)
+    })
+
     it('leaves the session up when its runner is replaced during the last idle check', async () => {
         world.session('a')
         pastBoot()
@@ -650,6 +672,29 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         // An archive drops it like any other prompt of an ended session.
         await world.engine.archiveSession('a')
         expect(store.messages.lookupQueuedMessage('a', 'l1').status).not.toBe('queued')
+    })
+
+    it('keeps the failure while a Cursor session is up but still loading its conversation', async () => {
+        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat', cursorSessionProtocol: 'acp' })
+        pastBoot()
+        ;(world.engine as unknown as { waitForSessionReady: () => Promise<string> }).waitForSessionReady = async () => 'timeout'
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.state('a')?.state).toBe('failed')
+        world.engine.handleSessionReady({ sid: 'a', time: Date.now() })
+        await world.settle(1)
+        expect(world.record('a')).toBeUndefined()
+    })
+
+    it('leaves prompts of a shared Codex session queued when it is archived during a restart', async () => {
+        world.session('a', 'm1', { capabilities: { concurrentClients: true } })
+        pastBoot()
+        world.exitDelay = 1_000
+        await world.settle()
+        await world.engine.sendMessage('a', { text: 'held', localId: 'l1' })
+        world.exitDelay = 0
+        await world.engine.archiveSession('a')
+        expect(store.messages.lookupQueuedMessage('a', 'l1').status).toBe('queued')
     })
 
     it('lets an archive win while chat data is looked for', async () => {

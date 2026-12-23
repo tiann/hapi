@@ -310,7 +310,9 @@ export class SessionBuildRestarter {
         if (session.active && !isBuildRestartInProgress(session.metadata)) {
             const canReturn = await this.deps.canReturn(session)
             if (interrupted()) return { type: 'canceled' }
-            if (!canReturn || !this.runnerSettled(machineId) || this.outdated(session) === false) return { type: 'deferred' }
+            // After a failure the old process has to go even when its runner is back on the same build.
+            const retry = session.metadata?.buildRestart?.state === 'failed'
+            if (!canReturn || !this.runnerSettled(machineId) || (!retry && !this.outdated(session))) return { type: 'deferred' }
             // It may have ended meanwhile.
             session = this.deps.getSession(sessionId)
             if (!session) return { type: 'canceled' }

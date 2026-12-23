@@ -585,6 +585,8 @@ export class SyncEngine {
     // ---- Restarting sessions on their runner's build (tiann/hapi#2057) ------
     /** Running Cursor sessions whose chat store is gone, until when: once stopped they could not come back. */
     private readonly missingChatStores = new Map<string, number>()
+    /** Restarted Cursor sessions that have not said yet that their conversation is loaded. */
+    private readonly loadingCursorSessions = new Set<string>()
 
     private createBuildRestarter(): SessionBuildRestarter {
         return new SessionBuildRestarter({
@@ -597,7 +599,8 @@ export class SyncEngine {
                 && this.canFreshSpawnNeverStartedSession(session, session.id, session.namespace),
             publish: (sessionId, update) => this.sessionCache.noteBuildUpdate(sessionId, update),
             waitReasons: (session) => this.buildRestartWaitReasons(session),
-            resumeSettled: (session) => !this.isPiResumeBlocked(session.id) && !session.metadata?.codexResumePending,
+            resumeSettled: (session) => !this.isPiResumeBlocked(session.id) && !session.metadata?.codexResumePending
+                && !this.loadingCursorSessions.has(session.id),
             canReturn: async (session) => {
                 const { flavor, machineId, path, homeDir } = session.metadata ?? {}
                 const nativeId = getNativeSessionId(session.metadata, flavor)
@@ -639,6 +642,7 @@ export class SyncEngine {
                 const target = () => this.rpcGateway.spawnTarget(session.metadata?.machineId ?? '')
                 const before = target()
                 this.sessionReadyIds.delete(session.id)
+                if (session.metadata?.flavor === 'cursor' && session.metadata.cursorSessionProtocol === 'acp') this.loadingCursorSessions.add(session.id)
                 const result = await this.resumeSessionUnlocked(session.id, session.namespace, { strictMachineId: true, awaitReady: true })
                 // The runner went away before or during the call. Tried again once it is back; that
                 // attempt first makes sure that no process is left from this one.
@@ -2167,6 +2171,7 @@ export class SyncEngine {
             }
         }
         this.sessionReadyIds.add(payload.sid)
+        this.loadingCursorSessions.delete(payload.sid)
         if (session?.active && session.metadata?.codexResumePending
             && session.metadata.codexResumePending.nativeSessionId === session.metadata.codexSessionId) {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
@@ -5248,8 +5253,8 @@ export class SyncEngine {
                 .then(() => this.archiveSessionOnce(sessionId))
                 .then(() => {
                     this.buildRestarts.clear(sessionId)
-                    // Held for a next process that will not come.
-                    this.sweepImmediateQueuedOnSessionEnd(sessionId, Date.now())
+                    // Held for a next process that will not come. Shared Codex keeps its own, as on any end.
+                    if (!this.sessionCache.getSession(sessionId)?.metadata?.capabilities?.concurrentClients) this.sweepImmediateQueuedOnSessionEnd(sessionId, Date.now())
                 })
             : this.archiveSessionOnce(sessionId)
         this.archiveRequests.set(sessionId, operation)
@@ -5743,6 +5748,7 @@ export class SyncEngine {
         await this.sessionCache.deleteSession(sessionId)
         this.buildRestarts.forgetSession(sessionId)
         this.missingChatStores.delete(sessionId)
+        this.loadingCursorSessions.delete(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
