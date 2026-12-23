@@ -1,5 +1,6 @@
 package app.hapi.protocol.window
 
+import app.hapi.protocol.chat.AGENT_MESSAGE_PAYLOAD_TYPE
 import app.hapi.protocol.chat.AgentReasoningBlock
 import app.hapi.protocol.chat.AgentTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
@@ -87,7 +88,7 @@ fun completedLiveStreamIds(content: JsonElement?): List<String> {
     val data = payload["data"].objOrNull ?: return emptyList()
     return when (payload["type"].stringOrNull) {
         "output" -> data["liveStreamIds"].arrayOrNull?.mapNotNull { it.stringOrNull }.orEmpty()
-        "codex" ->
+        AGENT_MESSAGE_PAYLOAD_TYPE ->
             if (data["type"].stringOrNull !in setOf("message", "reasoning")) emptyList()
             else listOfNotNull(data["id"].stringOrNull?.takeIf(String::isNotBlank))
         else -> emptyList()

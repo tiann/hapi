@@ -14,7 +14,7 @@ enum class LiveTextKind {
 
 /**
  * The SSE event union (`SyncEventSchema`, `shared/src/schemas.ts`;
- * `docs/api/client-contract/sse.md` — 13 types, discriminated on `type`).
+ * `docs/api/client-contract/sse.md` — 18 types, discriminated on `type`).
  * Decode with [SyncEvents.parse]; there is no polymorphic serializer because
  * frames arrive one JSON document per SSE `data:` line and unknown /
  * malformed frames must degrade to [Unknown] instead of throwing.
