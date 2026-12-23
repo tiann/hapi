@@ -342,6 +342,16 @@ For running the hub and runner as persistent background services (pm2, launchd, 
 
 You can run **one hub** and **runners on many machines** (each machine installs its own CLI). When you upgrade the hub, upgrade the HAPI CLI on every machine that parents sessions. After the CLI binary on disk changes, that machine’s runner normally **self-restarts** via version handoff (unless `HAPI_DISABLE_VERSION_HANDOFF=1`). Until a runner reports the capabilities the hub requires, the web UI shows a **Runner out of date** banner (minimizable / snoozeable) with the host name and upgrade steps. The banner’s per-host **Restart** is only an escape hatch when handoff is stuck or disabled — the hub never downloads or installs packages on remotes.
 
+### Sessions after an upgrade
+
+A restarted runner leaves the sessions it already started running on the old build. The hub marks those **Old build** and, once a session has nothing running, stops it and resumes it with the same id, history and settings. It does so one session at a time per machine. If one does not come back, it stops there and shows the error. A prompt sent meanwhile is kept and answered once. If it arrives before the old process is stopped, that one still answers it and the restart waits for the next quiet moment.
+
+The banner in the session says what the restart is waiting for: a running turn, background tasks, an open terminal, an [attached job](./session-jobs.md), a pending request and so on. **Restart now** does not wait and stops that work.
+
+- Sessions started from a terminal, PTY sessions and archived sessions are left alone.
+- The hub cannot see everything: a timer or a background terminal inside an agent that does not report it is lost. Attach long work as a job, or set `HAPI_AUTO_RESTART_SESSIONS=0` on the hub and restart sessions by hand.
+- Claude and Antigravity sessions started before this feature do not report their background tasks again after the hub restarts, so they wait for **Restart now**.
+
 ## Security notes
 
 - Keep tokens secret; see [Rotating the access token](./authentication.md#rotating-the-access-token) for what rotation revokes

@@ -160,6 +160,7 @@ export function isRenderIrrelevantPatch(current: SessionSummary, next: SessionSu
         && current.lastUserMessageAt === next.lastUserMessageAt
         && current.backgroundTaskCount === next.backgroundTaskCount
         && current.derivedToolWork === next.derivedToolWork
+        && JSON.stringify(current.buildUpdate ?? null) === JSON.stringify(next.buildUpdate ?? null)
         && current.attachedJob?.key === next.attachedJob?.key
         && current.attachedJob?.label === next.attachedJob?.label
         && current.attachedJob?.status === next.attachedJob?.status
@@ -747,6 +748,7 @@ export function useSSE(options: {
                     derivedToolWork: Object.prototype.hasOwnProperty.call(patch, 'derivedToolWork')
                         ? patch.derivedToolWork === true
                         : current.derivedToolWork === true,
+                    buildUpdate: patch.buildUpdate !== undefined ? patch.buildUpdate : current.buildUpdate,
                     attachedJob: current.attachedJob ?? null,
                     attachedJobUpdatedAt: current.attachedJobUpdatedAt ?? 0,
                     model: Object.prototype.hasOwnProperty.call(patch, 'model') ? patch.model ?? null : current.model,

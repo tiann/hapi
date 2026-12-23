@@ -37,6 +37,7 @@ import {
     isAttachedJobStale
 } from '@/lib/attachedJob'
 import { hasUrgentModelError } from '@/components/ModelErrorBanner'
+import { sessionBuildUpdateText } from '@/components/SessionBuildUpdateBanner'
 
 function BulbIcon(props: { className?: string }) {
     return (
@@ -461,6 +462,16 @@ export function SessionRowSummary(props: {
                     <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1 text-xs">
                         {/* Permission + schedule live on the meta trail so the
                             title cluster cannot spill into Archive/Unpin. */}
+                        {s.buildUpdate ? (
+                            <span
+                                data-testid="session-build-update-chip"
+                                data-state={s.buildUpdate.state}
+                                className={`shrink-0 text-[10px] leading-none ${s.buildUpdate.state === 'failed' ? 'text-[var(--app-badge-error-text)]' : 'text-[var(--app-hint)]'}`}
+                                title={sessionBuildUpdateText(s.buildUpdate, t)}
+                            >
+                                {t(`session.buildUpdate.chip.${s.buildUpdate.state}`)}
+                            </span>
+                        ) : null}
                         {requestKind && urgentAttention && nestedTooltips && attentionId ? (
                             <SessionAttentionIndicator
                                 attention={attention}

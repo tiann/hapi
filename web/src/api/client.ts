@@ -1141,6 +1141,13 @@ export class ApiClient {
         })
     }
 
+    async restartSessionOnRunnerBuild(sessionId: string): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/restart-on-runner-build`, {
+            method: 'POST',
+            body: JSON.stringify({})
+        })
+    }
+
     async acknowledgeModelError(sessionId: string, eventId: string): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/model-error/acknowledge`, {
             method: 'POST',

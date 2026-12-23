@@ -144,6 +144,7 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.backgroundTaskCount !== undefined) assign('backgroundTaskCount', patch.backgroundTaskCount)
     if (patch.backgroundTasks !== undefined) assign('backgroundTasks', patch.backgroundTasks)
     if (patch.derivedToolWork !== undefined) assign('derivedToolWork', patch.derivedToolWork)
+    if (patch.buildUpdate !== undefined) assign('buildUpdate', patch.buildUpdate)
     // Version gates: dual SSE can deliver duplicates out of order.
     // Only mark changed when a strictly newer version lands —
     // otherwise keep previous object identity (no redundant render).
