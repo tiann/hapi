@@ -38,9 +38,9 @@ type Phase = 'waiting' | 'thinking' | 'responding' | ToolCallBlock
 /**
  * What the agent is doing, judged from this turn's newest blocks. The blocks on
  * screen can belong to an earlier turn: a queued prompt is not shown yet, and
- * history can replace the tail. So text and reasoning count only when they are
- * known to be from this turn. A running tool speaks for itself, even if the page
- * noticed the turn after the tool had started.
+ * history can replace the tail. The hub's start separates them; without one, the
+ * last delivered prompt does, and text or reasoning from before the page saw the
+ * turn begin does not count. A running tool does, as the page can notice late.
  */
 function getPhase(turn: { blocks: readonly ChatBlock[]; hubStartedAt: number | null; startedAt: number | null }): Phase {
     const { blocks, hubStartedAt, startedAt } = turn
@@ -62,7 +62,7 @@ function getPhase(turn: { blocks: readonly ChatBlock[]; hubStartedAt: number | n
             if (block.invokedAt == null || block.steered || hubStartedAt !== null) continue
             return 'waiting'
         }
-        if (afterTool || startedAt === null || time < startedAt) return 'waiting'
+        if (afterTool || (startedAt !== null && time < startedAt)) return 'waiting'
         if (block.kind === 'agent-reasoning') return 'thinking'
         if (block.kind === 'agent-text') return 'responding'
         return 'waiting'

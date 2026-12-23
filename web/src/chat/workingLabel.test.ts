@@ -49,13 +49,15 @@ describe('getWorkingLabel', () => {
         expect(label('grok', [oldReply])).toBe('Waiting for response… {elapsed}')
         expect(label('grok', [oldReply, queued])).toBe('Waiting for response… {elapsed}')
         expect(label('grok', [tool('running', 'a'), prompt], null, null)).toBe('Waiting for response…')
-        expect(label('grok', [prompt, text], null, null)).toBe('Waiting for response…')
+        expect(label('grok', [oldReply, prompt], null, null)).toBe('Waiting for response…')
     })
 
     it('without a hub start, trusts running tools and output seen after the turn began', () => {
         expect(label('grok', [prompt, tool('running', 'a')], null, null, 20)).toBe('Wait a bit… {elapsed}')
         expect(label('grok', [prompt, reasoning], null, null, 20)).toBe('Waiting for response… {elapsed}')
         expect(label('grok', [prompt, reasoning], null, null, 5)).toBe('Thinking… {elapsed}')
+        // Page opened in the middle of the turn.
+        expect(label('grok', [prompt, text], null, null)).toBe('Responding…')
     })
 
     it('uses Cursor verbs and shows Kimi text only while it thinks or writes', () => {

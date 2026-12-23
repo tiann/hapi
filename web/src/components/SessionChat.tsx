@@ -1832,13 +1832,15 @@ function SessionChatInner(props: SessionChatProps) {
     )
     const hubTurnStartedAt = props.session.activeTurnStartedAt ?? null
     const workingTurn = useWorkingTurn(props.session.thinking, hubTurnStartedAt)
+    // A history window can end inside an older turn; only the hub's start tells it from this one.
+    const showsWorkingTurn = props.viewMode === 'tail' || hubTurnStartedAt !== null
     // From the full list: the concise view hides the tool that is running.
     const workingLabel = useMemo(
         () => props.session.thinking
             ? getWorkingLabel({
                 flavor: agentFlavor,
                 model: props.session.model ?? null,
-                blocks: reconciled.blocks,
+                blocks: showsWorkingTurn ? reconciled.blocks : [],
                 metadata: props.session.metadata,
                 hubStartedAt: hubTurnStartedAt,
                 startedAt: workingTurn.startedAt,
@@ -1850,6 +1852,7 @@ function SessionChatInner(props: SessionChatProps) {
             props.session.model,
             props.session.metadata,
             hubTurnStartedAt,
+            showsWorkingTurn,
             workingTurn,
             agentFlavor,
             reconciled.blocks
