@@ -35,6 +35,8 @@ export type SessionBuildRestartDeps = {
     runnerConnected: (machineId: string) => boolean
     /** Persist the record; null removes it. */
     writeRecord: (session: Session, record: SessionBuildRestart | null) => void
+    /** There is no conversation to resume: it has to be started fresh. */
+    neverStarted: (session: Session) => boolean
     publish: (sessionId: string, update: SessionBuildUpdate | null) => void
     /** Everything that says the session is in use, or could not be brought back. */
     waitReasons: (session: Session) => SessionBuildWaitReason[]
@@ -232,7 +234,8 @@ export class SessionBuildRestarter {
                 if (outcome.type === 'failed') {
                     const current = this.deps.getSession(session.id)
                     if (current && !this.canceled.has(session.id)) {
-                        this.save(current, { ...this.record(current, false), state: 'failed', error: outcome.error })
+                        const { stopRequested } = current.metadata?.buildRestart ?? {}
+                        this.save(current, { ...this.record(current, false), state: 'failed', error: outcome.error, ...(stopRequested ? { stopRequested } : {}) })
                     }
                 }
                 this.deps.log?.('[build-restart] finished', { sessionId: session.id, machineId, ...outcome })
@@ -261,6 +264,7 @@ export class SessionBuildRestarter {
             ...(fromCliMtimeMs !== undefined ? { fromCliMtimeMs } : {}),
             ...(session.collaborationMode ?? existing?.collaborationMode
                 ? { collaborationMode: session.collaborationMode ?? existing?.collaborationMode } : {}),
+            ...((existing ? existing.neverStarted : this.deps.neverStarted(session)) ? { neverStarted: true as const } : {}),
             ...(force ? { force: true as const } : {})
         }
     }
@@ -285,8 +289,8 @@ export class SessionBuildRestarter {
         }
 
         // From here new prompts are stored and not handed to the old process.
-        const record: SessionBuildRestart = { ...this.record(session, force), ...(stopRequested ? { stopRequested: true as const } : {}) }
-        this.deps.writeRecord(session, record)
+        const record = this.record(session, force)
+        this.deps.writeRecord(session, { ...record, ...(stopRequested ? { stopRequested: true as const } : {}) })
 
         // A turn can have begun just before the hold took effect. Only a
         // heartbeat sent after it says that none did. A stop already asked for
@@ -300,7 +304,9 @@ export class SessionBuildRestarter {
             session = this.deps.getSession(sessionId)
             if (!session) return { type: 'canceled' }
             // Gone quiet does not mean gone: it may be working without its connection.
-            if (!session.active || !heard || this.deps.waitReasons(session).length > 0 || !this.deps.runnerConnected(machineId)) {
+            // The runner is checked again too: it may have been upgraded or replaced meanwhile.
+            if (!session.active || !heard || this.deps.waitReasons(session).length > 0
+                || !this.runnerSettled(machineId) || !this.outdated(session)) {
                 this.deps.writeRecord(session, null)
                 return { type: 'deferred' }
             }

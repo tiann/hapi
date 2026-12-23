@@ -402,24 +402,6 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.processes.get('a')).toBe(NEW)
     })
 
-    it('waits for every uploaded file until it is sent or removed', async () => {
-        world.session('a')
-        pastBoot()
-        await Promise.all(['one', 'two', 'three'].map((name) => world.engine.uploadFile('a', name, '', 'text/plain')))
-        const attachment = (name: string) => ({ id: name, filename: name, mimeType: 'text/plain', size: 1, path: `/up/${name}` })
-        await world.engine.sendMessage('a', { text: 'x', localId: 'l1', attachments: [attachment('one')] })
-        store.messages.markMessagesInvoked('a', ['l1'], Date.now())
-        world.advance(20_000)
-        world.heartbeat('a')
-        await world.engine.deleteUploadFile('a', '/up/two')
-        await world.settle()
-        expect(world.calls).toEqual([])
-        expect(world.state('a')?.waitingFor).toEqual(['upload'])
-        await world.engine.deleteUploadFile('a', '/up/three')
-        await world.settle()
-        expect(world.processes.get('a')).toBe(NEW)
-    })
-
     it('hands a prompt that arrives during the last idle check to the old process', async () => {
         world.session('a')
         pastBoot()
@@ -433,24 +415,6 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         world.heartbeat('a')
         expect(world.calls).toEqual([])
         expect(world.delivered).toEqual(['l1@1000'])
-    })
-
-    it('keeps the hold on uploaded files across a lost connection and a hub restart', async () => {
-        world.session('a')
-        pastBoot()
-        await world.engine.uploadFile('a', 'one', '', 'text/plain')
-        ;(world.engine as unknown as { expireInactive(): void }).expireInactive()
-        world.engine.stop()
-        world.boot()
-        world.machine('m1', NEW)
-        world.heartbeat('a')
-        pastBoot()
-        await world.settle()
-        expect(world.calls).toEqual([])
-        expect(world.state('a')?.waitingFor).toEqual(['upload'])
-        world.advance(31 * 60_000)
-        await world.settle()
-        expect(world.processes.get('a')).toBe(NEW)
     })
 
     it('does not stop a session while its runner is not connected', async () => {
@@ -493,6 +457,7 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
     it('starts a session that never ran again when its first prompt arrives during the restart', async () => {
         world.session('a', 'm1', { claudeSessionId: undefined })
         pastBoot()
+        world.spawnError = 'spawn failed'
         world.exitDelay = 2
         let sent = false
         world.onStep = () => {
@@ -503,6 +468,12 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         await world.settle()
         world.heartbeat('a')
         expect(sent).toBe(true)
+        // The operator can still retry once the spawn problem is solved.
+        expect(world.state('a')).toMatchObject({ state: 'failed', error: 'spawn failed' })
+        world.spawnError = null
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('started')
+        await world.settle()
+        world.heartbeat('a')
         expect(world.processes.get('a')).toBe(NEW)
         expect(world.delivered).toEqual(['l1@2000'])
     })
@@ -531,6 +502,58 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         await world.settle()
         expect(world.processes.get('a')).toBe(NEW)
         expect(world.engine.restartSessionOnRunnerBuild('foreign')).toBe('unsupported')
+    })
+
+    it('waits for an upload to finish, and for good when an older process would delete the file', async () => {
+        world.session('a')
+        world.session('old')
+        world.run('old', 'm1', undefined)
+        world.engine.handleBackgroundTasks('old', [])
+        pastBoot()
+        world.advance(20_000)
+        await world.engine.uploadFile('a', 'one', '', 'text/plain')
+        await world.engine.uploadFile('old', 'two', '', 'text/plain')
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.state('a')?.waitingFor).toEqual(['upload'])
+        world.advance(60_000)
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.processes.get('old')).toBeUndefined()
+        expect(world.state('old')?.waitingFor).toEqual(['upload'])
+    })
+
+    it('keeps a prompt when the old process ends only after the stop timed out', async () => {
+        world.session('a')
+        pastBoot()
+        world.exitDelay = 1_000
+        let sent = false
+        world.onStep = () => {
+            if (sent || world.processes.has('a')) return
+            sent = true
+            setImmediate(() => void world.engine.sendMessage('a', { text: 'hello', localId: 'l1' }))
+        }
+        await world.settle()
+        expect(world.state('a')?.state).toBe('failed')
+        world.engine.sweepImmediateQueuedOnSessionEnd('a', Date.now())
+        world.engine.handleSessionEnd({ sid: 'a', time: Date.now() })
+        expect(store.messages.lookupQueuedMessage('a', 'l1').status).toBe('queued')
+
+        world.exitDelay = 0
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('started')
+        await world.settle()
+        world.heartbeat('a')
+        expect(world.delivered).toEqual(['l1@2000'])
+    })
+
+    it('leaves the session up when its runner is replaced during the last idle check', async () => {
+        world.session('a')
+        pastBoot()
+        world.onStep = () => { world.engine.getMachine('m1')!.metadata!.installedCliMtimeMs = 3_000 }
+        await world.settle(1)
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+        expect(world.processes.get('a')).toBe(OLD)
     })
 
     it('uses the session\'s own runner when two share a host', async () => {

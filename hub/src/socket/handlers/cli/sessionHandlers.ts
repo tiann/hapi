@@ -90,7 +90,6 @@ const HUB_OWNED_METADATA_KEYS = [
     'codexImportedAt',
     'opencodeRewind',
     'buildRestart',
-    'unsentUploads',
     'supersededBySessionId',
     'opencodeClearOperation',
     'opencodeForkPending',
