@@ -619,6 +619,35 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.engine.getSession('a')).toBeUndefined()
     })
 
+    it('does not bring back a session that ends while its chat data is looked for', async () => {
+        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat' })
+        pastBoot()
+        ;(world.engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway.getCursorChatStoreStatus = async () => {
+            world.processes.delete('a')
+            world.engine.handleSessionEnd({ sid: 'a', time: Date.now(), reason: 'completed' })
+            return { onDisk: true }
+        }
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+    })
+
+    it('keeps the failure on record while a failed start has left an unconfirmed process', async () => {
+        world.session('a')
+        pastBoot()
+        world.spawnError = 'No answer in time'
+        await world.settle()
+        expect(world.state('a')?.state).toBe('failed')
+        const quarantined = (world.engine as unknown as { piResumeQuarantinedIds: Set<string> }).piResumeQuarantinedIds
+        quarantined.add('a')
+        world.run('a', 'm1', NEW)
+        await world.settle(1)
+        expect(world.state('a')?.state).toBe('failed')
+        quarantined.delete('a')
+        await world.settle(1)
+        expect(world.record('a')).toBeUndefined()
+    })
+
     it('leaves a Cursor session running whose chat data is gone', async () => {
         world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat' })
         world.cursorChatOnDisk = false
