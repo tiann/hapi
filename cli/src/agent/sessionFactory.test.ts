@@ -271,6 +271,9 @@ describe('bootstrapExistingSession', () => {
         session.metadata = {
             ...existingMetadata,
             codexSessionId: 'codex-thread-1',
+            agySessionId: 'agy-native',
+            agyImportedAt: 123,
+            agyImportedStepIndex: 7,
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piResumeAttempt: {
@@ -317,6 +320,9 @@ describe('bootstrapExistingSession', () => {
         expect(result.metadata).toEqual(expect.objectContaining({
             acpManualTitle: true,
             codexSessionId: 'codex-thread-1',
+            agySessionId: 'agy-native',
+            agyImportedAt: 123,
+            agyImportedStepIndex: 7,
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piResumeAttempt: {
@@ -349,6 +355,9 @@ describe('bootstrapExistingSession', () => {
         expect(updateHandler(session.metadata)).toEqual(expect.objectContaining({
             acpManualTitle: true,
             codexSessionId: 'codex-thread-1',
+            agySessionId: 'agy-native',
+            agyImportedAt: 123,
+            agyImportedStepIndex: 7,
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             opencodeHistoryCheckpoint: checkpoint,
             opencodeForkPending: true

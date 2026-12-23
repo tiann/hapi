@@ -166,9 +166,11 @@ export type ResumeSessionResult =
     | { type: 'success'; sessionId: string }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'no_machine_online' | 'resume_unavailable' | 'resume_failed'; rollbackSafe?: boolean }
 
+export type ReopenSessionLaunchConfig = Parameters<SyncEngine['applySessionConfig']>[1]
+
 export type ReopenSessionResult =
     | { type: 'success'; sessionId: string; resumed: boolean; cursorSessionProtocol?: 'acp' | 'stream-json' }
-    | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'no_machine_online' | 'resume_unavailable' | 'resume_failed' | 'metadata_conflict' }
+    | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'no_machine_online' | 'resume_unavailable' | 'resume_failed' | 'metadata_conflict' | 'config_failed' }
     | { type: 'incomplete'; message: string; missing: [string, ...string[]] }
 
 export type LocalResumeTargetResult =
@@ -400,6 +402,8 @@ export class SyncEngine {
     /** Coalesce concurrent resume/reopen requests so parallel callers share in-flight startup. */
     private readonly resumeTails = new Map<string, Promise<ResumeSessionResult>>()
     private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
+    private readonly reopenConfigChains = new Map<string, Promise<unknown>>()
+    private readonly agyPendingStopMachines = new Map<string, string>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
     private readonly followUpSteerChains = new Map<string, Promise<void>>()
@@ -2174,6 +2178,7 @@ export class SyncEngine {
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
         // A session's unanswered steers die with it; nothing can confirm them.
         forgetSessionSteerSentAt(payload.sid)
+        this.agyPendingStopMachines?.delete(payload.sid)
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -6735,6 +6740,9 @@ export class SyncEngine {
             initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
         }
         if (initialSession.active) {
+            if (initialSession.metadata?.agyImportedAt != null && !this.sessionReadyIds.has(access.sessionId)) {
+                return { type: 'error', message: 'Antigravity has not confirmed native resume yet', code: 'resume_failed' }
+            }
             return { type: 'success', sessionId: access.sessionId }
         }
 
@@ -6774,7 +6782,7 @@ export class SyncEngine {
             namespace,
             {
                 strictMachineId: flavor === 'cursor'
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'agy') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -6783,6 +6791,25 @@ export class SyncEngine {
 
         if (flavor === 'pi' && resumeToken && targetMachine.runnerState?.capabilities?.piExistingSessionResume !== true) {
             return { type: 'error', message: 'Pi resume requires an upgraded runner', code: 'resume_failed' }
+        }
+
+        const requiresAgyNativeReady = flavor === 'agy' && resumeToken !== undefined && metadata.agyImportedAt != null
+        if (requiresAgyNativeReady) {
+            if (!targetMachine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.AgyImportedResume)) {
+                return { type: 'error', message: 'Update the runner to resume imported Antigravity conversations', code: 'resume_failed' }
+            }
+            if (this.agyPendingStopMachines.has(access.sessionId)) {
+                const reconciled = await this.reconcilePendingAgyStop(access.sessionId)
+                if (!reconciled) {
+                    return {
+                        type: 'error',
+                        message: 'Previous Antigravity resume attempt is still pending on the runner',
+                        code: 'resume_failed',
+                        rollbackSafe: false
+                    }
+                }
+            }
+            this.sessionReadyIds.delete(access.sessionId)
         }
 
         const requiresPiNativeReady = flavor === 'pi' && resumeToken !== undefined
@@ -6926,6 +6953,18 @@ export class SyncEngine {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
+                if (requiresAgyNativeReady && spawnResult.childStarted !== false) {
+                    this.agyPendingStopMachines.set(access.sessionId, targetMachine.id)
+                    const stopped = await this.reconcilePendingAgyStop(access.sessionId)
+                    if (!stopped) {
+                        return {
+                            type: 'error',
+                            message: spawnResult.message,
+                            code: 'resume_failed',
+                            rollbackSafe: false
+                        }
+                    }
+                }
                 if (requiresPiNativeReady) {
                     const stopped = await this.terminateInPlacePiResume(
                         targetMachine.id,
@@ -6989,11 +7028,27 @@ export class SyncEngine {
                         return { type: 'error', message: 'Pi resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
                     }
                 }
+                if (requiresAgyNativeReady) {
+                    this.agyPendingStopMachines.set(access.sessionId, targetMachine.id)
+                    const inactive = await this.reconcilePendingAgyStop(access.sessionId)
+                    if (!inactive) {
+                        return {
+                            type: 'error',
+                            message: 'Antigravity native resume is still pending on the runner',
+                            code: 'resume_failed',
+                            rollbackSafe: false
+                        }
+                    }
+                }
                 return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }
             }
 
+            if (requiresAgyNativeReady && spawnResult.sessionId !== access.sessionId) {
+                return { type: 'error', message: 'Antigravity did not reopen the imported session', code: 'resume_failed' }
+            }
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
                 || requiresPiNativeReady
+                || requiresAgyNativeReady
                 || (
                     spawnResult.sessionId !== access.sessionId
                     && flavor === 'cursor'
@@ -7069,6 +7124,25 @@ export class SyncEngine {
                                 code: 'resume_failed',
                                 rollbackSafe: false,
                             }
+                        }
+                    }
+                    if (requiresAgyNativeReady) {
+                        if (readyResult === 'timeout') {
+                            this.agyPendingStopMachines.set(access.sessionId, targetMachine.id)
+                            const inactive = await this.reconcilePendingAgyStop(access.sessionId)
+                            if (!inactive) {
+                                return {
+                                    type: 'error',
+                                    message: 'Antigravity native resume timed out and is still pending on the runner',
+                                    code: 'resume_failed',
+                                    rollbackSafe: false
+                                }
+                            }
+                        }
+                        return {
+                            type: 'error',
+                            message: 'Antigravity could not confirm native resume. Retry reopening the imported conversation.',
+                            code: 'resume_failed'
                         }
                     }
                     const message = flavor === 'pi'
@@ -7167,7 +7241,98 @@ export class SyncEngine {
      * Returns `incomplete` (HTTP 422 from the route layer) when the agent metadata
      * needed to resume is missing.
      */
-    async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
+    async reopenSession(
+        sessionId: string,
+        namespace: string,
+        launchConfig?: ReopenSessionLaunchConfig
+    ): Promise<ReopenSessionResult> {
+        const hasLaunchConfig = launchConfig !== undefined && Object.keys(launchConfig).length > 0
+        if (!hasLaunchConfig && !this.reopenConfigChains.has(sessionId)) {
+            return await this.reopenSessionCore(sessionId, namespace)
+        }
+
+        const previous = this.reopenConfigChains.get(sessionId) ?? Promise.resolve()
+        let releaseChain!: () => void
+        const currentChain = new Promise<void>((resolve) => {
+            releaseChain = resolve
+        })
+        const tail = previous.then(() => currentChain)
+        this.reopenConfigChains.set(sessionId, tail)
+
+        await previous
+        try {
+            if (!hasLaunchConfig) {
+                return await this.reopenSessionCore(sessionId, namespace)
+            }
+
+            if (!this.isPtySession(sessionId, namespace)) {
+                const inFlightReopen = this.reopenTails.get(sessionId)
+                if (inFlightReopen) {
+                    await inFlightReopen.catch(() => {})
+                }
+                const inFlightResume = this.resumeTails.get(sessionId)
+                if (inFlightResume) {
+                    await inFlightResume.catch(() => {})
+                }
+            }
+
+            const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+            if (!access.ok) {
+                return {
+                    type: 'error',
+                    message: access.reason === 'access-denied' ? 'Session access denied' : 'Session not found',
+                    code: access.reason === 'access-denied' ? 'access_denied' : 'session_not_found'
+                }
+            }
+
+            const wasActive = access.session.active
+            const priorConfig: ReopenSessionLaunchConfig = {}
+            const hasKey = (key: keyof ReopenSessionLaunchConfig): boolean =>
+                Object.prototype.hasOwnProperty.call(launchConfig, key)
+            if (hasKey('model')) priorConfig.model = access.session.model ?? null
+            if (hasKey('effort')) priorConfig.effort = access.session.effort ?? null
+            if (hasKey('modelReasoningEffort')) priorConfig.modelReasoningEffort = access.session.modelReasoningEffort ?? null
+            if (hasKey('permissionMode')) {
+                priorConfig.permissionMode = access.session.permissionMode
+                    ?? access.session.metadata?.preferredPermissionMode
+                    ?? 'default'
+            }
+
+            if (!wasActive) {
+                try {
+                    await this.applySessionConfig(access.sessionId, launchConfig)
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : 'Failed to apply launch config'
+                    return { type: 'error', message, code: 'config_failed' }
+                }
+            }
+
+            const result = await this.reopenSessionCore(access.sessionId, namespace)
+            if (result.type !== 'success') {
+                if (!wasActive && Object.keys(priorConfig).length > 0) {
+                    await this.applySessionConfig(access.sessionId, priorConfig).catch(() => {})
+                }
+                return result
+            }
+
+            if (wasActive) {
+                try {
+                    await this.applySessionConfig(result.sessionId, launchConfig)
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : 'Failed to apply launch config'
+                    return { type: 'error', message, code: 'config_failed' }
+                }
+            }
+            return result
+        } finally {
+            releaseChain()
+            if (this.reopenConfigChains.get(sessionId) === tail) {
+                this.reopenConfigChains.delete(sessionId)
+            }
+        }
+    }
+
+    private async reopenSessionCore(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -7256,6 +7421,19 @@ export class SyncEngine {
             }
         }
 
+        if (this.agyPendingStopMachines.has(access.sessionId)) {
+            const reconciled = await this.reconcilePendingAgyStop(access.sessionId)
+            if (!reconciled) {
+                return {
+                    type: 'error',
+                    message: 'Previous Antigravity resume attempt is still pending on the runner',
+                    code: 'resume_failed'
+                }
+            }
+            session = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? session
+            metadata = session.metadata
+        }
+
         if (metadata?.flavor === 'pi' && this.isPiResumeBlocked(access.sessionId)) {
             if (session.active) {
                 return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
@@ -7274,6 +7452,9 @@ export class SyncEngine {
         }
 
         if (session.active) {
+            if (metadata?.agyImportedAt != null && !this.sessionReadyIds.has(access.sessionId)) {
+                return { type: 'error', message: 'Antigravity has not confirmed native resume yet', code: 'resume_failed' }
+            }
             return { type: 'success', sessionId: access.sessionId, resumed: false }
         }
 
@@ -7561,6 +7742,34 @@ export class SyncEngine {
             return true
         }
         return this.sessionReadyIds.has(session.id)
+    }
+
+    private async reconcilePendingAgyStop(sessionId: string): Promise<boolean> {
+        const machineId = this.agyPendingStopMachines.get(sessionId)
+        if (!machineId) return true
+        let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+        try {
+            status = await this.rpcGateway.stopRunnerSession(machineId, sessionId)
+        } catch {
+            status = 'still_alive'
+        }
+        if (status === 'already_gone') {
+            const current = this.sessionCache.getSession(sessionId)
+            if (current?.active) {
+                this.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'error' })
+            }
+            this.agyPendingStopMachines.delete(sessionId)
+            return true
+        }
+        if (status === 'stopped') {
+            const inactive = await this.waitForSessionInactive(sessionId)
+            if (inactive) {
+                this.agyPendingStopMachines.delete(sessionId)
+                return true
+            }
+            return false
+        }
+        return false
     }
 
     private async terminateInPlacePiResume(
@@ -8116,6 +8325,8 @@ export class SyncEngine {
         flavor: LocalSessionFlavor
         cwd?: string | null
         sessionIds?: string[] | null
+        messageOffset?: number
+        maxResponseBytes?: number
     }): Promise<ListLocalSessionsRpcResponse> {
         return await this.rpcGateway.listLocalSessionsForMachine(machineId, params)
     }

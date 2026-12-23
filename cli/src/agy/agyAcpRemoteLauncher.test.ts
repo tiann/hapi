@@ -4015,4 +4015,114 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             await cleanupUploadDir(client.sessionId);
         }
     });
+
+    it('fails closed without falling back to newSession when resuming an imported Antigravity session fails', async () => {
+        const { session, client } = makeSession('agy-imported-1');
+        client.getMetadata.mockReturnValue({
+            path: '/tmp/agy-project',
+            host: 'localhost',
+            flavor: 'agy',
+            agySessionId: 'agy-imported-1',
+            agyImportedAt: 1_700
+        } as never);
+
+        const backend = new FakeAgyBackend();
+        backend.resumeError = new Error('Conversation not found');
+        const { run } = launch(session, [backend]);
+
+        await expect(run).rejects.toThrow(/Conversation not found/);
+        expect(backend.resumeCalls).toEqual(['agy-imported-1']);
+        expect(backend.calls).not.toContain('newSession');
+        expect(client.emitSessionReady).not.toHaveBeenCalled();
+    });
+
+    it('rejects imported Antigravity launch when native agySessionId is missing', async () => {
+        const { session, client } = makeSession(null);
+        client.getMetadata.mockReturnValue({
+            path: '/tmp/agy-project',
+            host: 'localhost',
+            flavor: 'agy',
+            agyImportedAt: 1_700
+        } as never);
+
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+
+        await expect(run).rejects.toThrow(/Imported Antigravity session is missing its native conversation ID/);
+        expect(backend.calls).not.toContain('newSession');
+    });
+
+    it('restores open imported background commands and settles completions recorded between import and reopen', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-import-bg-'));
+        const nativeId = 'agy-imported-bg-1';
+        const logsDir = join(brainDir, nativeId, '.system_generated', 'logs');
+        mkdirSync(logsDir, { recursive: true });
+        writeFileSync(
+            join(logsDir, 'transcript.jsonl'),
+            [
+                JSON.stringify({
+                    step_index: 0,
+                    source: 'USER_EXPLICIT',
+                    type: 'USER_INPUT',
+                    status: 'DONE',
+                    content: '<USER_REQUEST>\nRun long build\n</USER_REQUEST>'
+                }),
+                JSON.stringify({
+                    step_index: 1,
+                    source: 'MODEL',
+                    type: 'PLANNER_RESPONSE',
+                    status: 'DONE',
+                    tool_calls: [{ name: 'run_command', args: { CommandLine: '"sleep 5 && echo built"' } }]
+                }),
+                JSON.stringify({
+                    step_index: 2,
+                    source: 'MODEL',
+                    type: 'RUN_COMMAND',
+                    status: 'RUNNING',
+                    content: `Tool is running as a background task with task id: ${nativeId}/task-1`
+                }),
+                // Recorded after import (step 2) and before reopen.
+                JSON.stringify({
+                    step_index: 3,
+                    source: 'SYSTEM',
+                    type: 'SYSTEM_MESSAGE',
+                    status: 'DONE',
+                    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-08T00:00:01Z sender=${nativeId}/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "${nativeId}/task-1" finished with result:\nCommand exited with code 0.\n\nCommand output:\nbuilt\n</SYSTEM_MESSAGE>`
+                })
+            ].join('\n') + '\n',
+            'utf8'
+        );
+
+        const { session, client } = makeSession(nativeId);
+        client.getMetadata.mockReturnValue({
+            path: '/tmp/agy-project',
+            host: 'localhost',
+            flavor: 'agy',
+            agySessionId: nativeId,
+            agyImportedAt: 1_700,
+            agyImportedStepIndex: 2
+        } as never);
+        const sent: Array<Record<string, unknown>> = [];
+        client.sendAgentMessage.mockImplementation((msg: Record<string, unknown>) => {
+            sent.push(msg);
+        });
+
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend], { brainDir });
+        try {
+            await vi.waitFor(() => expect(sent.some((msg) => msg.type === 'tool-call-result')).toBe(true));
+            expect(sent).toEqual(expect.arrayContaining([
+                expect.objectContaining({
+                    type: 'tool-call-result',
+                    callId: `agy-wakeup-${nativeId}-1-0`,
+                    is_error: false,
+                    output: expect.objectContaining({ stdout: 'built', exit_code: 0 })
+                })
+            ]));
+        } finally {
+            await session.kill();
+            await run.catch(() => {});
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
 });
