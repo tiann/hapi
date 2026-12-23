@@ -32,7 +32,7 @@ function harness() {
     internals.historyActionsInFlight = new Set<string>()
     internals.buildRestarts = { isRunning: () => false, noteHeartbeat() {}, forgetSession() {} }
     internals.backgroundTasksKnown = new Set<string>()
-    internals.unsentUploadAt = new Map<string, number>()
+    internals.unsentUploads = new Map()
 
     const addSession = (id: string, view: Partial<FakeSession> = {}): FakeSession => {
         store.sessions.getOrCreateSession(id, { path: '/tmp', flavor: 'claude', name: id }, null, 'default', undefined, undefined, undefined, id)
@@ -327,7 +327,7 @@ function realCacheHarness() {
     internals.store = store
     internals.buildRestarts = { isRunning: () => false, noteHeartbeat() {}, forgetSession() {} }
     internals.backgroundTasksKnown = new Set<string>()
-    internals.unsentUploadAt = new Map<string, number>()
+    internals.unsentUploads = new Map()
     const publisher = {
         emit: (event: SyncEvent) => { events.push(event) },
         subscribe: () => () => undefined

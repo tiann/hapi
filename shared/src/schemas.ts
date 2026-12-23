@@ -188,6 +188,8 @@ export const SessionBuildRestartSchema = z.object({
     /** `stopping` holds new prompts; `starting` means the old process is confirmed gone. */
     state: z.enum(['stopping', 'starting', 'failed']),
     startedAt: z.number(),
+    /** The old process was told to stop; until then nothing has been done to it. */
+    stopRequested: z.literal(true).optional(),
     /** Build the session ran when the restart began; absent when it never reported one. */
     fromCliMtimeMs: z.number().optional(),
     /** Known only to the hub process otherwise, so it would not survive a hub restart. */
