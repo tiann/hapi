@@ -440,7 +440,7 @@ export default {
   'session.buildUpdate.confirmDescription': 'Текущий ход, фоновые задачи, открытые терминалы и всё, что выполняется в сессии, будут остановлены. Переписка и сообщения в очереди сохранятся.',
   'session.buildUpdate.wait.thinking': 'текущий ход',
   'session.buildUpdate.wait.background-tasks': 'фоновые задачи',
-  'session.buildUpdate.wait.background-unknown': 'неизвестная фоновая работа (старая версия, перезапустите вручную)',
+  'session.buildUpdate.wait.older-version': 'ручного перезапуска (эта старая версия не сообщает, что будет прервано)',
   'session.buildUpdate.wait.request': 'запрос, требующий вашего ответа',
   'session.buildUpdate.wait.waiting': 'внешняя работа',
   'session.buildUpdate.wait.job': 'прикреплённая задача',

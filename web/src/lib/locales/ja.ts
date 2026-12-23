@@ -388,7 +388,7 @@ export default {
   'session.buildUpdate.confirmDescription': '現在のターン、バックグラウンドタスク、開いているターミナルなど、セッション内で実行中の作業は停止します。会話とキュー内のメッセージは保持されます。',
   'session.buildUpdate.wait.thinking': '現在のターン',
   'session.buildUpdate.wait.background-tasks': 'バックグラウンドタスク',
-  'session.buildUpdate.wait.background-unknown': '不明なバックグラウンド作業（旧バージョン、手動で再起動してください）',
+  'session.buildUpdate.wait.older-version': '手動での再起動（この旧バージョンは再起動で何が中断されるかを報告できません）',
   'session.buildUpdate.wait.request': '回答が必要なリクエスト',
   'session.buildUpdate.wait.waiting': '外部の作業',
   'session.buildUpdate.wait.job': 'アタッチされたジョブ',

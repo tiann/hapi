@@ -444,7 +444,7 @@ export default {
   'session.buildUpdate.confirmDescription': '当前回合、后台任务、打开的终端以及会话内正在运行的其他工作都会停止。对话和排队中的消息会保留。',
   'session.buildUpdate.wait.thinking': '当前回合',
   'session.buildUpdate.wait.background-tasks': '后台任务',
-  'session.buildUpdate.wait.background-unknown': '未知的后台工作（旧版本，请手动重启）',
+  'session.buildUpdate.wait.older-version': '手动重启（此旧版本无法告知重启会中断什么）',
   'session.buildUpdate.wait.request': '需要你回应的请求',
   'session.buildUpdate.wait.waiting': '会话等待的外部工作',
   'session.buildUpdate.wait.job': '附加的任务',

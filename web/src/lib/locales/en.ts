@@ -444,7 +444,7 @@ export default {
   'session.buildUpdate.confirmDescription': 'The current turn, background tasks, open terminals and anything else running inside this session will be stopped. The conversation and queued messages are kept.',
   'session.buildUpdate.wait.thinking': 'the current turn',
   'session.buildUpdate.wait.background-tasks': 'background tasks',
-  'session.buildUpdate.wait.background-unknown': 'unknown background work (older version, restart by hand)',
+  'session.buildUpdate.wait.older-version': 'a manual restart (this older version cannot say what a restart would interrupt)',
   'session.buildUpdate.wait.request': 'a request that needs your answer',
   'session.buildUpdate.wait.waiting': 'external work it is waiting for',
   'session.buildUpdate.wait.job': 'an attached job',
