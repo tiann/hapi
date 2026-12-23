@@ -558,4 +558,128 @@ describe('workspace file RPC handlers', () => {
             else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevCacheDir
         }
     })
+
+    it('isolates another process custom cache directory inside the shared workspace across read, list, stat, and ripgrep', async () => {
+        const prevCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        const prevHome = process.env.HAPI_HOME
+        const prevToken = configuration.cliApiToken
+        const processACacheBase = join(rootDir, 'custom-cache-a')
+        const processBHome = join(rootDir, 'default-home-b')
+        try {
+            // Process A writes a snapshot into a custom cache directory inside the shared workspace.
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = processACacheBase
+            configuration._setCliApiToken('cross-process-cache-test')
+            resetGeneratedMediaSessionForTesting()
+            setGeneratedMediaSession('process-a-session')
+            registerGeneratedImage({
+                id: 'process-a-secret-image',
+                path: 'secret-a.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from('CROSS_PROCESS_SECRET_BYTES'),
+                sessionId: 'process-a-session',
+            })
+            await flushGeneratedImageDiskWritesForTesting()
+            await writeFile(join(processACacheBase, 'normal-sibling.txt'), 'sibling-readable')
+
+            const mediaDir = join(processACacheBase, 'generated-media')
+            const { readdir } = await import('node:fs/promises')
+            const binName = (await readdir(mediaDir)).find((name) => name.endsWith('.bin'))
+            expect(binName).toBeTruthy()
+            await symlink(mediaDir, join(rootDir, 'linked-cache-a'), process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
+
+            // Process B switches back to default HAPI_HOME layout.
+            delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            process.env.HAPI_HOME = processBHome
+
+            const readDirect = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: `custom-cache-a/generated-media/${binName}`,
+            })
+            expect(readDirect).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            const readLink = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: `linked-cache-a/${binName}`,
+            })
+            expect(readLink).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            const readSibling = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'custom-cache-a/normal-sibling.txt',
+            })
+            expect(readSibling).toMatchObject({
+                success: true,
+                content: Buffer.from('sibling-readable').toString('base64'),
+            })
+
+            const listCacheDir = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceListDirectory, {
+                cwd: rootDir,
+                path: 'custom-cache-a/generated-media',
+            })
+            expect(listCacheDir.success).toBe(false)
+
+            const listParent = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceListDirectory, {
+                cwd: rootDir,
+                path: 'custom-cache-a',
+            })
+            expect(listParent.success).toBe(true)
+            expect((listParent.entries as Array<{ name: string }>).map((e) => e.name)).toEqual(['normal-sibling.txt'])
+
+            const listRoot = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceListDirectory, {
+                cwd: rootDir,
+                path: '',
+            })
+            expect(listRoot.success).toBe(true)
+            expect((listRoot.entries as Array<{ name: string }>).map((e) => e.name)).not.toContain('linked-cache-a')
+
+            const statSnapshot = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
+                cwd: rootDir,
+                paths: [`custom-cache-a/generated-media/${binName}`],
+            })
+            expect(statSnapshot.success).toBe(false)
+
+            const statMediaDir = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
+                cwd: rootDir,
+                paths: ['custom-cache-a/generated-media'],
+            })
+            expect(statMediaDir.success).toBe(false)
+
+            const rgFiles = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--files', '--hidden', '--no-ignore', '--glob', '*.bin'],
+                fileSearch: { query: 'bin', limit: 20 },
+            })
+            expect(rgFiles.success).toBe(true)
+            expect(String(rgFiles.stdout)).not.toContain(binName!)
+
+            const rgContent = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--hidden', '--no-ignore', 'CROSS_PROCESS_SECRET_BYTES', '.'],
+            })
+            expect(rgContent.success).toBe(true)
+            expect(String(rgContent.stdout)).not.toContain('CROSS_PROCESS_SECRET_BYTES')
+
+            const rgExplicit = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--files', 'custom-cache-a/generated-media'],
+            })
+            expect(rgExplicit.success).toBe(false)
+
+            const rgSibling = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--hidden', '--no-ignore', 'sibling-readable', '.'],
+            })
+            expect(rgSibling.success).toBe(true)
+            expect(String(rgSibling.stdout)).toContain('normal-sibling.txt')
+        } finally {
+            clearGeneratedImages()
+            await flushGeneratedImageDiskWritesForTesting()
+            resetGeneratedMediaSessionForTesting()
+            configuration._setCliApiToken(prevToken)
+            if (prevHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHome
+            if (prevCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevCacheDir
+        }
+    })
 })

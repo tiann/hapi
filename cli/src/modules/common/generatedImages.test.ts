@@ -17,19 +17,23 @@ import {
     detectVideoMimeType,
     flushGeneratedImageDiskWrites,
     flushGeneratedImageDiskWritesForTesting,
+    GENERATED_MEDIA_CACHE_MARKER,
     getGeneratedImage,
     isPathWithinGeneratedMediaCache,
     MAX_GENERATED_IMAGE_BASE64_CHARS,
     MAX_GENERATED_IMAGE_BYTES,
     readBoundedRegularFile,
+    recordPublishedGeneratedImageRef,
     registerGeneratedImage,
     registerGeneratedImageFromAcpBlock,
     registerGeneratedImageFromPath,
     resetGeneratedImageMemoryCacheForTesting,
     resetGeneratedMediaSessionForTesting,
     resolveGeneratedImage,
+    resolvePublishedGeneratedImage,
     safeAcpFileName,
-    setGeneratedMediaSession
+    setGeneratedMediaSession,
+    waitForGeneratedImagePersistence
 } from './generatedImages'
 
 const execFileAsync = promisify(execFile)
@@ -672,5 +676,117 @@ describe('generatedImages', () => {
         expect(await flushGeneratedImageDiskWrites(2_000)).toBe(true)
         resetGeneratedImageMemoryCacheForTesting()
         expect((await resolveGeneratedImage('flush-bounded-check'))?.content).toEqual(bytes)
+    })
+
+    it('writes a private cache marker preserved across pruning/clear and protects marked dirs across configs', async () => {
+        const prevOverride = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        const prevHome = process.env.HAPI_HOME
+        const sharedRoot = await mkdtemp(join(tmpdir(), 'hapi-genimg-marker-'))
+        const processACacheBase = join(sharedRoot, 'process-a-cache')
+        const processBHome = join(sharedRoot, 'process-b-home')
+        const linkToCache = join(sharedRoot, 'link-to-a-cache')
+        try {
+            // Process A writes into a custom cache dir inside the shared workspace.
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = processACacheBase
+            registerGeneratedImage({
+                id: 'marker-check-img',
+                path: 'secret.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]),
+            })
+            await flushGeneratedImageDiskWritesForTesting()
+            const cacheDir = join(processACacheBase, 'generated-media')
+            const markerPath = join(cacheDir, GENERATED_MEDIA_CACHE_MARKER)
+            expect((await stat(markerPath)).isFile()).toBe(true)
+            if (process.platform !== 'win32') {
+                expect((await stat(markerPath)).mode & 0o777).toBe(0o600)
+            }
+
+            // Pruning and clearGeneratedImages must preserve the marker file.
+            for (let index = 0; index < 201; index++) {
+                await writeFile(join(cacheDir, `${index.toString(16).padStart(64, '0')}.bin`), 'x')
+            }
+            registerGeneratedImage({
+                id: 'marker-prune-trigger',
+                path: 'trigger.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from('trigger'),
+            })
+            await flushGeneratedImageDiskWritesForTesting()
+            expect(await readdir(cacheDir)).toContain(GENERATED_MEDIA_CACHE_MARKER)
+            clearGeneratedImages()
+            expect(await readdir(cacheDir)).toContain(GENERATED_MEDIA_CACHE_MARKER)
+
+            // Process B switches back to default HAPI_HOME layout.
+            delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            process.env.HAPI_HOME = processBHome
+            await symlink(cacheDir, linkToCache, process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
+            expect(await isPathWithinGeneratedMediaCache(cacheDir)).toBe(true)
+            expect(await isPathWithinGeneratedMediaCache(join(cacheDir, 'future.bin'))).toBe(true)
+            expect(await isPathWithinGeneratedMediaCache(join(linkToCache, 'nested', 'missing.bin'))).toBe(true)
+            expect(await isPathWithinGeneratedMediaCache(join(processACacheBase, 'sibling.txt'))).toBe(false)
+
+            // Process B's default HAPI_HOME root stays protected even when overridden again.
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = join(sharedRoot, 'other-override')
+            expect(await isPathWithinGeneratedMediaCache(join(processBHome, 'cache', 'generated-media', 'x.bin'))).toBe(true)
+        } finally {
+            clearGeneratedImages()
+            await flushGeneratedImageDiskWritesForTesting()
+            if (prevHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHome
+            if (prevOverride === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevOverride
+            await rm(sharedRoot, { recursive: true, force: true })
+        }
+    })
+
+    it('confirms persistence only when the snapshot is actually readable on disk', async () => {
+        const prevOverride = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        const tempRoot = await mkdtemp(join(tmpdir(), 'hapi-genimg-persist-'))
+        const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7])
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = tempRoot
+            registerGeneratedImage({
+                id: 'persisted-ok',
+                path: 'ok.png',
+                mimeType: 'image/png',
+                bytes,
+            })
+            expect(await waitForGeneratedImagePersistence('persisted-ok')).toBe(true)
+
+            // Publish ref resolves back to the immutable snapshot after memory reset.
+            expect(await recordPublishedGeneratedImageRef('legacy-ok', 'persisted-ok')).toBe(true)
+            resetGeneratedImageMemoryCacheForTesting()
+            expect((await resolvePublishedGeneratedImage('legacy-ok'))?.id).toBe('persisted-ok')
+
+            // Queue-full skip must report persisted === false.
+            const large = Buffer.alloc(16 * 1024 * 1024)
+            large.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+            for (let i = 0; i < 6; i++) {
+                registerGeneratedImage({ id: `fill-${i}`, path: `fill-${i}.png`, mimeType: 'image/png', bytes: large })
+            }
+            registerGeneratedImage({ id: 'skipped-by-queue', path: 'skipped.png', mimeType: 'image/png', bytes: large })
+            expect(await waitForGeneratedImagePersistence('skipped-by-queue')).toBe(false)
+            await flushGeneratedImageDiskWritesForTesting()
+
+            // Disk write failure (cache path blocked by a regular file) must report persisted === false.
+            const blockedBase = join(tempRoot, 'blocked')
+            await rm(blockedBase, { recursive: true, force: true })
+            await writeFile(blockedBase, 'not-a-directory')
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = blockedBase
+            registerGeneratedImage({
+                id: 'write-fail',
+                path: 'fail.png',
+                mimeType: 'image/png',
+                bytes,
+            })
+            expect(await waitForGeneratedImagePersistence('write-fail')).toBe(false)
+        } finally {
+            clearGeneratedImages()
+            await flushGeneratedImageDiskWritesForTesting()
+            if (prevOverride === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevOverride
+            await rm(tempRoot, { recursive: true, force: true })
+        }
     })
 })

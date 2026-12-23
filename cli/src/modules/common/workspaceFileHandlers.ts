@@ -1,5 +1,5 @@
 import { readdir, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import type {
     CommandResponse,
     DirectoryEntry,
@@ -14,10 +14,12 @@ import { normalizeWindowsDriveRoot, resolveThroughDanglingLinks } from '@/api/ma
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
 import {
+    GENERATED_MEDIA_CACHE_MARKER,
+    hasGeneratedMediaCacheMarker,
     isPathWithinGeneratedMediaCache,
     MAX_GENERATED_IMAGE_BYTES,
     readBoundedRegularFile,
-    resolveCanonicalGeneratedMediaCacheDir,
+    resolveCanonicalGeneratedMediaCacheDirs,
 } from './generatedImages'
 import { classifyFileReadError, FileReadFailureError } from './fileReadFailures'
 import { getErrorMessage, rpcError } from './rpcResponses'
@@ -131,18 +133,73 @@ function candidateRipgrepPaths(args: readonly string[]): string[] {
     return candidates
 }
 
-function withExcludedCacheGlob(args: string[], canonicalCwd: string, canonicalCacheRoot: string): string[] {
-    const rel = relative(canonicalCwd, canonicalCacheRoot)
-    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+function argsFollowSymlinks(args: readonly string[]): boolean {
+    for (const arg of args) {
+        if (arg === '--') break
+        if (arg === '--follow' || arg === '-L') return true
+        if (/^-[a-zA-Z]+$/.test(arg) && arg.includes('L')) return true
+    }
+    return false
+}
+
+async function discoverMarkedCacheDirs(cwd: string, args: readonly string[]): Promise<string[]> {
+    const discoveryArgs = [
+        '--files',
+        '--hidden',
+        '--no-ignore',
+        '--no-messages',
+        ...(argsFollowSymlinks(args) ? ['--follow'] : []),
+        '--glob',
+        GENERATED_MEDIA_CACHE_MARKER,
+    ]
+    const result = await runRipgrep(discoveryArgs, { cwd })
+    if (!result.stdout) return []
+    const dirs = new Set<string>()
+    for (const rawLine of result.stdout.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line) continue
+        const normalized = line.replaceAll('\\', '/')
+        const dir = posix.dirname(normalized)
+        if (dir && dir !== '.') {
+            dirs.add(dir)
+        }
+    }
+    return [...dirs]
+}
+
+function withExcludedCacheGlobs(
+    args: string[],
+    canonicalCwd: string,
+    canonicalCacheRoots: readonly string[],
+    markedRelativeDirs: readonly string[],
+): string[] {
+    const excluded = new Set<string>()
+    for (const root of canonicalCacheRoots) {
+        const rel = relative(canonicalCwd, root)
+        if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+            continue
+        }
+        excluded.add(rel.split(sep).join('/'))
+    }
+    for (const dir of markedRelativeDirs) {
+        const normalized = dir.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+        if (normalized && normalized !== '.' && normalized !== '..' && !normalized.startsWith('../')) {
+            excluded.add(normalized)
+        }
+    }
+    if (excluded.size === 0) {
         return args
     }
-    const escaped = escapeRipgrepGlob(rel.split(sep).join('/'))
-    const globArgs = ['--glob', `!${escaped}`, '--glob', `!${escaped}/**`]
+    const globArgs: string[] = []
+    for (const rel of excluded) {
+        const escaped = escapeRipgrepGlob(rel)
+        globArgs.push('--glob', `!${escaped}`, '--glob', `!${escaped}/**`)
+    }
     const separatorIndex = args.indexOf('--')
     if (separatorIndex >= 0) {
         return [...args.slice(0, separatorIndex), ...globArgs, ...args.slice(separatorIndex)]
     }
-    return [...globArgs, ...args]
+    return [...args, ...globArgs]
 }
 
 function isWithinRoot(root: string, target: string): boolean {
@@ -205,18 +262,24 @@ async function resolveWorkspacePath(
 }
 
 async function listDirectory(path: string): Promise<ListDirectoryResponse> {
-    const [entries, canonicalDirPath, canonicalCacheRoot] = await Promise.all([
+    const [entries, canonicalDirPath, canonicalCacheRoots] = await Promise.all([
         readdir(path, { withFileTypes: true }),
         realpath(path).catch(() => resolve(path)),
-        resolveCanonicalGeneratedMediaCacheDir(),
+        resolveCanonicalGeneratedMediaCacheDirs(),
     ])
     const normalizedDirPath = normalizeForCacheComparison(canonicalDirPath)
     const directoryEntries: DirectoryEntry[] = (await Promise.all(
         entries.map(async (entry): Promise<DirectoryEntry | null> => {
             const fullPath = join(path, entry.name)
-            const insideCache = entry.isSymbolicLink()
-                ? await isPathWithinGeneratedMediaCache(fullPath)
-                : isSameOrChildPath(normalizeForCacheComparison(join(normalizedDirPath, entry.name)), canonicalCacheRoot)
+            const normalizedEntryPath = normalizeForCacheComparison(join(normalizedDirPath, entry.name))
+            let insideCache = false
+            if (entry.isSymbolicLink()) {
+                insideCache = await isPathWithinGeneratedMediaCache(fullPath)
+            } else if (canonicalCacheRoots.some((root) => isSameOrChildPath(normalizedEntryPath, root))) {
+                insideCache = true
+            } else if (entry.isDirectory()) {
+                insideCache = await hasGeneratedMediaCacheMarker(fullPath)
+            }
             if (insideCache) {
                 return null
             }
@@ -476,6 +539,7 @@ export function registerWorkspaceFileHandlers(
                 return rpcError('Invalid ripgrep arguments')
             }
 
+            signal?.throwIfAborted()
             const resolved = await resolveWorkspaceCwd(pathPolicy, data.cwd)
             if ('error' in resolved) {
                 return rpcError(resolved.error)
@@ -489,18 +553,20 @@ export function registerWorkspaceFileHandlers(
                     return rpcError(GENERATED_MEDIA_CACHE_ERROR)
                 }
             }
-            const [canonicalCwd, canonicalCacheRoot] = await Promise.all([
-                realpath(resolved.cwd).catch(() => resolved.cwd),
-                resolveCanonicalGeneratedMediaCacheDir(),
-            ])
-            const effectiveArgs = withExcludedCacheGlob(
-                data.args,
-                normalizeForCacheComparison(canonicalCwd),
-                canonicalCacheRoot,
-            )
-
             try {
                 signal?.throwIfAborted()
+                const [canonicalCwd, canonicalCacheRoots, markedRelativeDirs] = await Promise.all([
+                    realpath(resolved.cwd).catch(() => resolved.cwd),
+                    resolveCanonicalGeneratedMediaCacheDirs(),
+                    discoverMarkedCacheDirs(resolved.cwd, data.args),
+                ])
+                signal?.throwIfAborted()
+                const effectiveArgs = withExcludedCacheGlobs(
+                    data.args,
+                    normalizeForCacheComparison(canonicalCwd),
+                    canonicalCacheRoots,
+                    markedRelativeDirs,
+                )
                 const result = data.fileSearch
                     ? await runFileSearch(effectiveArgs, { ...data.fileSearch, cwd: resolved.cwd }, signal)
                     : await runRipgrep(effectiveArgs, { cwd: resolved.cwd })

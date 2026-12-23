@@ -133,6 +133,58 @@ describe('file RPC handlers', () => {
         expect(writeViaLink.reason).toBe('outside-workspace')
     })
 
+    it('blocks reading a custom cache dir created by another process config while keeping sibling files visible', async () => {
+        const prevHome = process.env.HAPI_HOME
+        const processACacheBase = join(rootDir, 'shared-custom-cache')
+        const processBHome = join(rootDir, 'process-b-hapi-home')
+        try {
+            // Process A writes a snapshot under a custom cache dir inside the shared workspace.
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = processACacheBase
+            registerGeneratedImage({
+                id: 'process-a-secret',
+                path: 'secret.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from('process-a-secret-bytes'),
+                sessionId: 'session-test'
+            })
+            await flushGeneratedImageDiskWritesForTesting()
+            await writeFile(join(processACacheBase, 'sibling.txt'), 'visible-sibling')
+
+            const mediaDir = join(processACacheBase, 'generated-media')
+            const binName = (await readdir(mediaDir)).find((name) => name.endsWith('.bin'))
+            expect(binName).toBeTruthy()
+            await symlink(join(mediaDir, binName!), join(rootDir, 'alias-a.bin'), 'file').catch(() => undefined)
+
+            // Process B uses the default HAPI_HOME cache directory instead of Process A's override.
+            delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            process.env.HAPI_HOME = processBHome
+
+            const readDirect = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: `shared-custom-cache/generated-media/${binName}` })
+            })) as { success: boolean; reason?: string }
+            expect(readDirect.success).toBe(false)
+            expect(readDirect.reason).toBe('outside-workspace')
+
+            const readAlias = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'alias-a.bin' })
+            })) as { success: boolean; reason?: string }
+            expect(readAlias.success).toBe(false)
+            expect(readAlias.reason).toBe('outside-workspace')
+
+            const readSibling = JSON.parse(await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'shared-custom-cache/sibling.txt' })
+            })) as { success: boolean; content?: string }
+            expect(readSibling.success).toBe(true)
+            expect(readSibling.content).toBe(Buffer.from('visible-sibling').toString('base64'))
+        } finally {
+            if (prevHome === undefined) delete process.env.HAPI_HOME
+            else process.env.HAPI_HOME = prevHome
+        }
+    })
+
     it('returns file metadata alongside content', async () => {
         const filePath = join(rootDir, 'README.md')
         await writeFile(filePath, '# test')
