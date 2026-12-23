@@ -118,6 +118,9 @@ class WakeupTestBackend {
         return this.agentVersion;
     }
     async flushPendingMessageBuffers(): Promise<void> {}
+    supportsSessionFork(): boolean {
+        return false;
+    }
     supportsSessionResume(): boolean {
         return true;
     }

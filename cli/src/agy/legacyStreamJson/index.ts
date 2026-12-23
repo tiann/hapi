@@ -21,11 +21,12 @@ async function runStreamJsonAgy(session: AgySession, reason: string): Promise<'s
         message: `Antigravity runs without agy acp (${reason}); Steer is not available.`
     });
     // A session that ran on `agy acp` before must not keep the marker that
-    // enables steering.
+    // enables steering, nor offer forks this transport cannot make.
     session.client.updateMetadata((metadata) => {
-        if (metadata.agyProtocol === undefined) return metadata;
+        if (metadata.agyProtocol === undefined && metadata.capabilities?.conversationHistory === undefined) return metadata;
         const { agyProtocol: _acp, ...rest } = metadata;
-        return rest;
+        const { conversationHistory: _history, ...capabilities } = rest.capabilities ?? {};
+        return { ...rest, ...(rest.capabilities ? { capabilities } : {}) };
     });
     return agyHeadlessDriver(session);
 }

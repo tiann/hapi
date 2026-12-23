@@ -106,6 +106,19 @@ class FakeAgyBackend {
     supportsSessionResume(): boolean {
         return true;
     }
+    supportsFork = false;
+    supportsSessionFork(): boolean {
+        return this.supportsFork;
+    }
+    readonly forkCalls: Array<{ sessionId: string; messageId?: string }> = [];
+    readonly closeCalls: string[] = [];
+    async forkSession(config: { sessionId: string }, afterMessageId?: string): Promise<string> {
+        this.forkCalls.push({ sessionId: config.sessionId, ...(afterMessageId ? { messageId: afterMessageId } : {}) });
+        return 'agy-conv-fork';
+    }
+    async closeSession(sessionId: string): Promise<void> {
+        this.closeCalls.push(sessionId);
+    }
     supportsAntigravitySystemPromptAppend(): boolean {
         return this.supportsSystemPromptAppend;
     }
@@ -4014,5 +4027,131 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         } finally {
             await cleanupUploadDir(client.sessionId);
         }
+    });
+});
+
+describe('agy conversation history', () => {
+    let brainDir: string;
+    beforeEach(() => {
+        brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-history-'));
+        vi.mocked(probeAgySignIn).mockReset().mockResolvedValue('inconclusive');
+    });
+    afterEach(() => { rmSync(brainDir, { recursive: true, force: true }); });
+
+    type Row = [stepIndex: number, source: string, type: string];
+    const PROMPT = (index: number): Row => [index, 'USER_EXPLICIT', 'USER_INPUT'];
+    const REPLY = (index: number): Row => [index, 'MODEL', 'PLANNER_RESPONSE'];
+
+    function writeTranscript(conversationId: string, rows: Row[]): void {
+        const dir = join(brainDir, conversationId, '.system_generated', 'logs');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'transcript.jsonl'), rows.map(([step_index, source, type]) =>
+            JSON.stringify({ step_index, source, type, status: 'DONE', content: `step ${step_index}` }) + '\n').join(''));
+    }
+
+    function startHistorySession(opts: { resume?: string; metadata?: Record<string, unknown>; supportsFork?: boolean } = {}) {
+        const { session, queue, client } = makeSession(opts.resume ?? null);
+        let metadata: Record<string, unknown> = opts.metadata ?? {};
+        client.updateMetadata.mockImplementation((update: (current: object) => object) => {
+            metadata = update(metadata) as Record<string, unknown>;
+        });
+        client.getMetadata.mockImplementation(() => metadata as never);
+        const backend = new FakeAgyBackend();
+        backend.supportsFork = opts.supportsFork ?? true;
+        const { run } = launch(session, [backend], { brainDir });
+        const turn = async (localId: string, conversationId: string, rows: Row[]) => {
+            const done = sessionEvents(client).filter((event) => (event as { type?: string }).type === 'ready').length;
+            backend.promptScripts.push(async (onUpdate) => {
+                writeTranscript(conversationId, rows);
+                onUpdate({ type: 'text', text: 'answer' });
+                onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            });
+            queue.push(localId, REVIEW, localId);
+            await vi.waitFor(() => expect(
+                sessionEvents(client).filter((event) => (event as { type?: string }).type === 'ready').length
+            ).toBeGreaterThan(done));
+        };
+        const rpc = (method: string, payload: unknown = {}) => client.rpcHandlerManager.handlers.get(method)!(payload);
+        const stop = async () => { queue.close(); await run; };
+        const started = () => vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
+        return { backend, client, metadata: () => metadata, turn, rpc, stop, started };
+    }
+
+    it('forks after the turn before the selected message', async () => {
+        const h = startHistorySession();
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+
+        expect(h.metadata()).toMatchObject({
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true } },
+            conversationHistoryPoints: { m2: true },
+            conversationHistoryIndexes: { m2: 2 }
+        });
+        expect(h.metadata().conversationHistoryPoints).not.toHaveProperty('m1');
+        await expect(h.rpc(RPC_METHODS.ForkConversation, { messageLocalId: 'm2' })).resolves.toEqual({ nativeSessionId: 'agy-conv-fork' });
+        await expect(h.rpc(RPC_METHODS.ForkConversation)).resolves.toEqual({ nativeSessionId: 'agy-conv-fork' });
+        await expect(h.rpc(RPC_METHODS.ForkConversation, { messageLocalId: 'm1' })).rejects.toThrow('No native history point');
+        expect(h.backend.forkCalls).toEqual([
+            { sessionId: 'agy-conv-new', messageId: 'step-2' },
+            { sessionId: 'agy-conv-new' }
+        ]);
+        // The child runs in its own agy process, so this one lets go of it.
+        expect(h.backend.closeCalls).toEqual(['agy-conv-fork', 'agy-conv-fork']);
+        await h.stop();
+    });
+
+    it('records the first message of a fork child, whose transcript omits the inherited steps', async () => {
+        const h = startHistorySession({
+            resume: 'child',
+            metadata: { conversationHistoryPoints: { m2: true }, conversationHistoryIndexes: { m2: 2 } }
+        });
+        await h.turn('m3', 'child', [PROMPT(5), REPLY(7)]);
+        expect(h.metadata().conversationHistoryIndexes).toEqual({ m2: 2, m3: 4 });
+        await h.stop();
+    });
+
+    it('drops the recorded points when agy could not resume the conversation', async () => {
+        const { session, queue, client } = makeSession('gone');
+        let metadata: Record<string, unknown> = { conversationHistoryPoints: { m2: true }, conversationHistoryIndexes: { m2: 2 } };
+        client.updateMetadata.mockImplementation((update: (current: object) => object) => {
+            metadata = update(metadata) as Record<string, unknown>;
+        });
+        const backend = new FakeAgyBackend();
+        backend.supportsFork = true;
+        backend.resumeError = new Error('not found');
+        const { run } = launch(session, [backend], { brainDir });
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
+        await vi.waitFor(() => expect(metadata).toHaveProperty('capabilities.conversationHistory.forkCurrent', true));
+        expect(metadata).not.toHaveProperty('conversationHistoryPoints');
+        expect(metadata).not.toHaveProperty('conversationHistoryIndexes');
+        queue.close();
+        await run;
+    });
+
+    it('offers no fork when agy does not advertise it', async () => {
+        const h = startHistorySession({
+            supportsFork: false,
+            metadata: { capabilities: { conversationHistory: { forkCurrent: true } } }
+        });
+        await h.started();
+        await vi.waitFor(() => expect(h.metadata().capabilities).toEqual({}));
+        await h.stop();
+    });
+
+    it('refuses to fork while a turn runs', async () => {
+        const h = startHistorySession();
+        await h.started();
+        let finish!: () => void;
+        h.backend.promptScripts.push(async (onUpdate) => {
+            await new Promise<void>((resolve) => { finish = resolve; });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const pending = h.turn('m1', 'agy-conv-new', []);
+        await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+        await expect(h.rpc(RPC_METHODS.ForkConversation)).rejects.toThrow('Session is busy');
+        finish();
+        await pending;
+        expect(h.backend.forkCalls).toEqual([]);
+        await h.stop();
     });
 });
