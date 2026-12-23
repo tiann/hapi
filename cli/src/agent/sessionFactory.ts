@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { ApiClient } from '@/api/api'
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentState, MachineMetadata, Metadata, Session } from '@/api/types'
-import { getInstalledCliMtimeMs, notifyRunnerSessionStarted } from '@/runner/controlClient'
+import { getInstalledCliMtimeMs, notifyRunnerSessionStarted, startedCliMtimeMs as processStartedCliMtimeMs } from '@/runner/controlClient'
 import { readSettings } from '@/persistence'
 import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
@@ -125,6 +125,7 @@ export function buildSessionMetadata(options: {
         path: options.workingDirectory,
         host: process.env.HAPI_HOSTNAME || os.hostname(),
         version: packageJson.version,
+        startedCliMtimeMs: processStartedCliMtimeMs,
         os: os.platform(),
         machineId: options.machineId,
         homeDir: os.homedir(),

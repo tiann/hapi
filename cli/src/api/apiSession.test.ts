@@ -2547,3 +2547,30 @@ describe('ApiSessionClient after session-end', () => {
         }
     })
 })
+
+describe('ApiSessionClient background task snapshot', () => {
+    it('repeats the latest snapshot before the heartbeat when it reconnects', () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        client.keepAlive(false, 'remote')
+        client.sendClaudeSessionMessage({
+            type: 'system',
+            subtype: 'background_tasks_changed',
+            uuid: 'snapshot-1',
+            tasks: [{ task_id: 'bg-1', task_type: 'shell', description: 'build' }]
+        } as never)
+        socket.connected = false
+        socket.trigger('disconnect', 'transport close')
+        socket.emitted.length = 0
+        socket.triggerConnect()
+
+        try {
+            expect(socket.emitted.map((entry) => entry.event)
+                .filter((event) => event === 'message' || event === 'session-alive')).toEqual(['message', 'session-alive'])
+            expect(JSON.stringify(socket.emitted.find((entry) => entry.event === 'message'))).toContain('bg-1')
+        } finally {
+            client.close()
+        }
+    })
+})
