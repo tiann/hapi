@@ -587,3 +587,91 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         expect(metadata.claudeSessionId).toBe(next)
     })
 })
+
+describe('Session pending-fork recovery metadata (#1934 follow-up)', () => {
+    it('does not clear pending-fork recovery when markFreshMaterialized runs from the fork-SOURCE probe, not the child transcript', () => {
+        const child = 'ffffffff-6666-4666-8666-666666666666'
+        const { session, metadata } = makeSession({ sessionId: null })
+        session.onSessionFound(child)
+        metadata.claudePendingForkSourceId = 'source-transcript-id'
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        // onResumeTranscriptFound fires when the fork SOURCE transcript is
+        // found during the probe that precedes --fork-session -- not when
+        // the child's own transcript materializes.
+        session.markFreshMaterialized()
+
+        expect(metadata.claudePendingForkSourceId).toBe('source-transcript-id')
+        expect(metadata.claudePendingForkResumeAt).toBe('2026-01-01T00:00:00.000Z')
+    })
+
+    it('does not clear pending-fork recovery merely because the child id gets adopted into metadata', () => {
+        const source = '11111111-1111-4111-8111-111111111111'
+        const child = 'aaaaaaaa-7777-4777-8777-777777777777'
+        const { session, metadata } = makeSession({
+            sessionId: source,
+            claudeArgs: ['--resume', source, '--fork-session']
+        })
+        metadata.claudePendingForkSourceId = source
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+        session.armResumeGuard(source, true)
+
+        session.onSessionFound(child, { forkedFrom: source })
+
+        expect(metadata.claudeSessionId).toBe(child)
+        expect(metadata.claudePendingForkSourceId).toBe(source)
+        expect(metadata.claudePendingForkResumeAt).toBe('2026-01-01T00:00:00.000Z')
+    })
+
+    it('clears pending-fork recovery once noteTranscriptMaterialized confirms the matching CHILD transcript', () => {
+        const child = 'bbbbbbbb-8888-4888-8888-888888888888'
+        const { session, metadata } = makeSession({ sessionId: null })
+        session.onSessionFound(child)
+        metadata.claudePendingForkSourceId = 'source-transcript-id'
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        session.noteTranscriptMaterialized(child)
+
+        expect(metadata.claudePendingForkSourceId).toBeUndefined()
+        expect(metadata.claudePendingForkResumeAt).toBeUndefined()
+        expect(metadata.claudeAwaitingTranscript).toBeUndefined()
+    })
+
+    it('does not clear pending-fork recovery when a mismatched transcript id arrives', () => {
+        const child = 'cccccccc-9999-4999-8999-999999999999'
+        const unrelated = 'dddddddd-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        const { session, metadata } = makeSession({ sessionId: null })
+        session.onSessionFound(child)
+        metadata.claudePendingForkSourceId = 'source-transcript-id'
+
+        session.noteTranscriptMaterialized(unrelated)
+
+        expect(metadata.claudePendingForkSourceId).toBe('source-transcript-id')
+    })
+
+    it('drops pending-fork recovery when /clear adopts a replacement id', () => {
+        const child = 'eeeeeeee-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+        const afterClear = 'ffffffff-cccc-4ccc-8ccc-cccccccccccc'
+        const { session, metadata } = makeSession({ sessionId: child })
+        metadata.claudePendingForkSourceId = 'source-transcript-id'
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        session.acceptContextReset(afterClear)
+
+        expect(metadata.claudeSessionId).toBe(afterClear)
+        expect(metadata.claudePendingForkSourceId).toBeUndefined()
+        expect(metadata.claudePendingForkResumeAt).toBeUndefined()
+    })
+
+    it('drops pending-fork recovery when /clear retires the id without a replacement', () => {
+        const child = 'abababab-dddd-4ddd-8ddd-dddddddddddd'
+        const { session, metadata } = makeSession({ sessionId: child })
+        metadata.claudePendingForkSourceId = 'source-transcript-id'
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        session.clearSessionId()
+
+        expect(metadata.claudePendingForkSourceId).toBeUndefined()
+        expect(metadata.claudePendingForkResumeAt).toBeUndefined()
+    })
+})

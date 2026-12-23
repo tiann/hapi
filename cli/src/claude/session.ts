@@ -205,18 +205,31 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             && this.unmaterializedFreshId === sessionId.trim();
     };
 
-    /** The fresh id now has a usable transcript; later launches must resume it. */
+    /**
+     * The fresh id now has a usable transcript; later launches must resume it.
+     * Does not drop pending-fork recovery: a source-transcript probe before
+     * `--fork-session` is not evidence that the child transcript exists.
+     */
     markFreshMaterialized = (): void => {
-        const metadata = this.client.getMetadata?.();
         const awaiting = this.unmaterializedFreshId != null
-            || metadata?.claudeAwaitingTranscript === true;
-        const pendingFork = typeof metadata?.claudePendingForkSourceId === 'string'
-            && metadata.claudePendingForkSourceId.trim().length > 0;
+            || this.client.getMetadata?.()?.claudeAwaitingTranscript === true;
         this.unmaterializedFreshId = null;
-        if (!awaiting && !pendingFork) {
+        if (!awaiting) {
             return;
         }
         this.client.updateMetadata((current) => omitClaudeAwaitingTranscript(current));
+    };
+
+    /** Drop pending-fork recovery after the child transcript is verified, or on /clear. */
+    clearPendingForkRecovery = (): void => {
+        const metadata = this.client.getMetadata?.();
+        if (
+            metadata?.claudePendingForkSourceId === undefined
+            && metadata?.claudePendingForkResumeAt === undefined
+        ) {
+            return;
+        }
+        this.client.updateMetadata((current) => omitClaudePendingFork(current));
     };
 
     /**
@@ -235,6 +248,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             return;
         }
         this.markFreshMaterialized();
+        this.clearPendingForkRecovery();
     };
 
     /**
@@ -380,11 +394,11 @@ export class Session extends AgentSessionBase<EnhancedMode> {
                 previous,
                 ''
             );
-            return omitClaudeAwaitingTranscript({
+            return omitClaudePendingFork(omitClaudeAwaitingTranscript({
                 ...metadata,
                 claudeSessionId: undefined,
                 ...(history.length > 0 ? { claudeSessionIdHistory: history } : {})
-            });
+            }));
         });
         logger.debug('[Session] Session ID cleared');
     };
@@ -413,7 +427,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
             );
             const next = withNativeSessionId(metadata, 'claude', sessionId);
             const withHistory = history.length > 0 ? { ...next, claudeSessionIdHistory: history } : next;
-            return { ...withHistory, claudeAwaitingTranscript: true };
+            return omitClaudePendingFork({ ...withHistory, claudeAwaitingTranscript: true });
         });
         logger.debug(`[Session] Context reset adopted ${sessionId}`);
         this.notifySessionFoundListeners(sessionId);
@@ -453,15 +467,21 @@ export class Session extends AgentSessionBase<EnhancedMode> {
 }
 
 function omitClaudeAwaitingTranscript(metadata: Metadata): Metadata {
+    if (metadata.claudeAwaitingTranscript === undefined) {
+        return metadata;
+    }
+    const { claudeAwaitingTranscript: _cleared, ...rest } = metadata;
+    return rest;
+}
+
+function omitClaudePendingFork(metadata: Metadata): Metadata {
     if (
-        metadata.claudeAwaitingTranscript === undefined
-        && metadata.claudePendingForkSourceId === undefined
+        metadata.claudePendingForkSourceId === undefined
         && metadata.claudePendingForkResumeAt === undefined
     ) {
         return metadata;
     }
     const {
-        claudeAwaitingTranscript: _cleared,
         claudePendingForkSourceId: _forkSource,
         claudePendingForkResumeAt: _forkBoundary,
         ...rest
