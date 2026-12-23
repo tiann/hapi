@@ -9,8 +9,7 @@ import type { Session, SessionContentMatch, SessionMetadataSummary } from '@/typ
 import type { ConversationOutlineItem } from '@/chat/outline'
 import {
     findConversationMessageAnchor,
-    findConversationMessageTextRange,
-    getConversationMessageAnchorId
+    findConversationMessageTextRange
 } from '@/chat/outline'
 import { formatMessageTimestampTitle, formatOutlineTimestamp } from '@/chat/presentation'
 import {
@@ -176,6 +175,10 @@ const SEARCH_TARGET_QUERY_RETRY_DELAY_MS = 75
 const MAX_SEARCH_TARGET_QUERY_RETRIES = 80
 const MAX_SEARCH_TARGET_CONTEXT_RETRIES = 3
 const MAX_SEARCH_TARGET_RENDER_RETRIES = 120
+// Longest wait for a running load to finish, or for a loaded context to render.
+const OUTLINE_JUMP_WAIT_MS = MAX_SEARCH_TARGET_RENDER_RETRIES * SEARCH_TARGET_QUERY_RETRY_DELAY_MS
+// Late layout (markdown, images) moves the target after the first scroll.
+const OUTLINE_JUMP_REALIGN_DELAYS_MS = [250, 600, 1_200] as const
 const SEARCH_TARGET_SCROLL_DELAYS_MS = [
     0, 16, 50, 120, 250, 500, 900, 1400, 2200, 3500, 5000, 7000,
     10_000, 15_000, 22_000, 30_000, 45_000
@@ -226,13 +229,6 @@ type ScrollIntent = {
     isNearBottom: boolean
     isScrollingUp: boolean
     isScrollingDown: boolean
-}
-
-type LocateOutlineTargetOptions = {
-    targetMessageId: string
-    findTarget: (anchorId: string) => HTMLElement | null
-    hasMoreMessages: () => boolean
-    loadOlderPreservingScroll: () => Promise<boolean>
 }
 
 export function getScrollIntent(params: {
@@ -384,19 +380,6 @@ export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor)
     const targetRect = target.getBoundingClientRect()
     viewport.scrollTop += targetRect.top - viewportRect.top - anchor.topOffset
     return true
-}
-
-export async function locateOutlineTargetMessage(options: LocateOutlineTargetOptions): Promise<HTMLElement | null> {
-    const anchorId = getConversationMessageAnchorId(options.targetMessageId)
-    let target = options.findTarget(anchorId)
-    while (!target && options.hasMoreMessages()) {
-        const loaded = await options.loadOlderPreservingScroll()
-        if (!loaded) {
-            break
-        }
-        target = options.findTarget(anchorId)
-    }
-    return target
 }
 
 function createSearchMatchMarkerElement(sourceMessageId: string | null): HTMLElement {
@@ -1043,6 +1026,9 @@ export function HappyThread(props: {
     const searchTargetScrollTimersRef = useRef<number[]>([])
     const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
     const preserveSearchTargetScrollOnReleaseRef = useRef(false)
+    // Each outline click takes the next run id; an older run that wakes up from
+    // a request or timer sees a different id and drops its result.
+    const outlineJumpRef = useRef({ runId: 0, active: false })
     const pendingRequestTargetCleanupTimerRef = useRef<number | null>(null)
 
     // Smart scroll state: enabled only while the user is intentionally at the bottom.
@@ -1303,6 +1289,11 @@ export function HappyThread(props: {
         }
         clearSearchTargetScrollTimers()
     }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers])
+    const cancelOutlineJump = useCallback(() => {
+        const wasActive = outlineJumpRef.current.active
+        outlineJumpRef.current = { runId: outlineJumpRef.current.runId + 1, active: false }
+        if (wasActive) setIsLocatingSearchTarget(false)
+    }, [])
     const dismissSearchTarget = useCallback(() => {
         releaseSearchTargetHistoryLock()
         setActiveSearchMatchId(null)
@@ -1915,6 +1906,7 @@ export function HappyThread(props: {
     // Scroll to bottom handler for the indicator button
     const scrollToBottom = useCallback(() => {
         userCancelledInitialTailRef.current = false
+        cancelOutlineJump()
         if (activeSearchTargetId) {
             dismissSearchTarget()
         } else {
@@ -1944,7 +1936,7 @@ export function HappyThread(props: {
         } else {
             onViewModeChangeRef.current('tail')
         }
-    }, [activeSearchTargetId, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
+    }, [activeSearchTargetId, cancelOutlineJump, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
 
     // Reset state when session changes
     useLayoutEffect(() => {
@@ -2059,6 +2051,8 @@ export function HappyThread(props: {
     useLayoutEffect(() => {
         const targetMessageId = activeSearchTargetId
         if (!targetMessageId) {
+            // An outline jump holds the same lock while its context loads.
+            if (outlineJumpRef.current.active) return
             const preserveScrollTimers = preserveSearchTargetScrollOnReleaseRef.current
                 || searchTargetScrollCleanupTimerRef.current !== null
             preserveSearchTargetScrollOnReleaseRef.current = false
@@ -2118,6 +2112,7 @@ export function HappyThread(props: {
             || previous.messageQuery !== targetSearchQuery
             || previous.requestId !== props.searchRequestId
         ) {
+            cancelOutlineJump()
             clearSearchTargetRetryTimer()
             clearSearchTargetMarker()
             clearSearchTargetScrollTimers()
@@ -2304,6 +2299,7 @@ export function HappyThread(props: {
         })
     }, [
         activeSearchTargetId,
+        cancelOutlineJump,
         clearInitialScrollTimers,
         clearSearchTargetMarker,
         clearSearchTargetRetryTimer,
@@ -2329,6 +2325,7 @@ export function HappyThread(props: {
     useEffect(() => {
         return () => {
             historyLoaderRef.current.runId += 1
+            outlineJumpRef.current.runId += 1
             clearInitialScrollTimers()
             clearSearchTargetMarker()
             clearSearchTargetScrollTimers()
@@ -2667,24 +2664,89 @@ export function HappyThread(props: {
         return requestOlder('consumer')
     }, [requestOlder])
 
-    const loadOlderForOutline = useCallback(async (): Promise<boolean> => {
-        return await loadOlderFromConsumer() === 'loaded'
-    }, [loadOlderFromConsumer])
-
     const handleOutlineSelect = useCallback(async (item: ConversationOutlineItem) => {
-        const target = await locateOutlineTargetMessage({
-            targetMessageId: item.targetMessageId,
-            findTarget: (anchorId) => document.getElementById(anchorId),
-            hasMoreMessages: () => hasMoreMessagesRef.current,
-            loadOlderPreservingScroll: loadOlderForOutline
-        })
-        if (target) {
-            target.scrollIntoView({ block: 'start', behavior: 'smooth' })
-            autoScrollEnabledRef.current = false
+        const runId = outlineJumpRef.current.runId + 1
+        const isCurrent = () => outlineJumpRef.current.runId === runId
+        const waitUntil = async (ready: () => boolean): Promise<boolean> => {
+            const deadline = Date.now() + OUTLINE_JUMP_WAIT_MS
+            while (isCurrent()) {
+                if (ready()) return true
+                if (Date.now() >= deadline) return false
+                await new Promise((resolve) => window.setTimeout(resolve, SEARCH_TARGET_QUERY_RETRY_DELAY_MS))
+            }
+            return false
         }
+        const messageId = item.targetMessageId.replace(/^user-text:/, '')
+        const findTarget = () => findConversationMessageAnchor(messageId)
+        const isIdle = () => !isSyncingTailRef.current && !isLoadingMoreRef.current && !pendingLoadPromiseRef.current
+
+        // Own the viewport like a search target: no tail pinning, automatic
+        // coverage or anchor restore may move it while the jump is under way.
+        const wasFollowingTail = isFollowingTail()
+        releaseSearchTargetHistoryLock()
+        cancelActiveHistoryLoad()
+        clearInitialScrollTimers()
+        initialScrollDeadlineRef.current = 0
+        userCancelledInitialTailRef.current = true
+        outlineJumpRef.current = { runId, active: true }
+        searchTargetHistoryLockRef.current = true
+        tailScrollInProgressRef.current = false
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
+        pendingForwardAnchorRef.current = null
         props.onOutlineItemClick?.(item)
         props.onOutlineOpenChange(false)
-    }, [loadOlderForOutline, props.onOutlineItemClick, props.onOutlineOpenChange])
+
+        const wasRendered = findTarget() !== null
+        if (!wasRendered) setIsLocatingSearchTarget(true)
+        for (
+            let attempt = 0;
+            !findTarget() && props.onLoadMessageContext && attempt <= MAX_SEARCH_TARGET_CONTEXT_RETRIES;
+            attempt += 1
+        ) {
+            if (!await waitUntil(isIdle)) break
+            // The page we waited for may already have brought the target in.
+            if (findTarget()) break
+            onViewModeChangeRef.current('history')
+            const loaded = await props.onLoadMessageContext(messageId).catch(() => false)
+            if (!isCurrent()) return
+            if (loaded) {
+                await waitUntil(() => findTarget() !== null)
+                break
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, SEARCH_TARGET_QUERY_RETRY_DELAY_MS))
+        }
+        if (!isCurrent()) return
+        outlineJumpRef.current.active = false
+        setIsLocatingSearchTarget(false)
+
+        if (!findTarget()) {
+            releaseSearchTargetHistoryLock()
+            if (wasFollowingTail) {
+                autoScrollEnabledRef.current = true
+                atBottomRef.current = true
+                onViewModeChangeRef.current('tail')
+                scrollToBottomInstant()
+            }
+            return
+        }
+        onViewModeChangeRef.current('history')
+        pendingForwardAnchorRef.current = null
+        const align = () => findTarget()?.scrollIntoView({ block: 'start', behavior: wasRendered ? 'smooth' : 'auto' })
+        align()
+        // Reader input cancels these, exactly like search-target recentering.
+        searchTargetScrollTimersRef.current = OUTLINE_JUMP_REALIGN_DELAYS_MS.map((delay) => window.setTimeout(align, delay))
+        releaseSearchTargetHistoryLock({ preserveScrollTimers: true })
+    }, [
+        cancelActiveHistoryLoad,
+        clearInitialScrollTimers,
+        isFollowingTail,
+        props.onLoadMessageContext,
+        props.onOutlineItemClick,
+        props.onOutlineOpenChange,
+        releaseSearchTargetHistoryLock,
+        scrollToBottomInstant
+    ])
 
     useEffect(() => {
         if (searchTargetHistoryLockRef.current) {

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import {
@@ -89,6 +89,12 @@ export function useMessages(
         }
     }, [options.skipInitialTailSync, sessionId])
 
+    const mountedSessionRef = useRef<string | null>(null)
+    useLayoutEffect(() => {
+        mountedSessionRef.current = sessionId
+        return () => { mountedSessionRef.current = null }
+    }, [sessionId])
+
     // Start the initial tail reconciliation in the layout phase so a search
     // target cannot begin a context load in the gap before the tail request
     // invalidates it. HappyThread waits for this state to settle before it
@@ -141,7 +147,13 @@ export function useMessages(
 
     const loadMessageContextForSession = useCallback(async (messageId: string) => {
         if (!api || !sessionId) return false
-        return await loadMessageContext(api, sessionId, messageId)
+        const loaded = await loadMessageContext(api, sessionId, messageId)
+        // Background resyncs would replace the context with the latest page.
+        // Returning to the tail or leaving the session releases the lock.
+        if (loaded && mountedSessionRef.current === sessionId && getMessageWindowState(sessionId).viewMode === 'history') {
+            setMessageWindowTargetLock(sessionId, true)
+        }
+        return loaded
     }, [api, sessionId])
 
     const refetch = useCallback(async () => {

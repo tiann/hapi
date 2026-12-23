@@ -311,3 +311,138 @@ describe('reading up into the start of a reply', () => {
         expect(thread.topRow()).toBe('m3')
     })
 })
+
+describe('jumping to an outline entry', () => {
+    const item = (id: string) => ({
+        id: `outline:user-text:${id}`,
+        targetMessageId: `user-text:${id}`,
+        kind: 'user' as const,
+        label: `prompt ${id}`,
+        createdAt: 1
+    })
+    const flush = () => act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+    })
+    const settle = async (ms: number) => {
+        await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    }
+
+    it('loads the context once and lands on the target without walking older pages', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')] })
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+
+        // A live update while the context is loading must not release the jump.
+        thread.update({}, rows(1, 21))
+        thread.update({ hasMoreNewerMessages: true }, rows(-520, -480))
+        await act(async () => { contextLoaded(true) })
+        await settle(2_000)
+
+        expect(thread.topRow()).toBe('m-500')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+        expect(thread.onLoadMore).not.toHaveBeenCalled()
+        expect(thread.onOutlineOpenChange).toHaveBeenCalledWith(false)
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+    })
+
+    it('does not re-enter tail mode from a programmatic scroll while the jump holds the viewport', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')] })
+        thread.onViewModeChange.mockClear()
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+
+        // Mounting the historical window can clamp the viewport to its bottom;
+        // that programmatic scroll must not read as "the reader is at the tail".
+        thread.scrollTo(1_500)
+        thread.update({ hasMoreNewerMessages: true }, rows(-520, -480))
+        await act(async () => { contextLoaded(true) })
+        await settle(2_000)
+
+        expect(thread.onViewModeChange).not.toHaveBeenCalledWith('tail')
+        expect(thread.topRow()).toBe('m-500')
+    })
+
+    it('scrolls straight to a target that is already rendered', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')] })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await settle(2_000)
+
+        expect(thread.topRow()).toBe('m3')
+        expect(thread.onLoadMessageContext).not.toHaveBeenCalled()
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('history')
+    })
+
+    it('lands on a rendered row that is found through its source id wrapper', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')] })
+        // A grouped/joined card may render the source row under a different
+        // DOM id while carrying the source message id as data, the same way
+        // search resolves a rendered target.
+        const row = thread.viewport.querySelector<HTMLElement>('#hapi-message-user-text\\:m3')!
+        row.id = 'aui-row-3'
+        row.setAttribute('data-hapi-source-message-ids', 'm3')
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await settle(2_000)
+
+        expect(thread.onLoadMessageContext).not.toHaveBeenCalled()
+        expect(thread.topRow()).toBe('m3')
+    })
+
+    it('keeps only the last of two quick clicks', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500'), item('m3')] })
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await act(async () => { contextLoaded(false) })
+        await settle(3_000)
+
+        expect(thread.topRow()).toBe('m3')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for the initial sync, then jumps', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')], isSyncingTail: true })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await settle(1_000)
+        expect(thread.onLoadMessageContext).not.toHaveBeenCalled()
+
+        thread.onLoadMessageContext.mockImplementation(async () => {
+            runtime.rows = rows(-520, -480)
+            runtime.extras = { messagesVersion: 2, historyVersion: 1 }
+            return true
+        })
+        thread.update({ isSyncingTail: false })
+        await settle(200)
+        thread.update({ hasMoreNewerMessages: true })
+        await settle(2_000)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+        expect(thread.topRow()).toBe('m-500')
+    })
+
+    it('gives up after the bounded retries and hands the viewport back', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('gone')] })
+        thread.onLoadMessageContext.mockResolvedValue(false)
+        fireEvent.click(thread.getByRole('button', { name: /prompt gone/ }))
+        await settle(2_000)
+
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(4)
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+        expect(thread.topRow()).toBe('m16')
+        thread.onViewModeChange.mockClear()
+        thread.scrollTo(700)
+        thread.scrollTo(1_500)
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+    })
+})

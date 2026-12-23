@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
@@ -102,5 +102,37 @@ describe('useMessages cachedTailFirstFrame composition', () => {
         expect(result.current.cachedTailFirstFrame).toBe(false)
         expect(result.current.isCatchingUpFromCache).toBe(false)
         expect(result.current.isSyncingTail).toBe(true)
+    })
+
+    it('keeps a loaded context through background resyncs until the reader returns to the tail', async () => {
+        const row = (id: string, seq: number) => ({
+            id, seq, localId: null, createdAt: seq * 1_000, invokedAt: seq * 1_000,
+            content: { role: 'agent', content: { type: 'text', text: id } },
+        }) as unknown as DecryptedMessage
+        const page = (messages: DecryptedMessage[]) => ({
+            messages,
+            page: {
+                direction: 'latest', limit: 20, epoch: 1, reset: false, hasMore: true,
+                nextBeforeAt: messages[0]!.createdAt, nextBeforeSeq: messages[0]!.seq,
+                nextAfterAt: null, nextAfterSeq: null, snapshotHeadAt: 100_000, snapshotHeadSeq: 100,
+            },
+        })
+        const api = {
+            getMessages: vi.fn(async () => page([row('latest', 100)])),
+            getMessageContext: vi.fn(async () => ({ ...page([row('target', 40)]), targetMessageId: 'target' })),
+        } as unknown as ApiClient
+        const { result } = renderHook(() => useMessages(api, tailSessionId))
+        await waitFor(() => expect(result.current.isSyncingTail).toBe(false))
+
+        await act(async () => { expect(await result.current.loadMessageContext('target')).toBe(true) })
+        // HappyThread announces the landed jump by asserting history again.
+        await act(async () => { result.current.setViewMode('history') })
+        await act(async () => { await result.current.refetch() })
+        // Store notifications are throttled, so judge by the request itself.
+        expect(api.getMessages).toHaveBeenCalledTimes(1)
+        expect(result.current.messages.map((message) => message.id)).toEqual(['target'])
+
+        await act(async () => { result.current.setViewMode('tail') })
+        await waitFor(() => expect(result.current.messages.map((message) => message.id)).toEqual(['latest']))
     })
 })

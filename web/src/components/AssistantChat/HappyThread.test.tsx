@@ -11,7 +11,6 @@ import {
     getScrollIntent,
     getScrollToBottomButtonVisibility,
     isNestedScrollEvent,
-    locateOutlineTargetMessage,
     prependMissingUserSnapshot,
     restoreScrollAnchor,
     shouldLoadOlderForViewport,
@@ -584,49 +583,6 @@ describe('top-triggered history loading', () => {
         expect(getPullToLoadState(16)).toBe('pulling')
         expect(getPullToLoadState(63)).toBe('pulling')
         expect(getPullToLoadState(64)).toBe('ready')
-    })
-})
-
-describe('outline target loading', () => {
-    it('loads older messages through the scroll-preserving wrapper until the target appears', async () => {
-        const loadOlderPreservingScroll = vi.fn<() => Promise<boolean>>()
-        let loadCount = 0
-        loadOlderPreservingScroll.mockImplementation(async () => {
-            loadCount += 1
-            return true
-        })
-
-        const findTarget = vi.fn((anchorId: string) => {
-            if (anchorId !== 'hapi-message-user-text:target') {
-                return null
-            }
-            return loadCount >= 2 ? document.createElement('div') : null
-        })
-
-        const target = await locateOutlineTargetMessage({
-            targetMessageId: 'user-text:target',
-            findTarget,
-            hasMoreMessages: () => loadCount < 2,
-            loadOlderPreservingScroll
-        })
-
-        expect(target).toBeInstanceOf(HTMLElement)
-        expect(loadOlderPreservingScroll).toHaveBeenCalledTimes(2)
-        expect(findTarget).toHaveBeenCalledWith('hapi-message-user-text:target')
-    })
-
-    it('stops when history is exhausted before the target is loaded', async () => {
-        const loadOlderPreservingScroll = vi.fn(async () => false)
-
-        const target = await locateOutlineTargetMessage({
-            targetMessageId: 'user-text:missing',
-            findTarget: () => null,
-            hasMoreMessages: () => true,
-            loadOlderPreservingScroll
-        })
-
-        expect(target).toBeNull()
-        expect(loadOlderPreservingScroll).toHaveBeenCalledTimes(1)
     })
 })
 
