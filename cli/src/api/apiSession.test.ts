@@ -2574,3 +2574,23 @@ describe('ApiSessionClient background task snapshot', () => {
         }
     })
 })
+
+describe('ApiSessionClient peer reply waits', () => {
+    it('counts overlapping waits, and one that fails', async () => {
+        const client = new ApiSessionClient('token', createSession())
+        const counts: Array<number | undefined> = []
+        vi.spyOn(client, 'updateMetadata').mockImplementation((handler) => {
+            counts.push(handler({ path: '/', host: 'h' } as never).peerReplyWaits)
+        })
+        try {
+            let reply!: () => void
+            const first = client.trackPeerReplyWait(new Promise<void>((resolve) => { reply = resolve }))
+            await expect(client.trackPeerReplyWait(Promise.reject(new Error('gone')))).rejects.toThrow('gone')
+            reply()
+            await first
+            expect(counts).toEqual([1, 2, 1, 0])
+        } finally {
+            client.close()
+        }
+    })
+})
