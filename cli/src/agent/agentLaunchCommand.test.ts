@@ -3,6 +3,7 @@ import {
     absolutizeEnvPath,
     absolutizePathEntries,
     cursorSpawnEnv,
+    executableCandidates,
     filterEnv,
     pathEnvKey,
 } from './agentLaunchCommand'
@@ -78,6 +79,46 @@ describe('filterEnv', () => {
     it('drops undefined entries so the result is safe to spread into a string-only env', () => {
         const env = { PATH: '/usr/bin', HAPI_UNSET: undefined } as NodeJS.ProcessEnv
         expect(filterEnv(env)).toEqual({ PATH: '/usr/bin' })
+    })
+})
+
+describe('drive-relative win32 PATH entry consistency', () => {
+    it('qualifies a drive-relative entry naming a DIFFERENT drive than the trusted cwd the same way for binary resolution and the child PATH rewrite', () => {
+        // Regression for a Node quirk: win32.resolve(base, other) falls
+        // through to the ambient process cwd, not `base`, when `other`
+        // names a drive different from `base`'s. Before this fix,
+        // executableCandidates (binary resolution) hit that quirk while
+        // absolutizePathEntries (the child's helper PATH) stripped the
+        // drive and rebased against trustedCwd -- two different answers
+        // for the same entry, so a managed shim could resolve to one copy
+        // while its own helper lookup found another.
+        const trustedCwd = 'C:\\trusted'
+        const driveRelativeEntry = 'D:bin'
+
+        const viaExecutableCandidates = executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: driveRelativeEntry,
+            pathExt: '.CMD',
+            cwd: trustedCwd,
+        })
+        const viaAbsolutizePathEntries = absolutizePathEntries(driveRelativeEntry, trustedCwd, 'win32')
+
+        expect(viaExecutableCandidates).toEqual(['C:\\trusted\\bin\\agent.CMD'])
+        expect(viaAbsolutizePathEntries).toBe('C:\\trusted\\bin')
+    })
+
+    it('qualifies a drive-relative command-with-path-separator the same way as a drive-relative PATH entry', () => {
+        // executableCandidates has two qualification sites: the PATH-entry
+        // branch above, and this one -- a relative `command` that already
+        // contains a path separator (e.g. `D:bin\agent.exe`) is resolved
+        // directly instead of searched for on PATH. Same drive-mismatch
+        // quirk, same shared rule.
+        const trustedCwd = 'C:\\trusted'
+        const result = executableCandidates('D:bin\\agent.exe', {
+            platform: 'win32',
+            cwd: trustedCwd,
+        })
+        expect(result).toEqual(['C:\\trusted\\bin\\agent.exe'])
     })
 })
 
