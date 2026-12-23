@@ -126,7 +126,12 @@ export function executableCandidates(
     const cwd = options.cwd ?? process.cwd()
     const env = options.env ?? process.env
     const hasPathSeparator = command.includes('/') || command.includes('\\')
-    const commandPath = pathApi.isAbsolute(command)
+    // win32.isAbsolute('\\Tools') is true, but that path still depends on the
+    // current drive. Qualify those against the trusted resolve cwd.
+    const commandIsAbsolute = isWindows
+        ? isAbsoluteLaunchPath(command, 'win32')
+        : pathApi.isAbsolute(command)
+    const commandPath = commandIsAbsolute
         ? command
         : hasPathSeparator
             ? pathApi.resolve(cwd, command)
@@ -148,7 +153,12 @@ export function executableCandidates(
     return pathValue
         .split(pathDelimiter)
         .filter(Boolean)
-        .flatMap((directory) => extensions.map((extension) => pathApi.join(directory, command + extension)))
+        .flatMap((directory) => {
+            const qualified = isWindows && !isAbsoluteLaunchPath(directory, 'win32')
+                ? pathApi.resolve(cwd, directory)
+                : directory
+            return extensions.map((extension) => pathApi.join(qualified, command + extension))
+        })
 }
 
 export function resolveExecutable(
@@ -160,9 +170,12 @@ export function resolveExecutable(
     const platform = options.platform ?? process.platform
     const pathApi = platform === 'win32' ? win32 : posix
     const cwd = options.cwd ?? process.cwd()
-    const absoluteCandidate = (path: string): string => (
-        pathApi.isAbsolute(path) ? path : pathApi.resolve(cwd, path)
-    )
+    const absoluteCandidate = (path: string): string => {
+        const alreadyAbsolute = platform === 'win32'
+            ? isAbsoluteLaunchPath(path, 'win32')
+            : pathApi.isAbsolute(path)
+        return alreadyAbsolute ? path : pathApi.resolve(cwd, path)
+    }
     const isExecutable = options.isExecutable ?? ((path: string) => {
         try {
             const candidate = absoluteCandidate(path)
@@ -203,13 +216,14 @@ export function absolutizePathEntries(
             const entry = quoted ? rawEntry.slice(1, -1) : rawEntry
             const needsRewrite = !entry
                 || (isWin32 && isWin32DriveRelative(entry))
-                || !pathApi.isAbsolute(entry)
+                || !(isWin32 ? isAbsoluteLaunchPath(entry, 'win32') : pathApi.isAbsolute(entry))
             if (!needsRewrite) {
                 return rawEntry
             }
             const target = isWin32 && isWin32DriveRelative(entry) ? entry.slice(2) : entry
             const resolved = pathApi.resolve(trustedCwd, target)
-            return quoted || resolved.includes(' ') ? `"${resolved}"` : resolved
+            // POSIX PATH lookup treats quotes as part of the directory name.
+            return isWin32 && (quoted || resolved.includes(' ')) ? `"${resolved}"` : resolved
         })
         .join(pathDelimiter)
 }

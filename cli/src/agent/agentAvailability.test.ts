@@ -55,6 +55,17 @@ describe('agent executable resolution', () => {
         ])
     })
 
+    it('qualifies a drive-rooted Windows PATH entry against the trusted resolve cwd', () => {
+        expect(executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: '\\Tools',
+            pathExt: '.CMD',
+            cwd: 'C:\\trusted',
+        })).toEqual([
+            'C:\\Tools\\agent.CMD',
+        ])
+    })
+
     it('resolves a relative PATH entry against the trusted launch cwd', async () => {
         const trusted = await mkdtemp(join(tmpdir(), 'hapi-agent-trusted-'))
         const workspace = await mkdtemp(join(tmpdir(), 'hapi-agent-workspace-'))

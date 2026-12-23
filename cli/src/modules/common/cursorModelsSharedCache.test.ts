@@ -21,6 +21,18 @@ const previousHapiHome = process.env.HAPI_HOME;
 const testHapiHome = mkdtempSync(join(tmpdir(), 'hapi-cursor-models-shared-cache-'));
 process.env.HAPI_HOME = testHapiHome;
 
+const OFFICIAL_CURSOR_AGENT_PS1 = [
+    '$scriptPath = Split-Path -parent $MyInvocation.MyCommand.Definition',
+    'if (Test-Path "$scriptPath\\node.exe") {',
+    '    & "$scriptPath\\node.exe" "$scriptPath\\index.js" $args',
+    '    exit $LASTEXITCODE',
+    '}',
+    '$versionDir = Get-ChildItem -Path "$scriptPath\\versions" -Directory',
+    '$nodePath = "$scriptPath\\versions\\$versionName\\node.exe"',
+    '& "$nodePath" "$scriptPath\\versions\\$versionName\\index.js" $args',
+    ''
+].join('\n');
+
 afterEach(() => {
     _setOnBeforeSharedCursorModelsCacheRenameForTests(null);
     _resetSharedCursorModelsCacheForTests();
@@ -201,7 +213,7 @@ describe('cursorModelsSharedCache', () => {
             const shim = join(root, 'agent.cmd');
             const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
             mkdirSync(payloadDir, { recursive: true });
-            writeFileSync(join(root, 'cursor-agent.ps1'), '# official launcher\n');
+            writeFileSync(join(root, 'cursor-agent.ps1'), OFFICIAL_CURSOR_AGENT_PS1);
             writeFileSync(
                 shim,
                 '@echo off\r\nset "SCRIPT_DIR=%~dp0"\r\nif "%SCRIPT_DIR:~-1%"=="\\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"\r\npowershell -File "%SCRIPT_DIR%\\cursor-agent.ps1" %*\r\n'
@@ -237,7 +249,7 @@ describe('cursorModelsSharedCache', () => {
             const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
             mkdirSync(payloadDir, { recursive: true });
             writeFileSync(shim, '@echo off\r\nrem old\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n');
-            writeFileSync(join(root, 'cursor-agent.ps1'), '# old launcher\n');
+            writeFileSync(join(root, 'cursor-agent.ps1'), OFFICIAL_CURSOR_AGENT_PS1);
             writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
             writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
 
@@ -637,6 +649,37 @@ describe('cursorModelsSharedCache', () => {
                 shim,
                 `@echo off\r\nset "SCRIPT_DIR=%~dp0"\r\nif defined HAPI_CURSOR_OVERRIDE set "SCRIPT_DIR=${other}"\r\npowershell -File "%SCRIPT_DIR%\\cursor-agent.ps1" %*\r\n`
             );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+            rmSync(other, { recursive: true, force: true });
+        }
+    });
+
+    test('refuses identity when a sibling PowerShell launcher delegates to another install', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-ps1-delegate-'));
+        const other = mkdtempSync(join(tmpdir(), 'hapi-cursor-ps1-real-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const unusedPayload = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(unusedPayload, { recursive: true });
+            writeFileSync(join(unusedPayload, 'node.exe'), 'node-unused');
+            writeFileSync(join(unusedPayload, 'index.js'), 'unused-v1');
+            writeFileSync(
+                join(root, 'cursor-agent.ps1'),
+                `& '${join(other, 'cursor-agent.ps1')}' @args\n`
+            );
+            writeFileSync(
+                shim,
+                '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n'
+            );
+
+            const otherPayload = join(other, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(otherPayload, { recursive: true });
+            writeFileSync(join(otherPayload, 'node.exe'), 'node-real');
+            writeFileSync(join(otherPayload, 'index.js'), 'real-v1');
+            writeFileSync(join(other, 'cursor-agent.ps1'), '# real launcher\n');
 
             expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
         } finally {
