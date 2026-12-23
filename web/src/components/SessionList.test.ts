@@ -150,7 +150,7 @@ describe('deduplicateSessionsByAgentId', () => {
     })
 
     it('keeps machine-local agent ids recorded on different machines apart', () => {
-        for (const flavor of ['codex']) {
+        for (const flavor of ['codex', 'hermes']) {
             const sessions = [
                 makeSession({ id: `${flavor}-a`, metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor, machineId: 'machine-a' }), updatedAt: 100 }),
                 makeSession({ id: `${flavor}-b`, metadata: summaryMetadata({ path: '/p', nativeId: 'native-1', flavor, machineId: 'machine-b' }), updatedAt: 200 }),

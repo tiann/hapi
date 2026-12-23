@@ -93,6 +93,7 @@ struct CatalogTests {
 
     @Test func remainingFlavorsMatchTheirDeclaredSets() {
         #expect(permissionModes(forFlavor: "grok") == [.default, .auto, .plan, .bypassPermissions])
+        #expect(permissionModes(forFlavor: "hermes") == [.default, .acceptEdits, .yolo])
         #expect(permissionModes(forFlavor: "opencode") == [.default, .plan, .yolo])
         #expect(permissionModes(forFlavor: "agy") == [.requestReview, .acceptEdits, .plan, .alwaysProceed])
         #expect(permissionModes(forFlavor: "cursor") == [.default, .plan, .ask, .debug, .autoReview, .yolo])
@@ -155,12 +156,12 @@ struct CatalogTests {
     @Test func knownFlavorsMatchAgentFlavorsOrder() {
         #expect(AgentFlavor.knownFlavors.map(\.rawValue) == [
             "agy", "claude", "codex", "dsh", "copilot", "cursor",
-            "gemini", "grok", "kimi", "opencode", "pi",
+            "gemini", "grok", "hermes", "kimi", "opencode", "pi",
         ])
     }
 
     @Test func creatableFlavorsExcludeOnlyGemini() {
-        #expect(AgentFlavor.creatableFlavors.count == 10)
+        #expect(AgentFlavor.creatableFlavors.count == 11)
         #expect(!AgentFlavor.creatableFlavors.contains(.gemini))
         #expect(AgentFlavor.creatableFlavors.contains(.claude))
     }
@@ -179,6 +180,7 @@ struct CatalogTests {
     @Test func flavorLabelsMatchFlavorsTs() {
         #expect(AgentFlavor.agy.displayLabel == "Antigravity")
         #expect(AgentFlavor.grok.displayLabel == "Grok Build")
+        #expect(AgentFlavor.hermes.displayLabel == "Hermes")
         #expect(AgentFlavor.opencode.displayLabel == "OpenCode")
         #expect(AgentFlavor.dsh.displayLabel == "DeepSeek Harness")
         #expect(AgentFlavor.other("x").displayLabel == "Unknown")

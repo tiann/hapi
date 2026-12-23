@@ -9,6 +9,7 @@ public enum MessageStatus: String, Codable, Sendable {
     case sending
     case sent
     case failed
+    case dispatching
     case indeterminate
 }
 
@@ -106,7 +107,7 @@ public final class WindowMessage: Sendable, Equatable {
             createdAt: wire.createdAt,
             invokedAt: wire.invokedAt.map(InvokedAtField.number) ?? .null,
             scheduledAt: wire.scheduledAt,
-            status: status ?? (wire.deliveryState == "indeterminate" ? .indeterminate : nil)
+            status: status ?? (wire.deliveryPending == true ? .dispatching : wire.deliveryState == "indeterminate" ? .indeterminate : nil)
         )
     }
 
@@ -183,7 +184,8 @@ public final class WindowMessage: Sendable, Equatable {
             createdAt: createdAt,
             invokedAt: invokedAt.numberValue,
             scheduledAt: scheduledAt,
-            deliveryState: status == .indeterminate ? "indeterminate" : nil
+            deliveryState: status == .indeterminate || status == .dispatching ? "indeterminate" : nil,
+            deliveryPending: status == .dispatching ? true : nil
         )
     }
 }

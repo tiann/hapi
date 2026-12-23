@@ -4,7 +4,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { MachineStore } from './machineStore'
-import { MessageStore } from './messageStore'
+import { hermesClaimPatterns, hermesClaimTime, MessageStore } from './messageStore'
 import { addMessage } from './messages'
 import { decodeMessageContent } from './contentCodec'
 import { isUserInputMessage } from './sessionUserActivity'
@@ -185,37 +185,41 @@ export class Store {
 
     /**
      * Atomically records a CLI prompt-consumption acknowledgement and returns
-     * the persisted session activity timestamp. A duplicate or sibling-stamped
+     * the persisted activity timestamp and matching IDs. A duplicate or sibling-stamped
      * acknowledgement leaves the session untouched while returning its existing
      * timestamp for replay-safe in-memory cache synchronization.
-     * `activityAt` defaults to `invokedAt`; it advances session activity at
-     * the acknowledgement time, whatever the row's transcript position.
+     * `activityAt` defaults to the persisted invocation time; it advances
+     * session activity at the acknowledgement time, whatever the row's
+     * transcript position.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
         namespace: string,
-        options?: { agentDelivered?: boolean; activityAt?: number }
-    ): { updatedAt: number; consumed: number } {
-        const activityAt = options?.activityAt ?? invokedAt
+        options?: { agentDelivered?: boolean; activityAt?: number; claimId?: string }
+    ): { updatedAt: number; consumed: number; localIds: string[]; invokedAt: number } {
         return this.db.transaction(() => {
             // Which of these rows are actually the operator's prompts? Agent
             // OUTPUT also carries local ids and emits `messages-consumed`
             // (OpenCode compaction summaries via `sendAgentMessage`), and
             // counting those as a delivered reply cleared a live blocker.
             const placeholders = localIds.map(() => '?').join(', ')
+            const claimStates = options?.claimId ? hermesClaimPatterns(options.claimId) : []
             const pending = localIds.length === 0
                 ? []
                 : this.db.prepare(
-                    `SELECT content FROM messages
+                    `SELECT local_id, content, delivery_state FROM messages
                      WHERE session_id = ? AND local_id IN (${placeholders})
-                       AND invoked_at IS NULL`
-                ).all(sessionId, ...localIds) as Array<{ content: string | Uint8Array }>
+                       AND invoked_at IS NULL${claimStates.length ? ' AND (delivery_state GLOB ? OR delivery_state GLOB ?)' : ''}`
+                ).all(sessionId, ...localIds, ...claimStates) as Array<{ local_id: string; content: string | Uint8Array; delivery_state: string }>
+            const matchedIds = claimStates.length ? pending.map(row => row.local_id) : localIds
+            const deliveredAt = claimStates.length ? hermesClaimTime(pending[0]?.delivery_state) ?? invokedAt : invokedAt
+            const activityAt = options?.activityAt ?? deliveredAt
             const operatorPrompts = pending.filter(
                 (row) => isUserInputMessage(decodeMessageContent(row.content))
             ).length
-            const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt, options)
+            const changes = this.messages.markMessagesInvoked(sessionId, matchedIds, deliveredAt, options)
             if (changes > 0) {
                 this.sessions.touchSessionUpdatedAt(sessionId, activityAt, namespace)
             }
@@ -235,7 +239,9 @@ export class Store {
             // local ids, and agent output all deliver nothing (#1717).
             return {
                 updatedAt: session.updatedAt,
-                consumed: operatorPrompts
+                consumed: operatorPrompts,
+                localIds: matchedIds,
+                invokedAt: deliveredAt
             }
         })()
     }

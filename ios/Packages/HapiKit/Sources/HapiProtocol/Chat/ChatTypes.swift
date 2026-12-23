@@ -327,6 +327,7 @@ public struct ToolPermission: Equatable, Sendable {
     public var createdAt: Int?
     public var completedAt: Int?
     public var presentKeys: PresentKeys
+    public var approvalOptions: [String]?
 
     public init(
         id: String,
@@ -339,7 +340,8 @@ public struct ToolPermission: Equatable, Sendable {
         date: Double? = nil,
         createdAt: Int? = nil,
         completedAt: Int? = nil,
-        presentKeys: PresentKeys = []
+        presentKeys: PresentKeys = [],
+        approvalOptions: [String]? = nil
     ) {
         self.id = id
         self.status = status
@@ -352,6 +354,7 @@ public struct ToolPermission: Equatable, Sendable {
         self.createdAt = createdAt
         self.completedAt = completedAt
         self.presentKeys = presentKeys
+        self.approvalOptions = approvalOptions
     }
 
     /// JS `{ ...base, ...seed }`: the seed's value wins for every key the
@@ -368,6 +371,7 @@ public struct ToolPermission: Equatable, Sendable {
         if !seed.presentKeys.contains(.date) { merged.date = base.date }
         if !seed.presentKeys.contains(.createdAt) { merged.createdAt = base.createdAt }
         if !seed.presentKeys.contains(.completedAt) { merged.completedAt = base.completedAt }
+        if seed.approvalOptions == nil { merged.approvalOptions = base.approvalOptions }
         merged.presentKeys = base.presentKeys.union(seed.presentKeys)
         return merged
     }
