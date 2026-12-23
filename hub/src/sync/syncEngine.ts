@@ -683,6 +683,13 @@ export class SyncEngine {
         this.sessionCache.clearSessionLastNotify(sessionId, deliveredAt)
     }
 
+    /** The CLI confirmed that the agent received a prompt. */
+    handlePromptDelivered(sessionId: string, deliveredAt: number, steered: boolean): void {
+        this.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt)
+        // A steered prompt joins the running turn instead of starting one.
+        if (!steered) this.sessionCache.noteTurnPromptDelivered(sessionId, deliveredAt)
+    }
+
     /** @throws {BlockedAckMissingKeyError} see `SessionCache.setSessionBlockedAck`. */
     acknowledgeSessionBlocked(
         sessionId: string,
@@ -3241,7 +3248,8 @@ export class SyncEngine {
         // reply yet. Marking it queued would start a thinking turn that nothing
         // ends, and (#1717) clear the blocked footer for a blocker the operator
         // has not actually answered — cancelling the schedule would leave it
-        // erased. The matured-scheduled path marks it queued when it really is.
+        // erased. Its turn starts when the CLI confirms delivery
+        // (`noteTurnPromptDelivered`).
         const futureScheduled = typeof payload.scheduledAt === 'number'
             && payload.scheduledAt > Date.now()
         if (!futureScheduled) {

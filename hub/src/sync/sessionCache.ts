@@ -260,6 +260,8 @@ export class SessionCache {
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
+    /** When a prompt reached an agent that has not reported thinking yet. */
+    private readonly promptDeliveredAtBySessionId: Map<string, number> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
     /**
      * Last time the hub saw real agent progress per session (tiann/hapi#1820).
@@ -487,6 +489,7 @@ export class SessionCache {
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
+            this.promptDeliveredAtBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
@@ -1252,6 +1255,14 @@ export class SessionCache {
             session.activeTurnStartedAt = null
             this.activeMaintenanceTurnSessionIds.delete(session.id)
         }
+        if (requestedThinking) {
+            const deliveredAt = this.promptDeliveredAtBySessionId.get(session.id)
+            this.promptDeliveredAtBySessionId.delete(session.id)
+            if (!wasThinking && deliveredAt !== undefined
+                && hubNow - deliveredAt <= QUEUED_MESSAGE_THINKING_GRACE_MS) {
+                session.activeTurnStartedAt = deliveredAt
+            }
+        }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
         }
@@ -1408,6 +1419,33 @@ export class SessionCache {
      */
     clearQueuedThinkingGrace(sessionId: string): void {
         this.pendingThinkingUntilBySessionId.delete(sessionId)
+    }
+
+    /**
+     * Records the start of a turn whose prompt was not marked queued while the
+     * agent was idle: a scheduled one, or one that waited out the previous turn.
+     * Agents confirm the prompt shortly before or shortly after they report
+     * thinking, so a delivery to an idle agent is kept for `handleSessionAlive`.
+     */
+    noteTurnPromptDelivered(sessionId: string, deliveredAt: number): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (!session.thinking) {
+            this.promptDeliveredAtBySessionId.set(sessionId, deliveredAt)
+            return
+        }
+        if (session.activeTurnStartedAt != null) return
+        session.activeTurnStartedAt = deliveredAt
+        this.bumpThinkingRevision(session)
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: {
+                activeTurnStartedAt: deliveredAt,
+                thinkingRevision: session.thinkingRevision,
+                hubGeneration: this.hubGeneration
+            } satisfies SessionPatch
+        })
     }
 
     markMessageQueued(
@@ -2735,6 +2773,7 @@ export class SessionCache {
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
+        this.promptDeliveredAtBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
