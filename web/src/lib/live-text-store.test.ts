@@ -41,6 +41,9 @@ describe('live text store', () => {
         // A partial copy was stored first and is still on screen when the settled one arrives.
         completeLiveText('s', { id: 'm2', content: { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 'a', message: 'Hello!' } } } })
         expect(getLiveText('s')[0]?.completedBy).toEqual(['m1', 'm2'])
+        applyLiveText('s', { streamId: 'a', kind: 'text', offset: 0, text: 'Rewritten' })
+        vi.advanceTimersByTime(200)
+        expect(getLiveText('s')[0]?.completedBy).toEqual(['m1', 'm2'])
         expect(wasShownLive('m1')).toBe(true)
         vi.advanceTimersByTime(3_000)
         expect(text()).toEqual([])

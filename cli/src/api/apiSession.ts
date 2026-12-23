@@ -1326,6 +1326,7 @@ if (isReconnect) {
 
     /** Store text that was shown live but never settled, so that it stays in the chat. */
     private storeOpenSnapshots(): void {
+        if (this.idleSnapshotTimer) clearTimeout(this.idleSnapshotTimer)
         for (const [id, body] of this.openSnapshots) {
             this.liveText.complete([id])
             this.storedSnapshotIds.add(id)
@@ -1909,6 +1910,8 @@ if (isReconnect) {
         this.agentTerminalLocalBuffer = ''
         this.agentTerminalActive = false
         this.latestKeepAlive = null
+        if (this.idleSnapshotTimer) clearTimeout(this.idleSnapshotTimer)
+        this.openSnapshots.clear()
         this.rpcHandlerManager.onSocketDisconnect()
         this.terminalManager.closeAll()
         this.socket.disconnect()

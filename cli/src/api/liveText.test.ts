@@ -31,14 +31,16 @@ describe('LiveTextPublisher', () => {
     })
 
     it('sends only what an updated full text adds, and starts over when it was rewritten', () => {
-        const { sent, live, received } = setup()
+        const { sent, end, live, received } = setup()
         live.setWatched(true)
-        for (const text of ['world', 'world!', 'hello world!']) {
+        for (const text of ['world', 'world!', 'hello world!', 'hello']) {
             live.update('a', 'text', text)
             vi.advanceTimersByTime(100)
         }
-        expect(sent.map((delta) => [delta.offset, delta.text])).toEqual([[0, 'world'], [5, '!'], [0, 'hello world!']])
-        expect(received()).toBe('hello world!')
+        expect(sent.map((delta) => [delta.offset, delta.text])).toEqual([[0, 'world'], [5, '!'], [0, 'hello world!'], [0, 'hello']])
+        // Without an end the hub would keep the longer text.
+        expect(end).toHaveBeenCalledTimes(2)
+        expect(received()).toBe('hello')
     })
 
     it('merges while the socket is backed up and never splits a surrogate pair', () => {

@@ -5424,8 +5424,12 @@ describe('cursorAcpRemoteLauncher', () => {
 
         previousOnUpdate!({
             type: 'text',
-            text: 'Error: RetriableError: [canceled] Error'
+            text: 'Error: RetriableError: [canceled] Error',
+            id: 'shown'
         } as AgentMessage);
+        // Its beginning may be on screen; the empty live copy takes it back.
+        expect(vi.mocked(session.client.sendAgentMessage).mock.calls.at(-1)?.[0])
+            .toEqual({ type: 'message', message: '', id: 'shown', live: true });
 
         harness.deferBeforeSend = null;
         releaseSend();

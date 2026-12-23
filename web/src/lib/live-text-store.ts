@@ -86,7 +86,9 @@ export function applyLiveText(sessionId: string, delta: LiveTextDelta): void {
     } else {
         const markdown = new MarkdownBlockSplitter()
         markdown.append(text)
-        streams.set(delta.streamId, { kind: delta.kind, text, markdown, completedBy: [] })
+        // The same object, so that a message that already replaced this stream still hides and ends it.
+        if (current) Object.assign(current, { text, markdown })
+        else streams.set(delta.streamId, { kind: delta.kind, text, markdown, completedBy: [] })
     }
     schedulePublish(sessionId)
 }
