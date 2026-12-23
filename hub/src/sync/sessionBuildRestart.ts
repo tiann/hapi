@@ -42,6 +42,8 @@ export type SessionBuildRestartDeps = {
     waitReasons: (session: Session) => SessionBuildWaitReason[]
     /** False when the runner says that what the session would resume from is gone; `waitReasons` names it from then on. */
     canReturn: (session: Session) => Promise<boolean>
+    /** False while a start that failed has left a process whose conversation is not confirmed. */
+    resumeSettled: (session: Session) => boolean
     /** Run with every other lifecycle action on the session shut out; null when one is already running. */
     exclusive: (sessionId: string, run: () => Promise<RestartOutcome>) => Promise<RestartOutcome> | null
     /** Stop the session and return only once its process is confirmed gone. */
@@ -136,7 +138,7 @@ export class SessionBuildRestarter {
             const machineId = this.machineIdOf(session)
             if (session.metadata?.buildRestart?.state !== 'failed' || !machineId) continue
             // Brought back by hand since.
-            if (session.active && this.outdated(session) === false && !this.maybeEnding(session)) this.save(session, null)
+            if (session.active && this.outdated(session) === false && !this.maybeEnding(session) && this.deps.resumeSettled(session)) this.save(session, null)
             else failedMachines.add(machineId)
         }
 
@@ -305,6 +307,13 @@ export class SessionBuildRestarter {
         const interrupted = () => this.disposed || this.canceled.has(sessionId)
         let session = this.deps.getSession(sessionId)
         if (!session) return { type: 'canceled' }
+        if (session.active && !isBuildRestartInProgress(session.metadata)) {
+            if (!await this.deps.canReturn(session)) return { type: 'deferred' }
+            if (interrupted()) return { type: 'canceled' }
+            // It may have ended meanwhile.
+            session = this.deps.getSession(sessionId)
+            if (!session) return { type: 'canceled' }
+        }
         // Left by a hub that stopped halfway: the stop may already be under way.
         const recovering = isBuildRestartInProgress(session.metadata)
         const starting = recovering && session.metadata?.buildRestart?.state === 'starting'
@@ -319,11 +328,6 @@ export class SessionBuildRestarter {
             this.deps.writeRecord(session, null)
             return { type: 'canceled' }
         }
-
-        if (session.active && !recovering && !await this.deps.canReturn(session)) return { type: 'deferred' }
-        if (interrupted()) return { type: 'canceled' }
-        session = this.deps.getSession(sessionId)
-        if (!session) return { type: 'canceled' }
 
         // From here new prompts are stored and not handed to the old process.
         const record = this.record(session, force)

@@ -597,6 +597,7 @@ export class SyncEngine {
                 && this.canFreshSpawnNeverStartedSession(session, session.id, session.namespace),
             publish: (sessionId, update) => this.sessionCache.noteBuildUpdate(sessionId, update),
             waitReasons: (session) => this.buildRestartWaitReasons(session),
+            resumeSettled: (session) => !this.isPiResumeBlocked(session.id),
             canReturn: async (session) => {
                 const { flavor, machineId, path, homeDir } = session.metadata ?? {}
                 const nativeId = getNativeSessionId(session.metadata, flavor)
