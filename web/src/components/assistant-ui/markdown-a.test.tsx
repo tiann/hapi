@@ -13,8 +13,10 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, cleanup, act, waitFor } from '@testing-library/react'
 import React from 'react'
 import { defaultComponents, classifyScheme, denyOnlyTransform, UriConfirmProvider } from '@/components/assistant-ui/markdown-text'
+import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
+import { encodeBase64 } from '@/lib/utils'
 import type { ApiClient } from '@/api/client'
 
 const navigate = vi.fn()
@@ -245,6 +247,169 @@ describe('markdown <A> component — click handler', () => {
         fireEvent.click(document.querySelector('a')!)
         expect(openSpy).not.toHaveBeenCalled()
         openSpy.mockRestore()
+    })
+})
+
+describe('MarkdownRenderer end-to-end local file:/// links', () => {
+    it('treats POSIX file URIs matching session routes as workspace files', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/sessions', host: 'linux' } })}>
+                    <MarkdownRenderer content={'[inside](file:///sessions/part.3mf) [outside](file:///settings/part.3mf)'} />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+        const href = new URL(screen.getByRole('link', { name: 'inside' }).getAttribute('href')!, 'http://localhost')
+        expect(href.pathname).toBe('/sessions/session-1/file')
+        expect(href.searchParams.get('path')).toBe(encodeBase64('/sessions/part.3mf'))
+        expect(screen.queryByRole('link', { name: 'outside' })).toBeNull()
+    })
+
+    it('routes slash-prefixed Windows artifact paths within the workspace and rejects outside paths', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: 'D:\\3d\\武士刀', host: 'win' } })}>
+                    <MarkdownRenderer
+                        content={'[model](</D:/3d/武士刀/ultra_thin_yellow_dual_tail/model.3mf>) '
+                            + '[image](</D:/3d/武士刀/ultra_thin_yellow_dual_tail/plate_preview.png>) '
+                            + '[outside](</D:/3d/other/model.3mf>)'}
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        for (const [name, path] of [
+            ['model', 'D:/3d/武士刀/ultra_thin_yellow_dual_tail/model.3mf'],
+            ['image', 'D:/3d/武士刀/ultra_thin_yellow_dual_tail/plate_preview.png'],
+        ]) {
+            const link = screen.getByRole('link', { name })
+            const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+            expect(href.pathname).toBe('/sessions/session-1/file')
+            expect(href.searchParams.get('path')).toBe(encodeBase64(path))
+        }
+        expect(screen.queryByRole('link', { name: 'outside' })).toBeNull()
+    })
+
+    it('routes in-workspace file:/// links to FilePathAnchor and keeps out-of-workspace links inert', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: 'D:\\3d', host: 'win' } })}>
+                    <MarkdownRenderer
+                        content={'[result](file:///D:/3d/result.json) and [outside](file:///C:/Windows/win.ini)'}
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const resultLink = screen.getByRole('link', { name: 'result' })
+        const href = new URL(resultLink.getAttribute('href')!, 'https://hapi.example')
+        expect(href.pathname).toBe('/sessions/session-1/file')
+        expect(href.searchParams.get('path')).toBe(encodeBase64('D:/3d/result.json'))
+
+        fireEvent.click(resultLink)
+        expect(navigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId/file',
+            params: { sessionId: 'session-1' },
+            search: {
+                path: encodeBase64('D:/3d/result.json'),
+                origin: 'chat',
+            },
+            resetScroll: false,
+        })
+
+        expect(screen.queryByRole('link', { name: 'outside' })).toBeNull()
+        expect(screen.getByText('outside')).toBeTruthy()
+    })
+
+    it('preserves #, ?, %, and encoded colons in POSIX file:/// links through MarkdownRenderer to FilePathAnchor', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/workspace', host: 'linux' } })}>
+                    <MarkdownRenderer
+                        content={
+                            '[hash](file:///workspace/docs/report%23draft.md) '
+                            + '[query](file:///workspace/docs/report%3Fdraft.md) '
+                            + '[pct](file:///workspace/docs/report%25draft.md) '
+                            + '[colon](file:///workspace/notes.md%3A12) '
+                            + '[line](file:///workspace/notes.md:12) '
+                            + '[both](file:///workspace/notes.md%3A12:4)'
+                        }
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const expectedPaths = [
+            ['hash', '/workspace/docs/report#draft.md'],
+            ['query', '/workspace/docs/report?draft.md'],
+            ['pct', '/workspace/docs/report%draft.md'],
+            ['colon', '/workspace/notes.md:12'],
+            ['line', '/workspace/notes.md'],
+            ['both', '/workspace/notes.md:12'],
+        ] as const
+
+        for (const [name, expectedPath] of expectedPaths) {
+            const link = screen.getByRole('link', { name })
+            const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+            expect(href.pathname).toBe('/sessions/session-1/file')
+            expect(href.searchParams.get('path')).toBe(encodeBase64(expectedPath))
+        }
+    })
+
+    it('preserves literal #, ?, and % in Windows file:/// links through MarkdownRenderer to FilePathAnchor', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: 'D:\\3d', host: 'win' } })}>
+                    <MarkdownRenderer
+                        content={
+                            '[hash](file:///D:/3d/report.md%23draft.md) '
+                            + '[query](file:///D:/3d/report%3Fdraft.md) '
+                            + '[pct](file:///D:/3d/report%25draft.md) '
+                            + '[pct20](file:///D:/3d/report%2520draft.md) '
+                            + '[explicit](D:/3d/foo%20bar.md)'
+                        }
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const expectedPaths = [
+            ['hash', 'D:/3d/report.md#draft.md'],
+            ['query', 'D:/3d/report?draft.md'],
+            ['pct', 'D:/3d/report%draft.md'],
+            ['pct20', 'D:/3d/report%20draft.md'],
+            ['explicit', 'D:/3d/foo bar.md'],
+        ] as const
+
+        for (const [name, expectedPath] of expectedPaths) {
+            const link = screen.getByRole('link', { name })
+            const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+            expect(href.pathname).toBe('/sessions/session-1/file')
+            expect(href.searchParams.get('path')).toBe(encodeBase64(expectedPath))
+        }
+    })
+
+    it('keeps bare file:/// autolinks working with CJK punctuation and wrapping emphasis', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/workspace', host: 'linux' } })}>
+                    <MarkdownRenderer
+                        content={'See file:///workspace/docs/a.md。and **file:///workspace/notes.md%3A12**（说明）'}
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const plainLink = screen.getByRole('link', { name: 'file:///workspace/docs/a.md' })
+        const plainHref = new URL(plainLink.getAttribute('href')!, 'https://hapi.example')
+        expect(plainHref.pathname).toBe('/sessions/session-1/file')
+        expect(plainHref.searchParams.get('path')).toBe(encodeBase64('/workspace/docs/a.md'))
+
+        const boldLink = screen.getByRole('link', { name: 'file:///workspace/notes.md%3A12' })
+        const boldHref = new URL(boldLink.getAttribute('href')!, 'https://hapi.example')
+        expect(boldHref.pathname).toBe('/sessions/session-1/file')
+        expect(boldHref.searchParams.get('path')).toBe(encodeBase64('/workspace/notes.md:12'))
+        expect(boldLink.closest('strong')).not.toBeNull()
     })
 })
 
