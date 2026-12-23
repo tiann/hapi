@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isMuseaiOperatingMode, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isCopilotAgentMode, isMachineScopedNativeIdField, isMuseaiOperatingMode, isPermissionMode, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -1265,7 +1265,10 @@ export class SessionCache {
         // The agent says it's idle: whatever it does next is a new turn.
         if (!requestedThinking) this.forgetInterruptedTurn(session.id)
         const resumedInterruptedTurn = this.recordTurn(session, wasThinking, hubNow, 'agent', 'idle')
-        if (payload.permissionMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'permissionMode', t)) {
+        // Same unvalidated-boundary shape as museaiMode below — session-alive
+        // has no schema validation, and preferredPermissionMode is a closed
+        // enum in the strict Metadata schema.
+        if (payload.permissionMode !== undefined && isPermissionMode(payload.permissionMode) && !this.isStaleRuntimeKeepAlive(session.id, 'permissionMode', t)) {
             session.permissionMode = payload.permissionMode
             this.persistPreferredPermissionMode(session, payload.permissionMode)
         }
@@ -1304,7 +1307,10 @@ export class SessionCache {
         if (payload.collaborationMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'collaborationMode', t)) {
             session.collaborationMode = payload.collaborationMode
         }
-        if (payload.copilotAgentMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'copilotAgentMode', t)) {
+        // Same unvalidated-boundary shape as museaiMode below — session-alive
+        // has no schema validation, and preferredCopilotAgentMode is a closed
+        // enum in the strict Metadata schema.
+        if (payload.copilotAgentMode !== undefined && isCopilotAgentMode(payload.copilotAgentMode) && !this.isStaleRuntimeKeepAlive(session.id, 'copilotAgentMode', t)) {
             session.copilotAgentMode = payload.copilotAgentMode
             this.persistPreferredCopilotAgentMode(session, payload.copilotAgentMode)
         }
