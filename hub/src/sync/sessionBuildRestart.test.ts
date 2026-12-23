@@ -635,7 +635,7 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.processes.get('a')).toBe(NEW)
     })
 
-    it('stops a replacement whose start was never confirmed before it deletes the session', async () => {
+    it.each(['starting', 'failed'])('stops a replacement whose start was never confirmed before it deletes the session (%s)', async (state) => {
         world.session('a')
         pastBoot()
         const gateway = (world.engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway
@@ -643,8 +643,8 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         gateway.spawnSession = async () => {
             // The child is there, but neither the answer nor a heartbeat arrives.
             started = true
-            world.runnerConnected = false
-            return { type: 'error', message: 'RPC socket disconnected' }
+            if (state === 'starting') world.runnerConnected = false
+            return { type: 'error', message: 'No answer in time' }
         }
         gateway.stopRunnerSession = async () => {
             if (!world.runnerConnected) throw new RpcTargetMissingError('StopSession', 'socket-disconnected')
@@ -653,7 +653,8 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
             return status
         }
         await world.settle(1)
-        expect(world.record('a')?.state).toBe('starting')
+        expect(world.record('a')?.state).toBe(state)
+        world.runnerConnected = false
         await expect(world.engine.deleteSession('a')).rejects.toThrow()
         expect(world.engine.getSession('a')).toBeDefined()
         world.runnerConnected = true

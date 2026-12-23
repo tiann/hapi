@@ -701,7 +701,7 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is restarting and comes back by itself once its runner is ready', code: 'no_machine_online' }
         }
         return holdsPromptsForBuildRestart(session.metadata)
-            ? { type: 'error', message: 'The old process of this session may still be running. Use "Restart now", which makes sure that it is gone', code: 'no_machine_online' }
+            ? { type: 'error', message: 'A process of this session may still be running. Use "Restart now", which makes sure that it is gone', code: 'no_machine_online' }
             : null
     }
 
