@@ -1898,6 +1898,7 @@ if (isReconnect) {
         if (this.state === 'closed') {
             return
         }
+        this.storeOpenSnapshots()
         this.state = 'closed'
         this.materializationAbortController?.abort()
         this.materializationAbortController = null
@@ -1910,8 +1911,6 @@ if (isReconnect) {
         this.agentTerminalLocalBuffer = ''
         this.agentTerminalActive = false
         this.latestKeepAlive = null
-        if (this.idleSnapshotTimer) clearTimeout(this.idleSnapshotTimer)
-        this.openSnapshots.clear()
         this.rpcHandlerManager.onSocketDisconnect()
         this.terminalManager.closeAll()
         this.socket.disconnect()
