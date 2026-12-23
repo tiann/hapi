@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 vi.mock('@/utils/spawnWithTerminalGuard', () => ({
     spawnWithTerminalGuard: vi.fn(async () => {})
@@ -76,5 +76,46 @@ describe('cursorLocal launch command', () => {
             command: selected,
             shell: false
         }))
+    })
+
+    it('keeps spawn cwd at the session workspace so native --worktree resolves the right repo', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-cursor-local-cwd-'))
+        const selected = await makeExecutable(directory, 'cursor-agent')
+        process.env.HAPI_CURSOR_PATH = selected
+
+        await cursorLocal({
+            abort: new AbortController().signal,
+            chatId: null,
+            path: directory,
+            worktree: true
+        })
+
+        expect(spawnWithTerminalGuard).toHaveBeenCalledWith(expect.objectContaining({
+            cwd: directory
+        }))
+    })
+
+    it('rewrites relative PATH entries against the trusted resolve cwd instead of the workspace', async () => {
+        const trusted = await mkdtemp(join(tmpdir(), 'hapi-cursor-local-trusted-'))
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-cursor-local-workspace-'))
+        const selected = await makeExecutable(trusted, 'cursor-agent')
+        const previousRawPath = process.env.PATH
+        process.env.HAPI_CURSOR_PATH = selected
+        process.env.HAPI_CURSOR_RESOLVE_CWD = trusted
+        process.env.PATH = `relative-bin${delimiter}${previousRawPath ?? ''}`
+
+        try {
+            await cursorLocal({
+                abort: new AbortController().signal,
+                chatId: null,
+                path: workspace
+            })
+
+            const call = vi.mocked(spawnWithTerminalGuard).mock.calls[0]?.[0]
+            expect(call?.env?.PATH?.split(delimiter)[0]).toBe(join(trusted, 'relative-bin'))
+        } finally {
+            if (previousRawPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousRawPath
+        }
     })
 })

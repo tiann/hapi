@@ -1,6 +1,13 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
-import { getCursorPathOverride, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import {
+    absolutizePathEntries,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorPathOverride,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 
 /**
  * Filter out 'resume' subcommand which is managed internally by hapi.
@@ -90,11 +97,20 @@ export async function cursorLocal(opts: {
             : 'Cursor Agent CLI could not be resolved');
     }
 
+    // Native `--worktree` reads the process cwd as the repository, so cwd
+    // stays the session workspace; helper lookup is closed separately
+    // (PATH rewrite + Windows cwd-search disable), same as the ACP backend.
+    const trustedCwd = getCursorResolveCwd();
+    const env = filterEnv(process.env);
+    if (typeof env.PATH === 'string') {
+        env.PATH = absolutizePathEntries(env.PATH, trustedCwd);
+    }
+
     await spawnWithTerminalGuard({
         command,
         args,
         cwd: opts.path,
-        env: process.env,
+        env: cursorSpawnEnv(command, env),
         signal: opts.abort,
         logLabel: 'CursorLocal',
         spawnName: 'agent',

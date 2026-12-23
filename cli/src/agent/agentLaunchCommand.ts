@@ -1,6 +1,6 @@
 import { accessSync, existsSync, statSync } from 'node:fs'
 import { constants } from 'node:fs'
-import { delimiter, isAbsolute, posix, win32 } from 'node:path'
+import { delimiter, extname, isAbsolute, posix, win32 } from 'node:path'
 import type { AgentFlavor } from '@hapi/protocol'
 
 type LaunchEnvironment = Record<string, string | undefined>
@@ -199,4 +199,40 @@ export function absolutizePathEntries(
             return pathApi.resolve(trustedCwd, entry)
         })
         .join(pathDelimiter)
+}
+
+/** Drop undefined entries so a process env is safe to spread into a narrower (string-only) env type. */
+export function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+    const result: Record<string, string> = {}
+    for (const [key, value] of Object.entries(env)) {
+        if (value !== undefined) {
+            result[key] = value
+        }
+    }
+    return result
+}
+
+/**
+ * Disable Windows' implicit cwd executable search for a batch launcher so
+ * cwd staying at the session workspace cannot be used to shadow an unqualified
+ * helper the launcher invokes. Named for the one question it answers (is the
+ * launcher's own cwd search closed) — separate from where the process starts
+ * ({@link absolutizePathEntries}) or where the binary itself is found
+ * ({@link getCursorResolveCwd}). Shared by every Cursor spawn site (ACP and
+ * native local launch); a future site must call this rather than re-deriving
+ * the same `.cmd`/`.bat` check.
+ */
+export function cursorSpawnEnv(
+    command: string,
+    env: Record<string, string>,
+    platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+    const ext = extname(command).toLowerCase()
+    if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
+        return {
+            ...env,
+            NoDefaultCurrentDirectoryInExePath: '1',
+        }
+    }
+    return env
 }

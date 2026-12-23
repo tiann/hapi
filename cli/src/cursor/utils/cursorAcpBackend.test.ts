@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { cursorSpawnEnv } from '@/agent/agentLaunchCommand';
 import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
     cursorAcpSpawnCwd,
-    cursorAcpSpawnEnv,
     CURSOR_ACP_REQUIRED_MESSAGE,
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
@@ -108,11 +108,11 @@ describe('createCursorAcpBackend', () => {
         const backendEnv = {
             PATH: 'C:\\Windows\\System32',
         };
-        expect(cursorAcpSpawnEnv('/opt/cursor/agent.cmd', backendEnv, 'win32')).toEqual({
+        expect(cursorSpawnEnv('/opt/cursor/agent.cmd', backendEnv, 'win32')).toEqual({
             PATH: 'C:\\Windows\\System32',
             NoDefaultCurrentDirectoryInExePath: '1',
         });
-        expect(cursorAcpSpawnEnv('/opt/cursor/agent', backendEnv, 'linux')).toEqual(backendEnv);
+        expect(cursorSpawnEnv('/opt/cursor/agent', backendEnv, 'linux')).toEqual(backendEnv);
     });
 
     it('launches the PATH-resolved Cursor binary instead of a bare agent command', () => {

@@ -1,24 +1,16 @@
-import { basename, extname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import {
     absolutizePathEntries,
+    cursorSpawnEnv,
+    filterEnv,
     getCursorPathOverride,
     getCursorResolveCwd,
     resolveCursorLaunchCommand,
 } from '@/agent/agentLaunchCommand';
 import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
-
-function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(env)) {
-        if (value !== undefined) {
-            result[key] = value;
-        }
-    }
-    return result;
-}
 
 export type CursorAcpBackendOptions = {
     cwd: string;
@@ -93,21 +85,6 @@ export function cursorAcpSpawnCwd(
     return workspace;
 }
 
-export function cursorAcpSpawnEnv(
-    command: string,
-    env: Record<string, string>,
-    platform: NodeJS.Platform = process.platform,
-): Record<string, string> {
-    const ext = extname(command).toLowerCase();
-    if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
-        return {
-            ...env,
-            NoDefaultCurrentDirectoryInExePath: '1',
-        };
-    }
-    return env;
-}
-
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
     // Resolve before the child cwd becomes the workspace. A missing binary
     // must fail here: a sentinel path can still be spawned if that file exists.
@@ -126,7 +103,7 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
     return new AcpSdkBackend({
         command,
         args: buildCursorAcpArgs(opts),
-        env: cursorAcpSpawnEnv(command, {
+        env: cursorSpawnEnv(command, {
             ...env,
             // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Export the
             // same absolute profile the catalog capture records.
