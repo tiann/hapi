@@ -62,7 +62,7 @@ import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { getDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { refreshSessionDetailPreservingActive } from '@/lib/session-detail-optimistic'
-import { inactiveSessionCanResume, resolveCursorReopenGate } from '@/lib/sessionResume'
+import { inactiveSessionCanResume, resolveCursorReopenGate, sendNeedsNoResume } from '@/lib/sessionResume'
 import { isOnSessionPage, resolveVoiceSession } from '@/lib/dictationSend'
 import { configureSessionReadState, observeSessionReadStates } from '@/lib/sessionLastSeen'
 import { useSessionBrowserTitle } from '@/hooks/useSessionBrowserTitle'
@@ -676,6 +676,10 @@ function SessionPage() {
         }
     }, [api, session, messages.length, cursorChatStoreStatus?.onDisk, t, addToast])
 
+    const resolveSessionIdForSend = useCallback(async (currentSessionId: string) => (
+        session && sendNeedsNoResume(session) ? { sessionId: currentSessionId, resumed: false } : resolveSessionId(currentSessionId)
+    ), [session, resolveSessionId])
+
     const handleSessionResolved = useCallback((resolvedSessionId: string) => {
         if (session) {
             if (resolvedSessionId !== session.id) {
@@ -762,7 +766,7 @@ function SessionPage() {
                 }
             }))
         },
-        resolveSessionId,
+        resolveSessionId: resolveSessionIdForSend,
         onSessionResolved: async (resolvedSessionId, context) => {
             if (!sessionId) return undefined
             setSendErrors((prev) => migrateSuppressedSendError(prev, sessionId, resolvedSessionId))
