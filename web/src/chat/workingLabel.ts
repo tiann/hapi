@@ -39,16 +39,14 @@ type Phase = 'waiting' | 'thinking' | 'responding' | ToolCallBlock
  * What the agent is doing, judged from this turn's newest blocks. The blocks on
  * screen can belong to an earlier turn: a queued prompt is not shown yet, and
  * history can replace the tail. The hub's start separates them; without one, the
- * last delivered prompt does, and text or reasoning from before the page saw the
- * turn begin does not count. A running tool does, as the page can notice late.
+ * last delivered prompt does. When this page noticed the turn is no boundary: it
+ * can be later than the turn's first output.
  */
-function getPhase(turn: { blocks: readonly ChatBlock[]; hubStartedAt: number | null; startedAt: number | null }): Phase {
-    const { blocks, hubStartedAt, startedAt } = turn
+function getPhase(blocks: readonly ChatBlock[], hubStartedAt: number | null): Phase {
     let afterTool = false
     for (let index = blocks.length - 1; index >= 0; index -= 1) {
         const block = blocks[index]
-        const time = block.invokedAt ?? block.createdAt
-        if (hubStartedAt !== null && time < hubStartedAt) return 'waiting'
+        if (hubStartedAt !== null && (block.invokedAt ?? block.createdAt) < hubStartedAt) return 'waiting'
         if (block.kind === 'tool-call') {
             if (block.tool.state === 'running' || block.tool.state === 'pending') return block
             // An older call of the same batch can still be running.
@@ -62,7 +60,7 @@ function getPhase(turn: { blocks: readonly ChatBlock[]; hubStartedAt: number | n
             if (block.invokedAt == null || block.steered || hubStartedAt !== null) continue
             return 'waiting'
         }
-        if (afterTool || (startedAt !== null && time < startedAt)) return 'waiting'
+        if (afterTool) return 'waiting'
         if (block.kind === 'agent-reasoning') return 'thinking'
         if (block.kind === 'agent-text') return 'responding'
         return 'waiting'
@@ -96,7 +94,7 @@ export function getWorkingLabel(input: {
         case 'codex':
             return timed ? `Working (${ELAPSED})` : 'Working'
         case 'grok': {
-            const phase = getPhase(input)
+            const phase = getPhase(input.blocks, input.hubStartedAt)
             const text = phase === 'waiting' ? 'Waiting for response'
                 : phase === 'thinking' ? 'Thinking'
                     : phase === 'responding' ? 'Responding'
@@ -111,13 +109,13 @@ export function getWorkingLabel(input: {
             return timed ? `${text}… ${ELAPSED}` : `${text}…`
         }
         case 'cursor': {
-            const phase = getPhase(input)
+            const phase = getPhase(input.blocks, input.hubStartedAt)
             if (phase === 'thinking') return 'Thinking'
             const verb = typeof phase === 'string' ? undefined : CURSOR_VERBS[getToolGroupActionKind(phase)]
             return verb ?? (input.model?.toLowerCase().includes('composer') ? 'Composing' : 'Working')
         }
         case 'kimi': {
-            const phase = getPhase(input)
+            const phase = getPhase(input.blocks, input.hubStartedAt)
             if (phase !== 'thinking' && phase !== 'responding') return null
             return timed ? `Working for ${ELAPSED}` : 'Working…'
         }
