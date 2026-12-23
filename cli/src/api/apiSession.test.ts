@@ -2117,10 +2117,15 @@ describe('ApiSessionClient runtime heartbeat', () => {
         client.keepAlive(true, 'remote')
         client.keepAlive(true, 'remote')
         client.keepAlive(false, 'remote')
+        // A turn that starts offline is replayed on connect; its end must still arrive.
+        socket.connected = false
+        client.keepAlive(true, 'remote')
+        socket.triggerConnect()
+        client.keepAlive(false, 'remote')
 
         expect(socket.emitted
             .filter((entry) => entry.event === 'session-alive')
-            .map((entry) => (entry.args[0] as { thinking: boolean }).thinking)).toEqual([false, true, false])
+            .map((entry) => (entry.args[0] as { thinking: boolean }).thinking)).toEqual([false, true, false, true, false])
         client.close()
     })
 

@@ -339,6 +339,7 @@ if (isReconnect) {
             })
             this.hasConnectedOnce = true
             if (this.sessionEnded) return
+            this.lastSentKeepAlive = JSON.stringify(this.latestKeepAlive)
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
                 time: Date.now(),
