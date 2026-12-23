@@ -351,6 +351,7 @@ The banner in the session says what the restart is waiting for: a running turn, 
 - Sessions started from a terminal, PTY sessions and archived sessions are left alone.
 - The hub cannot see everything: a timer or a background terminal inside an agent that does not report it is lost. Attach long work as a job, or set `HAPI_AUTO_RESTART_SESSIONS=0` on the hub and restart sessions by hand.
 - Claude and Antigravity sessions started before this feature do not report their background tasks again after the hub restarts, so they wait for **Restart now**.
+- Files uploaded to a session are kept across the restart. A session from before this feature deletes them, so it waits for **Restart now** once something was uploaded to it.
 
 ## Security notes
 
