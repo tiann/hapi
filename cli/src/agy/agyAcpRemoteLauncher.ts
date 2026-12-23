@@ -10,6 +10,7 @@ import { hashObject } from '@/utils/deterministicJson';
 import { RemoteModeDisplay } from '@/ui/ink/RemoteModeDisplay';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { GenerationClock } from '@/agent/generationClock';
+import type { RoundSegment } from '@hapi/protocol/schemas';
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync, type AcpSessionTitleController } from '@/agent/acpSessionTitle';
 import type { AgentMessage, FormElicitationRequest, FormElicitationResponse, McpServerStdio, PermissionRequest, PromptContent } from '@/agent/types';
 import { formatAcpImageEchoToken, type AcpAvailableCommand, type AcpSdkBackend } from '@/agent/backends/acp';
@@ -164,7 +165,8 @@ export function agyRoundSummary(
     durationMs: number | null,
     model: string | null,
     generationMs: number | null = null,
-    numTurns: number | null = null
+    numTurns: number | null = null,
+    segments: RoundSegment[] | null = null
 ) {
     // Thinking is generated too, as in OpenCode's tok/s.
     const generatedTokens = usage.outputTokens + (usage.thoughtTokens ?? 0);
@@ -187,9 +189,47 @@ export function agyRoundSummary(
             // Model calls of this round alone (google-antigravity/antigravity-cli#1045):
             // a reactive wakeup emits its own summary and counts its own turns.
             ...(numTurns !== null && numTurns > 0 ? { num_turns: numTurns } : {}),
-            ...generation
+            ...generation,
+            ...(segments ? { segments } : {})
         }
     } as const;
+}
+
+/** One request of a turn: the prompt, or a steer that took the turn over. */
+export type AgyTurnRequest = {
+    steerLocalId: string | null;
+    answeredAt: number | null;
+    usage: UsageMessage | null;
+};
+
+/**
+ * A steer makes agy answer the request it interrupts with that request's own
+ * usage, so each answer closes one segment of the turn. Null for a turn that
+ * was not steered.
+ */
+export function agyRoundSegments(
+    sentAt: number | null,
+    requests: AgyTurnRequest[],
+    generation: Pick<GenerationClock, 'generationMs'>
+): RoundSegment[] | null {
+    if (sentAt === null || requests.length < 2) return null;
+    const segments: RoundSegment[] = [];
+    let startedAt = sentAt;
+    for (const { steerLocalId, answeredAt, usage } of requests) {
+        if (answeredAt === null || answeredAt < startedAt) return null;
+        const generatedTokens = usage ? usage.outputTokens + (usage.thoughtTokens ?? 0) : 0;
+        const generationMs = generation.generationMs(startedAt, answeredAt);
+        segments.push({
+            ...(steerLocalId !== null ? { steer_local_id: steerLocalId } : {}),
+            duration_ms: answeredAt - startedAt,
+            ...(usage ? { input_tokens: usage.inputTokens + (usage.cacheReadTokens ?? 0), output_tokens: generatedTokens } : {}),
+            ...(generationMs !== null && generationMs > 0 && generatedTokens > 0
+                ? { generation_ms: Math.round(generationMs), generation_output_tokens: generatedTokens }
+                : {})
+        });
+        startedAt = answeredAt;
+    }
+    return segments;
 }
 
 function backgroundTaskDescription(message: Extract<AgentMessage, { type: 'tool_call' }>): string {
@@ -351,6 +391,8 @@ type AgyTurn = {
     numTurns: number | undefined;
     transcriptNumTurns: number | undefined;
     usage: UsageMessage | null;
+    // The prompt first, then each steer agy took, in order.
+    requests: AgyTurnRequest[];
     // Any agent output proves agy accepted the prompt.
     sawActivity: boolean;
     acknowledge: () => void;
@@ -1564,6 +1606,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             numTurns: undefined,
             transcriptNumTurns: undefined,
             usage: null,
+            requests: [{ steerLocalId: null, answeredAt: null, usage: null }],
             sawActivity: false,
             // AgySession does not acknowledge on dequeue so startup failures
             // leave messages queued. A prompt counts as delivered once
@@ -1708,6 +1751,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         },
                         onAnswered: () => {
                             turn.answeredAt = Date.now();
+                            turn.requests[0]!.answeredAt = turn.answeredAt;
                             turn.answerMain();
                         }
                     }
@@ -1773,7 +1817,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     ? Math.max(0, turn.answeredAt - turn.sentAt)
                     : null;
                 const generationMs = turn.generation.generationMs(turn.sentAt, turn.answeredAt);
-                session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null));
+                session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null,
+                    agyRoundSegments(turn.sentAt, turn.requests, turn.generation)));
                 this.messagesSinceContextUsage += 1;
             }
             if (
@@ -2120,10 +2165,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 session.client.emitSteerIndeterminate([localId]);
             }
         };
+        const request: AgyTurnRequest = { steerLocalId: localId, answeredAt: null, usage: null };
         const restoreQueued = async (): Promise<void> => {
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            turn.requests = turn.requests.filter((entry) => entry !== request);
             if (steerCounted) {
                 steerCounted = false;
                 turn.steersTaken -= 1;
@@ -2187,6 +2234,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         this.forwardContextUsage(usage);
                         if (hasProcessedUsage(usage) || !hasContextFields(usage)) {
                             turn.usage = addAgyUsage(turn.usage, usage);
+                            request.usage = addAgyUsage(request.usage, usage);
                         }
                     }
                 }
@@ -2204,11 +2252,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // Register before awaiting dispatch so the turn cannot end in between.
         const settled = Promise.all([steer.dispatched, steer.completed]).then(() => {}, () => {});
         turn.steers.push(settled);
+        turn.requests.push(request);
         turn.steersTaken += 1;
         steerCounted = true;
         turn.steerAnswers.push(steer.answered.then(() => {
             if (this.turn === turn) {
                 turn.answeredAt = Date.now();
+                request.answeredAt = turn.answeredAt;
             }
         }));
         // agy echoes a steer (user_message_chunk) when it folds it into the
@@ -2595,6 +2645,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.forwardContextUsage(message);
                 if (hasProcessedUsage(message) || !hasContextFields(message)) {
                     turn.usage = addAgyUsage(turn.usage, message);
+                    turn.requests[0]!.usage = addAgyUsage(turn.requests[0]!.usage, message);
                 }
                 return;
             case 'turn_complete':

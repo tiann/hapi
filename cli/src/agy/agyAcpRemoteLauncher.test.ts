@@ -22,6 +22,7 @@ import {
     AgyAcpStartError,
     addAgyUsage,
     agyAcpModeForPermission,
+    agyRoundSegments,
     agyRoundSummary,
     isAgyQuestionRequest,
     resolveAgyAcpModelId,
@@ -1660,6 +1661,27 @@ describe('AgyAcpRemoteLauncher Stop', () => {
     });
 });
 
+describe('agyRoundSegments', () => {
+    const usage = (outputTokens: number) => ({ type: 'usage' as const, inputTokens: 10, cacheReadTokens: 5, outputTokens, thoughtTokens: 1 });
+    const generation = { generationMs: (from: number | null, to: number | null) => to! - from! - 500 };
+
+    it('closes a segment at each answer', () => {
+        expect(agyRoundSegments(1_000, [
+            { steerLocalId: null, answeredAt: 3_000, usage: usage(9) },
+            { steerLocalId: 'steer', answeredAt: 6_000, usage: null }
+        ], generation)).toEqual([
+            { duration_ms: 2_000, input_tokens: 15, output_tokens: 10, generation_ms: 1_500, generation_output_tokens: 10 },
+            { steer_local_id: 'steer', duration_ms: 3_000 }
+        ]);
+    });
+
+    it('reports nothing without a steer or with an unanswered request', () => {
+        const prompt = { steerLocalId: null, answeredAt: 3_000, usage: usage(9) };
+        expect(agyRoundSegments(1_000, [prompt], generation)).toBeNull();
+        expect(agyRoundSegments(1_000, [prompt, { steerLocalId: 'steer', answeredAt: null, usage: null }], generation)).toBeNull();
+    });
+});
+
 describe('AgyAcpRemoteLauncher steer', () => {
     type Handlers = Map<string, (payload?: unknown) => Promise<unknown>>;
 
@@ -1708,6 +1730,11 @@ describe('AgyAcpRemoteLauncher steer', () => {
         const summaries = roundSummaries(client);
         expect(summaries).toHaveLength(1);
         expect(summaries[0]!.agy_usage).toMatchObject({ input_tokens: 150, output_tokens: 10 });
+        // Each request keeps the usage agy answered it with.
+        expect(summaries[0]!.segments).toEqual([
+            expect.objectContaining({ input_tokens: 100, output_tokens: 4 }),
+            expect.objectContaining({ steer_local_id: 'steer-1', input_tokens: 50, output_tokens: 6 })
+        ]);
         expect(steeringStates(client).at(-1)).toBe(false);
     });
 
