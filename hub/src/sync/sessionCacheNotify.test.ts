@@ -8931,4 +8931,213 @@ describe('startup notify backfill (#1717)', () => {
         expect(stamped).toBe(1)
         expect(engine.getSession(olderBlocked.id)?.lastNotify?.status).toBe('blocked')
     })
+
+    it('keeps an open replacement-footer dialog valid when Claude replays that footer after a historical same-at dismissal (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const session = engine.getOrCreateSession(
+            'claude-historical-replay-dialog',
+            { path: '/tmp/project', host: 'localhost' },
+            null,
+            'default'
+        )
+        const at = 1_700_000_000_611
+        const footerMessage = (action: string, uuid: string) => ({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    uuid,
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: `Stuck.\nAGENT_NOTIFY_SUMMARY ${JSON.stringify({
+                                version: 1,
+                                status: 'blocked',
+                                action
+                            })}`
+                        }]
+                    }
+                }
+            }
+        })
+        const ingest = (message: { id: string; seq: number; localId: string | null; content: unknown; createdAt: number; receivedAt?: number | null; invokedAt?: number | null }) => {
+            engine.handleRealtimeEvent({
+                type: 'message-received',
+                sessionId: session.id,
+                message: {
+                    id: message.id,
+                    seq: message.seq,
+                    localId: message.localId,
+                    content: message.content,
+                    createdAt: message.createdAt,
+                    receivedAt: message.receivedAt,
+                    invokedAt: message.invokedAt
+                }
+            })
+        }
+        const cache = engine['sessionCache'] as SessionCache
+        const firstA = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#41', 'claude-footer-a'), undefined, null, at, at
+        )
+        ingest(firstA)
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled A',
+            at + 1_000,
+            `notify:${at}`,
+            cache.getSession(session.id)?.notifyUpdatedAt
+        )
+        const firstB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99', 'claude-footer-b'), undefined, null, at, at + 5
+        )
+        ingest(firstB)
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .not.toContain(`notify:${at}`)
+        const openedRevision = cache.getSession(session.id)?.notifyUpdatedAt
+        const replayB = store.messages.addMessage(
+            session.id, footerMessage('Waiting on acme/app#99', 'claude-footer-b'), undefined, null, at, at + 10
+        )
+        expect(replayB.id).not.toBe(firstB.id)
+        ingest(replayB)
+        expect(cache.getSession(session.id)?.lastNotify?.note).toBe('Waiting on acme/app#99')
+        expect(cache.getSession(session.id)?.notifyUpdatedAt).toBe(openedRevision)
+        cache.setSessionBlockedAck(
+            session.id,
+            'handled B',
+            at + 2_000,
+            `notify:${at}`,
+            openedRevision
+        )
+        expect(store.sessions.getSessionByNamespace(session.id, 'default')?.blockedAckKeys ?? [])
+            .toContain(`notify:${at}`)
+        engine.stop()
+        store.close()
+    })
+
+    it('reloads cached dismissal state after a failed Codex merge commit (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        liveEngines.push(engine)
+        const canonical = store.sessions.getOrCreateSession(
+            'canon-merge-commit-fail',
+            { codexSessionId: 'codex-thread-merge-commit-fail', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const duplicate = store.sessions.getOrCreateSession(
+            'dup-merge-commit-fail',
+            { codexSessionId: 'codex-thread-merge-commit-fail', path: '/tmp', host: 'h' },
+            {},
+            'default'
+        )
+        const base = 1_700_000_000_621
+        for (let i = 0; i < 8; i += 1) {
+            store.messages.addImportedMessage(canonical.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'assistant', message: { content: [{ type: 'text', text: `pad ${i}` }] } }
+                }
+            }, `merge-fail-pad-${i}`, base - 10_000)
+        }
+        store.messages.addImportedMessage(canonical.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#41' })
+                        }]
+                    }
+                }
+            }
+        }, 'merge-fail-canon-footer', base)
+        store.messages.addImportedMessage(duplicate.id, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: {
+                        content: [{
+                            type: 'text',
+                            text: 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#99' })
+                        }]
+                    }
+                }
+            }
+        }, 'merge-fail-dup-footer', base)
+        const cache = engine['sessionCache'] as SessionCache
+        cache.getOrCreateSession(
+            'canon-merge-commit-fail',
+            { path: '/tmp', host: 'h' },
+            null,
+            'default'
+        )
+        cache.setSessionLastNotify(canonical.id, {
+            status: 'blocked',
+            at: base,
+            note: 'Waiting on acme/app#41'
+        })
+        cache.setSessionBlockedAck(
+            canonical.id,
+            'handled',
+            base + 1_000,
+            `notify:${base}`,
+            cache.getSession(canonical.id)?.notifyUpdatedAt
+        )
+        const keysBefore = store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? []
+        const revisionBefore = cache.getSession(canonical.id)?.notifyUpdatedAt ?? 0
+        expect(keysBefore).toContain(`notify:${base}`)
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCodexDesktopRoutes({ store, getSyncEngine: () => engine }))
+
+        const realTxn = store.runInTransaction.bind(store)
+        store.runInTransaction = ((fn: () => unknown) => {
+            return realTxn(() => {
+                const before = store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? []
+                const result = fn()
+                const after = store.sessions.getSessionByNamespace(canonical.id, 'default')?.blockedAckKeys ?? []
+                if (before.includes(`notify:${base}`) && !after.includes(`notify:${base}`)) {
+                    throw new Error('merge commit failed')
+                }
+                return result
+            })
+        }) as typeof store.runInTransaction
+
+        const response = await app.request('/api/codex/merge-duplicate-sessions', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionIds: ['codex-thread-merge-commit-fail'] })
+        })
+        store.runInTransaction = realTxn
+        expect(await response.json()).toMatchObject({ success: false, error: 'merge commit failed' })
+
+        const stored = store.sessions.getSessionByNamespace(canonical.id, 'default')
+        expect(stored?.blockedAckKeys ?? []).toContain(`notify:${base}`)
+        expect(cache.getSession(canonical.id)?.blockedAck?.keys ?? []).toEqual(
+            expect.arrayContaining([`notify:${base}`])
+        )
+        expect(cache.getSession(canonical.id)?.notifyUpdatedAt ?? 0).toBe(
+            stored?.lastNotifyUpdatedAt ?? revisionBefore
+        )
+        engine.stop()
+        store.close()
+    })
 })

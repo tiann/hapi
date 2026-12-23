@@ -1354,40 +1354,48 @@ export class SyncEngine {
             } | null
         }
     ): void {
-        this.sessionCache.replaceNotifyAfterTruncate(
-            sessionId,
-            computed.signal,
-            computed.boundaryAt ?? Date.now(),
-            computed.authorCutoff
-        )
-        if (computed.pendingCanonicalAckEdit?.kind === 'clear') {
-            this.store.sessions.clearSessionBlockedAck(sessionId, namespace)
-        } else if (computed.pendingCanonicalAckEdit?.kind === 'set') {
-            const edit = computed.pendingCanonicalAckEdit
-            this.store.sessions.setSessionBlockedAck(sessionId, {
-                at: edit.at,
-                reason: edit.reason,
-                keys: edit.keys
-            }, namespace)
-        }
-        // Strip BEFORE transfer, never the reverse: both can touch the
-        // SAME coincidental key when canonical answered its own dismissed
-        // footer and the winner is a distinct, also-dismissed footer
-        // sharing that key. Applying the strip first, against canonical's
-        // pre-transfer keys, then letting the transfer's own fresh read
-        // union the winner's keys back in — reading canonical's keys
-        // AFTER the strip rather than before — is what keeps the winner's
-        // legitimate key from being removed by a strip that was computed
-        // before the transfer added it (#1717 cold-review round 36).
-        if (computed.pendingAckTransfer) {
-            const transfer = computed.pendingAckTransfer
-            this.transferBlockedAck(
-                transfer.fromSessionId,
+        try {
+            this.sessionCache.replaceNotifyAfterTruncate(
                 sessionId,
-                namespace,
-                new Map([[transfer.winningKey, transfer.winningKey]]),
-                transfer.sourceSnapshot
+                computed.signal,
+                computed.boundaryAt ?? Date.now(),
+                computed.authorCutoff
             )
+            if (computed.pendingCanonicalAckEdit?.kind === 'clear') {
+                this.store.sessions.clearSessionBlockedAck(sessionId, namespace)
+            } else if (computed.pendingCanonicalAckEdit?.kind === 'set') {
+                const edit = computed.pendingCanonicalAckEdit
+                this.store.sessions.setSessionBlockedAck(sessionId, {
+                    at: edit.at,
+                    reason: edit.reason,
+                    keys: edit.keys
+                }, namespace)
+            }
+            // Strip BEFORE transfer, never the reverse: both can touch the
+            // SAME coincidental key when canonical answered its own dismissed
+            // footer and the winner is a distinct, also-dismissed footer
+            // sharing that key. Applying the strip first, against canonical's
+            // pre-transfer keys, then letting the transfer's own fresh read
+            // union the winner's keys back in — reading canonical's keys
+            // AFTER the strip rather than before — is what keeps the winner's
+            // legitimate key from being removed by a strip that was computed
+            // before the transfer added it (#1717 cold-review round 36).
+            if (computed.pendingAckTransfer) {
+                const transfer = computed.pendingAckTransfer
+                this.transferBlockedAck(
+                    transfer.fromSessionId,
+                    sessionId,
+                    namespace,
+                    new Map([[transfer.winningKey, transfer.winningKey]]),
+                    transfer.sourceSnapshot
+                )
+            }
+        } catch (error) {
+            // Standalone merge owns no outer transaction. A rolled-back
+            // reconcile can leave dropBlockedAckKeys' speculative cache
+            // mutation in memory while SQLite kept the persisted ack (#2998).
+            this.sessionCache.refreshSession(sessionId)
+            throw error
         }
     }
 

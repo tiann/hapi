@@ -983,11 +983,17 @@ export class SessionCache {
             .filter((entry) => entry.startsWith(bindingPrefix))
             .map(decodeNotifyFooterAckBindingKey)
             .filter((entry): entry is { at: number; fingerprint: string } => entry != null)
+        // Companion keys from an earlier same-`at` dismissal survive a live
+        // replacement so rewind can restore that row. They must not decide
+        // whether a replay of the currently projected footer is a new
+        // occurrence once the visible timestamp key is already gone (#2998).
+        const activeTimestampDismissal = ackKeys.includes(notifyBlockerKey(signal.at))
         // Status or row mismatch already rules out a replay. A done footer
         // has no source key, so recovering one from the transcript here
         // decoded every over-cap same-`at` row on import (#2998).
         if (
             sameOccurrence
+            && activeTimestampDismissal
             && bindings.length > 0
             && prior != null
             && prior.at === signal.at
@@ -1012,7 +1018,7 @@ export class SessionCache {
             .filter((entry): entry is { at: number; messageId: string } =>
                 entry != null && entry.at === signal.at
             )
-        if (occurrenceBindings.length > 0 && nextMessageId) {
+        if (activeTimestampDismissal && occurrenceBindings.length > 0 && nextMessageId) {
             if (!occurrenceBindings.some((entry) => entry.messageId === nextMessageId)) {
                 const nextNative = notifyFooterNativeIdentity(
                     this.store.messages.getMessageById(sessionId, nextMessageId)
