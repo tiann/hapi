@@ -42,8 +42,11 @@ export type SessionBuildRestartDeps = {
     waitReasons: (session: Session) => SessionBuildWaitReason[]
     /** Run with every other lifecycle action on the session shut out; null when one is already running. */
     exclusive: (sessionId: string, run: () => Promise<RestartOutcome>) => Promise<RestartOutcome> | null
-    /** Stop the session and return only once its process is confirmed gone. */
-    stop: (sessionId: string) => Promise<void>
+    /**
+     * Stop the session and return only once its process is confirmed gone. With
+     * `mustReach`, answers `unreachable` and does nothing when the process cannot be told why.
+     */
+    stop: (sessionId: string, options: { mustReach: boolean }) => Promise<'stopped' | 'unreachable'>
     start: (session: Session) => Promise<{ type: 'success'; sessionId: string } | { type: 'error'; message: string; code: string }>
     automatic: boolean
     now?: () => number
@@ -324,10 +327,13 @@ export class SessionBuildRestarter {
         const { hostPid } = session.metadata ?? {}
         this.deps.writeRecord(session, { ...record, stopRequested: true, ...(hostPid !== undefined ? { fromPid: hostPid } : {}) })
         const deadline = this.now() + STOP_DEADLINE_MS
-        for (;;) {
+        // The process has to hear that it is replaced, or it deletes its uploaded files.
+        for (let mustReach = !force && !stopRequested; ; mustReach = false) {
             try {
-                await this.deps.stop(sessionId)
-                break
+                if (await this.deps.stop(sessionId, { mustReach }) === 'stopped') break
+                if (interrupted()) return { type: 'canceled' }
+                this.deps.writeRecord(session, null)
+                return { type: 'deferred' }
             } catch (error) {
                 // Usually the old process is still exiting. Never go on, and
                 // never leave it stopped, on an unconfirmed stop.

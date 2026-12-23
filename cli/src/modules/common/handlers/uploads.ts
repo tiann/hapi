@@ -82,6 +82,8 @@ const activeChunkedUploads = new Map<string, ActiveChunkedUpload>()
 let pendingChunkedUploadInits = 0
 let cleanupRegistered = false
 const MAX_FILENAME_COMPONENT_BYTES = 255
+/** Of an unfinished transfer. Not one a user's own file would have. */
+const PARTIAL_SUFFIX = '.hapi-part'
 const ACTIVE_UPLOAD_TTL_MS = 15 * 60 * 1000
 const MAX_ACTIVE_CHUNKED_UPLOADS = 16
 
@@ -270,6 +272,11 @@ export function adoptUploadDir(sessionId: string): void {
             const files = new Map<string, string>()
             for (const entry of readdirSync(dir)) {
                 const path = join(dir, entry)
+                // An unfinished transfer ended with the process that received it.
+                if (entry.endsWith(PARTIAL_SUFFIX)) {
+                    rmSync(path, { force: true })
+                    continue
+                }
                 const file = lstatSync(path)
                 if (file.isFile()) files.set(resolve(path), uploadIdentityKey(file))
             }
@@ -445,9 +452,9 @@ export function registerUploadHandlers(
         pendingChunkedUploadInits += 1
         try {
             const dir = await getOrCreateUploadDir(data.sessionId)
-            const uniqueFilename = buildUniqueUploadFilename(data.filename, Buffer.byteLength('.part'))
+            const uniqueFilename = buildUniqueUploadFilename(data.filename, Buffer.byteLength(PARTIAL_SUFFIX))
             const finalPath = join(dir, uniqueFilename)
-            const tempPath = `${finalPath}.part`
+            const tempPath = `${finalPath}${PARTIAL_SUFFIX}`
             const handle = await open(tempPath, 'wx', 0o600)
 
             if (uploadDirCleanupRequested.has(sessionKey)) {
