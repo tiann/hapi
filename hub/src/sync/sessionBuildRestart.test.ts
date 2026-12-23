@@ -674,9 +674,18 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(store.messages.lookupQueuedMessage('a', 'l1').status).not.toBe('queued')
     })
 
-    it('keeps the failure while a Cursor session is up but still loading its conversation', async () => {
-        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat', cursorSessionProtocol: 'acp' })
+    it.each(['acp', 'migrated'])('keeps the failure while a Cursor session is up but still loading its conversation (%s)', async (kind) => {
+        const acp = { cursorSessionProtocol: 'acp' }
+        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat', ...(kind === 'acp' ? acp : {}) })
         pastBoot()
+        const internals = world.engine as unknown as {
+            maybeAutoMigrateLegacyCursorSession: () => Promise<unknown>
+            writeHubMetadata: (id: string, fields: unknown) => void
+        }
+        internals.maybeAutoMigrateLegacyCursorSession = async () => {
+            internals.writeHubMetadata('a', acp)
+            return world.engine.getSession('a')
+        }
         ;(world.engine as unknown as { waitForSessionReady: () => Promise<string> }).waitForSessionReady = async () => 'timeout'
         await world.settle()
         expect(world.processes.get('a')).toBe(NEW)

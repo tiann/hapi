@@ -155,6 +155,10 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return c.json({ error: 'Message requires text or attachments' }, 400)
         }
 
+        // It may have ended, or its restart failed, while the body arrived.
+        const still = requireSessionFromParam(c, engine, { requireActive: true, allowRestarting: true })
+        if (still instanceof Response) return still
+
         // Its files would be deleted together with the old process.
         if (parsed.data.attachments?.length && isBuildRestartInProgress(engine.getSession(sessionId)?.metadata)) {
             return c.json({ error: 'Session is restarting; send attachments when it is back', code: 'session_restarting' }, 409)
