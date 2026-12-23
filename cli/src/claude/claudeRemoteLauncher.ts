@@ -1059,6 +1059,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     await messageQueue.flush();
                     messageQueue.destroy();
                     logger.debug('[remote]: message queue flushed');
+                    // Its background tasks went with it; the next process reports only its own.
+                    const closed = backgroundWork.closeSnapshot();
+                    if (closed) session.client.sendClaudeSessionMessage(closed);
 
                     this.abortController = null;
                     this.abortFuture?.resolve(undefined);
