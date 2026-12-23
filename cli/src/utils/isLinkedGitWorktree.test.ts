@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gitEnv } from './git';
 import { isLinkedGitWorktree } from './isLinkedGitWorktree';
 
 describe('isLinkedGitWorktree', () => {
@@ -30,7 +31,7 @@ describe('isLinkedGitWorktree', () => {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
-                ...process.env,
+                ...gitEnv(),
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',

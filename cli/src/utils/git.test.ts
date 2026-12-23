@@ -35,6 +35,13 @@ describe('runGit', () => {
         expect(runGit(['symbolic-ref', '--short', 'HEAD'], mine)).toBe('mine');
     });
 
+    it('drops repository variables in any letter case', () => {
+        // Windows looks variables up case-insensitively, so Git would still see this one
+        vi.stubEnv('Git_Dir', join(other, '.git'));
+
+        expect(Object.keys(gitEnv()).map((key) => key.toUpperCase())).not.toContain('GIT_DIR');
+    });
+
     it('keeps configuration passed through the environment', () => {
         vi.stubEnv('GIT_CONFIG_COUNT', '1');
         vi.stubEnv('GIT_CONFIG_KEY_0', 'safe.directory');
