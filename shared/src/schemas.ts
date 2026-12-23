@@ -190,7 +190,7 @@ export const SessionBuildRestartSchema = z.object({
     startedAt: z.number(),
     /** No turn had run when the restart began, so there is no conversation to resume. */
     neverStarted: z.literal(true).optional(),
-    /** The old process was told to stop and is not confirmed gone; until then nothing has been done to it. */
+    /** The old process was told to stop; without it nothing has been done yet. On a failed restart: a process, old or new, may still be there. */
     stopRequested: z.literal(true).optional(),
     /** That process, so that a later one can be told apart from it. */
     fromPid: z.number().optional(),

@@ -113,8 +113,7 @@ export class SessionBuildRestarter {
             const session = this.deps.getSession(sessionId)
             const record = session?.metadata?.buildRestart
             if (!session || !record) return
-            // While starting, it is the new process that may be there.
-            this.deps.writeRecord(session, record.stopRequested || record.state === 'starting'
+            this.deps.writeRecord(session, this.mayHaveProcess(record)
                 ? { ...record, state: 'failed', stopRequested: true, error: record.error ?? 'Canceled before its process was confirmed gone' }
                 : null)
         } finally {
@@ -214,6 +213,14 @@ export class SessionBuildRestarter {
         return machine && machine.namespace !== session.namespace ? undefined : machineId
     }
 
+    /**
+     * Whether an ended restart may have left a process, old or new: a stop that was
+     * asked for, or a start that failed, since that can also mean a late answer.
+     */
+    private mayHaveProcess(record: SessionBuildRestart | undefined): boolean {
+        return record?.stopRequested === true || record?.state === 'starting'
+    }
+
     /** Still the process that was told to stop, whatever build its runner has by now. */
     private maybeEnding(session: Session): boolean {
         const record = session.metadata?.buildRestart
@@ -255,10 +262,11 @@ export class SessionBuildRestarter {
                 if (outcome.type === 'failed') {
                     const current = this.deps.getSession(session.id)
                     if (current && !this.canceled.has(session.id)) {
-                        const { stopRequested, fromPid } = current.metadata?.buildRestart ?? {}
+                        const record = current.metadata?.buildRestart
+                        const fromPid = record?.fromPid
                         this.save(current, {
                             ...this.record(current, false), state: 'failed', error: outcome.error,
-                            ...(stopRequested ? { stopRequested, ...(fromPid !== undefined ? { fromPid } : {}) } : {})
+                            ...(this.mayHaveProcess(record) ? { stopRequested: true as const, ...(fromPid !== undefined ? { fromPid } : {}) } : {})
                         })
                     }
                 }

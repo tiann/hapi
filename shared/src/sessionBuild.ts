@@ -49,7 +49,7 @@ export function isSessionBuildOutdated(
 /** Prompts are stored but not handed out, because the process that would take them may be going away. */
 export function holdsPromptsForBuildRestart(metadata: Pick<Metadata, 'buildRestart'> | null | undefined): boolean {
     const record = metadata?.buildRestart
-    // Also after a stop that could not be confirmed: the old process may still end any time.
+    // Also after a restart that failed once it had stopped something: a process may still be there.
     return record?.state === 'stopping' || (record?.state === 'failed' && record.stopRequested === true)
 }
 
