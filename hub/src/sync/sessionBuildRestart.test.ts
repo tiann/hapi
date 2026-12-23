@@ -632,6 +632,40 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.record('a')).toBeUndefined()
     })
 
+    it('lets an archive win while chat data is looked for', async () => {
+        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat' })
+        pastBoot()
+        let archived: Promise<void> | null = null
+        ;(world.engine as unknown as { rpcGateway: Record<string, unknown> }).rpcGateway.getCursorChatStoreStatus = async () => {
+            await Promise.resolve()
+            archived ??= world.engine.archiveSession('a')
+            return { onDisk: true }
+        }
+        await world.settle()
+        await archived
+        expect(archived).not.toBeNull()
+        expect(world.processes.size).toBe(0)
+        expect(world.engine.getSession('a')?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('starts a session again whose resume the last hub left unconfirmed', async () => {
+        world.session('a')
+        world.run('a', 'm1', NEW)
+        const internals = world.engine as unknown as {
+            piResumeQuarantinedIds: Set<string>
+            writeHubMetadata: (id: string, fields: unknown) => void
+        }
+        internals.writeHubMetadata('a', { buildRestart: { state: 'starting', startedAt: 1, fromCliMtimeMs: OLD } })
+        internals.piResumeQuarantinedIds.add('a')
+        pastBoot()
+        const settled = world.settle()
+        await new Promise((resolve) => setImmediate(resolve))
+        internals.piResumeQuarantinedIds.delete('a')
+        await settled
+        expect(world.calls).toEqual(['kill:a', 'spawn:a:m1'])
+        expect(world.record('a')).toBeUndefined()
+    })
+
     it('keeps the failure on record while a failed start has left an unconfirmed process', async () => {
         world.session('a')
         pastBoot()

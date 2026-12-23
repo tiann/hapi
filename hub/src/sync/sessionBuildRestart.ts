@@ -317,7 +317,8 @@ export class SessionBuildRestarter {
         // Left by a hub that stopped halfway: the stop may already be under way.
         const recovering = isBuildRestartInProgress(session.metadata)
         const starting = recovering && session.metadata?.buildRestart?.state === 'starting'
-        if (recovering && session.active && (starting || (this.outdated(session) === false && !this.maybeEnding(session)))) {
+        // One whose conversation nobody confirmed is stopped and started again below.
+        if (recovering && session.active && this.deps.resumeSettled(session) && (starting || (this.outdated(session) === false && !this.maybeEnding(session)))) {
             // It had already returned; only the record was left.
             this.deps.writeRecord(session, null)
             return this.outdated(session) === false ? { type: 'restarted', sessionId } : { type: 'deferred' }
