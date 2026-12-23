@@ -434,6 +434,42 @@ describe('listCursorModels', () => {
         expect(spawnMock).not.toHaveBeenCalled()
     })
 
+    test('rewrites a relative PATH entry against the trusted resolve cwd before spawning the --list-models probe', async () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-list-models-trusted-'))
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD
+        const previousPath = process.env.PATH
+        try {
+            process.env.HAPI_CURSOR_RESOLVE_CWD = runnerRoot
+            process.env.PATH = `relative-bin${delimiter}${previousPath ?? ''}`
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: false,
+                error: 'no wires'
+            })
+
+            spawnMock.mockImplementation(() => ({
+                stdout: { on: vi.fn() },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0)
+                    }
+                }),
+                kill: vi.fn()
+            }))
+
+            await listCursorModels()
+
+            const options = spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> }
+            expect(options?.env?.PATH?.split(delimiter)[0]).toBe(join(runnerRoot, 'relative-bin'))
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd
+            if (previousPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousPath
+            rmSync(runnerRoot, { recursive: true, force: true })
+        }
+    })
+
     test('unions shared partial cliModelSkus with probe results when lock is inactive', async () => {
         writeSharedCursorModelsCache({
             success: true,

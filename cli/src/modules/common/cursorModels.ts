@@ -1,6 +1,12 @@
 import { realpathSync } from 'node:fs';
 import spawn from 'cross-spawn';
-import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 import type { CursorModelsResponse, CursorModelSummary } from '@hapi/protocol/apiTypes';
 import {
     releaseAgentCliSpawnLeaseSync,
@@ -261,12 +267,14 @@ async function runCursorModelProbe(): Promise<ListCursorModelsResponse> {
         }
         let child: ReturnType<typeof spawn>;
         try {
+            const trustedCwd = getCursorResolveCwd();
+            const env = cursorSpawnEnv(launchCommand, absolutizeEnvPath(filterEnv({
+                ...process.env,
+                CURSOR_CONFIG_DIR: getCursorCatalogProfileDir()
+            }), trustedCwd));
             child = spawn(launchCommand, ['--list-models'], {
                 cwd: launchCwd,
-                env: {
-                    ...process.env,
-                    CURSOR_CONFIG_DIR: getCursorCatalogProfileDir()
-                },
+                env,
                 stdio: ['ignore', 'pipe', 'pipe'],
                 windowsHide: process.platform === 'win32'
             });

@@ -25,7 +25,13 @@ import { randomUUID } from 'node:crypto';
 import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
 import { resolveHapiHomeDir } from '@/configuration';
-import { getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
 
 export { HAPI_MCP_OVERLAY_HOME_ENV };
@@ -144,11 +150,6 @@ export type EnableCursorMcp = (cwd: string, id: string, cursorDir: string) => En
 const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
-/**
- * Enable against the exact install path — do not re-resolve/trim
- * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
- * would miss the mcp.json just written).
- */
 export function cursorMcpEnableCwd(
     command: string,
     workspace: string,
@@ -162,6 +163,11 @@ export function cursorMcpEnableCwd(
     return workspace;
 }
 
+/**
+ * Enable against the exact install path — do not re-resolve/trim
+ * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
+ * would miss the mcp.json just written).
+ */
 function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
     const command = resolveCursorLaunchCommand();
     if (!command) {
@@ -171,14 +177,11 @@ function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): Ena
         };
     }
     const enableCwd = cursorMcpEnableCwd(command, cwd);
-    const env: NodeJS.ProcessEnv = {
+    const trustedCwd = getCursorResolveCwd();
+    const env = cursorSpawnEnv(command, absolutizeEnvPath(filterEnv({
         ...process.env,
         CURSOR_CONFIG_DIR: cursorDir,
-    };
-    const ext = extname(command).toLowerCase();
-    if (process.platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
-        env.NoDefaultCurrentDirectoryInExePath = '1';
-    }
+    }), trustedCwd));
     return spawn.sync(command, ['mcp', 'enable', id], {
         cwd: enableCwd,
         encoding: 'utf-8',
