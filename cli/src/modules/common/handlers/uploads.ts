@@ -82,8 +82,8 @@ const activeChunkedUploads = new Map<string, ActiveChunkedUpload>()
 let pendingChunkedUploadInits = 0
 let cleanupRegistered = false
 const MAX_FILENAME_COMPONENT_BYTES = 255
-/** Of an unfinished transfer. Not one a user's own file would have. */
-const PARTIAL_SUFFIX = '.hapi-part'
+/** Of an unfinished transfer. A finished file starts with its timestamp, whatever the user called it. */
+const PARTIAL_PREFIX = 'part-'
 const ACTIVE_UPLOAD_TTL_MS = 15 * 60 * 1000
 const MAX_ACTIVE_CHUNKED_UPLOADS = 16
 
@@ -273,7 +273,7 @@ export function adoptUploadDir(sessionId: string): void {
             for (const entry of readdirSync(dir)) {
                 const path = join(dir, entry)
                 // An unfinished transfer ended with the process that received it.
-                if (entry.endsWith(PARTIAL_SUFFIX)) {
+                if (entry.startsWith(PARTIAL_PREFIX)) {
                     rmSync(path, { force: true })
                     continue
                 }
@@ -330,13 +330,13 @@ export function isPathWithinUploadDir(path: string, sessionId?: string): boolean
     return resolvedPath.startsWith(resolvedPrefix)
 }
 
-function buildUniqueUploadFilename(filename: string, reserveSuffixBytes: number = 0): string {
+function buildUniqueUploadFilename(filename: string, reserveBytes: number = 0): string {
     const sanitizedFilename = sanitizeFilename(filename)
     const timestamp = Date.now()
     const prefix = `${timestamp}-${randomUUID()}-`
     const boundedFilename = fitFilenameToBytes(
         sanitizedFilename,
-        MAX_FILENAME_COMPONENT_BYTES - Buffer.byteLength(prefix) - reserveSuffixBytes,
+        MAX_FILENAME_COMPONENT_BYTES - Buffer.byteLength(prefix) - reserveBytes,
     )
     return `${prefix}${boundedFilename}`
 }
@@ -452,9 +452,9 @@ export function registerUploadHandlers(
         pendingChunkedUploadInits += 1
         try {
             const dir = await getOrCreateUploadDir(data.sessionId)
-            const uniqueFilename = buildUniqueUploadFilename(data.filename, Buffer.byteLength(PARTIAL_SUFFIX))
+            const uniqueFilename = buildUniqueUploadFilename(data.filename, Buffer.byteLength(PARTIAL_PREFIX))
             const finalPath = join(dir, uniqueFilename)
-            const tempPath = `${finalPath}${PARTIAL_SUFFIX}`
+            const tempPath = join(dir, `${PARTIAL_PREFIX}${uniqueFilename}`)
             const handle = await open(tempPath, 'wx', 0o600)
 
             if (uploadDirCleanupRequested.has(sessionKey)) {

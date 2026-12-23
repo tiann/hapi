@@ -2609,7 +2609,6 @@ describe('ApiSessionClient uploads during a build restart', () => {
         expect(existsSync(dir)).toBe(true)
 
         const next = new ApiSessionClient('token', restarting('starting'))
-        ;(next as unknown as { metadata: unknown }).metadata = session.metadata
         next.sendSessionDeath()
         await vi.waitFor(() => expect(existsSync(dir)).toBe(false))
         old.close()

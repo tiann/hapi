@@ -11,7 +11,7 @@ import { AsyncLock } from '@/utils/lock'
 import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
-import { isBuildRestartInProgress } from '@hapi/protocol/sessionBuild'
+import { holdsPromptsForBuildRestart } from '@hapi/protocol/sessionBuild'
 import type { SessionEndReason } from '@hapi/protocol'
 import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
@@ -288,7 +288,7 @@ export class ApiSessionClient extends EventEmitter {
         if (this.metadata?.path) {
             registerCommonHandlers(this.rpcHandlerManager, this.metadata.path)
         }
-        if (this.metadata?.buildRestart) adoptUploadDir(this.sessionId)
+        adoptUploadDir(this.sessionId)
 
         this.socket = io(`${configuration.apiUrl}/cli`, {
             auth: {
@@ -1509,7 +1509,8 @@ if (isReconnect) {
     sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
         if (this.state === 'active') {
             // The hub is replacing this process, and the next one takes the files over.
-            if (options?.preserveUploads || isBuildRestartInProgress(this.metadata)) preserveUploadDirOnExit(this.sessionId)
+            // That one never sees the stop itself, so an ordinary end still removes them.
+            if (options?.preserveUploads || holdsPromptsForBuildRestart(this.metadata)) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
         this.sessionEnded = true
