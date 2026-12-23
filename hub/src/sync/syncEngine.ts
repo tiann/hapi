@@ -1968,6 +1968,8 @@ export class SyncEngine {
         effort?: string | null
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
+        copilotAgentMode?: CopilotAgentMode
+        museaiMode?: MuseaiOperatingMode
     }): void {
         const before = this.sessionCache.getSession(payload.sid) ?? this.sessionCache.refreshSession(payload.sid)
         // A buffered keepalive is not a reopen. Hub-archived rows can only be

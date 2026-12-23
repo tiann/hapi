@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isMuseaiOperatingMode, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -1308,7 +1308,16 @@ export class SessionCache {
             session.copilotAgentMode = payload.copilotAgentMode
             this.persistPreferredCopilotAgentMode(session, payload.copilotAgentMode)
         }
-        if (payload.museaiMode !== undefined && !this.isStaleRuntimeKeepAlive(session.id, 'museaiMode', t)) {
+        // `session-alive` has no schema validation at the socket boundary
+        // (unlike update-metadata/update-state's safeParse) — payload.museaiMode
+        // is a TypeScript type, not a runtime guarantee, so an unsupported
+        // value from a buggy or outdated runner would otherwise write
+        // straight through to preferredMuseaiMode. A later strict re-parse
+        // of the whole Metadata object (MetadataSchema) would then reject
+        // the entire object for one bad enum value, losing the path and
+        // native id a reopen needs. Validate before writing; ignore an
+        // invalid mode rather than let it corrupt the rest of the keepalive.
+        if (payload.museaiMode !== undefined && isMuseaiOperatingMode(payload.museaiMode) && !this.isStaleRuntimeKeepAlive(session.id, 'museaiMode', t)) {
             session.museaiMode = payload.museaiMode
             this.persistPreferredMuseaiMode(session, payload.museaiMode)
         }
