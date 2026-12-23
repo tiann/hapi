@@ -67,7 +67,7 @@ describe('Claude fork-at-message hub integration', () => {
             store.messages.addMessage(session.id, { role: 'user', content: 'codename is ARLO-7' }, 'local-t1')
             store.messages.markMessagesInvoked(session.id, ['local-t1'], Date.now())
 
-            const workspaceGoneMessage = 'The workspace for this session no longer exists: /tmp/project. Recreate the directory at that path on the machine (e.g. restore the removed git worktree), then resume again, or archive this session.'
+            const workspaceGoneMessage = "The workspace for this session no longer exists: /tmp/project. Restore the original workspace at that exact path on the machine (e.g. the removed git worktree, with its files) - an empty directory there will satisfy this check but launch the agent with none of its original context. Then resume again, or archive this session if you cannot restore it."
             ;(engine as any).rpcGateway.forkConversation = async () => ({ nativeSessionId: 'native-child' })
             ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: workspaceGoneMessage, childStarted: false })
             ;(engine as any).rpcGateway.stopRunnerSession = async () => {

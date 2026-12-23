@@ -6648,14 +6648,6 @@ export class SyncEngine {
         if (this.resolveAgentResumeId(session, namespace)) {
             return false
         }
-        // A registered hostPid is evidence of a previous launch even when no
-        // native thread ID or message was ever recorded (e.g. a remote
-        // Claude session that registered its process before its first
-        // prompt). That row's workspace may genuinely have been used, so it
-        // must not be treated as never-started.
-        if (typeof metadata.hostPid === 'number' && metadata.hostPid > 0) {
-            return false
-        }
         return this.store.messages.getFirstMessages(sessionId, 1).length === 0
     }
 
@@ -6782,8 +6774,16 @@ export class SyncEngine {
         // other branch), it must not be forced through the
         // missing-workspace approval gate just because it carries an
         // existingSessionId (tiann/hapi#2950's isResumeSpawn() otherwise
-        // treats any existingSessionId as "must already exist").
+        // treats any existingSessionId as "must already exist"). But a
+        // registered hostPid is evidence of a PRIOR launch even on a row
+        // with no native thread or message (e.g. a remote Claude session
+        // that registered its process before its first prompt) - that
+        // workspace may genuinely have been used, so this still attempts a
+        // fresh spawn (there is no native thread to resume into either
+        // way), but must not skip the approval gate the way a genuinely
+        // untouched row can.
         let isNeverStartedFreshSpawn = false
+        let approveFreshSpawnDirectoryCreation = false
 
         if (targetResult.type === 'success') {
             flavor = targetResult.target.flavor
@@ -6798,6 +6798,7 @@ export class SyncEngine {
             resumeToken = undefined
             directory = metadata.path
             isNeverStartedFreshSpawn = true
+            approveFreshSpawnDirectoryCreation = !(typeof metadata.hostPid === 'number' && metadata.hostPid > 0)
         } else {
             return targetResult
         }
@@ -6957,7 +6958,7 @@ export class SyncEngine {
                 undefined,
                 undefined,
                 undefined,
-                isNeverStartedFreshSpawn ? true : undefined
+                isNeverStartedFreshSpawn && approveFreshSpawnDirectoryCreation ? true : undefined
             )
 
             if (spawnResult.type !== 'success') {

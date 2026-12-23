@@ -85,15 +85,19 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         expect(capturedApprovedNewDirectoryCreation).toBe(true)
     })
 
-    it('refuses never-started fresh-spawn treatment for a session that already registered a hostPid', async () => {
+    it('attempts a fresh spawn but does not auto-approve directory creation for a session that already registered a hostPid', async () => {
         // A remote Claude session can register its process (hostPid) before
         // its first prompt, then close without ever binding a native thread
         // or writing a message - matching canFreshSpawnNeverStartedSession's
         // other two conditions even though a process genuinely launched and
-        // its workspace may already be in use. Treating this as never-started
-        // would recreate a deleted workspace without the approval gate.
+        // its workspace may already be in use. There is still no native
+        // thread to resume into, so a fresh spawn is still the only option -
+        // but it must not skip the missing-workspace approval gate the way a
+        // genuinely untouched row can, or a deleted workspace gets silently
+        // recreated. A present workspace must still resume successfully: the
+        // approval gate only fires when the directory is actually missing.
         const sessionId = insertSession('claude-registered-pid', {
-            path: '/tmp/never-created-yet',
+            path: '/tmp/already-launched-once',
             host: 'localhost',
             machineId: 'machine-x',
             flavor: 'claude',
@@ -103,8 +107,12 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
 
         const result = await engine.resumeSession(sessionId, NAMESPACE)
 
-        expect(spawnCalled).toBe(false)
-        expect(result).toMatchObject({ type: 'error', code: 'resume_unavailable' })
+        expect(spawnCalled).toBe(true)
+        expect(result.type).toBe('success')
+        // Unset, not true: the runner's own isResumeSpawn() default (which
+        // requires the directory to already exist) is what should gate this
+        // attempt, not an explicit auto-create override.
+        expect(capturedApprovedNewDirectoryCreation).toBeUndefined()
     })
 
     it('leaves approvedNewDirectoryCreation unset for a genuine resume with a native thread', async () => {

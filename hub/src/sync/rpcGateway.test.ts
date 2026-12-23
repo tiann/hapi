@@ -220,7 +220,12 @@ describe('RpcGateway requestToApproveDirectoryCreation messaging (tiann/hapi#295
         // Must not promise an "approve" action - this collapses to a plain
         // string with no follow-up approval flow wired up for a resume.
         expect(result.type === 'error' && result.message).not.toMatch(/approve/i)
-        expect(result.type === 'error' && result.message).toMatch(/recreate the directory/i)
+        // Must tell the user to RESTORE the original workspace, not just
+        // "recreate the directory" - an empty mkdir would satisfy the
+        // runner's existence check and launch the agent with none of its
+        // original files, reproducing tiann/hapi#2950 via bad instructions.
+        expect(result.type === 'error' && result.message).toMatch(/restore the original workspace/i)
+        expect(result.type === 'error' && result.message).toMatch(/empty directory.*will satisfy this check/i)
         expect(result.type === 'error' && result.childStarted).toBe(false)
     })
 
