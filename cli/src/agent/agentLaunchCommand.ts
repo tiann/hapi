@@ -110,6 +110,33 @@ export function resolveCursorLaunchCommand(
     })
 }
 
+/** A Windows drive-relative entry (`C:bin`, not `C:\bin`) resolves against that drive's own current directory, not `baseCwd` — treat it as unsafe rather than let it pass through unresolved. */
+function isWin32DriveRelative(entry: string): boolean {
+    return /^[A-Za-z]:(?![\\/])/.test(entry)
+}
+
+/**
+ * Qualify one win32 PATH/command directory against `baseCwd` — the single
+ * rule shared by {@link executableCandidates} (where Cursor's own binary is
+ * found) and {@link absolutizePathEntries} (where its spawned children's
+ * helpers resolve). `win32.resolve()` silently falls through to the ambient
+ * process cwd, not `baseCwd`, when a drive-relative entry (`D:bin`) names a
+ * different drive than `baseCwd` — the same unqualified-lookup hazard this
+ * file exists to close, just reached through a mismatched drive letter. If
+ * the binary and its helpers each qualified that entry their own way, a
+ * managed shim could resolve to one copy while its helper lookup finds
+ * another. Drop the drive letter — we cannot verify any drive but
+ * `baseCwd`'s — and resolve what's left against `baseCwd` instead of
+ * trusting it.
+ */
+function qualifyWin32PathDirectory(entry: string, baseCwd: string): string {
+    if (isAbsoluteLaunchPath(entry, 'win32')) {
+        return entry
+    }
+    const target = isWin32DriveRelative(entry) ? entry.slice(2) : entry
+    return win32.resolve(baseCwd, target)
+}
+
 export function executableCandidates(
     command: string,
     options: {
@@ -134,7 +161,7 @@ export function executableCandidates(
     const commandPath = commandIsAbsolute
         ? command
         : hasPathSeparator
-            ? pathApi.resolve(cwd, command)
+            ? (isWindows ? qualifyWin32PathDirectory(command, cwd) : pathApi.resolve(cwd, command))
             : null
 
     const extensions = isWindows && pathApi.extname(command) === ''
@@ -154,9 +181,7 @@ export function executableCandidates(
         .split(pathDelimiter)
         .filter(Boolean)
         .flatMap((directory) => {
-            const qualified = isWindows && !isAbsoluteLaunchPath(directory, 'win32')
-                ? pathApi.resolve(cwd, directory)
-                : directory
+            const qualified = isWindows ? qualifyWin32PathDirectory(directory, cwd) : directory
             return extensions.map((extension) => pathApi.join(qualified, command + extension))
         })
 }
@@ -191,14 +216,12 @@ export function resolveExecutable(
     return resolved ? absoluteCandidate(resolved) : null
 }
 
-/** A Windows drive-relative entry (`C:bin`, not `C:\bin`) resolves against that drive's own current directory, not `trustedCwd` — treat it as unsafe rather than let it pass through unresolved. */
-function isWin32DriveRelative(entry: string): boolean {
-    return /^[A-Za-z]:(?![\\/])/.test(entry)
-}
-
 /**
  * Rewrite relative and empty PATH entries against the trusted resolve
  * directory so a launcher's helper lookup cannot reach the session workspace.
+ * The win32 branch shares {@link qualifyWin32PathDirectory} with
+ * {@link executableCandidates} so Cursor's own binary and its helpers agree
+ * on where a drive-relative entry resolves.
  */
 export function absolutizePathEntries(
     pathValue: string,
@@ -214,14 +237,13 @@ export function absolutizePathEntries(
             if (!rawEntry) return trustedCwd
             const quoted = isWin32 && rawEntry.length >= 2 && rawEntry.startsWith('"') && rawEntry.endsWith('"')
             const entry = quoted ? rawEntry.slice(1, -1) : rawEntry
-            const needsRewrite = !entry
-                || (isWin32 && isWin32DriveRelative(entry))
-                || !(isWin32 ? isAbsoluteLaunchPath(entry, 'win32') : pathApi.isAbsolute(entry))
-            if (!needsRewrite) {
+            if (!entry) return trustedCwd
+            const resolved = isWin32
+                ? qualifyWin32PathDirectory(entry, trustedCwd)
+                : (pathApi.isAbsolute(entry) ? entry : pathApi.resolve(trustedCwd, entry))
+            if (resolved === entry) {
                 return rawEntry
             }
-            const target = isWin32 && isWin32DriveRelative(entry) ? entry.slice(2) : entry
-            const resolved = pathApi.resolve(trustedCwd, target)
             // POSIX PATH lookup treats quotes as part of the directory name.
             return isWin32 && (quoted || resolved.includes(' ')) ? `"${resolved}"` : resolved
         })
