@@ -1,4 +1,5 @@
-import { TerminalOpenPayloadSchema } from '@hapi/protocol'
+import { isBuildRestartInProgress, TerminalOpenPayloadSchema } from '@hapi/protocol'
+import type { Metadata } from '@hapi/protocol/types'
 import { z } from 'zod'
 import type { TerminalRegistry, TerminalRegistryEntry } from '../terminalRegistry'
 import type { SocketServer, SocketWithData } from '../socketTypes'
@@ -24,7 +25,7 @@ const terminalCloseSchema = z.object({
 
 export type TerminalHandlersDeps = {
     io: SocketServer
-    getSession: (sessionId: string) => { active: boolean; namespace: string } | null
+    getSession: (sessionId: string) => { active: boolean; namespace: string; metadata?: unknown } | null
     terminalRegistry: TerminalRegistry
     maxTerminalsPerSocket: number
     maxTerminalsPerSession: number
@@ -94,6 +95,11 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         const session = getSession(sessionId)
         if (!namespace || !session || session.namespace !== namespace || !session.active) {
             emitTerminalError(terminalId, 'Session is inactive or unavailable.')
+            return
+        }
+
+        if (isBuildRestartInProgress(session.metadata as Pick<Metadata, 'buildRestart'> | null | undefined)) {
+            emitTerminalError(terminalId, 'Session is restarting. Open the terminal again once it is back.')
             return
         }
 

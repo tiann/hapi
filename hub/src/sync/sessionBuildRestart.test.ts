@@ -26,6 +26,7 @@ class World {
     /** Build a spawned process reports, when not its runner's. */
     spawnBuild: number | null = null
     runnerConnected = true
+    cursorChatOnDisk = true
     onStep: (() => void) | null = null
     private pid = 100
 
@@ -62,6 +63,7 @@ class World {
         }
         Object.assign(internals.rpcGateway, {
             spawnTarget: () => this.runnerConnected ? 'socket' : undefined,
+            getCursorChatStoreStatus: async () => ({ onDisk: this.cursorChatOnDisk }),
             uploadFile: async (_id: string, filename: string) => ({ success: true, path: `/up/${filename}` }),
             initChunkedUpload: async () => ({ success: true, uploadId: 'upload-1' }),
             finalizeChunkedUpload: async () => ({ success: true, path: '/up/big' }),
@@ -595,6 +597,37 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.processes.size).toBe(0)
         expect(world.record('during')).toBeUndefined()
         expect(world.engine.getSession('during')?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('allows no second process and no deletion while an archive cannot confirm that the old one is gone', async () => {
+        world.session('a')
+        pastBoot()
+        world.exitDelay = 1_000
+        await world.settle()
+        expect(world.state('a')?.state).toBe('failed')
+        await expect(world.engine.archiveSession('a')).rejects.toThrow()
+        expect((await world.engine.prepareLocalResume('a', NS)).type).toBe('error')
+        await expect(world.engine.deleteSession('a')).rejects.toThrow()
+        expect(world.engine.getSession('a')).toBeDefined()
+
+        world.exitDelay = 0
+        await world.engine.archiveSession('a')
+        expect(world.record('a')).toBeUndefined()
+        await world.settle()
+        expect(world.processes.size).toBe(0)
+        await world.engine.deleteSession('a')
+        expect(world.engine.getSession('a')).toBeUndefined()
+    })
+
+    it('leaves a Cursor session running whose chat data is gone', async () => {
+        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat' })
+        world.cursorChatOnDisk = false
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+        expect(world.state('a')?.waitingFor).toEqual(['not-resumable'])
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('unsupported')
     })
 
     it('keeps a reply another session waits for', async () => {

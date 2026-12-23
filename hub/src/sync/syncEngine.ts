@@ -583,6 +583,9 @@ export class SyncEngine {
     }
 
     // ---- Restarting sessions on their runner's build (tiann/hapi#2057) ------
+    /** Running Cursor sessions whose chat store is gone: once stopped they could not come back. */
+    private readonly missingChatStores = new Set<string>()
+
     private createBuildRestarter(): SessionBuildRestarter {
         return new SessionBuildRestarter({
             getSessions: () => this.sessionCache.getSessions(),
@@ -594,6 +597,16 @@ export class SyncEngine {
                 && this.canFreshSpawnNeverStartedSession(session, session.id, session.namespace),
             publish: (sessionId, update) => this.sessionCache.noteBuildUpdate(sessionId, update),
             waitReasons: (session) => this.buildRestartWaitReasons(session),
+            canReturn: async (session) => {
+                const { flavor, machineId, path, homeDir } = session.metadata ?? {}
+                const nativeId = getNativeSessionId(session.metadata, flavor)
+                if (getNativeChatStore(flavor) !== 'cursor' || !nativeId || !machineId || !path) return true
+                // The resume checks the same, but only after the stop. A failed probe does not block it there either.
+                const chat = await this.rpcGateway.getCursorChatStoreStatus(machineId, path, nativeId, homeDir).catch(() => null)
+                if (chat?.onDisk !== false) return true
+                this.missingChatStores.add(session.id)
+                return false
+            },
             exclusive: (sessionId, run) => {
                 if (this.historyActionsInFlight.has(sessionId) || this.archiveRequests.has(sessionId)
                     || this.archivedForkPending(sessionId) || this.openCodeRewindPending(sessionId)) return null
@@ -671,7 +684,7 @@ export class SyncEngine {
         if (metadata?.startedCliMtimeMs === undefined) reasons.push('older-version')
         if (metadata?.hostPid !== undefined && this.sessionCache.getSessions().some((other) => other.id !== id && other.active
             && other.metadata?.machineId === metadata.machineId && other.metadata?.hostPid === metadata.hostPid)) reasons.push('shared-process')
-        if (this.isOpenCodeClearSource(session) || (this.resolveLocalResumeTarget(id, namespace).type === 'error'
+        if (this.missingChatStores.has(id) || this.isOpenCodeClearSource(session) || (this.resolveLocalResumeTarget(id, namespace).type === 'error'
             && !this.canFreshSpawnNeverStartedSession(session, id, namespace))) reasons.push('not-resumable')
         if (reasons.length === 0 && now - this.sessionCache.getAgentProgressAt(session) < BUILD_RESTART_SETTLE_MS) reasons.push('settling')
         return reasons
@@ -5229,7 +5242,9 @@ export class SyncEngine {
         if (existing) return existing
         // An operator's archive wins over a restart: the session must not come back.
         const operation = this.sessionCache.getSession(sessionId)?.metadata?.buildRestart
-            ? this.buildRestarts.cancel(sessionId).then(() => this.archiveSessionOnce(sessionId))
+            ? this.buildRestarts.cancel(sessionId)
+                .then(() => this.archiveSessionOnce(sessionId))
+                .then(() => this.buildRestarts.clear(sessionId))
             : this.archiveSessionOnce(sessionId)
         this.archiveRequests.set(sessionId, operation)
         try { await operation } finally {
@@ -5717,8 +5732,11 @@ export class SyncEngine {
     async deleteSession(sessionId: string): Promise<void> {
         if (this.buildRestarts.isRunning(sessionId)) await this.buildRestarts.cancel(sessionId)
         this.assertSessionDeletable(sessionId)
+        // The old process may still be there; without the row nothing would stop it any more.
+        if (holdsPromptsForBuildRestart(this.sessionCache.getSession(sessionId)?.metadata)) await this.archiveSession(sessionId)
         await this.sessionCache.deleteSession(sessionId)
         this.buildRestarts.forgetSession(sessionId)
+        this.missingChatStores.delete(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)

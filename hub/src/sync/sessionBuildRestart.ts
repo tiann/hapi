@@ -40,6 +40,8 @@ export type SessionBuildRestartDeps = {
     publish: (sessionId: string, update: SessionBuildUpdate | null) => void
     /** Everything that says the session is in use, or could not be brought back. */
     waitReasons: (session: Session) => SessionBuildWaitReason[]
+    /** False when the runner says that what the session would resume from is gone; `waitReasons` names it from then on. */
+    canReturn: (session: Session) => Promise<boolean>
     /** Run with every other lifecycle action on the session shut out; null when one is already running. */
     exclusive: (sessionId: string, run: () => Promise<RestartOutcome>) => Promise<RestartOutcome> | null
     /** Stop the session and return only once its process is confirmed gone. */
@@ -100,17 +102,29 @@ export class SessionBuildRestarter {
     /**
      * The operator took the session over (archive, delete): it must not come
      * back. Resolves once a restart already under way has stopped touching it.
+     * A stop that is not confirmed yet stays on record, so that nothing starts a
+     * second process next to the old one; `clear` it once the process is gone.
      */
     async cancel(sessionId: string): Promise<void> {
         const entry = [...this.running.values()].find((candidate) => candidate.sessionId === sessionId)
         if (entry) this.canceled.add(sessionId)
         try {
-            const session = this.deps.getSession(sessionId)
-            if (session?.metadata?.buildRestart) this.deps.writeRecord(session, null)
             await entry?.done
+            const session = this.deps.getSession(sessionId)
+            const record = session?.metadata?.buildRestart
+            if (!session || !record) return
+            this.deps.writeRecord(session, record.state !== 'starting' && record.stopRequested
+                ? { ...record, state: 'failed', error: record.error ?? 'Canceled before the old process was confirmed gone' }
+                : null)
         } finally {
             this.canceled.delete(sessionId)
         }
+    }
+
+    /** The operator's own stop confirmed that the process is gone. */
+    clear(sessionId: string): void {
+        const session = this.deps.getSession(sessionId)
+        if (session?.metadata?.buildRestart) this.save(session, null)
     }
 
     /** One pass over all sessions: publish what each waits for, and start what can be started. */
@@ -296,6 +310,11 @@ export class SessionBuildRestarter {
             this.deps.writeRecord(session, null)
             return { type: 'canceled' }
         }
+
+        if (session.active && !recovering && !await this.deps.canReturn(session)) return { type: 'deferred' }
+        if (interrupted()) return { type: 'canceled' }
+        session = this.deps.getSession(sessionId)
+        if (!session) return { type: 'canceled' }
 
         // From here new prompts are stored and not handed to the old process.
         const record = this.record(session, force)
