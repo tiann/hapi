@@ -173,7 +173,10 @@ export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, 
     }, [chatContext, isStreaming])
 
     const handleScroll = (event: UIEvent<HTMLDivElement>) => {
-        if (consumeCodeWrapScroll(event.currentTarget)) return
+        if (consumeCodeWrapScroll(event.currentTarget)) {
+            lastScrollTopRef.current = event.currentTarget.scrollTop
+            return
+        }
         syncNestedFollow()
     }
 
