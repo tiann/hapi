@@ -2625,6 +2625,41 @@ describe('paging evicted newer rows back into ordinary history', () => {
         expect(state.messages.filter((message) => message.id !== 'queued').map((message) => message.seq)).toEqual(held)
     })
 
+    it('leaves no hole when a live row lands while an older page loads at the tail', async () => {
+        const id = sessionId('older-load-live-row')
+        const { api, getMessages, server } = await openAndLoadOlder(id, 2)
+        const hub = getMessages.getMockImplementation()!
+        getMessages.mockImplementationOnce(async (...args) => {
+            const page = await hub(...args)
+            server.head = TOTAL + 1
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return page
+        })
+        const oldest = seqs(id)[0]!
+        expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
+        const loaded = seqs(id)
+        expect(loaded[0]).toBeLessThan(oldest)
+        expect(loaded).toEqual(range(loaded[0]!, loaded.at(-1)!).map((message) => message.seq))
+    })
+
+    it('discards an older page when returning to the tail moved the window boundary', async () => {
+        const id = sessionId('older-load-return-to-tail')
+        const { api, getMessages } = await openAndLoadOlder(id, 2)
+        setMessageViewMode(id, 'history')
+        const hub = getMessages.getMockImplementation()!
+        getMessages.mockImplementationOnce(async (...args) => {
+            const page = await hub(...args)
+            setMessageViewMode(id, 'tail')
+            return page
+        })
+        expect(await fetchOlderMessages(api, id)).toEqual({ kind: 'stopped', reason: 'invalidated' })
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+
+        await fetchOlderMessages(api, id)
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL).map((message) => message.seq))
+    })
+
     it('discards a forward page when a live update moved the window boundary', async () => {
         const id = sessionId('evicted-newer-boundary-moved')
         const { api, getMessages } = await openAndLoadOlder(id, 5)

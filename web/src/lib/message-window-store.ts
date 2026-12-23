@@ -843,8 +843,12 @@ function mergeIntoWindow(
     }
     const mode = options.mode ?? (previous.viewMode === 'history' ? 'prepend' : 'append')
     const merged = mergeMessages(previous.messages, retainedIncoming)
-    const regularLimit = options.regularLimit
-        ?? (previous.viewMode === 'history' ? historyMergeLimit(previous.messages, merged) : VISIBLE_WINDOW_SIZE)
+    const regularLimit = options.regularLimit ?? (
+        previous.viewMode === 'history'
+            ? historyMergeLimit(previous.messages, merged)
+            // An older page in flight must still join the oldest loaded row.
+            : previous.isLoadingMore ? merged.length : VISIBLE_WINDOW_SIZE
+    )
     const { kept, dropped, oldest: oldestKept, newest: contiguousNewest } = trimPreservingQueued(merged, regularLimit, mode)
     const next = buildState(previous, {
         messages: kept,
@@ -1698,6 +1702,12 @@ export async function fetchOlderMessages(
         // expose rows that this state has already evicted.
         updateState(sessionId, (previous) => {
             if (previous.olderGeneration !== generation) return previous
+            const cursor = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
+            if (!cursor || comparePosition(cursor, before) !== 0) {
+                // Returning to the tail trimmed the oldest end meanwhile. This
+                // page ends before the new boundary and would leave a hole.
+                return buildState(previous, { isLoadingMore: false, warning: null })
+            }
             addedRenderableCount = countNewRenderableMessages(previous, response.messages)
             const nextHistoryVersion = previous.historyVersion + 1
             if (options.onBeforeApply && !options.onBeforeApply(nextHistoryVersion)) {
