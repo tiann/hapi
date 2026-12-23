@@ -1767,6 +1767,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       } finally {
         for (const pid of intentional.marked) {
           if (!(intentional.withExitListener.has(pid) && terminated.has(pid))) intentionallyStoppedPids.delete(pid);
+          // An inherited child has no exit event, and it can exit by itself in the
+          // middle of a stop. Left until the next heartbeat, its remembered spawn
+          // result would answer the restart that follows without starting anything.
+          if (existingSessionIdByChildPid.has(pid) && (terminated.has(pid) || !isProcessAlive(pid))) {
+            releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
+          }
         }
       }
     });
