@@ -753,7 +753,13 @@ function trimPreservingQueued(
     incoming: DecryptedMessage[],
     regularLimit: number,
     mode: 'append' | 'prepend'
-): { kept: DecryptedMessage[]; dropped: DecryptedMessage[]; oldest: MessagePosition | null } {
+): {
+    kept: DecryptedMessage[]
+    dropped: DecryptedMessage[]
+    /** Null when no regular row was trimmed: the older cursor has not moved. */
+    oldest: MessagePosition | null
+    newest: MessagePosition | null
+} {
     const messages = dropSupersededReasoningSnapshots(incoming)
     const queued = messages.filter(isQueuedForInvocation)
     const queuedIds = new Set(queued.map((message) => message.id))
@@ -765,15 +771,22 @@ function trimPreservingQueued(
     const kept = mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued)
     const parents = findDroppedSubagentParents(regularTrim.kept, regularTrim.dropped)
     const parentIds = new Set(parents.map((message) => message.id))
+    const edgeRows = regularTrim.dropped.length > 0 && regularTrim.kept.length > 0 ? regularTrim.kept : kept
     return {
         kept: parents.length > 0 ? mergeMessages(kept, parents) : kept,
         dropped: [
             ...regularTrim.dropped.filter((message) => !parentIds.has(message.id)),
             ...agentRunTrim.dropped
         ],
-        // Pinned parents sit outside the contiguous window; paging older must
-        // resume from the window edge, not from them, or the gap is skipped.
-        oldest: derivePosition(kept, 'oldest')
+        // Pinned parents, agent runs and queued rows are held apart from the
+        // regular rows, so they can sit past the edge the trim left. Paging in
+        // either direction must resume from that edge, not from them, or the
+        // gap is skipped. Agent runs trimmed on their own leave no gap: they are
+        // updates of a status card and are not paged back in.
+        oldest: regularTrim.dropped.length > 0 ? derivePosition(regularTrim.kept, 'oldest') : null,
+        newest: derivePosition(edgeRows.filter((message) => (
+            !isQueuedForInvocation(message) && !optimisticMessage(message)
+        )), 'newest')
     }
 }
 
@@ -822,7 +835,7 @@ function mergeIntoWindow(
     const regularLimit = options.regularLimit
         ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
+    const { kept, dropped, oldest: oldestKept, newest: contiguousNewest } = trimPreservingQueued(merged, regularLimit, mode)
     const next = buildState(previous, {
         messages: kept,
         ...(options.advanceTailRevision
@@ -833,11 +846,12 @@ function mergeIntoWindow(
         return next
     }
     if (mode === 'append') {
-        return buildState(next, {
+        // Trimmed agent-run rows are not paged back in, so they are not older history.
+        return oldestKept ? buildState(next, {
             hasMore: true,
-            oldestPositionAt: oldestKept?.at ?? next.oldestPositionAt,
-            oldestPositionSeq: oldestKept?.seq ?? next.oldestPositionSeq
-        })
+            oldestPositionAt: oldestKept.at,
+            oldestPositionSeq: oldestKept.seq
+        }) : next
     }
     // Rows left the newest end, so this window stops short of the session head
     // exactly like a search/context window does. Keep the authoritative head in
@@ -846,12 +860,6 @@ function mergeIntoWindow(
     // forward cursor to what is retained, so any caller that trims from the
     // newest end, older pages and live SSE alike, leaves the rows reachable.
     const forwardCursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
-    const contiguousNewest = derivePosition(
-        kept.filter((message) => (
-            !isQueuedForInvocation(message) && !optimisticMessage(message)
-        )),
-        'newest'
-    )
     const clamped = !forwardCursor
         ? contiguousNewest
         : contiguousNewest && comparePosition(contiguousNewest, forwardCursor) < 0
@@ -960,7 +968,7 @@ function applyLatestResponse(
         : previous.messages
     const authoritative = mergeMessages(preserved, retainedResponseMessages)
     const incoming = mergeMessages(authoritative, concurrentServerRows)
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
+    const { kept, oldest: oldestKept } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
     const newestKept = derivePosition(kept, 'newest')
@@ -969,7 +977,7 @@ function applyLatestResponse(
         : snapshotHead ?? newestKept
     const responseOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
     const previousOldest = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
-    const oldest = dropped.length > 0
+    const oldest = oldestKept
         ? oldestKept
         : options.replaceServerRows
             ? responseOldest
@@ -983,7 +991,7 @@ function applyLatestResponse(
         messages: kept,
         readThroughRevision: Math.max(previous.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
             ...kept.map(message => message.contentRevision ?? 0)),
-        hasMore: response.page.hasMore || (!options.replaceServerRows && previous.hasMore) || dropped.length > 0,
+        hasMore: response.page.hasMore || (!options.replaceServerRows && previous.hasMore) || oldestKept !== null,
         epoch: response.page.epoch,
         oldestPositionAt: oldest?.at ?? null,
         oldestPositionSeq: oldest?.seq ?? null,
@@ -1415,14 +1423,12 @@ async function waitForTailSyncDrain(
 }
 
 function enterTailMode(previous: InternalState): InternalState {
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
+    const { kept, oldest: oldestKept } = trimPreservingQueued(previous.messages, VISIBLE_WINDOW_SIZE, 'append')
     const forceLatest = previous.requiresLatestReset
-    const oldest = dropped.length > 0
-        ? oldestKept
-        : readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
+    const oldest = oldestKept ?? readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     return buildState(previous, {
         messages: kept,
-        hasMore: previous.hasMore || dropped.length > 0,
+        hasMore: previous.hasMore || oldestKept !== null,
         viewMode: 'tail',
         epoch: forceLatest ? null : previous.epoch,
         oldestPositionAt: oldest?.at ?? null,
@@ -1945,7 +1951,7 @@ export async function fetchNewerMessages(
             const trimLimit = anchorIndex >= 0
                 ? Math.max(HISTORY_WINDOW_SIZE, merged.length - anchorIndex)
                 : HISTORY_WINDOW_SIZE
-            const { kept } = trimPreservingQueued(merged, trimLimit, 'append')
+            const { kept, oldest } = trimPreservingQueued(merged, trimLimit, 'append')
             added = kept.length - previous.messages.length
             // Advance from the page's own boundary rather than the merged
             // window: an SSE row appended at the live head would otherwise
@@ -1954,7 +1960,6 @@ export async function fetchNewerMessages(
                 response.page.nextAfterAt,
                 response.page.nextAfterSeq
             ) ?? derivePosition(retained, 'newest') ?? after
-            const oldest = derivePosition(kept, 'oldest')
             // The session can grow after the context was loaded, so trust the
             // head this response reports over the one recorded back then. A
             // page that says there is more is never "caught up", whatever an
@@ -1978,7 +1983,7 @@ export async function fetchNewerMessages(
                 isLoadingMore: false,
                 // Trimming the old end means older paging is live again even if
                 // the context page had already reached the start.
-                hasMore: previous.hasMore || kept.length < merged.length,
+                hasMore: previous.hasMore || oldest !== null,
                 oldestPositionAt: oldest?.at ?? previous.oldestPositionAt,
                 oldestPositionSeq: oldest?.seq ?? previous.oldestPositionSeq,
                 contextNewestAt: contextNewest?.at ?? previous.contextNewestAt,

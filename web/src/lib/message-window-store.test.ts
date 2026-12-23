@@ -2607,6 +2607,117 @@ describe('paging evicted newer rows back into ordinary history', () => {
         expect(loaded).toEqual(range(loaded[0]!, loaded.at(-1)!).map((message) => message.seq))
     })
 
+    describe('with rows the window keeps apart from the trimmed ones', () => {
+        const outputRow = (seq: number, data: Record<string, unknown>) => ({
+            ...row(seq),
+            content: { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: `row-${seq}`, ...data } } }
+        } as DecryptedMessage)
+        const mixedApi = (rowAt: (seq: number) => DecryptedMessage) => {
+            const base = createPagingApi({ head: TOTAL })
+            const original = base.getMessages.getMockImplementation()!
+            base.getMessages.mockImplementation(async (sid, query) => {
+                const response = await original(sid, query)
+                return { ...response, messages: response.messages.map((message) => rowAt(message.seq!)) }
+            })
+            return base.api
+        }
+        // Agent runs (every tenth row below) and the pinned parent (row 300)
+        // do not count: the window may hold them past its edge.
+        const regularSeqs = (id: string) => seqs(id).map(Number).filter((seq) => seq % 10 !== 0)
+        const missingRegular = (id: string) => {
+            const held = new Set(seqs(id))
+            const loaded = regularSeqs(id)
+            return range(Math.min(...loaded), Math.max(...loaded))
+                .map((message) => message.seq!)
+                .filter((seq) => seq % 10 !== 0 && !held.has(seq))
+        }
+
+        it('pages from the trimmed edge in both directions past agent-run rows', async () => {
+            const id = sessionId('evicted-newer-agent-runs')
+            const api = mixedApi((seq) => seq % 10 === 0
+                ? makeAgentRunMessage(`row-${seq}`, seq, seq * 1_000)
+                : row(seq))
+            await syncTailMessages(api, id)
+            for (let page = 0; page < 7; page += 1) await fetchOlderMessages(api, id)
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+            for (let page = 0; page < 20 && getMessageWindowState(id).hasMoreNewer; page += 1) {
+                await fetchNewerMessages(api, id)
+            }
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+            expect(seqs(id).at(-1)).toBe(TOTAL)
+            expect(missingRegular(id)).toEqual([])
+
+            // The rows trimmed from the old end on the way down come back too.
+            const edge = Math.min(...regularSeqs(id))
+            await fetchOlderMessages(api, id)
+            expect(Math.min(...regularSeqs(id))).toBeLessThan(edge)
+            expect(missingRegular(id)).toEqual([])
+        })
+
+        it('leaves the older cursor alone when only agent-run rows are trimmed', async () => {
+            const id = sessionId('agent-run-only-trim')
+            const last = TOTAL + 400
+            const base = createPagingApi({ head: last + 10 })
+            const original = base.getMessages.getMockImplementation()!
+            // Every second row, and the last ten, so the run budget overflows
+            // on a page that brings no regular row.
+            const isRun = (seq: number) => seq % 2 === 0 || seq > last
+            base.getMessages.mockImplementation(async (sid, query) => {
+                const response = await original(sid, query)
+                return {
+                    ...response,
+                    messages: response.messages.map((message) => isRun(message.seq!)
+                        ? makeAgentRunMessage(message.id, message.seq!, message.createdAt)
+                        : message)
+                }
+            })
+            const regular = () => seqs(id).map(Number).filter((seq) => !isRun(seq))
+            await syncTailMessages(base.api, id)
+            while (getMessageWindowState(id).hasMore) await fetchOlderMessages(base.api, id)
+            while (getMessageWindowState(id).hasMoreNewer) await fetchNewerMessages(base.api, id)
+            const edge = regular()[0]!
+            expect(edge).toBeGreaterThan(200)
+
+            const seen = new Set(regular())
+            while (getMessageWindowState(id).hasMore) {
+                await fetchOlderMessages(base.api, id)
+                regular().forEach((seq) => seen.add(seq))
+            }
+            expect(range(1, edge).map((message) => message.seq!).filter((seq) => !isRun(seq) && !seen.has(seq))).toEqual([])
+        })
+
+        it('does not offer older history after trimming only agent-run rows of a session watched from its start', async () => {
+            const id = sessionId('agent-run-only-trim-live')
+            await syncTailMessages(createPagingApi({ head: 0 }).api, id)
+            for (const message of range(1, 850)) {
+                ingestIncomingMessages(id, [message.seq! <= 20
+                    ? message
+                    : makeAgentRunMessage(message.id, message.seq!, message.createdAt)])
+            }
+            expect(getMessageWindowState(id).messages.length).toBeLessThan(850)
+            expect(getMessageWindowState(id).hasMore).toBe(false)
+        })
+
+        it('pages older from the trimmed edge, not from a pinned subagent parent', async () => {
+            const id = sessionId('forward-trim-pinned-parent')
+            const api = mixedApi((seq) => seq === 300
+                ? outputRow(seq, { message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { prompt: 'work' } }] } })
+                : seq > 300
+                    ? outputRow(seq, { isSidechain: true, parentToolUseId: 'toolu_agent', message: { role: 'assistant', content: [{ type: 'text', text: `step ${seq}` }] } })
+                    : row(seq))
+            await syncTailMessages(api, id)
+            for (let page = 0; page < 7; page += 1) await fetchOlderMessages(api, id)
+            for (let page = 0; page < 20 && getMessageWindowState(id).hasMoreNewer; page += 1) {
+                await fetchNewerMessages(api, id)
+            }
+            const edge = Math.min(...regularSeqs(id))
+            await fetchOlderMessages(api, id)
+            expect(Math.min(...regularSeqs(id))).toBeLessThan(edge)
+            expect(missingRegular(id)).toEqual([])
+        })
+    })
+
     it('keeps a live row reachable when it overflows a caught-up history window', async () => {
         const id = sessionId('evicted-live-head-merge')
         const { api, server } = await openAndLoadOlder(id, 5)
