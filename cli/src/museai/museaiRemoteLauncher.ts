@@ -296,6 +296,18 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     this.messageBuffer.addMessage(failureMessage, 'status')
                     this.backend = null
                     this.acpSessionId = null
+                    // Disconnect the dead backend captured as `backend` above
+                    // (clearing `this.backend` only drops the field, not this
+                    // local reference) — mirrors the respawn-teardown pattern
+                    // elsewhere in this class. Without it, both the next
+                    // respawn and the launcher's own cleanup() skip
+                    // disconnecting this adapter: cleanup() only acts on
+                    // `this.backend`, which is already null by the time it runs.
+                    try {
+                        await backend.disconnect()
+                    } catch (disconnectError) {
+                        logger.debug('[museai-acp] disconnect of dead backend failed', disconnectError)
+                    }
                     this.session.onThinkingChange(false)
                     // A plain Stop that raced the failed restart still owns
                     // this dequeued, un-ACKed batch: requeue it for the
