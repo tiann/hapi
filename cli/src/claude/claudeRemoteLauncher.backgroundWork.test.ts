@@ -193,7 +193,11 @@ describe('claudeRemoteLauncher background work', () => {
             throw new Error('Claude Code process exited with code 1')
         }
 
-        await claudeRemoteLauncher(session as any)
+        const done = claudeRemoteLauncher(session as any)
+        // Not only once the respawn delay is over.
+        await vi.waitFor(() => expect(snapshots()).toEqual([1, 0]))
+        expect(seenByNext).toEqual([])
+        await done
         session.stopKeepAlive()
         expect(seenByNext).toEqual([1, 0])
         expect(snapshots()).toEqual([1, 0])
