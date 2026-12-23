@@ -7,8 +7,18 @@ import {
 
 describe('conversationHistory capabilities', () => {
     it('only exposes supported flags', () => {
+        expect(toConversationHistoryCapabilities({
+            forkCurrent: 'supported',
+            forkAtMessage: 'unknown',
+            rewindToMessage: 'unsupported'
+        })).toEqual({ forkCurrent: true })
+    })
+
+    it('declares every history action for Claude', () => {
         expect(toConversationHistoryCapabilities(CLAUDE_CONVERSATION_HISTORY)).toEqual({
-            forkCurrent: true
+            forkCurrent: true,
+            forkAtMessage: true,
+            rewindToMessage: true
         })
     })
 

@@ -118,14 +118,6 @@ vi.mock('@/claude/sdk/metadataExtractor', async (importOriginal) => {
     }
 })
 
-vi.mock('node:child_process', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:child_process')>()
-    return {
-        ...actual,
-        execFileSync: () => '2.1.310 (Claude Code)'
-    }
-})
-
 vi.mock('./sdk/utils', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./sdk/utils')>()
     return {

@@ -36,7 +36,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 
 | Agent | Steer | Effort switch | Fork / rewind | Branch | Import local history |
 |-------|:-----:|:-------------:|:-------------:|:------:|:--------------------:|
-| Claude Code | ✓ | ✓ | Fork current point | ✓ | ✓ |
+| Claude Code | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
 | Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
 | Grok Build | ✓ | ✓ | Probed | — | — |

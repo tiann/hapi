@@ -170,7 +170,6 @@ vi.mock('./conversationHistory', async (importOriginal) => {
             // the dropped turns have left the active chain.
             return true
         },
-        claudeConversationHistoryCapabilities: () => ({ forkCurrent: true, forkAtMessage: true, rewindToMessage: true }),
         resolveRewindPlan: () => ({ resumeSessionAt: 'keep-boundary-uuid' }),
         readNativeTurns: () => harness.nativeTurns ?? [
             { promptUuid: 'uuid-1', endUuid: 'as-1' },
@@ -262,7 +261,6 @@ vi.mock('./sdk/utils', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./sdk/utils')>()
     return {
         ...actual,
-        // Keep the --version probe failing fast instead of spawning a binary.
         getDefaultClaudeCodePath: () => '/usr/bin/claude'
     }
 })

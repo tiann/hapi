@@ -1408,34 +1408,6 @@
   "agent": [
     {
       "argv": [
-        "--version"
-      ],
-      "completed": 0,
-      "env": {
-        "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
-        "CLI_API_TOKEN": "parity-token",
-        "DEV": "false",
-        "HAPI_API_URL": "<hub>",
-        "HAPI_CLAUDE_PATH": "<lib>/src/parity/fakes/fake-claude.ts",
-        "HAPI_CLI_EXECUTABLE": "<lib>/bin/hapi.cjs",
-        "HAPI_HOME": "<tmp>/hapi",
-        "HAPI_HOSTNAME": "parity",
-        "HAPI_RUNNER_HTTP_TIMEOUT": "120000",
-        "HAPI_SESSION_ID": "<uuid:1>",
-        "HOME": "<tmp>",
-        "LC_ALL": "C",
-        "NO_PROXY": "localhost,127.0.0.1,::1",
-        "PARITY_AGENT_SCRIPT": "<lib>/src/parity/corpus/claude/cas-version-mismatch/agent.jsonl",
-        "PARITY_OUT": "<tmp>",
-        "PATH": "<path>",
-        "TMPDIR": "<tmp>",
-        "TZ": "UTC",
-        "no_proxy": "localhost,127.0.0.1,::1"
-      },
-      "stdin": []
-    },
-    {
-      "argv": [
         "--output-format",
         "stream-json",
         "--verbose",

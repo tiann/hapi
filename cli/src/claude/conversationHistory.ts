@@ -4,11 +4,6 @@ import { findClaudeSessionFileSync } from './utils/transcriptEntry'
 import { claudeCheckSession } from './utils/claudeCheckSession'
 import { isExternalUserMessage } from '@/api/apiSession'
 import type { RawJSONLines } from '@/claude/types'
-import {
-    CLAUDE_CONVERSATION_HISTORY,
-    toConversationHistoryCapabilities,
-    type ConversationHistoryCapabilities
-} from '@hapi/protocol/conversationHistory'
 
 export type NativeTurn = {
     /** uuid of the user prompt entry that starts the turn. */
@@ -131,49 +126,6 @@ export function readCompletedNativeTurn(workingDirectory: string, sessionId: str
 
 export type RewindPlan = {
     resumeSessionAt?: string
-}
-
-/**
- * Native `--resume-session-at` truncation landed in Claude Code v2.1.223.
- * Resuming with it drops every turn at and after the boundary on the active
- * chain; the dropped branch stays in the file as orphans.
- */
-export const NATIVE_REWIND_MIN_VERSION = [2, 1, 223] as const
-
-export function parseClaudeVersion(versionOutput: string | null | undefined): number[] | null {
-    if (!versionOutput) return null
-    const match = /(\d+)\.(\d+)\.(\d+)/.exec(versionOutput)
-    if (!match) return null
-    return [Number(match[1]), Number(match[2]), Number(match[3])]
-}
-
-/**
- * Whether the installed Claude Code supports resume-time truncation.
- * `null`/unparseable output (detection failed) conservatively reports false so
- * the capabilities are not advertised against an unknown binary.
- */
-export function supportsNativeRewind(versionOutput: string | null | undefined): boolean {
-    const version = parseClaudeVersion(versionOutput)
-    if (!version) return false
-    for (let i = 0; i < NATIVE_REWIND_MIN_VERSION.length; i++) {
-        const actual = version[i] ?? 0
-        const min = NATIVE_REWIND_MIN_VERSION[i]!
-        if (actual !== min) return actual > min
-    }
-    return true
-}
-
-/**
- * Session-metadata capabilities for the claude flavor. Fork-current works on
- * any version; fork-at-message and rewind need native resume-time truncation.
- */
-export function claudeConversationHistoryCapabilities(versionOutput: string | null | undefined): ConversationHistoryCapabilities | undefined {
-    const native = supportsNativeRewind(versionOutput) ? 'supported' : 'unsupported'
-    return toConversationHistoryCapabilities({
-        ...CLAUDE_CONVERSATION_HISTORY,
-        forkAtMessage: native,
-        rewindToMessage: native
-    })
 }
 
 export type ForkAtMessagePlan = {

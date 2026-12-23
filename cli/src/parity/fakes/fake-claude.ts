@@ -22,8 +22,7 @@ function matches(actual: any, expected: any): boolean {
 const out = process.env.PARITY_OUT!
 const argv = process.argv.slice(2)
 const probe = argv.includes('--print')
-const versionProbe = argv.includes('--version')
-const launch = claimLaunch(out, versionProbe ? 'version' : probe ? 'probe' : 'agent')
+const launch = claimLaunch(out, probe ? 'probe' : 'agent')
 const log = { argv, env: process.env, stdin: [] as unknown[], completed: 0 }
 const save = () => launch.save(log)
 async function waitMarker(name: string) {
@@ -47,9 +46,7 @@ function emit(line: any) {
     }
     process.stdout.write((typeof line === 'string' ? line : JSON.stringify(line)) + '\n')
 }
-if (versionProbe) {
-    console.log('2.1.223 (Claude Code)')
-} else if (probe) {
+if (probe) {
     await waitMarker('catalog-ready')
     emit({ type: 'system', subtype: 'init', tools: ['Bash'], slash_commands: ['compact'] })
 } else {

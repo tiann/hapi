@@ -3,11 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-    claudeConversationHistoryCapabilities,
     deriveSpawnArgs,
     isSessionMaterialized,
     nativeRewindApplied,
-    parseClaudeVersion,
     planPendingRewindRestart,
     readCompletedNativeTurn,
     readNativeTurns,
@@ -15,8 +13,7 @@ import {
     resolveRewindPlan,
     resumeSessionAtFromArgs,
     resumeSessionIdFromClaudeArgs,
-    stripRewindFlags,
-    supportsNativeRewind
+    stripRewindFlags
 } from './conversationHistory'
 
 const CWD = '/tmp/rewind-fixture-project'
@@ -76,40 +73,6 @@ function withConfigDir<T>(root: string, run: () => T): T {
         rmSync(root, { recursive: true, force: true })
     }
 }
-
-describe('supportsNativeRewind', () => {
-    it('accepts versions at or above 2.1.223 and rejects older or unknown output', () => {
-        expect(supportsNativeRewind('2.1.223 (Claude Code)')).toBe(true)
-        expect(supportsNativeRewind('2.1.240 (Claude Code)')).toBe(true)
-        expect(supportsNativeRewind('2.2.0 (Claude Code)')).toBe(true)
-        expect(supportsNativeRewind('3.0.1')).toBe(true)
-        expect(supportsNativeRewind('2.1.222 (Claude Code)')).toBe(false)
-        expect(supportsNativeRewind('2.0.9 (Claude Code)')).toBe(false)
-        expect(supportsNativeRewind('1.9.9')).toBe(false)
-        expect(supportsNativeRewind(null)).toBe(false)
-        expect(supportsNativeRewind(undefined)).toBe(false)
-        expect(supportsNativeRewind('')).toBe(false)
-        expect(supportsNativeRewind('not-a-version')).toBe(false)
-    })
-
-    it('parses the leading version triple', () => {
-        expect(parseClaudeVersion('2.1.223 (Claude Code)')).toEqual([2, 1, 223])
-        expect(parseClaudeVersion('v3.0.1-beta.2')).toEqual([3, 0, 1])
-        expect(parseClaudeVersion('garbage')).toBeNull()
-    })
-})
-
-describe('claudeConversationHistoryCapabilities', () => {
-    it('gates fork-at-message and rewind on the native version, keeping fork-current always', () => {
-        expect(claudeConversationHistoryCapabilities('2.1.300 (Claude Code)')).toEqual({
-            forkCurrent: true,
-            forkAtMessage: true,
-            rewindToMessage: true
-        })
-        expect(claudeConversationHistoryCapabilities('2.0.0 (Claude Code)')).toEqual({ forkCurrent: true })
-        expect(claudeConversationHistoryCapabilities(null)).toEqual({ forkCurrent: true })
-    })
-})
 
 describe('readNativeTurns', () => {
     it('collects ordered turns over the active chain, ignoring attachments and sidechains', () => {
