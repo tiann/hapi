@@ -1290,6 +1290,16 @@ export function HappyThread(props: {
             fallback.classList.remove(SEARCH_TARGET_HIGHLIGHT_CLASS)
         }
     }, [])
+    /** For a viewport already at the bottom, where no scroll event will resume following. */
+    const resumeTailAtBottom = useCallback(() => {
+        const viewport = viewportRef.current
+        if (!viewport || hasMoreNewerRef.current || searchTargetHistoryLockRef.current) return
+        if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX) return
+        setShowScrollToBottom(false)
+        autoScrollEnabledRef.current = true
+        atBottomRef.current = true
+        onViewModeChangeRef.current('tail')
+    }, [])
     const releaseSearchTargetHistoryLock = useCallback((options?: { preserveScrollTimers?: boolean }) => {
         clearSearchTargetRetryTimer()
         clearSearchTargetMarker()
@@ -1303,6 +1313,8 @@ export function HappyThread(props: {
                 searchTargetHistoryLockRef.current = false
                 clearSearchTargetScrollTimers()
                 searchTargetScrollCleanupTimerRef.current = null
+                // Reaching the bottom while the lock was held did not count.
+                resumeTailAtBottom()
             }, 1_600)
             return
         }
@@ -1312,7 +1324,7 @@ export function HappyThread(props: {
             searchTargetScrollCleanupTimerRef.current = null
         }
         clearSearchTargetScrollTimers()
-    }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers])
+    }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers, resumeTailAtBottom])
     const cancelOutlineJump = useCallback(() => {
         const wasActive = outlineJumpRef.current.active
         outlineJumpRef.current = { runId: outlineJumpRef.current.runId + 1, active: false }
@@ -2097,6 +2109,11 @@ export function HappyThread(props: {
         }
         const searchRequestKey = `${props.sessionId}\u0000${props.searchRequestId ?? 0}\u0000${targetSearchQuery}`
         searchTargetHistoryLockRef.current = true
+        // The hold left by an earlier landing must not end this one.
+        if (searchTargetScrollCleanupTimerRef.current !== null) {
+            window.clearTimeout(searchTargetScrollCleanupTimerRef.current)
+            searchTargetScrollCleanupTimerRef.current = null
+        }
         autoScrollEnabledRef.current = false
         atBottomRef.current = false
         const previous = searchTargetJumpRef.current
@@ -2724,7 +2741,6 @@ export function HappyThread(props: {
         tailScrollInProgressRef.current = false
         autoScrollEnabledRef.current = false
         atBottomRef.current = false
-        pendingForwardAnchorRef.current = null
         props.onOutlineItemClick?.(item)
         props.onOutlineOpenChange(false)
 
@@ -2762,12 +2778,15 @@ export function HappyThread(props: {
             return
         }
         onViewModeChangeRef.current('history')
-        pendingForwardAnchorRef.current = null
         const align = () => findTarget()?.scrollIntoView({ block: 'start', behavior: wasRendered ? 'smooth' : 'auto' })
         // A search jump can land while this one waits; its recentering would
         // pull the reader back to the search hit.
         clearSearchTargetScrollTimers()
         align()
+        // A forward page still in flight must hold the place the jump landed
+        // on, not the one it left.
+        const viewport = viewportRef.current
+        pendingForwardAnchorRef.current = loadingNewerRef.current && viewport ? capturePagingAnchor(viewport) : null
         // Reader input cancels these, exactly like search-target recentering.
         searchTargetScrollTimersRef.current = OUTLINE_JUMP_REALIGN_DELAYS_MS.map((delay) => window.setTimeout(align, delay))
         releaseSearchTargetHistoryLock({ preserveScrollTimers: true })
@@ -2945,20 +2964,9 @@ export function HappyThread(props: {
             pendingForwardAnchorRef.current = null
             // The last page can add nothing below the reader. They already sit
             // at the bottom, so no scroll event would resume tail-following.
-            if (
-                forwardViewport
-                && !hasMoreNewerRef.current
-                && !searchTargetHistoryLockRef.current
-                && forwardViewport.scrollHeight - forwardViewport.scrollTop - forwardViewport.clientHeight
-                    <= AUTO_SCROLL_RESUME_THRESHOLD_PX
-            ) {
-                setShowScrollToBottom(false)
-                autoScrollEnabledRef.current = true
-                atBottomRef.current = true
-                onViewModeChangeRef.current('tail')
-            }
+            resumeTailAtBottom()
         }
-    }, [appliedHistoryVersion])
+    }, [appliedHistoryVersion, resumeTailAtBottom])
 
     useLayoutEffect(() => {
         const pending = pendingScrollRef.current

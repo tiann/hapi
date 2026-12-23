@@ -473,7 +473,8 @@ describe('jumping to an outline entry', () => {
 
         // Mounting the historical window can clamp the viewport to its bottom;
         // that programmatic scroll must not read as "the reader is at the tail".
-        thread.scrollTo(1_500)
+        thread.update({}, rows(1, 21))
+        thread.scrollTo(1_600)
         thread.update({ hasMoreNewerMessages: true }, rows(-520, -480))
         await act(async () => { contextLoaded(true) })
         await settle(2_000)
@@ -570,11 +571,106 @@ describe('jumping to an outline entry', () => {
 
         expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(4)
         expect(thread.queryByTestId('search-target-status')).toBeNull()
-        expect(thread.topRow()).toBe('m16')
+        // It was following the tail before the click, so it follows again.
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+        thread.update({}, rows(1, 21))
+        expect(thread.topRow()).toBe('m17')
         thread.onViewModeChange.mockClear()
         thread.scrollTo(700)
-        thread.scrollTo(1_500)
+        thread.scrollTo(1_600)
         expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+    })
+
+    it('follows new replies after landing on an entry at the bottom', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m19')] })
+        thread.scrollTo(700)
+        fireEvent.click(thread.getByRole('button', { name: /prompt m19/ }))
+        await settle(50)
+        // Too little follows the entry to put it at the top, so this is the bottom.
+        expect(thread.topRow()).toBe('m16')
+        fireEvent.scroll(thread.viewport)
+        await settle(2_000)
+
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+        thread.update({}, rows(1, 21))
+        expect(thread.topRow()).toBe('m17')
+    })
+
+    it('keeps the entry in place when a forward page asked for earlier arrives', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m12')] })
+        let releaseForward!: (applied: boolean) => void
+        thread.onLoadNewer.mockImplementationOnce(() => new Promise<boolean>((resolve) => { releaseForward = resolve }))
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m12/ }))
+        await settle(2_000)
+        expect(thread.topRow()).toBe('m12')
+        // The page appends newer rows and trims ten older ones.
+        thread.update({}, rows(11, 40))
+        await act(async () => { releaseForward(true) })
+        expect(thread.topRow()).toBe('m12')
+    })
+
+    it('gives way to a search jump', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')] })
+        const finish: Array<(loaded: boolean) => void> = []
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        thread.update({ initialTargetMessageId: 'm10' })
+        await flush()
+
+        await act(async () => { finish[0]!(false) })
+        await act(async () => { finish[1]!(true) })
+        await settle(10_000)
+        expect(thread.onLoadMessageContext.mock.calls).toEqual([['m-500'], ['m10']])
+        expect(thread.topRow()).toBe('m8')
+    })
+
+    it.each([
+        ['idle', false],
+        ['busy with a sync', true]
+    ])('does not return to the tail when a search jump starts right after landing, %s', async (_, isSyncingTail) => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m19')] })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m19/ }))
+        await settle(500)
+        thread.onLoadMessageContext.mockImplementation(() => new Promise(() => {}))
+        thread.onViewModeChange.mockClear()
+        thread.update({ initialTargetMessageId: 'm-500', isSyncingTail })
+        await settle(3_000)
+        expect(thread.onViewModeChange).not.toHaveBeenCalledWith('tail')
+    })
+
+    it('gives way to the button that returns to the latest message', async () => {
+        const onJumpToTail = vi.fn()
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')], onJumpToTail })
+        thread.scrollTo(700)
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+
+        fireEvent.click(thread.getByRole('button', { name: /scroll to bottom/i }))
+        expect(onJumpToTail).toHaveBeenCalledTimes(1)
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+        thread.onViewModeChange.mockClear()
+        await act(async () => { contextLoaded(false) })
+        await settle(3_000)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+        expect(thread.onViewModeChange).not.toHaveBeenCalledWith('history')
+    })
+
+    it('stops when the thread unmounts', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')], isSyncingTail: true })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        thread.unmount()
+        thread.onViewModeChange.mockClear()
+        await settle(20_000)
+        expect(thread.onViewModeChange).not.toHaveBeenCalled()
     })
 })
 
