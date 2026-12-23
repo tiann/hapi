@@ -167,7 +167,11 @@ export function prependMissingUserSnapshot(
 }
 
 const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id]'
-const PAGING_ANCHOR_SELECTOR = `${MESSAGE_ANCHOR_SELECTOR}, .happy-thread-messages [data-hapi-source-message-id]`
+const PAGING_ANCHOR_SELECTOR = [
+    MESSAGE_ANCHOR_SELECTOR,
+    '.happy-thread-messages [data-hapi-source-message-id]',
+    '.happy-thread-messages [data-hapi-reasoning-source-id]'
+].join(', ')
 const SEARCH_TARGET_HIGHLIGHT_CLASS = 'hapi-message-search-target'
 const PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS = 'hapi-message-pending-target'
 const SEARCH_TARGET_MATCH_ATTRIBUTE = 'data-hapi-source-search-match'
@@ -330,6 +334,13 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
     return null
 }
 
+/** The source message id a part carries, or the DOM id of a row. */
+function pagingAnchorId(element: HTMLElement): string {
+    return element.getAttribute('data-hapi-source-message-id')
+        ?? element.getAttribute('data-hapi-reasoning-source-id')
+        ?? element.id
+}
+
 /**
  * A reply is one row named after its first loaded part, so a page that trims or
  * prepends parts of that reply renames the row. Keep every part and row on
@@ -343,7 +354,7 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
     const seen = new Set([anchor.id])
     const fallbacks: ScrollAnchor[] = []
     for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
-        const id = element.getAttribute('data-hapi-source-message-id') ?? element.id
+        const id = pagingAnchorId(element)
         if (seen.has(id)) continue
         seen.add(id)
         const rect = element.getBoundingClientRect()
@@ -372,7 +383,8 @@ function capturePrependFirstCardMetrics(
 }
 
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id) ?? findConversationMessageAnchor(anchor.id)
+    const target = document.getElementById(anchor.id)
+        ?? [...viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)].find((element) => pagingAnchorId(element) === anchor.id)
     if (!target || !viewport.contains(target)) {
         return anchor.fallbacks?.some((fallback) => restoreScrollAnchor(viewport, fallback)) ?? false
     }

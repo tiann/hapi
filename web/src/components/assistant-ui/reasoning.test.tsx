@@ -325,9 +325,9 @@ describe('ReasoningGroup', () => {
 })
 
 describe('Reasoning', () => {
-    it('carries its source message id as the paging marker, the way tool cards do', () => {
+    it('carries its source message id for paging, but not as a search target', () => {
         // Window paging renames a joined reply's row, and the restore looks the
-        // visible part back up through this singular marker.
+        // visible part back up through this marker. Search uses the other one.
         const props = {
             type: 'reasoning',
             text: 'thinking text',
@@ -336,13 +336,14 @@ describe('Reasoning', () => {
         } as ComponentProps<typeof Reasoning>
         const { container } = render(<Reasoning {...props} />)
 
-        const marker = container.querySelector('[data-hapi-source-message-id]')
-        expect(marker).toHaveAttribute('data-hapi-source-message-id', 'm3')
+        const marker = container.querySelector('[data-hapi-reasoning-source-id]')
+        expect(marker).toHaveAttribute('data-hapi-reasoning-source-id', 'm3')
         expect(marker).toContainElement(screen.getByTestId('reasoning-markdown'))
+        expect(container.querySelector('[data-hapi-source-message-id]')).toBeNull()
 
         cleanup()
         const unmarked = render(<Reasoning type="reasoning" text="thinking text" status={{ type: 'complete' }} />)
-        expect(unmarked.container.querySelector('[data-hapi-source-message-id]')).toBeNull()
+        expect(unmarked.container.querySelector('[data-hapi-reasoning-source-id]')).toBeNull()
     })
 
     it('keeps the typewriter for a newly mounted running reasoning part', () => {
