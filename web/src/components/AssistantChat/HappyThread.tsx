@@ -2122,6 +2122,10 @@ export function HappyThread(props: {
             clearSearchTargetMarker()
             clearSearchTargetScrollTimers()
             preserveSearchTargetScrollOnReleaseRef.current = false
+            // Own the viewport like an outline jump: a forward page that was
+            // in flight must not restore its pre-jump anchor into the window
+            // this jump is about to load.
+            pendingForwardAnchorRef.current = null
             searchTargetQueryRetryCountRef.current = 0
             searchTargetContextRetryCountRef.current = 0
             searchTargetRenderRetryCountRef.current = 0
@@ -2205,6 +2209,9 @@ export function HappyThread(props: {
             autoScrollEnabledRef.current = false
             atBottomRef.current = false
             onViewModeChangeRef.current('history')
+            // A forward page asked for while the context was loading must not
+            // drag the viewport away from the target once it settles.
+            pendingForwardAnchorRef.current = null
             const matchMarker = targetRange
                 ? createSearchMatchMarker(
                     targetRange,

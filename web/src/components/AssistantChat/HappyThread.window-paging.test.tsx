@@ -521,3 +521,49 @@ describe('jumping to an outline entry', () => {
         expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
     })
 })
+
+describe('jumping to a search hit while a forward page is in flight', () => {
+    const flush = () => act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+    })
+    const settle = async (ms: number) => {
+        await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    }
+
+    it('does not let the in-flight page drag the viewport off the landing target', async () => {
+        const thread = renderThread()
+        let releaseForward!: (applied: boolean) => void
+        thread.onLoadNewer.mockImplementationOnce(() => new Promise<boolean>((resolve) => { releaseForward = resolve }))
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        // A forward page is requested and stays in flight.
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+
+        // A search-target jump starts while the page is in flight.
+        thread.update({ initialTargetMessageId: 'm2' })
+        await flush()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledWith('m2')
+
+        // The search context replaces the window; the reader's previous row
+        // survives inside it, ten rows further down.
+        thread.update({}, [...rows(-9, 0), ...rows(1, 20)])
+        // The jump owns the viewport: the stale forward anchor must not drag
+        // the reader back to m16 while the context load is still settling.
+        expect(thread.topRow()).toBe('m6')
+
+        // The page settles after the jump and must restore nothing.
+        await act(async () => { releaseForward(true) })
+        await act(async () => { contextLoaded(true) })
+        await settle(2_000)
+
+        // The target landed, centered two rows below the top.
+        expect(thread.topRow()).toBe('m0')
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+    })
+})
