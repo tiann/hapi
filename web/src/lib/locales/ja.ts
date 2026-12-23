@@ -614,6 +614,7 @@ export default {
   'newSession.collaborationMode': 'コラボレーションモード',
   'newSession.copilotAgentMode': 'Agent モード',
   'newSession.museaiMode': 'Muse.ai モード',
+  'newSession.museaiMode.runnerDefault': 'ランナーのデフォルト',
   'newSession.fastMode': '高速モード',
   'newSession.yolo': 'YOLO モード',
   'newSession.yolo.title': '承認とサンドボックスをバイパス',

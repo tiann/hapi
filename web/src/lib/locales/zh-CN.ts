@@ -681,6 +681,7 @@ export default {
   'newSession.collaborationMode': '协作模式',
   'newSession.copilotAgentMode': '代理模式',
   'newSession.museaiMode': 'Muse.ai 模式',
+  'newSession.museaiMode.runnerDefault': '运行器默认',
   'newSession.fastMode': '快速模式',
   'newSession.yolo': 'YOLO 模式',
   'newSession.yolo.title': '跳过审批和沙箱',

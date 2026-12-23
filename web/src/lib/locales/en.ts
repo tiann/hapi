@@ -723,6 +723,7 @@ export default {
   'newSession.collaborationMode': 'Collaboration mode',
   'newSession.copilotAgentMode': 'Agent mode',
   'newSession.museaiMode': 'Muse.ai mode',
+  'newSession.museaiMode.runnerDefault': 'Runner default',
   'newSession.fastMode': 'Fast mode',
   'newSession.yolo': 'YOLO mode',
   'newSession.yolo.title': 'Bypass approvals and sandbox',

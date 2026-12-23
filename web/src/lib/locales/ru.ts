@@ -539,6 +539,7 @@ export default {
   'newSession.collaborationMode': 'Режим совместной работы',
   'newSession.copilotAgentMode': 'Режим агента',
   'newSession.museaiMode': 'Режим Muse.ai',
+  'newSession.museaiMode.runnerDefault': 'По умолчанию раннера',
   'newSession.fastMode': 'Быстрый режим',
   'newSession.yolo': 'Режим YOLO',
   'newSession.yolo.title': 'Обойти подтверждения и песочницу',

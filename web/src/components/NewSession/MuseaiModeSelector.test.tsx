@@ -19,10 +19,11 @@ describe('MuseaiModeSelector', () => {
         expect(container.querySelector('select')).toBeNull()
     })
 
-    it('displays the guaranteed default when untouched (undefined), without that display implying an explicit choice', () => {
-        const { container } = render(<MuseaiModeSelector {...baseProps} value={undefined} />)
+    it('displays Runner default when untouched (undefined), as a distinct option from either explicit mode', () => {
+        const { container, getByText } = render(<MuseaiModeSelector {...baseProps} value={undefined} />)
         const select = container.querySelector('select')
-        expect(select?.value).toBe('cloud_muse')
+        expect(select?.value).toBe('')
+        expect(getByText('newSession.museaiMode.runnerDefault')).toBeInTheDocument()
     })
 
     it('displays a touched value as-is', () => {
@@ -31,11 +32,32 @@ describe('MuseaiModeSelector', () => {
         expect(select?.value).toBe('local_coding')
     })
 
-    it('reports the selected value through onChange when the user picks one', () => {
+    it('reports a concrete value through onChange when the user picks one', () => {
         const onChange = vi.fn()
         const { container } = render(<MuseaiModeSelector {...baseProps} value={undefined} onChange={onChange} />)
         const select = container.querySelector('select')!
         fireEvent.change(select, { target: { value: 'local_coding' } })
         expect(onChange).toHaveBeenCalledWith('local_coding')
+    })
+
+    it('explicitly picking Cloud Muse is a real change from Runner default, even when the runner already defaults to it', () => {
+        // Regression: the untouched state used to render as 'cloud_muse'
+        // directly, so re-selecting the already-displayed option fired no
+        // change event — leaving no way to force cloud_muse when the runner
+        // actually defaults to local_coding. Runner default is now its own
+        // option, so picking Cloud Muse is always a genuine state change.
+        const onChange = vi.fn()
+        const { container } = render(<MuseaiModeSelector {...baseProps} value={undefined} onChange={onChange} />)
+        const select = container.querySelector('select')!
+        fireEvent.change(select, { target: { value: 'cloud_muse' } })
+        expect(onChange).toHaveBeenCalledWith('cloud_muse')
+    })
+
+    it('reports undefined through onChange when switching back to Runner default', () => {
+        const onChange = vi.fn()
+        const { container } = render(<MuseaiModeSelector {...baseProps} value="local_coding" onChange={onChange} />)
+        const select = container.querySelector('select')!
+        fireEvent.change(select, { target: { value: '' } })
+        expect(onChange).toHaveBeenCalledWith(undefined)
     })
 })
