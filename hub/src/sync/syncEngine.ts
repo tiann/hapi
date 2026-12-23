@@ -623,7 +623,7 @@ export class SyncEngine {
                 // Whoever wants the session up meanwhile (a client, a job wake, a reply) waits for this start.
                 const resumed = done.then((outcome): ResumeSessionResult => outcome.type === 'restarted'
                     ? { type: 'success', sessionId: outcome.sessionId }
-                    : this.sessionCache.getSession(sessionId)?.active
+                    : outcome.type !== 'failed' && this.sessionCache.getSession(sessionId)?.active
                         ? { type: 'success', sessionId }
                         : { type: 'error', message: outcome.type === 'failed' ? outcome.error : 'Session is not running', code: 'resume_failed' },
                 (error): ResumeSessionResult => ({ type: 'error', message: error instanceof Error ? error.message : String(error), code: 'resume_failed' }))
@@ -642,7 +642,6 @@ export class SyncEngine {
                 const target = () => this.rpcGateway.spawnTarget(session.metadata?.machineId ?? '')
                 const before = target()
                 this.sessionReadyIds.delete(session.id)
-                if (session.metadata?.flavor === 'cursor' && session.metadata.cursorSessionProtocol === 'acp') this.loadingCursorSessions.add(session.id)
                 const result = await this.resumeSessionUnlocked(session.id, session.namespace, { strictMachineId: true, awaitReady: true })
                 // The runner went away before or during the call. Tried again once it is back; that
                 // attempt first makes sure that no process is left from this one.
@@ -6965,6 +6964,8 @@ export class SyncEngine {
         }
 
         const metadata = session.metadata!
+        // After the migration above, which can just have made it an ACP session.
+        if (opts?.awaitReady && flavor === 'cursor' && metadata.cursorSessionProtocol === 'acp') this.loadingCursorSessions.add(access.sessionId)
 
         const targetMachine = this.resolveOnlineMachineForSession(
             session,
@@ -8194,6 +8195,7 @@ export class SyncEngine {
 
     private noteUpload(sessionId: string, key: string): void {
         const uploads = this.uploads.get(sessionId) ?? new Map<string, number>()
+        for (const [old, until] of uploads) if (until <= Date.now()) uploads.delete(old)
         this.uploads.set(sessionId, uploads.set(key, Date.now() + UPLOAD_TTL_MS))
     }
 
