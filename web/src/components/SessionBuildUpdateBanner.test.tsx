@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { SessionBuildUpdateBanner } from './SessionBuildUpdateBanner'
 
@@ -25,5 +26,19 @@ describe('SessionBuildUpdateBanner', () => {
         )
         expect(screen.getByTestId('session-build-update').textContent).not.toContain('Restart now')
         expect(screen.queryByText('Restart this session now?')).toBeNull()
+    })
+
+    it('shows why the hub refused', async () => {
+        const onRestart = async () => {
+            throw new ApiError('HTTP 409 Conflict: {"error":"Machine is offline"}', 409, undefined, '{"error":"Machine is offline"}')
+        }
+        render(
+            <I18nProvider>
+                <SessionBuildUpdateBanner update={{ state: 'pending', waitingFor: ['job'] }} onRestart={onRestart} />
+            </I18nProvider>
+        )
+        fireEvent.click(screen.getByText('Restart now'))
+        fireEvent.click(screen.getAllByText('Restart now').at(-1)!)
+        expect(await screen.findByText('Machine is offline')).toBeTruthy()
     })
 })

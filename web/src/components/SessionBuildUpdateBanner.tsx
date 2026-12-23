@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { HARD_BUILD_WAIT_REASONS } from '@hapi/protocol/sessionBuild'
+import { apiErrorMessage } from '@/api/client'
 import type { Session } from '@/types/api'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { useTranslation } from '@/lib/use-translation'
@@ -61,7 +62,13 @@ export function SessionBuildUpdateBanner({ update, onRestart }: {
                 confirmingLabel={t('session.buildUpdate.restarting')}
                 onConfirm={async () => {
                     setIsPending(true)
-                    try { await onRestart() } finally { setIsPending(false) }
+                    try {
+                        await onRestart()
+                    } catch (error) {
+                        throw new Error(apiErrorMessage(error, t('dialog.error.default')))
+                    } finally {
+                        setIsPending(false)
+                    }
                 }}
                 isPending={isPending}
                 destructive
