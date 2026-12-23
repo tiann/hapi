@@ -30,6 +30,7 @@ import { buildConversationOutline } from '@/chat/outline'
 import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
 import { getWorkingLabel } from '@/chat/workingLabel'
+import { useWorkingTurn } from '@/hooks/useWorkingTurn'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
@@ -1829,8 +1830,8 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
-    // Read only when a turn begins, so the word survives later changes to its start time.
-    const workingWordSeed = useMemo(() => props.session.activeTurnStartedAt ?? 0, [props.session.thinking])
+    const turnStartedAt = props.session.activeTurnStartedAt ?? null
+    const workingTurn = useWorkingTurn(props.session.thinking, turnStartedAt)
     // From the full list: the concise view hides the tool that is running.
     const workingLabel = useMemo(
         () => props.session.thinking
@@ -1839,16 +1840,17 @@ function SessionChatInner(props: SessionChatProps) {
                 model: props.session.model ?? null,
                 blocks: reconciled.blocks,
                 metadata: props.session.metadata,
-                startedAt: props.session.activeTurnStartedAt ?? null,
-                wordSeed: workingWordSeed
+                turnStartedAt,
+                timed: workingTurn.startedAt !== null,
+                wordSeed: workingTurn.wordSeed
             })
             : null,
         [
             props.session.thinking,
             props.session.model,
             props.session.metadata,
-            props.session.activeTurnStartedAt,
-            workingWordSeed,
+            turnStartedAt,
+            workingTurn,
             agentFlavor,
             reconciled.blocks
         ]
@@ -2739,7 +2741,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
                         workingLabel={workingLabel}
-                        activeTurnStartedAt={props.session.activeTurnStartedAt}
+                        activeTurnStartedAt={workingTurn.startedAt}
                         agentState={props.session.agentState}
                         onPendingRequestClick={locatePendingRequest}
                         backgroundTaskCount={props.session.backgroundTaskCount}

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { ChatBlock } from '@/chat/types'
 import { getWorkingLabel } from './workingLabel'
 
-const base = { localId: null, createdAt: 1, invokedAt: 1 }
+const base = { localId: null, createdAt: 10, invokedAt: 10 }
+const oldReply = { ...base, kind: 'agent-text', id: 'o', text: 'earlier', createdAt: 1, invokedAt: 1 } as ChatBlock
 const prompt = { ...base, kind: 'user-text', id: 'u', text: 'go' } as ChatBlock
 const queued = { ...base, kind: 'user-text', id: 'q', text: 'next', invokedAt: null } as ChatBlock
 const reasoning = { ...base, kind: 'agent-reasoning', id: 'r', text: 'hm' } as ChatBlock
@@ -12,11 +13,11 @@ const tool = (state: 'running' | 'completed', id: string) => ({
     kind: 'tool-call',
     id,
     children: [],
-    tool: { id, name: 'Bash', state, input: { command: 'sleep 8', description: 'Wait a bit' }, description: null }
+    tool: { id, name: 'Bash', state, input: { command: 'sleep 8', description: '' }, description: null, nativeTitle: 'Wait a bit' }
 }) as unknown as ChatBlock
 
-function label(flavor: string, blocks: ChatBlock[] = [prompt], model: string | null = null, startedAt: number | null = 5) {
-    return getWorkingLabel({ flavor, model, blocks, metadata: null, startedAt, wordSeed: 7 })
+function label(flavor: string, blocks: ChatBlock[] = [prompt], model: string | null = null, turnStartedAt: number | null = 5) {
+    return getWorkingLabel({ flavor, model, blocks, metadata: null, turnStartedAt, timed: turnStartedAt !== null, wordSeed: 7 })
 }
 
 describe('getWorkingLabel', () => {
@@ -34,7 +35,13 @@ describe('getWorkingLabel', () => {
         expect(label('grok', [prompt, reasoning])).toBe('Thinking… {elapsed}')
         expect(label('grok', [prompt, tool('running', 'a'), tool('completed', 'b')])).toBe('Wait a bit… {elapsed}')
         expect(label('grok', [prompt, reasoning, tool('completed', 'a')])).toBe('Waiting for response… {elapsed}')
-        expect(label('grok', [prompt, text], null, null)).toBe('Responding…')
+        expect(label('grok', [prompt, text])).toBe('Responding… {elapsed}')
+    })
+
+    it('does not take the phase from an earlier turn', () => {
+        expect(label('grok', [oldReply])).toBe('Waiting for response… {elapsed}')
+        expect(label('grok', [oldReply, queued])).toBe('Waiting for response… {elapsed}')
+        expect(label('grok', [text], null, null)).toBe('Waiting for response…')
     })
 
     it('uses Cursor verbs and shows Kimi text only while it thinks or writes', () => {

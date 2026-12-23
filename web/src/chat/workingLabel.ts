@@ -35,11 +35,17 @@ const CURSOR_VERBS: Partial<Record<ToolGroupActionKind, string>> = {
 
 type Phase = 'waiting' | 'thinking' | 'responding' | ToolCallBlock
 
-/** What the agent is doing, judged from the newest blocks of the conversation. */
-function getPhase(blocks: readonly ChatBlock[]): Phase {
+/**
+ * What the agent is doing, judged from this turn's newest blocks. The blocks on
+ * screen can belong to an earlier turn: a queued prompt is not shown yet, and
+ * history can replace the tail. Without a start time they cannot be told apart.
+ */
+function getPhase(blocks: readonly ChatBlock[], turnStartedAt: number | null): Phase {
+    if (turnStartedAt === null) return 'waiting'
     let afterTool = false
     for (let index = blocks.length - 1; index >= 0; index -= 1) {
         const block = blocks[index]
+        if ((block.invokedAt ?? block.createdAt) < turnStartedAt) return 'waiting'
         if (block.kind === 'tool-call') {
             if (block.tool.state === 'running' || block.tool.state === 'pending') return block
             // An older call of the same batch can still be running.
@@ -47,7 +53,7 @@ function getPhase(blocks: readonly ChatBlock[]): Phase {
             continue
         }
         if (block.kind === 'agent-event') continue
-        // A queued prompt is not part of this turn yet.
+        // A prompt queued behind this turn is not part of it.
         if (block.kind === 'user-text' && block.invokedAt == null) continue
         if (afterTool) return 'waiting'
         if (block.kind === 'agent-reasoning') return 'thinking'
@@ -66,11 +72,14 @@ export function getWorkingLabel(input: {
     model: string | null
     blocks: readonly ChatBlock[]
     metadata: SessionMetadataSummary | null
-    startedAt: number | null
-    /** Fixed for the whole turn; `startedAt` still moves while the prompt waits in the queue. */
+    /** Turn start on the hub's clock; null when the turn did not begin with a prompt through the hub. */
+    turnStartedAt: number | null
+    /** Whether the caller has a start time to count from. */
+    timed: boolean
+    /** Fixed for the whole turn. */
     wordSeed: number
 }): string | null {
-    const timed = input.startedAt !== null
+    const { timed } = input
     switch (input.flavor) {
         case 'claude': {
             // Claude Code does not report the word its terminal shows, so pick one per turn.
@@ -80,7 +89,7 @@ export function getWorkingLabel(input: {
         case 'codex':
             return timed ? `Working (${ELAPSED})` : 'Working'
         case 'grok': {
-            const phase = getPhase(input.blocks)
+            const phase = getPhase(input.blocks, input.turnStartedAt)
             const text = phase === 'waiting' ? 'Waiting for response'
                 : phase === 'thinking' ? 'Thinking'
                     : phase === 'responding' ? 'Responding'
@@ -89,19 +98,19 @@ export function getWorkingLabel(input: {
                             input: phase.tool.input,
                             result: phase.tool.result,
                             childrenCount: phase.children.length,
-                            description: phase.tool.description,
+                            description: phase.tool.nativeTitle ?? phase.tool.description,
                             metadata: input.metadata
                         }).title
             return timed ? `${text}… ${ELAPSED}` : `${text}…`
         }
         case 'cursor': {
-            const phase = getPhase(input.blocks)
+            const phase = getPhase(input.blocks, input.turnStartedAt)
             if (phase === 'thinking') return 'Thinking'
             const verb = typeof phase === 'string' ? undefined : CURSOR_VERBS[getToolGroupActionKind(phase)]
             return verb ?? (input.model?.toLowerCase().includes('composer') ? 'Composing' : 'Working')
         }
         case 'kimi': {
-            const phase = getPhase(input.blocks)
+            const phase = getPhase(input.blocks, input.turnStartedAt)
             if (phase !== 'thinking' && phase !== 'responding') return null
             return timed ? `Working for ${ELAPSED}` : 'Working…'
         }
