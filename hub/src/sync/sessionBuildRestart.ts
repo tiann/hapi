@@ -308,8 +308,9 @@ export class SessionBuildRestarter {
         let session = this.deps.getSession(sessionId)
         if (!session) return { type: 'canceled' }
         if (session.active && !isBuildRestartInProgress(session.metadata)) {
-            if (!await this.deps.canReturn(session)) return { type: 'deferred' }
+            const canReturn = await this.deps.canReturn(session)
             if (interrupted()) return { type: 'canceled' }
+            if (!canReturn || !this.deps.runnerConnected(machineId)) return { type: 'deferred' }
             // It may have ended meanwhile.
             session = this.deps.getSession(sessionId)
             if (!session) return { type: 'canceled' }
