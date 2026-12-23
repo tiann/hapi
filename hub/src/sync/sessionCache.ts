@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -793,25 +793,27 @@ export class SessionCache {
      * would silence without the operator ever having seen it.
      */
     private hasUnacknowledgedBlockerBefore(
-        stored: StoredSession,
-        ackAt: number,
-        namespace: string
+        target: StoredSession,
+        source: StoredSession | null,
+        ackAt: number
     ): boolean {
-        const ownAckAt = stored.blockedAckAt ?? null
-        const covered = (at: number): boolean => ownAckAt !== null && at <= ownAckAt
-        const notifyAt = stored.lastNotifyAt
-        if (stored.lastNotifyStatus !== null && notifyAt !== null
-            && notifyAt < ackAt && !covered(notifyAt)) {
+        const ownAckAt = target.blockedAckAt ?? null
+        const silences = (at: number): boolean => at <= ackAt && (ownAckAt === null || at > ownAckAt)
+        const notifyAt = target.lastNotifyAt
+        if (getNotifyBlockReason(target.lastNotifyStatus) !== null && notifyAt !== null
+            && notifyAt !== source?.lastNotifyAt && silences(notifyAt)) {
             return true
         }
-        const session = this.sessions.get(stored.id)
-        const requests = session?.agentState?.requests
-        if (!requests) return false
-        for (const request of Object.values(requests)) {
-            const since = typeof request.createdAt === 'number' ? request.createdAt : null
-            if (since !== null && since < ackAt && !covered(since)) return true
-        }
-        return false
+        const targetState = AgentStateSchema.safeParse(target.agentState)
+        const sourceState = AgentStateSchema.safeParse(source?.agentState)
+        const sourceRequests = (sourceState.success ? sourceState.data.requests : null) ?? {}
+        return computePendingRequests(
+            targetState.success ? targetState.data : null,
+            target.updatedAt,
+            Number.MAX_SAFE_INTEGER
+        ).some((request) => !request.nonBlocking
+            && !Object.hasOwn(sourceRequests, request.id)
+            && silences(request.since))
     }
 
     replaceNotifyAfterTruncate(
@@ -910,7 +912,8 @@ export class SessionCache {
         // pass it through here instead.
         sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
     ): void {
-        const source = sourceSnapshot ?? this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
+        const sourceRow = sourceSnapshot ? null : this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
+        const source = sourceSnapshot ?? sourceRow
         const sourceAckAt = source?.blockedAckAt ?? null
         if (!source || sourceAckAt === null) return
         const target = this.store.sessions.getSessionByNamespace(toSessionId, namespace)
@@ -941,6 +944,7 @@ export class SessionCache {
         // resurrect work the operator already dismissed.
         const transferKeyless = mergedKeys.length === 0
             && (targetAckAt === null || sourceAckAt > targetAckAt)
+            && !this.hasUnacknowledgedBlockerBefore(target, sourceRow, sourceAckAt)
         if (mergedKeys.length === 0 && !transferKeyless) return
         const targetSession = this.sessions.get(toSessionId)
         const livePendingKeys = new Set<string>()
@@ -3463,23 +3467,6 @@ export class SessionCache {
             }
         }
 
-        // #1717: the acknowledgement has to follow the requests it silences.
-        // The merge above moves the source's pending requests onto the target
-        // with their original `createdAt`, so without the watermark a prompt
-        // the operator already dismissed reads as newer-than-nothing and goes
-        // straight back to blocking. Keep the later of the two acks, so a
-        // genuinely newer request on either side still blocks.
-        // The acknowledgement now carries the identity of the blocker it
-        // covered, so a merge can transfer it without it swallowing anything
-        // else: a destination ack cannot hide an incoming source footer, and a
-        // source ack cannot hide an unanswered destination prompt. That is what
-        // the previous timestamp-only watermark could not express, and why a
-        // one-directional guard here was never going to be enough.
-        //
-        // Keyless acks (written before the identity existed) keep the old
-        // watermark semantics, so the later of the two still wins for them.
-        this.transferBlockedAck(oldSessionId, newSessionId, namespace)
-
         // The footer has to follow its transcript. `mergeSessionMessages` moves
         // the blocked turn onto the destination but replays no `message-added`,
         // so nothing re-derives the signal there — the conversation would keep
@@ -3553,6 +3540,23 @@ export class SessionCache {
                 }
             }
         }
+
+        // #1717: the acknowledgement has to follow the requests it silences.
+        // The merge above moves the source's pending requests onto the target
+        // with their original `createdAt`, so without the watermark a prompt
+        // the operator already dismissed reads as newer-than-nothing and goes
+        // straight back to blocking. Keep the later of the two acks, so a
+        // genuinely newer request on either side still blocks.
+        // The acknowledgement now carries the identity of the blocker it
+        // covered, so a merge can transfer it without it swallowing anything
+        // else: a destination ack cannot hide an incoming source footer, and a
+        // source ack cannot hide an unanswered destination prompt. That is what
+        // the previous timestamp-only watermark could not express, and why a
+        // one-directional guard here was never going to be enough.
+        //
+        // Keyless acks (written before the identity existed) keep the old
+        // watermark semantics, so the later of the two still wins for them.
+        this.transferBlockedAck(oldSessionId, newSessionId, namespace)
 
         if (oldStored.teamState !== null && oldStored.teamStateUpdatedAt !== null) {
             this.store.sessions.setSessionTeamState(
