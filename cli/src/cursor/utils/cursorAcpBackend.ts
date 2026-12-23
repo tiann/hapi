@@ -2,7 +2,12 @@ import { basename, extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getCursorPathOverride, getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import {
+    absolutizePathEntries,
+    getCursorPathOverride,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -76,20 +81,31 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
 }
 
 /**
- * Windows batch launchers resolve unqualified helpers from the process cwd
- * before PATH. Start those children in the trusted resolve directory and keep
- * the session workspace on ACP session/new and session/load.
+ * Native Cursor `--worktree` reads the process cwd as the repository.
+ * Keep the session workspace as spawn cwd on every platform; helper lookup
+ * is closed separately (PATH rewrite on Unix, cwd search disable on Windows).
  */
 export function cursorAcpSpawnCwd(
-    command: string,
+    _command: string,
     workspace: string,
-    platform: NodeJS.Platform = process.platform,
+    _platform: NodeJS.Platform = process.platform,
 ): string {
+    return workspace;
+}
+
+export function cursorAcpSpawnEnv(
+    command: string,
+    env: Record<string, string>,
+    platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
     const ext = extname(command).toLowerCase();
     if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
-        return getCursorResolveCwd();
+        return {
+            ...env,
+            NoDefaultCurrentDirectoryInExePath: '1',
+        };
     }
-    return workspace;
+    return env;
 }
 
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
@@ -102,15 +118,20 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
             ? 'HAPI_CURSOR_PATH must be an absolute path'
             : 'Cursor Agent CLI could not be resolved');
     }
+    const trustedCwd = getCursorResolveCwd();
+    const env = filterEnv(process.env);
+    if (typeof env.PATH === 'string') {
+        env.PATH = absolutizePathEntries(env.PATH, trustedCwd);
+    }
     return new AcpSdkBackend({
         command,
         args: buildCursorAcpArgs(opts),
-        env: {
-            ...filterEnv(process.env),
+        env: cursorAcpSpawnEnv(command, {
+            ...env,
             // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Export the
             // same absolute profile the catalog capture records.
             CURSOR_CONFIG_DIR: getCursorCatalogProfileDir(),
-        },
+        }),
         flavor: 'cursor',
         spawnCwd: cursorAcpSpawnCwd(command, opts.cwd),
     });

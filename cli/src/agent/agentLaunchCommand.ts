@@ -177,3 +177,26 @@ export function resolveExecutable(
     const resolved = executableCandidates(command, options).find(isExecutable)
     return resolved ? absoluteCandidate(resolved) : null
 }
+
+/**
+ * Rewrite relative and empty PATH entries against the trusted resolve
+ * directory so a launcher's helper lookup cannot reach the session workspace.
+ */
+export function absolutizePathEntries(
+    pathValue: string,
+    trustedCwd: string,
+    platform: NodeJS.Platform = process.platform,
+): string {
+    const pathApi = platform === 'win32' ? win32 : posix
+    const pathDelimiter = platform === 'win32' ? ';' : delimiter
+    return pathValue
+        .split(pathDelimiter)
+        .map((entry) => {
+            if (!entry) return trustedCwd
+            if (pathApi.isAbsolute(entry) || (platform === 'win32' && win32.isAbsolute(entry))) {
+                return entry
+            }
+            return pathApi.resolve(trustedCwd, entry)
+        })
+        .join(pathDelimiter)
+}

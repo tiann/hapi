@@ -6,6 +6,7 @@ import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
     cursorAcpSpawnCwd,
+    cursorAcpSpawnEnv,
     CURSOR_ACP_REQUIRED_MESSAGE,
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
@@ -67,18 +68,51 @@ describe('createCursorAcpBackend', () => {
         });
     });
 
-    it('starts Windows batch launchers from the trusted resolve cwd', () => {
-        const trusted = mkdtempSync(join(tmpdir(), 'hapi-cursor-batch-spawn-'));
+    it('keeps the session workspace cwd for Windows batch launchers so native worktrees see the repository', () => {
+        expect(cursorAcpSpawnCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32')).toBe('/tmp/session-workspace');
+        expect(cursorAcpSpawnCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux')).toBe('/tmp/session-workspace');
+    });
+
+    it('rewrites relative PATH entries against the trusted resolve cwd before spawning Cursor', () => {
+        const trusted = mkdtempSync(join(tmpdir(), 'hapi-cursor-path-trusted-'));
+        const previousPath = process.env.PATH;
         const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        const previousOverride = process.env.HAPI_CURSOR_PATH;
+        const windows = process.platform === 'win32';
+        const agentPath = join(trusted, 'bin', cursorAgentFixtureName());
         try {
+            mkdirSync(join(trusted, 'bin'), { recursive: true });
+            writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(agentPath, 0o755);
+            }
+            delete process.env.HAPI_CURSOR_PATH;
             process.env.HAPI_CURSOR_RESOLVE_CWD = trusted;
-            expect(cursorAcpSpawnCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32')).toBe(trusted);
-            expect(cursorAcpSpawnCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux')).toBe('/tmp/session-workspace');
+            process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { env?: Record<string, string>; spawnCwd?: string } };
+            expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+            expect(internal.options?.env?.PATH?.split(delimiter)[0]).toBe(join(trusted, 'bin'));
         } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
             if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
             else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            if (previousOverride === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousOverride;
             rmSync(trusted, { recursive: true, force: true });
         }
+    });
+
+    it('disables Windows cwd executable lookup for batch launchers without leaving the workspace', () => {
+        const backendEnv = {
+            PATH: 'C:\\Windows\\System32',
+        };
+        expect(cursorAcpSpawnEnv('/opt/cursor/agent.cmd', backendEnv, 'win32')).toEqual({
+            PATH: 'C:\\Windows\\System32',
+            NoDefaultCurrentDirectoryInExePath: '1',
+        });
+        expect(cursorAcpSpawnEnv('/opt/cursor/agent', backendEnv, 'linux')).toEqual(backendEnv);
     });
 
     it('launches the PATH-resolved Cursor binary instead of a bare agent command', () => {

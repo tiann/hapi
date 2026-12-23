@@ -20,12 +20,12 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve as resolvePath } from 'node:path';
+import { extname, join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
 import { resolveHapiHomeDir } from '@/configuration';
-import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
 
 export { HAPI_MCP_OVERLAY_HOME_ENV };
@@ -149,6 +149,19 @@ const MAX_LOCK_ATTEMPTS = 100;
  * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
  * would miss the mcp.json just written).
  */
+export function cursorMcpEnableCwd(
+    command: string,
+    workspace: string,
+    platform: NodeJS.Platform = process.platform,
+    trustedCwd: string = getCursorResolveCwd(),
+): string {
+    const ext = extname(command).toLowerCase();
+    if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
+        return trustedCwd;
+    }
+    return workspace;
+}
+
 function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
     const command = resolveCursorLaunchCommand();
     if (!command) {
@@ -157,14 +170,20 @@ function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): Ena
             stderr: 'Cursor executable could not be resolved for MCP enable',
         };
     }
+    const enableCwd = cursorMcpEnableCwd(command, cwd);
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        CURSOR_CONFIG_DIR: cursorDir,
+    };
+    const ext = extname(command).toLowerCase();
+    if (process.platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
+        env.NoDefaultCurrentDirectoryInExePath = '1';
+    }
     return spawn.sync(command, ['mcp', 'enable', id], {
-        cwd,
+        cwd: enableCwd,
         encoding: 'utf-8',
         timeout: 30_000,
-        env: {
-            ...process.env,
-            CURSOR_CONFIG_DIR: cursorDir,
-        },
+        env,
     });
 }
 
