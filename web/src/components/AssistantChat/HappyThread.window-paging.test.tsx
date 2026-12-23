@@ -104,7 +104,7 @@ function renderThread(initial: Partial<ThreadProps> = {}) {
     const spies = {
         onViewModeChange: vi.fn(),
         onLoadMore: vi.fn<ThreadProps['onLoadMore']>().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' }),
-        onLoadNewer: vi.fn<NonNullable<ThreadProps['onLoadNewer']>>().mockResolvedValue(false),
+        onLoadNewer: vi.fn<NonNullable<ThreadProps['onLoadNewer']>>().mockResolvedValue(true),
         onLoadMessageContext: vi.fn<NonNullable<ThreadProps['onLoadMessageContext']>>().mockResolvedValue(true),
         onOutlineOpenChange: vi.fn(),
         onCancelLoadMore: vi.fn()
@@ -231,6 +231,38 @@ describe('reading down a window whose newest rows were trimmed', () => {
         await act(async () => { await Promise.resolve() })
         await act(async () => { await vi.advanceTimersByTimeAsync(300) })
         expect(thread.onLoadNewer).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+        ['a refused forward page', true],
+        ['no forward page', false]
+    ])('does not return to the tail when an older page lands after %s', async (_, refused) => {
+        const thread = renderThread()
+        thread.onLoadMore.mockImplementation(async (onBeforeApply) => {
+            onBeforeApply?.(1)
+            return { kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 }
+        })
+        if (refused) {
+            thread.onLoadNewer.mockResolvedValue(false)
+            thread.scrollTo(700)
+            thread.update({ hasMoreNewerMessages: true })
+            thread.scrollTo(1_500)
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+            expect(thread.onLoadNewer).toHaveBeenCalled()
+            // The reader is back at the latest message by other means.
+            thread.update({ hasMoreNewerMessages: false })
+        }
+        fireEvent.scroll(thread.viewport)
+        thread.update({ outlineOpen: true })
+        await act(async () => {
+            fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+            await Promise.resolve()
+        })
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+        thread.onViewModeChange.mockClear()
+        thread.update({}, rows(-9, 20))
+
+        expect(thread.onViewModeChange).not.toHaveBeenCalledWith('tail')
     })
 
     it('resumes the tail when the last page adds nothing below the reader', async () => {

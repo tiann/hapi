@@ -795,7 +795,7 @@ export function HappyThread(props: {
     hasMoreNewerMessages?: boolean
     isLoadingMoreMessages: boolean
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
-    /** Walk a context window one page forward; resolves true once caught up. */
+    /** Walk a context window one page forward; resolves to whether a page was applied. */
     onLoadNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
     onCancelLoadMore: () => void
     unseenCount: number
@@ -1087,6 +1087,11 @@ export function HappyThread(props: {
             // during the request keeps the row they are on rather than the
             // one they started from.
             void load(() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current))
+                .then((applied) => {
+                    // Nothing will consume the anchor of a refused page, and a
+                    // later older page must not mistake it for its own.
+                    if (!applied) pendingForwardAnchorRef.current = null
+                })
                 .finally(() => {
                     loadingNewerRef.current = false
                     // A refused page (a sync was running, a live merge moved
