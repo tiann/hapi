@@ -58,8 +58,8 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
 
     const logPrefix = `[${options.logTag}]`
 
-    /** After a mere signal the session is likely to be resumed, and its next process takes the uploads over. */
-    const sendSessionDeath = () => archiveReason === DEFAULT_ARCHIVE_REASON
+    /** After a mere signal or a failure the session is likely to be resumed, and its next process takes the uploads over. */
+    const sendSessionDeath = () => archiveReason === DEFAULT_ARCHIVE_REASON || sessionEndReason === 'error'
         ? options.session.sendSessionDeath(sessionEndReason, { preserveUploads: true })
         : options.session.sendSessionDeath(sessionEndReason)
 

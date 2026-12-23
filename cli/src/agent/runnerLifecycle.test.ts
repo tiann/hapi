@@ -85,7 +85,7 @@ describe('createRunnerLifecycle', () => {
 
             // cleanup triggers sendSessionDeath — verify 'error' reason
             await lc.cleanup();
-            expect(session.sendSessionDeath).toHaveBeenCalledWith('error');
+            expect(session.sendSessionDeath).toHaveBeenCalledWith('error', { preserveUploads: true });
         });
     });
 

@@ -648,15 +648,19 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.engine.getSession('a')?.metadata?.lifecycleState).toBe('archived')
     })
 
-    it('starts a session again whose resume the last hub left unconfirmed', async () => {
+    it.each(['pi', 'codex'])('starts a session again whose %s resume the last hub left unconfirmed', async (agent) => {
         world.session('a')
         world.run('a', 'm1', NEW)
         const internals = world.engine as unknown as {
             piResumeQuarantinedIds: Set<string>
             writeHubMetadata: (id: string, fields: unknown) => void
         }
-        internals.writeHubMetadata('a', { buildRestart: { state: 'starting', startedAt: 1, fromCliMtimeMs: OLD } })
-        internals.piResumeQuarantinedIds.add('a')
+        const pending = { machineId: 'm1', nativeSessionId: 'n' }
+        internals.writeHubMetadata('a', {
+            buildRestart: { state: 'starting', startedAt: 1, fromCliMtimeMs: OLD },
+            ...(agent === 'codex' ? { codexResumePending: pending } : {})
+        })
+        if (agent === 'pi') internals.piResumeQuarantinedIds.add('a')
         pastBoot()
         const settled = world.settle()
         await new Promise((resolve) => setImmediate(resolve))
