@@ -38,14 +38,13 @@ type Phase = 'waiting' | 'thinking' | 'responding' | ToolCallBlock
 /**
  * What the agent is doing, judged from this turn's newest blocks. The blocks on
  * screen can belong to an earlier turn: a queued prompt is not shown yet, and
- * history can replace the tail. Without a start time they cannot be told apart.
+ * history can replace the tail. Without a start time the last prompt is the limit.
  */
-function getPhase(blocks: readonly ChatBlock[], turnStartedAt: number | null): Phase {
-    if (turnStartedAt === null) return 'waiting'
+function getPhase(blocks: readonly ChatBlock[], startedAt: number | null): Phase {
     let afterTool = false
     for (let index = blocks.length - 1; index >= 0; index -= 1) {
         const block = blocks[index]
-        if ((block.invokedAt ?? block.createdAt) < turnStartedAt) return 'waiting'
+        if (startedAt !== null && (block.invokedAt ?? block.createdAt) < startedAt) return 'waiting'
         if (block.kind === 'tool-call') {
             if (block.tool.state === 'running' || block.tool.state === 'pending') return block
             // An older call of the same batch can still be running.
@@ -53,8 +52,8 @@ function getPhase(blocks: readonly ChatBlock[], turnStartedAt: number | null): P
             continue
         }
         if (block.kind === 'agent-event') continue
-        // A prompt queued behind this turn is not part of it.
-        if (block.kind === 'user-text' && block.invokedAt == null) continue
+        // Neither a prompt queued behind this turn nor one steered into it starts a new phase.
+        if (block.kind === 'user-text' && (block.invokedAt == null || block.steered)) continue
         if (afterTool) return 'waiting'
         if (block.kind === 'agent-reasoning') return 'thinking'
         if (block.kind === 'agent-text') return 'responding'
@@ -72,14 +71,12 @@ export function getWorkingLabel(input: {
     model: string | null
     blocks: readonly ChatBlock[]
     metadata: SessionMetadataSummary | null
-    /** Turn start on the hub's clock; null when the turn did not begin with a prompt through the hub. */
-    turnStartedAt: number | null
-    /** Whether the caller has a start time to count from. */
-    timed: boolean
+    /** Turn start on the hub's clock, if known. */
+    startedAt: number | null
     /** Fixed for the whole turn. */
     wordSeed: number
 }): string | null {
-    const { timed } = input
+    const timed = input.startedAt !== null
     switch (input.flavor) {
         case 'claude': {
             // Claude Code does not report the word its terminal shows, so pick one per turn.
@@ -89,7 +86,7 @@ export function getWorkingLabel(input: {
         case 'codex':
             return timed ? `Working (${ELAPSED})` : 'Working'
         case 'grok': {
-            const phase = getPhase(input.blocks, input.turnStartedAt)
+            const phase = getPhase(input.blocks, input.startedAt)
             const text = phase === 'waiting' ? 'Waiting for response'
                 : phase === 'thinking' ? 'Thinking'
                     : phase === 'responding' ? 'Responding'
@@ -104,13 +101,13 @@ export function getWorkingLabel(input: {
             return timed ? `${text}… ${ELAPSED}` : `${text}…`
         }
         case 'cursor': {
-            const phase = getPhase(input.blocks, input.turnStartedAt)
+            const phase = getPhase(input.blocks, input.startedAt)
             if (phase === 'thinking') return 'Thinking'
             const verb = typeof phase === 'string' ? undefined : CURSOR_VERBS[getToolGroupActionKind(phase)]
             return verb ?? (input.model?.toLowerCase().includes('composer') ? 'Composing' : 'Working')
         }
         case 'kimi': {
-            const phase = getPhase(input.blocks, input.turnStartedAt)
+            const phase = getPhase(input.blocks, input.startedAt)
             if (phase !== 'thinking' && phase !== 'responding') return null
             return timed ? `Working for ${ELAPSED}` : 'Working…'
         }

@@ -16,8 +16,8 @@ const tool = (state: 'running' | 'completed', id: string) => ({
     tool: { id, name: 'Bash', state, input: { command: 'sleep 8', description: '' }, description: null, nativeTitle: 'Wait a bit' }
 }) as unknown as ChatBlock
 
-function label(flavor: string, blocks: ChatBlock[] = [prompt], model: string | null = null, turnStartedAt: number | null = 5) {
-    return getWorkingLabel({ flavor, model, blocks, metadata: null, turnStartedAt, timed: turnStartedAt !== null, wordSeed: 7 })
+function label(flavor: string, blocks: ChatBlock[] = [prompt], model: string | null = null, startedAt: number | null = 5) {
+    return getWorkingLabel({ flavor, model, blocks, metadata: null, startedAt, wordSeed: 7 })
 }
 
 describe('getWorkingLabel', () => {
@@ -38,10 +38,16 @@ describe('getWorkingLabel', () => {
         expect(label('grok', [prompt, text])).toBe('Responding… {elapsed}')
     })
 
+    it('keeps the running tool when a prompt is steered into the turn', () => {
+        const steered = { ...prompt, id: 's', steered: true } as ChatBlock
+        expect(label('grok', [prompt, tool('running', 'a'), steered])).toBe('Wait a bit… {elapsed}')
+    })
+
     it('does not take the phase from an earlier turn', () => {
         expect(label('grok', [oldReply])).toBe('Waiting for response… {elapsed}')
         expect(label('grok', [oldReply, queued])).toBe('Waiting for response… {elapsed}')
-        expect(label('grok', [text], null, null)).toBe('Waiting for response…')
+        expect(label('grok', [oldReply, prompt], null, null)).toBe('Waiting for response…')
+        expect(label('grok', [prompt, reasoning], null, null)).toBe('Thinking…')
     })
 
     it('uses Cursor verbs and shows Kimi text only while it thinks or writes', () => {

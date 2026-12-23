@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
 import type { ConversationStatus } from '@/realtime/types'
 import { getContextBudgetTokens } from '@/chat/modelConfig'
+import { useHubClock } from '@/lib/app-context'
 import { ELAPSED, formatWorkingElapsed } from '@/chat/workingLabel'
 import {
     formatReasoningLabel,
@@ -234,15 +235,18 @@ function InputTranslationChip(props: StatusBarInputTranslation) {
 
 /** Owns the one-second timer, so a tick re-renders only this text. */
 function WorkingLabel(props: { label: string | null | undefined; startedAt: number | null | undefined }) {
-    const [now, setNow] = useState(() => Date.now())
+    // `startedAt` is hub time, and a phone's clock can be off from it.
+    const hubClock = useHubClock()
+    const [now, setNow] = useState(() => hubClock?.now() ?? Date.now())
     const [text, afterElapsed] = props.label?.split(ELAPSED) ?? []
     const hasElapsed = afterElapsed !== undefined
     useEffect(() => {
         if (!hasElapsed) return
-        setNow(Date.now())
-        const timer = window.setInterval(() => setNow(Date.now()), 1000)
+        const tick = () => setNow(hubClock?.now() ?? Date.now())
+        tick()
+        const timer = window.setInterval(tick, 1000)
         return () => window.clearInterval(timer)
-    }, [hasElapsed, props.startedAt])
+    }, [hasElapsed, props.startedAt, hubClock])
 
     if (!text) return <span className="sr-only">Working</span>
     const word = text.trimEnd()
