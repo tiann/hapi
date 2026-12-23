@@ -85,6 +85,28 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         expect(capturedApprovedNewDirectoryCreation).toBe(true)
     })
 
+    it('refuses never-started fresh-spawn treatment for a session that already registered a hostPid', async () => {
+        // A remote Claude session can register its process (hostPid) before
+        // its first prompt, then close without ever binding a native thread
+        // or writing a message - matching canFreshSpawnNeverStartedSession's
+        // other two conditions even though a process genuinely launched and
+        // its workspace may already be in use. Treating this as never-started
+        // would recreate a deleted workspace without the approval gate.
+        const sessionId = insertSession('claude-registered-pid', {
+            path: '/tmp/never-created-yet',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            hostPid: 4242
+        }).id
+        installFakeRunner(sessionId)
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(spawnCalled).toBe(false)
+        expect(result).toMatchObject({ type: 'error', code: 'resume_unavailable' })
+    })
+
     it('leaves approvedNewDirectoryCreation unset for a genuine resume with a native thread', async () => {
         const sessionId = insertSession('claude-genuine-resume', {
             path: '/tmp/already-resumed-before',

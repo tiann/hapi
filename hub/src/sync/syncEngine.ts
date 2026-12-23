@@ -3782,15 +3782,7 @@ export class SyncEngine {
             } else if (child.namespace !== namespace || child.metadata?.forkedFrom !== source.id) throw new Error('Invalid archived fork reservation')
             if (attempt.spawnAttempted) {
                 const stopped = await this.rpcGateway.stopRunnerSession(machineId, childId)
-                // A runner that never saw this child at all (e.g. the
-                // missing-workspace approval gate rejected it pre-exec)
-                // reports 'unknown', not 'already_gone' - the runner has no
-                // tracked PID and no verified-exit tombstone to report
-                // either. Accept that only when our own record agrees
-                // nothing ever activated; a child the hub saw go active
-                // still needs a confirmed stop before retrying.
                 const confirmed = stopped === 'stopped' || stopped === 'already_gone'
-                    || (stopped === 'unknown' && !child.active)
                 if (!confirmed) throw new Error('Previous fork launcher outcome is unconfirmed; retry after cleanup')
             }
             if (!attempt.nativeSessionId) {
@@ -3822,7 +3814,15 @@ export class SyncEngine {
                 attempt.nativeSessionId, source.effort ?? undefined, source.permissionMode, source.serviceTier ?? undefined,
                 childId, source.collaborationMode)
             if (spawn.type === 'success' && spawn.sessionId !== childId) throw new Error('Fork launcher returned a different session')
-            if (spawn.type === 'error' && spawn.childStarted === false) throw new Error(spawn.message)
+            if (spawn.type === 'error' && spawn.childStarted === false) {
+                // A confirmed pre-exec rejection never started a process, so
+                // the next retry must not need a stop confirmation at all -
+                // persist spawnAttempted:false while keeping the reserved
+                // child and native thread IDs, rather than requiring an
+                // uncertain 'unknown' StopSession reply to stand in for one.
+                this.setArchivedForkAttempt(source.id, namespace, { ...attempt, spawnAttempted: false })
+                throw new Error(spawn.message)
+            }
             // A slow Runner can confirm its already-created child after the
             // spawn RPC deadline. Observe the reserved binding; never spawn a
             // second engine just because that acknowledgement was delayed.
@@ -4495,6 +4495,15 @@ export class SyncEngine {
                 rpcResult.resumeSessionAt
             )
             if (spawn.type !== 'success') {
+                if (spawn.type === 'error' && spawn.childStarted === false) {
+                    // Confirmed pre-exec rejection (e.g. the missing-workspace
+                    // approval gate) never started a process - skip the
+                    // stop RPC in cleanup, which would otherwise report
+                    // 'unknown' for a child the runner never tracked and
+                    // mask this diagnostic with an unconfirmed-termination
+                    // cleanup error.
+                    spawnAttempted = false
+                }
                 throw new Error(spawn.message)
             }
             // CLI bootstrap can replace the provisional fork metadata before
@@ -6637,6 +6646,14 @@ export class SyncEngine {
             return false
         }
         if (this.resolveAgentResumeId(session, namespace)) {
+            return false
+        }
+        // A registered hostPid is evidence of a previous launch even when no
+        // native thread ID or message was ever recorded (e.g. a remote
+        // Claude session that registered its process before its first
+        // prompt). That row's workspace may genuinely have been used, so it
+        // must not be treated as never-started.
+        if (typeof metadata.hostPid === 'number' && metadata.hostPid > 0) {
             return false
         }
         return this.store.messages.getFirstMessages(sessionId, 1).length === 0

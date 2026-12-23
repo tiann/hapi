@@ -324,24 +324,30 @@ describe('archived Codex fork coordination', () => {
             f.rpc.spawnSession = async () => ({ type: 'error', message: 'launcher rejected', childStarted: false })
             expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
             const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
-            let stopped: string | undefined
-            f.rpc.stopRunnerSession = async (_machine, id) => { stopped = id; return 'already_gone' }
+            // A confirmed childStarted:false rejection already proved nothing
+            // started, so the retry does not need StopSession to confirm it -
+            // mark any call as a failure to prove it is skipped.
+            f.rpc.stopRunnerSession = async () => { throw new Error('stop RPC should not be called for a confirmed non-start') }
             f.rpc.spawnSession = actual
             const result = await f.engine.forkConversation(f.source.id, 'ns')
             expect(result).toEqual({ type: 'success', sessionId: childId })
-            expect(stopped).toBe(childId)
             expect(f.counts().forks).toBe(1)
         } finally { f.engine.stop() }
     })
 
-    it('retries a childStarted:false rejection even when the runner reports the never-tracked child as unknown', async () => {
+    it('retries a childStarted:false rejection without needing StopSession to confirm anything', async () => {
         // tiann/hapi#2950: a runner rejecting pre-exec (e.g. the
         // missing-workspace approval gate) never registers a PID for this
-        // child, so its real stopRunnerSession reports 'unknown' - distinct
-        // from the 'already_gone' this suite's other cases assume. The hub
-        // must still allow the retry since its own record confirms the
-        // child never went active, or an archived Codex fork whose source
-        // workspace was legitimately missing could never recover.
+        // child, so its real stopRunnerSession would report 'unknown' -
+        // distinct from the 'already_gone' this suite's other cases assume.
+        // The hub must still allow the retry since its own record confirms
+        // the child never went active, or an archived Codex fork whose
+        // source workspace was legitimately missing could never recover.
+        // This is no longer achieved by accepting an unconfirmed 'unknown'
+        // StopSession reply (that also accepted a genuinely ambiguous
+        // retry with no childStarted response at all) - the confirmed
+        // rejection instead persists spawnAttempted:false, so the retry
+        // skips the StopSession gate entirely.
         const f = fixture()
         try {
             const actual = f.rpc.spawnSession
@@ -349,10 +355,49 @@ describe('archived Codex fork coordination', () => {
             expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
             const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
             expect(f.engine.getSession(childId)?.active).toBe(false)
-            f.rpc.stopRunnerSession = async () => 'unknown'
+            let stopCalled = false
+            f.rpc.stopRunnerSession = async () => { stopCalled = true; return 'unknown' }
             f.rpc.spawnSession = actual
             const result = await f.engine.forkConversation(f.source.id, 'ns')
             expect(result).toEqual({ type: 'success', sessionId: childId })
+            expect(stopCalled).toBe(false)
+        } finally { f.engine.stop() }
+    })
+
+    it('keeps an unconfirmed archived-fork launcher fenced on retry when StopSession cannot confirm it stopped', async () => {
+        // Unlike the confirmed childStarted:false case above, an ambiguous
+        // rejection (no childStarted field at all - the launcher's outcome
+        // was never actually confirmed) must not be treated the same way.
+        // The old condition accepted any 'unknown' StopSession reply
+        // whenever the child was inactive, regardless of whether the prior
+        // attempt had been confirmed - letting a retry launch a second
+        // engine for the same native thread while the first may still be
+        // starting.
+        const f = fixture()
+        try {
+            const childId = randomUUID()
+            const operationId = randomUUID()
+            f.engine.getOrCreateSession(`archived-fork:${operationId}`, {
+                path: '/work', host: 'test', machineId: f.machineId, flavor: 'codex',
+                forkedFrom: f.source.id, startedBy: 'runner'
+            }, null, 'ns', undefined, undefined, undefined, childId)
+            const current = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, {
+                ...current.metadata as object,
+                codexArchivedFork: { operationId, childSessionId: childId, spawnAttempted: true }
+            }, current.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+
+            f.rpc.stopRunnerSession = async () => 'unknown'
+            let spawnCalled = false
+            f.rpc.spawnSession = async (...args) => { spawnCalled = true; return { type: 'success', sessionId: args[12]! } }
+
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toMatchObject({
+                type: 'error',
+                message: 'Previous fork launcher outcome is unconfirmed; retry after cleanup. The source was not reopened; retry the same fork to reconcile a pending operation.'
+            })
+            expect(spawnCalled).toBe(false)
         } finally { f.engine.stop() }
     })
 

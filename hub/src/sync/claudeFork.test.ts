@@ -48,4 +48,36 @@ describe('Claude fork-at-message hub integration', () => {
             engine.stop()
         }
     })
+
+    it('surfaces the missing-workspace diagnostic instead of an unconfirmed-cleanup error', async () => {
+        // The live fork path creates a provisional child and spawns into it
+        // before confirming startup. A confirmed childStarted:false rejection
+        // (e.g. the missing-workspace approval gate) never started a process,
+        // so cleanup must delete the provisional child without a stop RPC -
+        // calling stopRunnerSession for a child the runner never tracked
+        // would report 'unknown' and replace this diagnostic with a generic
+        // "cleanup was not confirmed" error.
+        const { store, engine } = createEngine()
+        try {
+            const session = engine.getOrCreateSession('claude-fork-missing-workspace', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+                capabilities: { conversationHistory: { forkCurrent: true } },
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: session.id, time: Date.now(), mode: 'remote' })
+            store.messages.addMessage(session.id, { role: 'user', content: 'codename is ARLO-7' }, 'local-t1')
+            store.messages.markMessagesInvoked(session.id, ['local-t1'], Date.now())
+
+            const workspaceGoneMessage = 'The workspace for this session no longer exists: /tmp/project. Recreate the directory at that path on the machine (e.g. restore the removed git worktree), then resume again, or archive this session.'
+            ;(engine as any).rpcGateway.forkConversation = async () => ({ nativeSessionId: 'native-child' })
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: workspaceGoneMessage, childStarted: false })
+            ;(engine as any).rpcGateway.stopRunnerSession = async () => {
+                throw new Error('stop RPC should not be called for a confirmed non-start')
+            }
+
+            const result = await engine.forkConversation(session.id, 'default')
+            expect(result).toEqual({ type: 'error', message: workspaceGoneMessage })
+        } finally {
+            engine.stop()
+        }
+    })
 })
