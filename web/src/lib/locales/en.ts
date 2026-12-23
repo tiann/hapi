@@ -1201,6 +1201,7 @@ export default {
   // Settings page
   'common.back': 'Back',
   'settings.title': 'Settings',
+  'settings.ownerOnly': 'Only the hub owner can view this page.',
   'settings.hub.description': 'Choose a category to adjust HAPI to your workflow.',
   'settings.hub.voice.summary': 'Voice, language, and behavior',
   'settings.general.title': 'General',

@@ -1068,6 +1068,7 @@ export default {
   // 設定ページ
   'common.back': '戻る',
   'settings.title': '設定',
+  'settings.ownerOnly': 'このページを表示できるのは Hub のオーナーのみです。',
   'settings.hub.description': 'カテゴリを選んで、HAPI をワークフローに合わせて調整します。',
   'settings.hub.voice.summary': '音声、言語、動作',
   'settings.general.title': '一般',

@@ -981,6 +981,7 @@ export default {
   // Страница настроек
   'common.back': 'Назад',
   'settings.title': 'Настройки',
+  'settings.ownerOnly': 'Эту страницу может просматривать только владелец хаба.',
   'settings.hub.description': 'Выберите категорию, чтобы настроить HAPI под свой рабочий процесс.',
   'settings.hub.voice.summary': 'Голос, язык и поведение',
   'settings.general.title': 'Общие',
