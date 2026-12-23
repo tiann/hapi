@@ -441,11 +441,26 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
         session.onSessionFound(fresh)
         expect(metadata.claudeAwaitingTranscript).toBe(true)
 
-        session.noteTranscriptMaterialized()
+        session.noteTranscriptMaterialized(fresh)
 
         expect(session.hasUnmaterializedFreshId(fresh)).toBe(false)
         expect(metadata.claudeAwaitingTranscript).toBeUndefined()
         expect(metadata.claudeSessionId).toBe(fresh)
+    })
+
+    it('does not treat an empty scanner id as materializing a /clear replacement', () => {
+        const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const afterClear = 'dddddddd-4444-4444-8444-444444444444'
+        const { session, metadata } = makeSession({ sessionId: previous })
+
+        session.onSessionFound(previous)
+        session.markFreshMaterialized()
+        session.acceptContextReset(afterClear)
+        session.noteTranscriptMaterialized()
+
+        expect(session.hasUnmaterializedFreshId(afterClear)).toBe(true)
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+        expect(metadata.claudeSessionId).toBe(afterClear)
     })
 
     it('persists that a fresh mint is still awaiting its first transcript', () => {

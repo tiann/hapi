@@ -180,6 +180,12 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.claudeAwaitingTranscript !== undefined) {
         preserved.claudeAwaitingTranscript = metadata.claudeAwaitingTranscript
     }
+    if (metadata.claudePendingForkSourceId !== undefined) {
+        preserved.claudePendingForkSourceId = metadata.claudePendingForkSourceId
+    }
+    if (metadata.claudePendingForkResumeAt !== undefined) {
+        preserved.claudePendingForkResumeAt = metadata.claudePendingForkResumeAt
+    }
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
     if (metadata.cursorSessionProtocol !== undefined) preserved.cursorSessionProtocol = metadata.cursorSessionProtocol

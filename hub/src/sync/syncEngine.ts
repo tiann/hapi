@@ -4417,6 +4417,13 @@ export class SyncEngine {
         } else if (flavor === 'claude') {
             // Child will bind the forked Claude id after --fork-session starts.
             childMetadata[nativeIdField] = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
+            if (rpcResult.forkSession === true && typeof rpcResult.nativeSessionId === 'string') {
+                childMetadata.claudeAwaitingTranscript = true
+                childMetadata.claudePendingForkSourceId = rpcResult.nativeSessionId
+                if (typeof rpcResult.resumeSessionAt === 'string' && rpcResult.resumeSessionAt.trim()) {
+                    childMetadata.claudePendingForkResumeAt = rpcResult.resumeSessionAt
+                }
+            }
         }
 
         // A Pi native fork already carries the branch's authoritative model and
@@ -6849,6 +6856,8 @@ export class SyncEngine {
             }
         }
 
+        let forkSession = false
+        let resumeSessionAt: string | undefined
         if (flavor === 'claude' && resumeToken) {
             try {
                 const transcriptStatus = await this.rpcGateway.getClaudeTranscriptStatus(
@@ -6857,10 +6866,34 @@ export class SyncEngine {
                     resumeToken
                 )
                 if (!transcriptStatus.onDisk) {
-                    // Fresh SessionStart can persist an id before the first
-                    // turn writes a transcript. Reopen that window as a new
-                    // start; a previously materialized miss still hard-fails.
-                    if (session.metadata?.claudeAwaitingTranscript === true) {
+                    const pendingForkSource = session.metadata?.claudePendingForkSourceId?.trim()
+                    // A successful Claude fork can bind a distinct child id
+                    // before the child writes a transcript. Recreate the fork
+                    // from the persisted source instead of probing only the
+                    // missing child id.
+                    if (pendingForkSource) {
+                        const sourceStatus = await this.rpcGateway.getClaudeTranscriptStatus(
+                            targetMachine.id,
+                            directory,
+                            pendingForkSource
+                        )
+                        if (!sourceStatus.onDisk) {
+                            return {
+                                type: 'error',
+                                message: 'Claude fork source transcript is no longer available on the recorded machine',
+                                code: 'resume_unavailable'
+                            }
+                        }
+                        resumeToken = pendingForkSource
+                        forkSession = true
+                        const pendingBoundary = session.metadata?.claudePendingForkResumeAt?.trim()
+                        if (pendingBoundary) {
+                            resumeSessionAt = pendingBoundary
+                        }
+                    } else if (session.metadata?.claudeAwaitingTranscript === true) {
+                        // Fresh SessionStart can persist an id before the first
+                        // turn writes a transcript. Reopen that window as a new
+                        // start; a previously materialized miss still hard-fails.
                         resumeToken = undefined
                     } else {
                         return {
@@ -6958,7 +6991,10 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                forkSession,
+                undefined,
+                resumeSessionAt
             )
 
             if (spawnResult.type !== 'success') {

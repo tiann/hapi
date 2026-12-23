@@ -207,26 +207,32 @@ export class Session extends AgentSessionBase<EnhancedMode> {
 
     /** The fresh id now has a usable transcript; later launches must resume it. */
     markFreshMaterialized = (): void => {
+        const metadata = this.client.getMetadata?.();
         const awaiting = this.unmaterializedFreshId != null
-            || this.client.getMetadata?.()?.claudeAwaitingTranscript === true;
+            || metadata?.claudeAwaitingTranscript === true;
+        const pendingFork = typeof metadata?.claudePendingForkSourceId === 'string'
+            && metadata.claudePendingForkSourceId.trim().length > 0;
         this.unmaterializedFreshId = null;
-        if (!awaiting) {
+        if (!awaiting && !pendingFork) {
             return;
         }
-        this.client.updateMetadata((metadata) => omitClaudeAwaitingTranscript(metadata));
+        this.client.updateMetadata((current) => omitClaudeAwaitingTranscript(current));
     };
 
     /**
      * First transcript write for a fresh mint or /clear replacement. Until this
      * runs, hub reopen must start without --resume if the wrapper has exited.
+     * Scanner rows without a primary transcript id are not evidence: leftover
+     * subagent files can still be importable after /clear.
      */
     noteTranscriptMaterialized = (transcriptId?: string | null): void => {
         const incoming = typeof transcriptId === 'string' ? transcriptId.trim() : '';
-        if (incoming.length > 0) {
-            const expected = this.unmaterializedFreshId ?? this.getClaudeResumeSessionId() ?? this.sessionId;
-            if (typeof expected === 'string' && expected.trim().length > 0 && incoming !== expected.trim()) {
-                return;
-            }
+        if (incoming.length === 0) {
+            return;
+        }
+        const expected = this.unmaterializedFreshId ?? this.getClaudeResumeSessionId() ?? this.sessionId;
+        if (typeof expected === 'string' && expected.trim().length > 0 && incoming !== expected.trim()) {
+            return;
         }
         this.markFreshMaterialized();
     };
@@ -447,9 +453,18 @@ export class Session extends AgentSessionBase<EnhancedMode> {
 }
 
 function omitClaudeAwaitingTranscript(metadata: Metadata): Metadata {
-    if (metadata.claudeAwaitingTranscript === undefined) {
+    if (
+        metadata.claudeAwaitingTranscript === undefined
+        && metadata.claudePendingForkSourceId === undefined
+        && metadata.claudePendingForkResumeAt === undefined
+    ) {
         return metadata;
     }
-    const { claudeAwaitingTranscript: _cleared, ...rest } = metadata;
+    const {
+        claudeAwaitingTranscript: _cleared,
+        claudePendingForkSourceId: _forkSource,
+        claudePendingForkResumeAt: _forkBoundary,
+        ...rest
+    } = metadata;
     return rest;
 }

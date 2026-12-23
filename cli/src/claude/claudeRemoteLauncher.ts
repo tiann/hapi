@@ -844,7 +844,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             // next attempt can still resume or fork the source.
                             if (isSessionMaterialized(sessionId, session.path)) {
                                 session.consumeOneTimeFlags();
-                                session.noteTranscriptMaterialized();
+                                session.noteTranscriptMaterialized(sessionId);
                             }
                         },
                         onThinkingChange: session.onThinkingChange,
@@ -875,7 +875,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             clearHookSessionId = undefined;
                             awaitingLateClearHook = keepClearHookPending;
                             if (isSessionMaterialized(session.sessionId, session.path)) {
-                                session.noteTranscriptMaterialized();
+                                session.noteTranscriptMaterialized(session.sessionId);
                             }
                         },
                         onCompletionEvent: (message: string) => {

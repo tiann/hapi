@@ -4060,6 +4060,92 @@ describe('session model', () => {
         }
     })
 
+    it('recreates an unmaterialized Claude fork after the wrapper exits', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const sourceNativeId = 'aaaaaaaa-1111-4111-8111-111111111111'
+            const childNativeId = 'bbbbbbbb-2222-4222-8222-222222222222'
+            const session = engine.getOrCreateSession(
+                'claude-unmaterialized-fork',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: childNativeId,
+                    claudeAwaitingTranscript: true,
+                    forkedFrom: 'source-hapi-session',
+                    claudePendingForkSourceId: sourceNativeId,
+                    claudePendingForkResumeAt: 'fork-boundary'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let captured: {
+                resumeSessionId?: string
+                forkSession?: boolean
+                resumeSessionAt?: string
+            } = {}
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async (
+                _machineId: string,
+                _directory: string,
+                resumeToken: string
+            ) => ({ onDisk: resumeToken === sourceNativeId })
+            ;(engine as any).rpcGateway.spawnSession = async (
+                _machineId: string,
+                _directory: string,
+                _agent: string,
+                _model?: string,
+                _modelReasoningEffort?: string,
+                _yolo?: boolean,
+                _sessionType?: 'simple' | 'worktree',
+                _worktreeName?: string,
+                resumeSessionId?: string,
+                _effort?: string,
+                _permissionMode?: string,
+                _serviceTier?: string,
+                _existingSessionId?: string,
+                _collaborationMode?: string,
+                _copilotAgentMode?: string,
+                _startingMode?: string,
+                forkSession?: boolean,
+                _reservedSessionId?: string,
+                resumeSessionAt?: string
+            ) => {
+                captured = { resumeSessionId, forkSession, resumeSessionAt }
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(captured).toEqual({
+                resumeSessionId: sourceNativeId,
+                forkSession: true,
+                resumeSessionAt: 'fork-boundary'
+            })
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('soft-fails Cursor reopen when chat-store probe throws (missing handler / skew)', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

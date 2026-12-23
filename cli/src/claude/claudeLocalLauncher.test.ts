@@ -219,6 +219,20 @@ describe('claudeLocalLauncher message filtering', () => {
         expect(session.noteTranscriptMaterialized).toHaveBeenCalledWith('previous-session-id')
     })
 
+    it('does not treat a leftover subagent row without a session id as materialization', async () => {
+        const { session } = createSessionStub()
+        await claudeLocalLauncher(session as never)
+
+        harness.scannerOnMessage!({
+            type: 'user',
+            uuid: 'sub-1',
+            isSidechain: true,
+            message: { role: 'user', content: 'retired subagent leftover' }
+        })
+
+        expect(session.noteTranscriptMaterialized).not.toHaveBeenCalled()
+    })
+
     it('filters out invisible system messages', async () => {
         const { session, sentMessages } = createSessionStub()
         await claudeLocalLauncher(session as never)
