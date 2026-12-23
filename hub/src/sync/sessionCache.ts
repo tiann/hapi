@@ -804,6 +804,11 @@ export class SessionCache {
             && !fromMerge.footer && silences(notifyAt)) {
             return true
         }
+        const session = this.sessions.get(target.id)
+        if (session && !session.active && session.metadata?.lifecycleState === 'archived'
+            && session.metadata.archivedBy === 'hub') {
+            return false
+        }
         const targetState = AgentStateSchema.safeParse(target.agentState)
         return computePendingRequests(
             targetState.success ? targetState.data : null,

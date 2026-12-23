@@ -1561,6 +1561,25 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
         expect(ack).toBeNull()
     })
 
+    it('ignores requests left on a destination archived by the hub', async () => {
+        const ack = await mergeKeyless((cache, store, source, target) => {
+            addRequest(cache, store, target, 'archived-request', 4_000)
+            cache.markSessionArchivedFromHub(target, 'test')
+            cache.setSessionLastNotify(source, { status: 'blocked', at: 4_500, note: 'seen' })
+        }, false)
+
+        expect(ack?.at).toBe(5_000)
+    })
+
+    it('does not silence the footer of a destination archived by the hub', async () => {
+        const ack = await mergeKeyless((cache, _store, _source, target) => {
+            cache.setSessionLastNotify(target, { status: 'blocked', at: 4_000, note: 'unseen' })
+            cache.markSessionArchivedFromHub(target, 'test')
+        }, false)
+
+        expect(ack).toBeNull()
+    })
+
     it('does not silence the footer of an inactive destination', async () => {
         const ack = await mergeKeyless((cache, _store, _source, target) => {
             cache.setSessionLastNotify(target, { status: 'blocked', at: 4_000, note: 'unseen' })
