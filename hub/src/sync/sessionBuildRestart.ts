@@ -122,7 +122,7 @@ export class SessionBuildRestarter {
             const machineId = this.machineIdOf(session)
             if (session.metadata?.buildRestart?.state !== 'failed' || !machineId) continue
             // Brought back by hand since.
-            if (session.active && this.outdated(session) === false) this.save(session, null)
+            if (session.active && this.outdated(session) === false && !this.maybeEnding(session)) this.save(session, null)
             else failedMachines.add(machineId)
         }
 
@@ -199,6 +199,12 @@ export class SessionBuildRestarter {
         return machine && machine.namespace !== session.namespace ? undefined : machineId
     }
 
+    /** Still the process that was told to stop, whatever build its runner has by now. */
+    private maybeEnding(session: Session): boolean {
+        const record = session.metadata?.buildRestart
+        return record?.stopRequested === true && record.fromPid === session.metadata?.hostPid
+    }
+
     private outdated(session: Session): boolean | null {
         const machineId = session.metadata?.machineId
         const machine = machineId ? this.deps.getMachine(machineId) : undefined
@@ -234,8 +240,11 @@ export class SessionBuildRestarter {
                 if (outcome.type === 'failed') {
                     const current = this.deps.getSession(session.id)
                     if (current && !this.canceled.has(session.id)) {
-                        const { stopRequested } = current.metadata?.buildRestart ?? {}
-                        this.save(current, { ...this.record(current, false), state: 'failed', error: outcome.error, ...(stopRequested ? { stopRequested } : {}) })
+                        const { stopRequested, fromPid } = current.metadata?.buildRestart ?? {}
+                        this.save(current, {
+                            ...this.record(current, false), state: 'failed', error: outcome.error,
+                            ...(stopRequested ? { stopRequested, ...(fromPid !== undefined ? { fromPid } : {}) } : {})
+                        })
                     }
                 }
                 this.deps.log?.('[build-restart] finished', { sessionId: session.id, machineId, ...outcome })
@@ -276,7 +285,7 @@ export class SessionBuildRestarter {
         // Left by a hub that stopped halfway: the stop may already be under way.
         const recovering = isBuildRestartInProgress(session.metadata)
         const starting = recovering && session.metadata?.buildRestart?.state === 'starting'
-        if (recovering && session.active && (starting || this.outdated(session) === false)) {
+        if (recovering && session.active && (starting || (this.outdated(session) === false && !this.maybeEnding(session)))) {
             // It had already returned; only the record was left.
             this.deps.writeRecord(session, null)
             return this.outdated(session) === false ? { type: 'restarted', sessionId } : { type: 'deferred' }
@@ -312,7 +321,8 @@ export class SessionBuildRestarter {
             }
         }
 
-        this.deps.writeRecord(session, { ...record, stopRequested: true })
+        const { hostPid } = session.metadata ?? {}
+        this.deps.writeRecord(session, { ...record, stopRequested: true, ...(hostPid !== undefined ? { fromPid: hostPid } : {}) })
         const deadline = this.now() + STOP_DEADLINE_MS
         for (;;) {
             try {

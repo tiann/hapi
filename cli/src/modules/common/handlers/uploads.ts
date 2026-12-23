@@ -270,12 +270,8 @@ export function adoptUploadDir(sessionId: string): void {
             const files = new Map<string, string>()
             for (const entry of readdirSync(dir)) {
                 const path = join(dir, entry)
-                // An unfinished transfer ended with the process that received it.
-                if (entry.endsWith('.part')) rmSync(path, { force: true })
-                else {
-                    const file = lstatSync(path)
-                    if (file.isFile()) files.set(resolve(path), uploadIdentityKey(file))
-                }
+                const file = lstatSync(path)
+                if (file.isFile()) files.set(resolve(path), uploadIdentityKey(file))
             }
             uploadDirs.set(sessionKey, dir)
             uploadFileIdentities.set(sessionKey, files)

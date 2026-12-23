@@ -23,16 +23,14 @@ describe('isPathWithinUploadDir', () => {
         const other = await mkdtemp(join(getHapiBlobsDir(), `${sessionId}-2-`));
         const dir = await mkdtemp(join(getHapiBlobsDir(), `${sessionId}-`));
         try {
-            const kept = join(dir, 'image.png');
+            const kept = join(dir, 'report.part');
             await writeFile(kept, 'x');
-            await writeFile(join(dir, 'half.png.part'), 'x');
             await writeFile(join(other, 'image.png'), 'x');
             expect(isAuthorizedUploadFile(kept, sessionId, await stat(kept))).toBe(false);
 
             adoptUploadDir(sessionId);
             expect(isAuthorizedUploadFile(kept, sessionId, await stat(kept))).toBe(true);
             expect(isPathWithinUploadDir(kept, sessionId)).toBe(true);
-            expect(await readdir(dir)).toEqual(['image.png']);
 
             await cleanupUploadDir(sessionId);
             await expect(stat(dir)).rejects.toThrow();

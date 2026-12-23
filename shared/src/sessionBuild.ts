@@ -5,8 +5,8 @@ import type { MachineMetadata, Metadata } from './schemas'
 export type SessionBuildWaitReason =
     | 'thinking'
     | 'background-tasks'
-    /** The hub restarted and this older CLI does not say again what it runs in the background. */
-    | 'background-unknown'
+    /** From before builds were reported: it cannot say what a restart would lose. */
+    | 'older-version'
     | 'request'
     | 'waiting'
     | 'job'
