@@ -5242,7 +5242,7 @@ export class SyncEngine {
         const existing = this.archiveRequests.get(sessionId)
         if (existing) return existing
         // An operator's archive wins over a restart: the session must not come back.
-        const operation = this.sessionCache.getSession(sessionId)?.metadata?.buildRestart
+        const operation = this.buildRestarts.isRunning(sessionId) || this.sessionCache.getSession(sessionId)?.metadata?.buildRestart
             ? this.buildRestarts.cancel(sessionId)
                 .then(() => this.archiveSessionOnce(sessionId))
                 .then(() => this.buildRestarts.clear(sessionId))
