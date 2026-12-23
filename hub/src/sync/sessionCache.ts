@@ -3554,6 +3554,15 @@ export class SessionCache {
             }
         }
 
+        if (oldStored.teamState !== null && oldStored.teamStateUpdatedAt !== null) {
+            this.store.sessions.setSessionTeamState(
+                newSessionId,
+                oldStored.teamState,
+                oldStored.teamStateUpdatedAt,
+                namespace
+            )
+        }
+
         // #1717: the acknowledgement has to follow the requests it silences.
         // The merge above moves the source's pending requests onto the target
         // with their original `createdAt`, so without the watermark a prompt
@@ -3571,14 +3580,6 @@ export class SessionCache {
         // watermark semantics, so the later of the two still wins for them.
         this.transferBlockedAck(oldSessionId, newSessionId, namespace, undefined, undefined, fromMerge)
 
-        if (oldStored.teamState !== null && oldStored.teamStateUpdatedAt !== null) {
-            this.store.sessions.setSessionTeamState(
-                newSessionId,
-                oldStored.teamState,
-                oldStored.teamStateUpdatedAt,
-                namespace
-            )
-        }
         return applyNotifyCacheUpdate
     }
 

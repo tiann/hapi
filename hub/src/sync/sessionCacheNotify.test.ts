@@ -1580,6 +1580,31 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
         expect(ack).toBeNull()
     })
 
+    it('judges an undated destination request after the team state has moved the session forward', async () => {
+        const { cache, store } = makeCache()
+        const source = makeSession(cache, 'merge-keyless-source')
+        const target = makeSession(cache, 'merge-keyless-target')
+        const ackAt = store.sessions.getSessionByNamespace(target, 'default')!.updatedAt + 60_000
+        const row = store.sessions.getSessionByNamespace(target, 'default')!
+        const result = store.sessions.updateSessionAgentState(
+            target,
+            { requests: { undated: { tool: 'Bash', arguments: {} } }, completedRequests: {} },
+            row.agentStateVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+        cache.setSessionLastNotify(source, { status: 'blocked', at: ackAt - 1, note: 'seen' })
+        cache.setSessionBlockedAck(source, 'source dismissal', ackAt)
+        expect(store.sessions.setSessionTeamState(source, { teamName: 'team' }, ackAt + 60_000, 'default')).toBe(true)
+        cache.refreshSession(source)
+        cache.refreshSession(target)
+
+        await cache.mergeSessionHistory(source, target, 'default')
+
+        expect(cache.getSession(target)?.blockedAck?.at).toBe(ackAt)
+        expect(cache.getSession(target)!.updatedAt).toBeGreaterThan(ackAt)
+    })
+
     it('does not silence the footer of an inactive destination', async () => {
         const ack = await mergeKeyless((cache, _store, _source, target) => {
             cache.setSessionLastNotify(target, { status: 'blocked', at: 4_000, note: 'unseen' })
