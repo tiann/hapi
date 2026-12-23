@@ -1496,12 +1496,26 @@ export function activateMessageWindow(sessionId: string): void {
     }
 }
 
+/**
+ * A locked window skips the sync that would find rows missed while the client
+ * was disconnected. If it had caught up with the head, later live rows would be
+ * appended after that hole, so let forward paging check from the last page.
+ */
+function expectNewerRowsPastLockedWindow(sessionId: string): void {
+    updateState(sessionId, (previous) => (
+        previous.contextNewestAt === null || previous.hasMoreNewer
+            ? previous
+            : buildState(previous, { hasMoreNewer: true })
+    ), true)
+}
+
 export function syncTailMessages(
     api: ApiClient,
     sessionId: string,
     options: { ensureAfterCurrent?: boolean } = {}
 ): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
+        expectNewerRowsPastLockedWindow(sessionId)
         return Promise.resolve()
     }
     let controller = tailSyncControllers.get(sessionId)
@@ -1570,6 +1584,7 @@ export function syncTailMessages(
  */
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
+        expectNewerRowsPastLockedWindow(sessionId)
         return Promise.resolve()
     }
     const previous = states.get(sessionId)

@@ -2718,6 +2718,54 @@ describe('paging evicted newer rows back into ordinary history', () => {
         })
     })
 
+    it('checks for rows missed during a disconnect once a locked window has caught up', async () => {
+        const id = sessionId('locked-window-missed-rows')
+        const { api, server } = await openAndLoadOlder(id, 0)
+        api.getMessageContext = vi.fn(async () => contextResponse(range(TOTAL - 20, TOTAL), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: (TOTAL - 20) * 1_000,
+            nextBeforeSeq: TOTAL - 20,
+            snapshotHeadAt: TOTAL * 1_000,
+            snapshotHeadSeq: TOTAL,
+            targetMessageId: `row-${TOTAL}`
+        }))
+        expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+        setMessageWindowTargetLock(id, true)
+
+        // Ten rows arrive while the client is offline; the lock skips the sync.
+        server.head = TOTAL + 10
+        await recoverWindowAfterGapResume(api, id)
+        server.head = TOTAL + 11
+        ingestIncomingMessages(id, [row(TOTAL + 11)])
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL + 11).map((message) => message.seq))
+    })
+
+    it('knows about a live row that a trimmed window skipped while a context was loading', async () => {
+        const id = sessionId('context-live-in-flight')
+        const { api } = await openAndLoadOlder(id, 7)
+        api.getMessageContext = vi.fn(async () => {
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return contextResponse(range(TOTAL - 20, TOTAL), {
+                epoch: 0,
+                hasMore: true,
+                nextBeforeAt: (TOTAL - 20) * 1_000,
+                nextBeforeSeq: TOTAL - 20,
+                snapshotHeadAt: TOTAL * 1_000,
+                snapshotHeadSeq: TOTAL,
+                targetMessageId: `row-${TOTAL}`
+            })
+        })
+        expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+    })
+
     it('keeps a live row reachable when it overflows a caught-up history window', async () => {
         const id = sessionId('evicted-live-head-merge')
         const { api, server } = await openAndLoadOlder(id, 5)
