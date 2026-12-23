@@ -44,6 +44,14 @@ interface OptionalOperation {
 }
 const pendingOptionalOperations = new Map<string, OptionalOperation>()
 
+function trackOptionalOperation(root: string, operation: OptionalOperation): void {
+    pendingOptionalOperations.set(root, operation)
+    const release = () => {
+        if (pendingOptionalOperations.get(root) === operation) pendingOptionalOperations.delete(root)
+    }
+    void operation.pending.then(release, release)
+}
+
 function optionalOperation<T>(root: string, probe: (operation: OptionalOperation) => Promise<T>, signal: AbortSignal): Promise<T> {
     const active = pendingOptionalOperations.get(root)
     if (active) {
@@ -57,11 +65,7 @@ function optionalOperation<T>(root: string, probe: (operation: OptionalOperation
     }
     const pending = Promise.resolve().then(() => probe(operation))
     const operation: OptionalOperation = { pending, signal }
-    pendingOptionalOperations.set(root, operation)
-    const release = () => {
-        if (pendingOptionalOperations.get(root) === operation) pendingOptionalOperations.delete(root)
-    }
-    void pending.then(release, release)
+    trackOptionalOperation(root, operation)
     return pending
 }
 
@@ -214,7 +218,14 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                             if (!file) return expire()
                             for (const alias of roots.slice(1)) {
                                 void matchesNestedAlias(alias, file).then(matches => {
-                                    if (matches) expire()
+                                    if (!matches) return
+                                    // Keep both keys busy until the original workspace I/O settles.
+                                    const active = pendingOptionalOperations.get(file)
+                                    if (active?.signal === candidateController.signal && alias.realPath
+                                        && !pendingOptionalOperations.has(alias.path)) {
+                                        trackOptionalOperation(alias.path, { ...active, canonicalRoot: alias.realPath })
+                                    }
+                                    expire()
                                 })
                             }
                         }, timeoutMs)
@@ -305,8 +316,19 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 destinationChecks.push(() => probeCandidate(() => resolveThroughDanglingLinks(candidate)).catch(() => null))
             }
             if (missing) continue
-            const optionalIO = operationRoot !== roots[0] || (resolvingCandidate && roots.length > 1 && !isAbsolute(path))
-            const unavailable = optionalIO && (code === 'EIO' || code === 'ESTALE')
+            let optionalIO = operationRoot !== roots[0] || (resolvingCandidate && roots.length > 1 && !isAbsolute(path))
+            const ioError = code === 'EIO' || code === 'ESTALE'
+            // Fast failures can precede the timer's nested alias discovery.
+            // Only confirmed directories can displace a workspace error.
+            if (ioError && nestedWorkspaceFile && !isAbsolute(path)) {
+                for (const alias of roots.slice(1)) {
+                    if (await matchesNestedAlias(alias, nestedWorkspaceFile) && alias.realPath) {
+                        optionalIO = true
+                        break
+                    }
+                }
+            }
+            const unavailable = optionalIO && ioError
             if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' || code === 'ETIMEDOUT' || unavailable) {
                 lookupError ??= error
                 continue

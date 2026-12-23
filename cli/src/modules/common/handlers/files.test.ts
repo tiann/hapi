@@ -610,7 +610,47 @@ describe('file RPC handlers', () => {
             expect(await response).toMatchObject(location === 'absolute'
                 ? { success: false, error: expect.stringContaining('ETIMEDOUT') }
                 : { success: true, content: Buffer.from('fallback').toString('base64') })
+            if (location === 'direct via configured alias') {
+                vi.mocked(readFile).mockReset()
+                vi.mocked(open).mockReset()
+                const retry = await read(join(configured, 'notes.md'), maxBytes)
+                expect(retry).toMatchObject({ success: false, error: expect.stringContaining('ETIMEDOUT') })
+                expect(readFile).not.toHaveBeenCalled()
+                expect(open).not.toHaveBeenCalled()
+            }
         } finally { release(); await response; await vi.advanceTimersByTimeAsync(0) }
+        if (location === 'direct via configured alias') {
+            await vi.waitFor(async () => {
+                expect(await read(join(configured, 'notes.md'), maxBytes)).toMatchObject({
+                    success: true, content: Buffer.from('slow').toString('base64')
+                })
+            })
+        }
+    })
+
+    it.each([
+        { code: 'EIO', maxBytes: undefined },
+        { code: 'ESTALE', maxBytes: 1024 },
+    ])('falls back on immediate $code only for an aliased nested root', async ({ code, maxBytes }) => {
+        const nested = join(rootDir, 'shared')
+        const alias = join(fixtureDir, 'alias')
+        const requested = join('shared', 'notes.md')
+        await mkdir(nested)
+        await symlink(nested, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        await mkdir(join(readRoot, 'shared'))
+        await writeFile(join(rootDir, requested), 'unreadable')
+        await writeFile(join(readRoot, requested), 'fallback')
+        const file = await realpath(join(rootDir, requested))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        const error = Object.assign(new Error(code), { code })
+        vi.mocked(readFile).mockImplementation((path, options) => String(path) === file ? Promise.reject(error) : fs.readFile(path, options))
+        vi.mocked(open).mockImplementation((path, flags, mode) => String(path) === file ? Promise.reject(error) : fs.open(path, flags, mode))
+        vi.stubEnv('HAPI_READ_ROOTS', readRoot)
+        expect(await read(requested, maxBytes)).toMatchObject({ success: false, error: expect.stringContaining(code) })
+        vi.stubEnv('HAPI_READ_ROOTS', [alias, readRoot].join(delimiter))
+        expect(await read(requested, maxBytes)).toMatchObject({ success: true, content: Buffer.from('fallback').toString('base64') })
+        await rm(join(readRoot, requested))
+        expect(await read(requested, maxBytes)).toMatchObject({ success: false, error: expect.stringContaining(code) })
     })
 
     it.each([undefined, 1024])('falls back after EIO from a nested producing root with maxBytes=%s', async maxBytes => {
