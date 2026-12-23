@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 
 vi.mock('@/lib/use-translation', () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -17,6 +17,16 @@ describe('MuseaiModeSelector', () => {
     it('renders nothing for a non-museai agent', () => {
         const { container } = render(<MuseaiModeSelector {...baseProps} agent="claude" value={undefined} />)
         expect(container.querySelector('select')).toBeNull()
+    })
+
+    it('exposes an accessible name on the select itself, not just a sibling label', () => {
+        // Regression: a plain <label> with no htmlFor/id association does not
+        // give the <select> an accessible name — screen readers announce it
+        // unlabelled. aria-label on the control itself (matching
+        // FastModeSelector's convention) fixes that and makes it queryable
+        // by role+name, the same way FastModeSelector already is.
+        render(<MuseaiModeSelector {...baseProps} value={undefined} />)
+        expect(screen.getByRole('combobox', { name: 'newSession.museaiMode' })).toBeInTheDocument()
     })
 
     it('displays Runner default when untouched (undefined), as a distinct option from either explicit mode', () => {

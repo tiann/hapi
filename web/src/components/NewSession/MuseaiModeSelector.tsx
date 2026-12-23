@@ -30,6 +30,7 @@ export function MuseaiModeSelector(props: {
                 {t('newSession.museaiMode')}
             </label>
             <select
+                aria-label={t('newSession.museaiMode')}
                 value={props.value ?? RUNNER_DEFAULT_VALUE}
                 onChange={(event) => {
                     const next = event.target.value
