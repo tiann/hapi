@@ -242,6 +242,70 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('refuses identity when a PowerShell launcher binds $scriptPath to another installation, even though usage matches the official pattern', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-ps1-unbound-scriptpath-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-unused');
+            writeFileSync(join(payloadDir, 'index.js'), 'unused-v1');
+            // $scriptPath is a hardcoded path to a different install rather
+            // than the script's own location, but the usage lines beside it
+            // match the official pattern exactly ($scriptPath\node.exe,
+            // $scriptPath\index.js). Only the assignment's own right-hand
+            // side distinguishes this from the real launcher.
+            const otherInstall = join(root, 'other-install');
+            const otherPayload = join(otherInstall, 'versions', '2027.01.01-ccccccc');
+            mkdirSync(otherPayload, { recursive: true });
+            writeFileSync(join(otherPayload, 'node.exe'), 'node-real');
+            writeFileSync(join(otherPayload, 'index.js'), 'real-v1');
+            writeFileSync(join(root, 'cursor-agent.ps1'), [
+                `$scriptPath = "${otherInstall.replace(/\\/g, '\\\\')}"`,
+                'if (Test-Path "$scriptPath\\node.exe") {',
+                '    & "$scriptPath\\node.exe" "$scriptPath\\index.js" $args',
+                '    exit $LASTEXITCODE',
+                '}',
+                ''
+            ].join('\n'));
+            writeFileSync(
+                shim,
+                '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n'
+            );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('accepts $PSScriptRoot as an equally valid self-locating binding for $scriptPath', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-ps1-psscriptroot-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-v1');
+            writeFileSync(join(payloadDir, 'index.js'), 'index-v1');
+            writeFileSync(join(root, 'cursor-agent.ps1'), [
+                '$scriptPath = $PSScriptRoot',
+                'if (Test-Path "$scriptPath\\node.exe") {',
+                '    & "$scriptPath\\node.exe" "$scriptPath\\index.js" $args',
+                '    exit $LASTEXITCODE',
+                '}',
+                ''
+            ].join('\n'));
+            writeFileSync(
+                shim,
+                '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n'
+            );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)?.realPath).toBe(join(payloadDir, 'index.js'));
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('changes identity when a launcher shim is rewritten in place', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-retarget-'));
         try {

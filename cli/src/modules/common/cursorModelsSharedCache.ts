@@ -350,6 +350,25 @@ function stripPowerShellComments(text: string): string {
 }
 
 /**
+ * Declares $scriptPath from the script's own invocation, not an arbitrary
+ * value. Mirrors {@link shimAssignsScriptDirFromOwnDirectory}'s batch-side
+ * check: every assignment must be a known self-locating idiom, or the
+ * declaration does not prove the variable points at this file. A script that
+ * assigns `$scriptPath = "D:\other-install"` matches every USAGE pattern
+ * `officialWindowsPowerShellPayload` checks afterward just as well as the
+ * official launcher does — only the assignment's own right-hand side can
+ * tell the two apart.
+ */
+function scriptPathAssignsFromOwnInvocation(text: string): boolean {
+    const assignments = [...text.matchAll(/\$scriptPath\s*=\s*([^\r\n]*)/gi)];
+    if (assignments.length === 0) {
+        return false;
+    }
+    const selfReference = /^(?:split-path\s+-parent\s+\$myinvocation\.mycommand\.definition|\$psscriptroot)\s*;?\s*$/i;
+    return assignments.every((match) => selfReference.test(match[1].trim()));
+}
+
+/**
  * Date a Windows payload only when the PowerShell launcher itself selects it.
  * Official cursor-agent.ps1 binds $scriptPath from the script file, then runs
  * sibling node.exe/index.js or the newest versions\ payload. A trampoline that
@@ -361,7 +380,7 @@ function officialWindowsPowerShellPayload(ps1Path: string): string | null {
         return null;
     }
     const live = stripPowerShellComments(text);
-    if (!/\$scriptPath\s*=/.test(live)) {
+    if (!scriptPathAssignsFromOwnInvocation(live)) {
         return null;
     }
     // Official launcher never invokes another script. Any extra .ps1 or
