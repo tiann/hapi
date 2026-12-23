@@ -632,6 +632,26 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.record('a')).toBeUndefined()
     })
 
+    it('counts a Cursor session as back only once its conversation is loaded, and keeps a held prompt otherwise', async () => {
+        world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat', cursorSessionProtocol: 'acp' })
+        pastBoot()
+        const engine = world.engine as unknown as { waitForSessionReady: () => Promise<string> }
+        engine.waitForSessionReady = async () => {
+            await world.engine.sendMessage('a', { text: 'held', localId: 'l1' })
+            world.processes.delete('a')
+            world.engine.sweepImmediateQueuedOnSessionEnd('a', Date.now())
+            world.engine.handleSessionEnd({ sid: 'a', time: Date.now(), reason: 'error' })
+            return 'ended'
+        }
+        await world.settle()
+        expect(world.state('a')?.state).toBe('failed')
+        expect(store.messages.lookupQueuedMessage('a', 'l1').status).toBe('queued')
+
+        // An archive drops it like any other prompt of an ended session.
+        await world.engine.archiveSession('a')
+        expect(store.messages.lookupQueuedMessage('a', 'l1').status).not.toBe('queued')
+    })
+
     it('lets an archive win while chat data is looked for', async () => {
         world.session('a', 'm1', { flavor: 'cursor', claudeSessionId: undefined, cursorSessionId: 'chat' })
         pastBoot()

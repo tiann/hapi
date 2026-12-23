@@ -638,7 +638,8 @@ export class SyncEngine {
             start: async (session) => {
                 const target = () => this.rpcGateway.spawnTarget(session.metadata?.machineId ?? '')
                 const before = target()
-                const result = await this.resumeSessionUnlocked(session.id, session.namespace, { strictMachineId: true })
+                this.sessionReadyIds.delete(session.id)
+                const result = await this.resumeSessionUnlocked(session.id, session.namespace, { strictMachineId: true, awaitReady: true })
                 // The runner went away before or during the call. Tried again once it is back; that
                 // attempt first makes sure that no process is left from this one.
                 return result.type === 'error' && (!before || target() !== before) ? { ...result, code: 'no_machine_online' } : result
@@ -5245,7 +5246,11 @@ export class SyncEngine {
         const operation = this.buildRestarts.isRunning(sessionId) || this.sessionCache.getSession(sessionId)?.metadata?.buildRestart
             ? this.buildRestarts.cancel(sessionId)
                 .then(() => this.archiveSessionOnce(sessionId))
-                .then(() => this.buildRestarts.clear(sessionId))
+                .then(() => {
+                    this.buildRestarts.clear(sessionId)
+                    // Held for a next process that will not come.
+                    this.sweepImmediateQueuedOnSessionEnd(sessionId, Date.now())
+                })
             : this.archiveSessionOnce(sessionId)
         this.archiveRequests.set(sessionId, operation)
         try { await operation } finally {
@@ -6870,7 +6875,7 @@ export class SyncEngine {
         return await promise
     }
 
-    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode; strictMachineId?: boolean }): Promise<ResumeSessionResult> {
+    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode; strictMachineId?: boolean; awaitReady?: boolean }): Promise<ResumeSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {
@@ -7182,7 +7187,7 @@ export class SyncEngine {
             const needsReadyBeforeSuccess = resumedStartingMode === 'pty'
                 || requiresPiNativeReady
                 || (
-                    spawnResult.sessionId !== access.sessionId
+                    (spawnResult.sessionId !== access.sessionId || opts?.awaitReady === true)
                     && flavor === 'cursor'
                     && metadata.cursorSessionProtocol === 'acp'
                 )
