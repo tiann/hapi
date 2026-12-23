@@ -1,10 +1,10 @@
 import { basename, dirname, join } from 'node:path';
-import { readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { getHapiBlobsDir } from '@/constants/uploadPaths';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { readBoundedAttachmentFile } from '../attachmentFile';
-import { cleanupUploadDir, isAuthorizedUploadFile, isPathWithinUploadDir, registerUploadHandlers } from './uploads';
+import { adoptUploadDir, cleanupUploadDir, isAuthorizedUploadFile, isPathWithinUploadDir, registerUploadHandlers } from './uploads';
 
 describe('isPathWithinUploadDir', () => {
     it('accepts only paths under the matching session upload directory', () => {
@@ -15,6 +15,32 @@ describe('isPathWithinUploadDir', () => {
         expect(isPathWithinUploadDir(ownUpload, sessionId)).toBe(true);
         expect(isPathWithinUploadDir(otherUpload, sessionId)).toBe(false);
         expect(isPathWithinUploadDir('/etc/hosts', sessionId)).toBe(false);
+    });
+
+    it('takes over the files the previous process of the session kept, and removes them in the end', async () => {
+        const sessionId = `session-adopt-${Date.now()}`;
+        await mkdir(getHapiBlobsDir(), { recursive: true });
+        const other = await mkdtemp(join(getHapiBlobsDir(), `${sessionId}-2-`));
+        const dir = await mkdtemp(join(getHapiBlobsDir(), `${sessionId}-`));
+        try {
+            const kept = join(dir, 'image.png');
+            await writeFile(kept, 'x');
+            await writeFile(join(dir, 'half.png.part'), 'x');
+            await writeFile(join(other, 'image.png'), 'x');
+            expect(isAuthorizedUploadFile(kept, sessionId, await stat(kept))).toBe(false);
+
+            adoptUploadDir(sessionId);
+            expect(isAuthorizedUploadFile(kept, sessionId, await stat(kept))).toBe(true);
+            expect(isPathWithinUploadDir(kept, sessionId)).toBe(true);
+            expect(await readdir(dir)).toEqual(['image.png']);
+
+            await cleanupUploadDir(sessionId);
+            await expect(stat(dir)).rejects.toThrow();
+            await expect(stat(other)).resolves.toBeTruthy();
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+            await rm(other, { recursive: true, force: true });
+        }
     });
 
     it('binds authorization to the uploaded file identity, not only its path', async () => {

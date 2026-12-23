@@ -2,7 +2,7 @@ import { logger } from '@/ui/logger'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, open, rename, rm, type FileHandle } from 'fs/promises'
 import { extname, join, resolve, sep } from 'path'
-import { rmSync } from 'node:fs'
+import { lstatSync, readdirSync, rmSync } from 'node:fs'
 import type {
     AbortChunkedUploadResponse,
     DeleteUploadResponse,
@@ -249,6 +249,41 @@ export async function cleanupUploadDir(sessionId?: string): Promise<void> {
  * Explicit cleanup still removes them; otherwise normal OS temp cleanup applies. */
 export function preserveUploadDirOnExit(sessionId: string): void {
     retainedUploadDirs.add(getSessionKey(sessionId))
+}
+
+/**
+ * Take over what the previous process of this session kept for this one, so that
+ * drafts and queued prompts can still use their files and cleanup removes them.
+ */
+export function adoptUploadDir(sessionId: string): void {
+    const sessionKey = getSessionKey(sessionId)
+    if (uploadDirs.has(sessionKey) || uploadDirPromises.has(sessionKey)) return
+    const prefix = `${fitFilenameToBytes(sanitizeFilename(sessionKey), 120)}-`
+    try {
+        const blobsDir = getHapiBlobsDir()
+        for (const name of readdirSync(blobsDir)) {
+            // mkdtemp adds six characters; anything else is another session's.
+            if (!name.startsWith(prefix) || name.length !== prefix.length + 6) continue
+            const dir = join(blobsDir, name)
+            const info = lstatSync(dir)
+            if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) continue
+            const files = new Map<string, string>()
+            for (const entry of readdirSync(dir)) {
+                const path = join(dir, entry)
+                // An unfinished transfer ended with the process that received it.
+                if (entry.endsWith('.part')) rmSync(path, { force: true })
+                else {
+                    const file = lstatSync(path)
+                    if (file.isFile()) files.set(resolve(path), uploadIdentityKey(file))
+                }
+            }
+            uploadDirs.set(sessionKey, dir)
+            uploadFileIdentities.set(sessionKey, files)
+            return
+        }
+    } catch (error) {
+        logger.debug('Could not take over the upload directory:', error)
+    }
 }
 
 function cleanupUploadDirsSync(): void {

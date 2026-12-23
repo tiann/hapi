@@ -46,6 +46,13 @@ export function isSessionBuildOutdated(
     return session.startedCliMtimeMs !== runner.startedCliMtimeMs
 }
 
+/** Prompts are stored but not handed out, because the process that would take them may be going away. */
+export function holdsPromptsForBuildRestart(metadata: Pick<Metadata, 'buildRestart'> | null | undefined): boolean {
+    const record = metadata?.buildRestart
+    // Also after a stop that could not be confirmed: the old process may still end any time.
+    return record?.state === 'stopping' || (record?.state === 'failed' && record.stopRequested === true)
+}
+
 /** The hub stopped, or is about to stop, this session and will start it again. */
 export function isBuildRestartInProgress(metadata: Pick<Metadata, 'buildRestart'> | null | undefined): boolean {
     const state = metadata?.buildRestart?.state

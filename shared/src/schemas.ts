@@ -188,7 +188,9 @@ export const SessionBuildRestartSchema = z.object({
     /** `stopping` holds new prompts; `starting` means the old process is confirmed gone. */
     state: z.enum(['stopping', 'starting', 'failed']),
     startedAt: z.number(),
-    /** The old process was told to stop; until then nothing has been done to it. */
+    /** No turn had run when the restart began, so there is no conversation to resume. */
+    neverStarted: z.literal(true).optional(),
+    /** The old process was told to stop and is not confirmed gone; until then nothing has been done to it. */
     stopRequested: z.literal(true).optional(),
     /** Build the session ran when the restart began; absent when it never reported one. */
     fromCliMtimeMs: z.number().optional(),
@@ -466,8 +468,6 @@ export const MetadataSchema = z.object({
     // Hub-owned: this session is being moved to its runner's build. Survives a
     // hub restart so a stopped session is still brought back.
     buildRestart: SessionBuildRestartSchema.optional(),
-    /** Hub-owned: files (or uploads in progress) not sent yet, and since when. They are deleted with the process. */
-    unsentUploads: z.record(z.string(), z.number()).optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
