@@ -427,6 +427,55 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('dates a $0-based Unix launcher from the payload beside the invoked symlink', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-unix-symlink-payload-'));
+        try {
+            const installDir = join(root, 'install');
+            const binDir = join(root, 'bin');
+            mkdirSync(installDir, { recursive: true });
+            mkdirSync(binDir, { recursive: true });
+            const launcher = join(installDir, 'cursor-agent');
+            writeFileSync(
+                launcher,
+                '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n'
+            );
+            writeFileSync(join(installDir, 'node'), 'node');
+            writeFileSync(join(installDir, 'index.js'), 'install-payload');
+            writeFileSync(join(binDir, 'node'), 'node');
+            const invokedPayload = join(binDir, 'index.js');
+            writeFileSync(invokedPayload, 'symlink-payload');
+            const invoked = join(binDir, 'cursor-agent');
+            symlinkSync(launcher, invoked);
+
+            expect(cursorExecutableIdentityFromResolvedPath(invoked)?.realPath).toBe(invokedPayload);
+
+            writeFileSync(invokedPayload, 'symlink-payload-updated');
+            expect(cursorExecutableIdentityFromResolvedPath(invoked)?.realPath).toBe(invokedPayload);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('refuses identity when a Windows shim only mentions a sibling launcher in a REM comment', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-rem-file-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# unused sibling launcher\n');
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-unused');
+            writeFileSync(join(payloadDir, 'index.js'), 'unused-v1');
+            writeFileSync(
+                shim,
+                '@echo off\r\nREM powershell -File "%~dp0cursor-agent.ps1" %*\r\ncall "C:\\other\\agent.cmd" %*\r\n'
+            );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('refuses identity for a launcher shim whose payload cannot be verified', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-missing-'));
         try {

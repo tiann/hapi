@@ -752,10 +752,18 @@ describe('installCursorMcpOverlay', () => {
         const selectedDir = join(tmpdir(), `hapi-cursor-mcp-bin-${randomUUID()}`);
         mkdirSync(selectedDir, { recursive: true });
         roots.push(selectedDir);
-        const selected = join(selectedDir, 'cursor-agent');
+        const windows = process.platform === 'win32';
+        const selected = join(selectedDir, windows ? 'cursor-agent.cmd' : 'cursor-agent');
         const logPath = join(selectedDir, 'enable.log');
-        writeFileSync(selected, `#!/bin/sh\nprintf '%s\\n' "$0 $*" > "${logPath}"\nexit 0\n`);
-        chmodSync(selected, 0o755);
+        writeFileSync(
+            selected,
+            windows
+                ? `@echo off\r\necho %* > "${logPath}"\r\nexit /b 0\r\n`
+                : `#!/bin/sh\nprintf '%s\\n' "$0 $*" > "${logPath}"\nexit 0\n`
+        );
+        if (!windows) {
+            chmodSync(selected, 0o755);
+        }
         const previousPath = process.env.HAPI_CURSOR_PATH;
         const previousPathEnv = process.env.PATH;
         process.env.HAPI_CURSOR_PATH = selected;
@@ -765,7 +773,7 @@ describe('installCursorMcpOverlay', () => {
                 serverId: 'hapi-selected-enable',
                 mcpConfigDir: join(cwd, '.cursor'),
             });
-            expect(readFileSync(logPath, 'utf-8')).toContain(`${selected} mcp enable hapi-selected-enable`);
+            expect(readFileSync(logPath, 'utf-8')).toContain('mcp enable hapi-selected-enable');
         } finally {
             if (previousPath === undefined) delete process.env.HAPI_CURSOR_PATH;
             else process.env.HAPI_CURSOR_PATH = previousPath;
