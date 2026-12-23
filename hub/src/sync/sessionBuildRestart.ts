@@ -103,7 +103,7 @@ export class SessionBuildRestarter {
      * The operator took the session over (archive, delete): it must not come
      * back. Resolves once a restart already under way has stopped touching it.
      * A stop that is not confirmed yet stays on record, so that nothing starts a
-     * second process next to the old one; `clear` it once the process is gone.
+     * second process next to that one; `clear` it once the process is gone.
      */
     async cancel(sessionId: string): Promise<void> {
         const entry = [...this.running.values()].find((candidate) => candidate.sessionId === sessionId)
@@ -113,8 +113,9 @@ export class SessionBuildRestarter {
             const session = this.deps.getSession(sessionId)
             const record = session?.metadata?.buildRestart
             if (!session || !record) return
-            this.deps.writeRecord(session, record.state !== 'starting' && record.stopRequested
-                ? { ...record, state: 'failed', error: record.error ?? 'Canceled before the old process was confirmed gone' }
+            // While starting, it is the new process that may be there.
+            this.deps.writeRecord(session, record.stopRequested || record.state === 'starting'
+                ? { ...record, state: 'failed', stopRequested: true, error: record.error ?? 'Canceled before its process was confirmed gone' }
                 : null)
         } finally {
             this.canceled.delete(sessionId)

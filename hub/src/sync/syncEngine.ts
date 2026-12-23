@@ -583,8 +583,8 @@ export class SyncEngine {
     }
 
     // ---- Restarting sessions on their runner's build (tiann/hapi#2057) ------
-    /** Running Cursor sessions whose chat store is gone: once stopped they could not come back. */
-    private readonly missingChatStores = new Set<string>()
+    /** Running Cursor sessions whose chat store is gone, until when: once stopped they could not come back. */
+    private readonly missingChatStores = new Map<string, number>()
 
     private createBuildRestarter(): SessionBuildRestarter {
         return new SessionBuildRestarter({
@@ -604,7 +604,7 @@ export class SyncEngine {
                 // The resume checks the same, but only after the stop. A failed probe does not block it there either.
                 const chat = await this.rpcGateway.getCursorChatStoreStatus(machineId, path, nativeId, homeDir).catch(() => null)
                 if (chat?.onDisk !== false) return true
-                this.missingChatStores.add(session.id)
+                this.missingChatStores.set(session.id, Date.now() + 5 * 60_000)
                 return false
             },
             exclusive: (sessionId, run) => {
@@ -684,7 +684,7 @@ export class SyncEngine {
         if (metadata?.startedCliMtimeMs === undefined) reasons.push('older-version')
         if (metadata?.hostPid !== undefined && this.sessionCache.getSessions().some((other) => other.id !== id && other.active
             && other.metadata?.machineId === metadata.machineId && other.metadata?.hostPid === metadata.hostPid)) reasons.push('shared-process')
-        if (this.missingChatStores.has(id) || this.isOpenCodeClearSource(session) || (this.resolveLocalResumeTarget(id, namespace).type === 'error'
+        if ((this.missingChatStores.get(id) ?? 0) > now || this.isOpenCodeClearSource(session) || (this.resolveLocalResumeTarget(id, namespace).type === 'error'
             && !this.canFreshSpawnNeverStartedSession(session, id, namespace))) reasons.push('not-resumable')
         if (reasons.length === 0 && now - this.sessionCache.getAgentProgressAt(session) < BUILD_RESTART_SETTLE_MS) reasons.push('settling')
         return reasons
@@ -5730,10 +5730,10 @@ export class SyncEngine {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
-        if (this.buildRestarts.isRunning(sessionId)) await this.buildRestarts.cancel(sessionId)
+        // Its old or its new process may be there; without the row nothing would stop it any more.
+        const metadata = this.sessionCache.getSession(sessionId)?.metadata
+        if (isBuildRestartInProgress(metadata) || holdsPromptsForBuildRestart(metadata)) await this.archiveSession(sessionId)
         this.assertSessionDeletable(sessionId)
-        // The old process may still be there; without the row nothing would stop it any more.
-        if (holdsPromptsForBuildRestart(this.sessionCache.getSession(sessionId)?.metadata)) await this.archiveSession(sessionId)
         await this.sessionCache.deleteSession(sessionId)
         this.buildRestarts.forgetSession(sessionId)
         this.missingChatStores.delete(sessionId)
