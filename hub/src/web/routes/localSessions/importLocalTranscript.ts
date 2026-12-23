@@ -9,6 +9,8 @@ import { ImportedMessageConflictError } from '../../../store/messages'
 import { matchAnchored } from './matchAnchored'
 import { collectImportCandidates, matchContentPrefix } from './matchContentPrefix'
 import type { HubLocalSessionSource } from './sources'
+import { deriveNotifyStateFromMessages } from '../../../sync/workGraphNotifyIngest'
+import { decodeNotifyFooterOccurrenceAckKey } from '../../../sync/sessionCache'
 
 /**
  * Generic local-session importer: owns target lookup, delta
@@ -304,6 +306,7 @@ export function runLocalImportSync(options: {
 
             // --- match ----------------------------------------------------
             let delta: LocalTranscript['messages']
+            let preImportRows: StoredMessage[] = []
             if (source.match.strategy === 'contentPrefix') {
                 const candidates = collectImportCandidates(store, namespace, () => engine)
                 const result = matchContentPrefix({
@@ -335,13 +338,15 @@ export function runLocalImportSync(options: {
                 } else {
                     target = null
                 }
+                preImportRows = target ? store.messages.getAllMessages(target.id) : []
                 delta = withFreshPositionalIds(
                     transcript.messages.slice(result.deltaStartIndex),
-                    target ? store.messages.getAllMessages(target.id) : []
+                    preImportRows
                 )
             } else {
+                preImportRows = target ? store.messages.getAllMessages(target.id) : []
                 const match = matchAnchored({
-                    storedMessages: target ? store.messages.getAllMessages(target.id) : [],
+                    storedMessages: preImportRows,
                     transcript,
                     importPrefix,
                     canonicalContent: source.match.canonicalContent,
@@ -373,6 +378,13 @@ export function runLocalImportSync(options: {
             }
 
             // --- persist (atomic) -----------------------------------------
+            const priorDerivedMessageId = target
+                ? deriveNotifyStateFromMessages(preImportRows).signal?.messageId ?? null
+                : null
+            const priorAckKeys = target?.blockedAckKeys ?? []
+            const priorAckAt = target?.blockedAckAt ?? null
+            const priorAckReason = target?.blockedAckReason ?? ''
+            const priorNotifyMessageId = target?.lastNotifyMessageId ?? null
             const committed = store.runInTransaction(() => {
                 let stored: StoredSession
                 if (target) {
@@ -421,7 +433,8 @@ export function runLocalImportSync(options: {
                     if (result.inserted) appended.push(result.message)
                 }
 
-                const persistedLocalIds = new Set(store.messages.getAllMessages(stored.id)
+                const persisted = store.messages.getAllMessages(stored.id)
+                const persistedLocalIds = new Set(persisted
                     .map((message) => message.localId)
                     .filter((localId): localId is string => Boolean(localId)))
                 updateMetadataWithRetry(store, stored.id, namespace, (metadata) => {
@@ -458,6 +471,7 @@ export function runLocalImportSync(options: {
                 return {
                     hapiSessionId: stored.id,
                     appended,
+                    persisted,
                     action: created ? 'created' as const : appended.length > 0 ? 'updated' as const : 'unchanged' as const
                 }
             })
@@ -489,7 +503,54 @@ export function runLocalImportSync(options: {
             emitImportedMessages(engine, hapiSessionId, committed.appended)
             // Live ingestion stamped a footer per imported row; only the
             // transcript as a whole can say whether it is still unanswered.
-            engine.reconcileNotifySignalAfterImport(hapiSessionId)
+            // Skip only when the stored projection names the same derived
+            // row before and after import. A null row id is not evidence
+            // that the projected footer is the derived one (#2998).
+            const existingProjection = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
+            const nextDerived = deriveNotifyStateFromMessages(committed.persisted)
+            const nextDerivedMessageId = nextDerived.signal?.messageId ?? null
+            const projectionMatchesDerived = nextDerived.signal != null
+                && existingProjection?.lastNotifyStatus === nextDerived.signal.status
+                && existingProjection.lastNotifyAt === nextDerived.signal.at
+                && existingProjection.lastNotifyMessageId != null
+                && existingProjection.lastNotifyMessageId === nextDerivedMessageId
+            const skipUnchangedReconcile = priorDerivedMessageId != null
+                && priorDerivedMessageId === nextDerivedMessageId
+                && projectionMatchesDerived
+                && (existingProjection?.lastNotifyClearedAt ?? 0) === (nextDerived.boundaryAt ?? 0)
+                && (existingProjection?.lastNotifyClearedAuthorAt ?? null) === (nextDerived.authorCutoff ?? null)
+            if (!skipUnchangedReconcile) {
+                engine.reconcileNotifySignalAfterImport(hapiSessionId, nextDerived)
+            }
+            // Replay can briefly project a same-`at` sibling and drop a
+            // legacy `notify:<at>` before derivation selects the original
+            // row again. Restore that dismissal when the selected row did
+            // not change (#2998).
+            const priorAckTiedToDerived = nextDerivedMessageId != null
+                && (
+                    priorNotifyMessageId === nextDerivedMessageId
+                    || priorAckKeys.some((key) =>
+                        decodeNotifyFooterOccurrenceAckKey(key)?.messageId === nextDerivedMessageId
+                    )
+                )
+            if (
+                priorDerivedMessageId != null
+                && priorDerivedMessageId === nextDerivedMessageId
+                && priorAckTiedToDerived
+                && priorAckAt != null
+                && priorAckKeys.length > 0
+            ) {
+                const after = store.sessions.getSessionByNamespace(hapiSessionId, namespace)
+                const afterKeys = after?.blockedAckKeys ?? []
+                const restoredKeys = Array.from(new Set([...afterKeys, ...priorAckKeys]))
+                if (restoredKeys.length !== afterKeys.length) {
+                    store.sessions.setSessionBlockedAck(hapiSessionId, {
+                        at: after?.blockedAckAt ?? priorAckAt,
+                        reason: after?.blockedAckReason || priorAckReason,
+                        keys: restoredKeys
+                    }, namespace)
+                }
+            }
             engine.handleRealtimeEvent({ type: 'session-updated', sessionId: hapiSessionId })
             return outcome
         } catch (error) {

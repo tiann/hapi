@@ -535,3 +535,277 @@ describe('generic local import', () => {
             .toHaveLength(1)
     })
 })
+
+describe('reimport refreshes reply cutoffs when the winning footer stays the same', () => {
+    it('writes the derived delivery boundary after appending a historical reply (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const { SyncEngine } = await import('../../../sync/syncEngine')
+        const { RpcRegistry } = await import('../../../socket/rpcRegistry')
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const historical = Date.now() - 86_400_000
+            const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+            const firstTranscript: LocalTranscript = {
+                flavor: 'claude',
+                id: 'reimport-cutoff',
+                title: 'Reimport cutoff',
+                lastUserMessage: 'please wait',
+                cwd: '/tmp/project',
+                file: '/tmp/.claude/projects/p/reimport-cutoff.jsonl',
+                modifiedAt: historical,
+                messages: [
+                    {
+                        id: 'claude:u1',
+                        createdAt: historical,
+                        content: userContent('please wait'),
+                        anchor: 'u1'
+                    },
+                    {
+                        id: 'claude:a1',
+                        createdAt: historical + 1_000,
+                        content: {
+                            role: 'agent',
+                            content: {
+                                type: 'output',
+                                data: {
+                                    type: 'assistant',
+                                    uuid: 'a1',
+                                    message: { content: [{ type: 'text', text: footer }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' }
+                        },
+                        anchor: 'a1'
+                    }
+                ]
+            }
+            const first = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript: firstTranscript, machine: machine()
+            })
+            expect(first.action).toBe('created')
+            const sessionId = first.hapiSessionId!
+            const cache = (engine as unknown as { sessionCache: { setSessionLastNotify: Function; getSession: Function } }).sessionCache
+            const stored = store.sessions.getSessionByNamespace(sessionId, 'default')
+            const liveReceivedAt = Date.now()
+            const footerRow = store.messages.getAllMessages(sessionId)
+                .find((message) => message.id === stored?.lastNotifyMessageId)
+            expect(footerRow).toBeDefined()
+            ;(store as unknown as { db: { run: (sql: string, ...params: unknown[]) => unknown } }).db.run(
+                'UPDATE messages SET received_at = ? WHERE id = ?',
+                liveReceivedAt,
+                footerRow!.id
+            )
+            cache.setSessionLastNotify(sessionId, {
+                status: stored?.lastNotifyStatus ?? 'blocked',
+                at: stored?.lastNotifyAt ?? historical + 1_000,
+                note: stored?.lastNotifyNote ?? 'Waiting on acme/app#42',
+                receivedAt: liveReceivedAt,
+                messageId: stored?.lastNotifyMessageId
+            })
+            const grown: LocalTranscript = {
+                ...firstTranscript,
+                modifiedAt: historical + 2_000,
+                messages: [
+                    ...firstTranscript.messages,
+                    {
+                        id: 'claude:u2',
+                        createdAt: historical + 2_000,
+                        content: userContent('here is the key'),
+                        anchor: 'u2'
+                    }
+                ]
+            }
+            const second = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript: grown, machine: machine()
+            })
+            expect(second).toMatchObject({ hapiSessionId: sessionId, action: 'updated', appended: 1 })
+            const { deriveNotifyStateFromMessages } = await import('../../../sync/workGraphNotifyIngest')
+            const derived = deriveNotifyStateFromMessages(store.messages.getAllMessages(sessionId))
+            expect(derived.signal?.messageId).toBe(stored?.lastNotifyMessageId ?? undefined)
+            const after = store.sessions.getSessionByNamespace(sessionId, 'default')
+            expect(after?.lastNotifyClearedAt).toBe(derived.boundaryAt)
+            expect(after?.lastNotifyClearedAuthorAt).toBe(derived.authorCutoff)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+
+    it('preserves the footer revision when reimporting an unanswered transcript (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const { SyncEngine } = await import('../../../sync/syncEngine')
+        const { RpcRegistry } = await import('../../../socket/rpcRegistry')
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const historical = Date.now() - 86_400_000
+            const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+            const transcript: LocalTranscript = {
+                flavor: 'claude',
+                id: 'reimport-unanswered-revision',
+                title: 'Reimport unanswered revision',
+                lastUserMessage: null,
+                cwd: '/tmp/project',
+                file: '/tmp/.claude/projects/p/reimport-unanswered-revision.jsonl',
+                modifiedAt: historical,
+                messages: [
+                    {
+                        id: 'claude:a1',
+                        createdAt: historical + 1_000,
+                        content: {
+                            role: 'agent',
+                            content: {
+                                type: 'output',
+                                data: {
+                                    type: 'assistant',
+                                    uuid: 'a1',
+                                    message: { content: [{ type: 'text', text: footer }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' }
+                        },
+                        anchor: 'a1'
+                    }
+                ]
+            }
+            const first = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript, machine: machine()
+            })
+            expect(first.action).toBe('created')
+            const sessionId = first.hapiSessionId!
+            const before = store.sessions.getSessionByNamespace(sessionId, 'default')
+            expect(before?.lastNotifyStatus).toBe('blocked')
+            expect(before?.lastNotifyClearedAt).toBe(0)
+            const revision = before?.lastNotifyUpdatedAt
+            expect(revision).toBeGreaterThan(0)
+            const second = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript, machine: machine()
+            })
+            expect(second).toMatchObject({ hapiSessionId: sessionId, action: 'unchanged', appended: 0 })
+            const after = store.sessions.getSessionByNamespace(sessionId, 'default')
+            expect(after?.lastNotifyUpdatedAt).toBe(revision)
+            const cache = (engine as unknown as {
+                sessionCache: {
+                    setSessionBlockedAck: (
+                        id: string,
+                        reason: string,
+                        at: number,
+                        key: string,
+                        observed?: number
+                    ) => unknown
+                }
+            }).sessionCache
+            expect(() => cache.setSessionBlockedAck(
+                sessionId,
+                'handled out of band',
+                Date.now(),
+                `notify:${after?.lastNotifyAt}`,
+                revision ?? undefined
+            )).not.toThrow()
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+
+    it('does not decode an imported transcript twice while reconciling notify state (#2998)', async () => {
+        const store = new Store(':memory:')
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const { SyncEngine } = await import('../../../sync/syncEngine')
+        const { RpcRegistry } = await import('../../../socket/rpcRegistry')
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const historical = Date.now() - 86_400_000
+            const footer = 'Stuck.\nAGENT_NOTIFY_SUMMARY '
+                + JSON.stringify({ version: 1, status: 'blocked', action: 'Waiting on acme/app#42' })
+            const firstTranscript: LocalTranscript = {
+                flavor: 'claude',
+                id: 'reimport-scan-once',
+                title: 'Reimport scan once',
+                lastUserMessage: 'please wait',
+                cwd: '/tmp/project',
+                file: '/tmp/.claude/projects/p/reimport-scan-once.jsonl',
+                modifiedAt: historical,
+                messages: [
+                    {
+                        id: 'claude:u1',
+                        createdAt: historical,
+                        content: userContent('please wait'),
+                        anchor: 'u1'
+                    },
+                    {
+                        id: 'claude:a1',
+                        createdAt: historical + 1_000,
+                        content: {
+                            role: 'agent',
+                            content: {
+                                type: 'output',
+                                data: {
+                                    type: 'assistant',
+                                    uuid: 'a1',
+                                    message: { content: [{ type: 'text', text: footer }] }
+                                }
+                            },
+                            meta: { sentFrom: 'cli' }
+                        },
+                        anchor: 'a1'
+                    }
+                ]
+            }
+            const first = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript: firstTranscript, machine: machine()
+            })
+            expect(first.action).toBe('created')
+            const sessionId = first.hapiSessionId!
+            const grown: LocalTranscript = {
+                ...firstTranscript,
+                modifiedAt: historical + 2_000,
+                messages: [
+                    ...firstTranscript.messages,
+                    {
+                        id: 'claude:u2',
+                        createdAt: historical + 2_000,
+                        content: userContent('here is the key'),
+                        anchor: 'u2'
+                    }
+                ]
+            }
+            let fullScans = 0
+            const realAll = store.messages.getAllMessages.bind(store.messages)
+            store.messages.getAllMessages = (id: string) => {
+                if (id === sessionId) fullScans += 1
+                return realAll(id)
+            }
+            const realReconcile = engine.reconcileNotifySignalAfterImport.bind(engine)
+            let reconcileScans = 0
+            engine.reconcileNotifySignalAfterImport = ((id: string, derived?: Parameters<typeof realReconcile>[1]) => {
+                const before = fullScans
+                realReconcile(id, derived)
+                reconcileScans += fullScans - before
+            }) as typeof engine.reconcileNotifySignalAfterImport
+            const second = await importLocalTranscript({
+                store, engine, namespace: 'default', source: CLAUDE_LOCAL_SESSION_SOURCE,
+                transcript: grown, machine: machine()
+            })
+            store.messages.getAllMessages = realAll
+            engine.reconcileNotifySignalAfterImport = realReconcile
+            expect(second).toMatchObject({ hapiSessionId: sessionId, action: 'updated', appended: 1 })
+            expect(reconcileScans).toBe(0)
+            // Match already decoded the pre-import rows, and persist already
+            // loaded the post-import transcript for locators. Reconciliation
+            // must reuse those reads rather than scanning again.
+            expect(fullScans).toBeLessThanOrEqual(2)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+})

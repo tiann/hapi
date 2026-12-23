@@ -63,7 +63,7 @@ import {
     serializeContentSearchSessionIds
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
-import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
+import { BlockedAckMissingKeyError, BlockedAckStaleProjectionError } from '../../sync/sessionCache'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
@@ -1905,11 +1905,15 @@ export function createSessionsRoutes(
                 sessionResult.sessionId,
                 parsed.data.reason,
                 parsed.data.observedAt,
-                parsed.data.observedKey
+                parsed.data.observedKey,
+                parsed.data.observedNotifyUpdatedAt
             )
         } catch (error) {
             if (error instanceof BlockedAckMissingKeyError) {
                 return c.json({ error: error.message }, 400)
+            }
+            if (error instanceof BlockedAckStaleProjectionError) {
+                return c.json({ error: error.message }, 409)
             }
             throw error
         }

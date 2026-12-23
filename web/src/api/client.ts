@@ -1753,13 +1753,20 @@ export class ApiClient {
     async acknowledgeSessionBlocked(
         sessionId: string,
         reason: string,
-        observed?: { at: number; key: string }
+        observed?: { at: number; key: string; notifyUpdatedAt?: number }
     ): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/blocked-ack`, {
             method: 'PUT',
             body: JSON.stringify(observed === undefined
                 ? { reason }
-                : { reason, observedAt: observed.at, observedKey: observed.key })
+                : {
+                    reason,
+                    observedAt: observed.at,
+                    observedKey: observed.key,
+                    ...(observed.notifyUpdatedAt != null
+                        ? { observedNotifyUpdatedAt: observed.notifyUpdatedAt }
+                        : {})
+                })
         })
     }
 

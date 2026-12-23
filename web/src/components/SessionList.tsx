@@ -824,7 +824,11 @@ function UnblockDialogHost(props: {
             onConfirm={async (reason) => {
                 await acknowledgeBlocked({
                     reason,
-                    observed: { at: target.at, key: target.key }
+                    observed: {
+                        at: target.at,
+                        key: target.key,
+                        notifyUpdatedAt: target.notifyUpdatedAt
+                    }
                 })
             }}
         />
@@ -2006,6 +2010,7 @@ export type UnblockDialogTarget = {
     title: string
     at: number
     key: string
+    notifyUpdatedAt?: number
     label: string | null
     note: string | null
 }
@@ -2719,6 +2724,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                             title: sessionName,
                             at: blocked.at,
                             key: blocked.key,
+                            notifyUpdatedAt: s.notifyUpdatedAt,
                             label: t(getSessionBlockedLabelKey(blocked)),
                             note: blocked.note ?? null
                         })

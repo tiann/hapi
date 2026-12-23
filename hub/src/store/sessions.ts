@@ -282,6 +282,7 @@ type DbSessionRow = {
     last_notify_status: string | null
     last_notify_at: number | null
     last_notify_note: string | null
+    last_notify_message_id: string | null
     blocked_ack_at: number | null
     blocked_ack_reason: string | null
     blocked_ack_key: string | null
@@ -322,6 +323,7 @@ function toStoredSession(row: DbSessionRow): StoredSession {
         lastNotifyStatus: row.last_notify_status,
         lastNotifyAt: row.last_notify_at,
         lastNotifyNote: row.last_notify_note,
+        lastNotifyMessageId: row.last_notify_message_id ?? null,
         blockedAckAt: row.blocked_ack_at,
         blockedAckReason: row.blocked_ack_reason,
         blockedAckKeys: parseAckKeys(row.blocked_ack_key),
@@ -777,7 +779,7 @@ function hasNewAgentStateRequest(prior: unknown, next: unknown): boolean {
 export function setSessionLastNotify(
     db: Database,
     id: string,
-    signal: { status: string; at: number; note: string | null; receivedAt?: number | null },
+    signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null },
     namespace: string
 ): boolean {
     try {
@@ -786,6 +788,7 @@ export function setSessionLastNotify(
             SET last_notify_status = @status,
                 last_notify_at = @at,
                 last_notify_note = @note,
+                last_notify_message_id = @messageId,
                 last_notify_received_at = @receivedAt,
                 last_notify_updated_at = MAX(COALESCE(last_notify_updated_at, 0) + 1, @rev),
                 seq = seq + 1
@@ -825,6 +828,7 @@ export function setSessionLastNotify(
             status: signal.status,
             at: signal.at,
             note: signal.note,
+            messageId: signal.messageId ?? null,
             receivedAt: signal.receivedAt ?? null,
             namespace, rev: Date.now() })
         return result.changes === 1
@@ -926,6 +930,7 @@ export function clearSessionLastNotify(
             SET last_notify_status = NULL,
                 last_notify_at = NULL,
                 last_notify_note = NULL,
+                last_notify_message_id = NULL,
                 last_notify_cleared_at = MAX(COALESCE(last_notify_cleared_at, 0), @clearedAt),
                 -- Capture the author time of the footer being cleared, in the
                 -- same move that nulls it. Delayed output from that turn is
@@ -1344,7 +1349,7 @@ export function replaceSessionNotifyAfterTruncate(
     db: Database,
     id: string,
     namespace: string,
-    signal: { status: string; at: number; note: string | null; receivedAt?: number | null } | null,
+    signal: { status: string; at: number; note: string | null; receivedAt?: number | null; messageId?: string | null } | null,
     clearedAt: number,
     clearedAuthorAt: number | null = null
 ): boolean {
@@ -1358,6 +1363,7 @@ export function replaceSessionNotifyAfterTruncate(
             SET last_notify_status = @status,
                 last_notify_at = @at,
                 last_notify_note = @note,
+                last_notify_message_id = @messageId,
                 last_notify_received_at = @receivedAt,
                 last_notify_cleared_at = @clearedAt,
                 -- Re-derived from the RETAINED history, not dropped. Nulling
@@ -1377,6 +1383,7 @@ export function replaceSessionNotifyAfterTruncate(
             status: signal?.status ?? null,
             at: signal?.at ?? null,
             note: signal?.note ?? null,
+            messageId: signal?.messageId ?? null,
             receivedAt: signal?.receivedAt ?? null,
             clearedAuthorAt,
             // The derived delivery boundary, already a hub stamp. No clamping
@@ -1419,41 +1426,72 @@ export function parseAckKeys(raw: string | null | undefined): string[] | null {
  */
 export const ACK_KEYS_RETENTION_LIMIT = SUPPORTED_LIVE_DISMISSAL_CAP
 
+function isCompanionAckKey(key: string): boolean {
+    return key.startsWith('nfs:') || key.startsWith('nfi:')
+}
+
 function serialiseAckKeys(keys: string[] | null | undefined, livePendingKeys?: ReadonlySet<string>): string | null {
     if (!keys || keys.length === 0) return null
-    if (keys.length <= ACK_KEYS_RETENTION_LIMIT) return JSON.stringify(keys)
-    // Bounded so a long-lived session cannot grow this without limit. Plain
-    // "keep the newest N" evicted an OLD dismissal whose request was still
-    // pending once the limit's worth of later ones piled up, and the web
-    // re-flagged it as blocked (cold-review round 21) — the key was gone, not
-    // the request. A still-live key (the caller's current footer or an open
-    // request) is preserved regardless of position; only resolved/superseded
-    // keys are evicted, oldest first, to make room.
-    if (!livePendingKeys || livePendingKeys.size === 0) {
-        return JSON.stringify(keys.slice(-ACK_KEYS_RETENTION_LIMIT))
+    // Occurrence metadata (`nfs:` / `nfi:`) is retained beside the
+    // client-visible blocker keys and does not consume the schema cap
+    // (#2998). One footer dismissal still occupies one visible slot.
+    const visible = keys.filter((key) => !isCompanionAckKey(key))
+    const companions = keys.filter(isCompanionAckKey)
+    const boundKeys = (entries: string[]): string[] => {
+        if (entries.length <= ACK_KEYS_RETENTION_LIMIT) return entries
+        if (!livePendingKeys || livePendingKeys.size === 0) {
+            return entries.slice(-ACK_KEYS_RETENTION_LIMIT)
+        }
+        const live: string[] = []
+        const resolved: string[] = []
+        for (const key of entries) {
+            (livePendingKeys.has(key) ? live : resolved).push(key)
+        }
+        const resolvedBudget = ACK_KEYS_RETENTION_LIMIT - live.length
+        const keptResolved = resolvedBudget > 0 ? resolved.slice(-resolvedBudget) : []
+        // Resolved keys alone cannot always make room: `AgentState.requests` has
+        // no enforced count, so `live` itself can exceed the bound (#1717
+        // cold-review round 25) — picking ever-larger numbers for
+        // `ACK_KEYS_RETENTION_LIMIT` (64 → 201 → 2000) just moved the N+1 failure
+        // rather than removing it, because no number derived from an unbounded
+        // source was ever going to hold. Oldest-first eviction among LIVE keys
+        // only starts once every resolved key is ALREADY gone — a dismissal
+        // whose request is still open can still be evicted here, but only when
+        // there is truly nothing else left to make room with. That is a
+        // documented, bounded trade (this hub tracks at most
+        // `ACK_KEYS_RETENTION_LIMIT` live dismissals at once) rather than an
+        // unbounded wire payload the schema keeps rejecting at whatever the
+        // current guess happens to be.
+        const keptLive = resolvedBudget >= 0 ? live : live.slice(-ACK_KEYS_RETENTION_LIMIT)
+        const keptSet = new Set([...keptResolved, ...keptLive])
+        return entries.filter((key) => keptSet.has(key))
     }
-    const live: string[] = []
-    const resolved: string[] = []
-    for (const key of keys) {
-        (livePendingKeys.has(key) ? live : resolved).push(key)
-    }
-    const resolvedBudget = ACK_KEYS_RETENTION_LIMIT - live.length
-    const keptResolved = resolvedBudget > 0 ? resolved.slice(-resolvedBudget) : []
-    // Resolved keys alone cannot always make room: `AgentState.requests` has
-    // no enforced count, so `live` itself can exceed the bound (#1717
-    // cold-review round 25) — picking ever-larger numbers for
-    // `ACK_KEYS_RETENTION_LIMIT` (64 → 201 → 2000) just moved the N+1 failure
-    // rather than removing it, because no number derived from an unbounded
-    // source was ever going to hold. Oldest-first eviction among LIVE keys
-    // only starts once every resolved key is ALREADY gone — a dismissal
-    // whose request is still open can still be evicted here, but only when
-    // there is truly nothing else left to make room with. That is a
-    // documented, bounded trade (this hub tracks at most
-    // `ACK_KEYS_RETENTION_LIMIT` live dismissals at once) rather than an
-    // unbounded wire payload the schema keeps rejecting at whatever the
-    // current guess happens to be.
-    const keptLive = resolvedBudget >= 0 ? live : live.slice(-ACK_KEYS_RETENTION_LIMIT)
-    const kept = new Set([...keptResolved, ...keptLive])
+    // Visible keys stay independently capped so one footer dismissal still
+    // occupies one slot. Companion metadata is bounded on its own so deleted
+    // rows and superseded fingerprints cannot grow the stored list forever
+    // (#2998).
+    const keptVisible = boundKeys(visible)
+    const retainedNotifyAts = new Set(
+        keptVisible
+            .map((key) => /^notify:(\d+)$/.exec(key)?.[1])
+            .filter((at): at is string => at != null)
+    )
+    const reservedBindings = companions.filter((key) => {
+        const decoded = /^nfi:(\d+):/.exec(key)
+        return decoded != null && retainedNotifyAts.has(decoded[1]!)
+    })
+    const reservedSet = new Set(reservedBindings)
+    const otherCompanions = companions.filter((key) => !reservedSet.has(key))
+    const keptReserved = boundKeys(reservedBindings)
+    const remainingBudget = Math.max(0, ACK_KEYS_RETENTION_LIMIT - keptReserved.length)
+    // `slice(-0)` is `slice(0)` and would keep every leftover companion.
+    const keptOther = remainingBudget === 0
+        ? []
+        : otherCompanions.length <= remainingBudget
+            ? otherCompanions
+            : otherCompanions.slice(-remainingBudget)
+    const keptCompanions = [...keptReserved, ...keptOther]
+    const kept = new Set([...keptVisible, ...keptCompanions])
     // Original relative order, not live-then-resolved — nothing downstream
     // should have to know this function reordered anything.
     return JSON.stringify(keys.filter((key) => kept.has(key)))

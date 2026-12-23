@@ -6,6 +6,12 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { Store, StoredMessage } from '../../store'
 import { truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { SyncEngine } from '../../sync/syncEngine'
+import {
+    decodeNotifyFooterAckBindingKey,
+    decodeNotifyFooterOccurrenceAckKey,
+    remapNotifyOccurrenceAckKey
+} from '../../sync/sessionCache'
+import { extractSessionNotifySignal } from '../../sync/workGraphNotifyIngest'
 import { collectImportCandidates, type ImportCandidate } from './localSessions/matchContentPrefix'
 
 // The canonical candidate collection lives with the generic matcher; the
@@ -684,6 +690,11 @@ export function normalizeComparableContent(content: unknown): string | null {
     return null
 }
 
+/** Codex Desktop import ids are `codex-desktop:<thread>:<index>` and are not occurrence identity. */
+export function isCodexDesktopPositionalLocalId(localId: string): boolean {
+    return /^codex-desktop:.+:\d+$/.test(localId)
+}
+
 export function getComparableStoredMessageKey(message: StoredMessage): string {
     // 重复会话合并时优先按标准 user/agent 结构去重；遇到非标准消息再回退到稳定序列化，确保不会遗漏相同内容。
     // Fallback also truncates so a pre-codec (full) row and a post-codec
@@ -837,6 +848,13 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     }
 
     const knownKeys = new Set(canonical.comparableKeys)
+    const survivingByComparableKey = new Map<string, StoredMessage>()
+    for (const message of canonical.storedMessages) {
+        survivingByComparableKey.set(getComparableStoredMessageKey(message), message)
+    }
+    const messageIdRemap = new Map<string, string>()
+    const ackMessageIdRemap = new Map<string, string>()
+    const survivingAtByMessageId = new Map<string, number>()
     const removedSessionIds: string[] = []
     let latestActivity = canonical.updatedAt
 
@@ -883,6 +901,24 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         for (const message of source.storedMessages) {
             const comparableKey = getComparableStoredMessageKey(message)
             if (knownKeys.has(comparableKey)) {
+                // Content equality is not occurrence identity. A matching
+                // local id can still name a surviving copy for copied-row
+                // bookkeeping, but the projection and dismissal bind only
+                // when that id is independently verified. A Codex Desktop
+                // positional index is not occurrence identity (#2998).
+                const surviving = survivingByComparableKey.get(comparableKey)
+                if (
+                    surviving
+                    && message.localId
+                    && surviving.localId
+                    && message.localId === surviving.localId
+                ) {
+                    messageIdRemap.set(message.id, surviving.id)
+                    survivingAtByMessageId.set(surviving.id, surviving.createdAt)
+                    if (!isCodexDesktopPositionalLocalId(message.localId)) {
+                        ackMessageIdRemap.set(message.id, surviving.id)
+                    }
+                }
                 continue
             }
 
@@ -901,6 +937,10 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 agentDelivered: message.agentDelivered
             })
             knownKeys.add(comparableKey)
+            survivingByComparableKey.set(comparableKey, copied)
+            messageIdRemap.set(message.id, copied.id)
+            ackMessageIdRemap.set(message.id, copied.id)
+            survivingAtByMessageId.set(copied.id, copied.createdAt)
             appendedMessages.push(copied)
             latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
         }
@@ -946,7 +986,132 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
     // per-source replay makes it the final word rather than something a
     // replay can clobber.
     if (engine && precomputedNotify) {
-        engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, precomputedNotify)
+        const remapOccurrenceKey = (key: string) => remapNotifyOccurrenceAckKey(
+            key,
+            ackMessageIdRemap,
+            survivingAtByMessageId
+        )
+        const winningSourceMessageIdForProjection = precomputedNotify.signal?.messageId ?? null
+        const remappedMessageId = winningSourceMessageIdForProjection
+            ? (
+                ackMessageIdRemap.get(winningSourceMessageIdForProjection)
+                ?? winningSourceMessageIdForProjection
+            )
+            : precomputedNotify.signal?.messageId
+        const survivingFooter = remappedMessageId
+            ? options.store.messages.getMessageById(canonical.sessionId, remappedMessageId)
+            : null
+        const survivingSignal = survivingFooter
+            ? extractSessionNotifySignal(survivingFooter.content, survivingFooter.createdAt)
+            : null
+        const winningSourceAt = precomputedNotify.signal?.at ?? null
+        const winningSurvivingAt = survivingSignal?.at ?? survivingFooter?.createdAt ?? null
+        const winningSourceMessageIdForAck = precomputedNotify.signal?.messageId ?? null
+        const winningAckRemapped = winningSourceMessageIdForAck != null
+            && remappedMessageId != null
+            && ackMessageIdRemap.get(winningSourceMessageIdForAck) === remappedMessageId
+        const remapSourceKey = (key: string) => {
+            const remappedOccurrence = remapOccurrenceKey(key)
+            if (remappedOccurrence !== key) return remappedOccurrence
+            // Visible keys follow the verified surviving row for the winning
+            // footer. A timestamp map keyed by any discarded row can move
+            // another footer's dismissal when untimestamped imports share a
+            // createdAt (#2998). A Codex positional id is not that proof.
+            if (
+                winningAckRemapped
+                && winningSourceAt != null
+                && winningSurvivingAt != null
+                && winningSourceAt !== winningSurvivingAt
+            ) {
+                if (key === `notify:${winningSourceAt}`) return `notify:${winningSurvivingAt}`
+                const binding = decodeNotifyFooterAckBindingKey(key)
+                if (binding?.at === winningSourceAt) {
+                    return `nfs:${winningSurvivingAt}:${binding.fingerprint}`
+                }
+            }
+            return key
+        }
+        const remappedSignal = precomputedNotify.signal
+            ? {
+                ...precomputedNotify.signal,
+                at: survivingSignal?.at ?? precomputedNotify.signal.at,
+                receivedAt: survivingFooter?.receivedAt ?? precomputedNotify.signal.receivedAt,
+                messageId: remappedMessageId
+            }
+            : null
+        const sourceAckKeys = precomputedNotify.pendingAckTransfer?.sourceSnapshot.blockedAckKeys ?? []
+        const winningSourceMessageId = precomputedNotify.signal?.messageId ?? null
+        const sourceDismissedWinner = winningSourceAt != null
+            && winningSourceMessageId != null
+            && sourceAckKeys.includes(`nfi:${winningSourceAt}:${winningSourceMessageId}`)
+        engine.applyReconciledNotifyState(canonical.sessionId, options.namespace, {
+            ...precomputedNotify,
+            signal: remappedSignal,
+            pendingCanonicalAckEdit: precomputedNotify.pendingCanonicalAckEdit?.kind === 'set'
+                ? {
+                    ...precomputedNotify.pendingCanonicalAckEdit,
+                    keys: precomputedNotify.pendingCanonicalAckEdit.keys.map(remapOccurrenceKey)
+                }
+                : precomputedNotify.pendingCanonicalAckEdit,
+            pendingAckTransfer: precomputedNotify.pendingAckTransfer
+                ? {
+                    ...precomputedNotify.pendingAckTransfer,
+                    winningKey: remapSourceKey(precomputedNotify.pendingAckTransfer.winningKey),
+                    sourceSnapshot: {
+                        ...precomputedNotify.pendingAckTransfer.sourceSnapshot,
+                        blockedAckKeys: precomputedNotify.pendingAckTransfer.sourceSnapshot.blockedAckKeys
+                            ?.map(remapSourceKey) ?? null
+                    }
+                }
+                : precomputedNotify.pendingAckTransfer
+        })
+        // Transfer can copy an older source `notify:<at>` onto the winner's
+        // remapped timestamp. A timestamp remap is a collision: keep the
+        // visible key only when the source dismissed the winner or an
+        // occurrence binding names the surviving row (#2998).
+        if (remappedSignal?.messageId && remappedSignal.at != null) {
+            const stored = options.store.sessions.getSessionByNamespace(
+                canonical.sessionId,
+                options.namespace
+            )
+            const winnerKey = `notify:${remappedSignal.at}`
+            const keys = stored?.blockedAckKeys ?? []
+            if (keys.includes(winnerKey)) {
+                const occurrenceBindings = keys
+                    .map(decodeNotifyFooterOccurrenceAckKey)
+                    .filter((entry): entry is { at: number; messageId: string } =>
+                        entry != null && entry.at === remappedSignal.at
+                    )
+                const timestampRemapped = winningSourceAt != null
+                    && winningSurvivingAt != null
+                    && winningSourceAt !== winningSurvivingAt
+                const winnerBound = occurrenceBindings.some(
+                    (entry) => entry.messageId === remappedSignal.messageId
+                ) || (
+                    occurrenceBindings.length === 0
+                    && (!timestampRemapped || sourceDismissedWinner)
+                )
+                if (!winnerBound && stored) {
+                    const remaining = keys.filter((key) => key !== winnerKey)
+                    if (remaining.length === 0) {
+                        options.store.sessions.clearSessionBlockedAck(
+                            canonical.sessionId,
+                            options.namespace
+                        )
+                    } else {
+                        options.store.sessions.setSessionBlockedAck(
+                            canonical.sessionId,
+                            {
+                                at: stored.blockedAckAt ?? Date.now(),
+                                reason: stored.blockedAckReason ?? '',
+                                keys: remaining
+                            },
+                            options.namespace
+                        )
+                    }
+                }
+            }
+        }
         // The per-source refresh above already fired with the pre-correction
         // notify state; re-fire once more so a client that rendered off that
         // refresh is not left showing it.

@@ -581,7 +581,12 @@ export const SetSessionBlockedAckRequestSchema = z.object({
     observedAt: z.number().int().nonnegative().safe().optional(),
     /** Identity of that blocker, so the acknowledgement covers exactly it
      *  rather than everything older than its timestamp. */
-    observedKey: z.string().max(256).optional()
+    observedKey: z.string().max(256).regex(/^(notify:\d+|request:.+)$/).optional(),
+    /** Projection revision captured with a notify footer dismissal. Required
+     *  for `notify:` keys: a missing or stale revision is refused so the hub
+     *  does not bind the timestamp key to a replacement the operator never
+     *  saw. Request-key dismissals ignore this field. */
+    observedNotifyUpdatedAt: z.number().int().nonnegative().safe().optional()
 })
 export type SetSessionBlockedAckRequest = z.infer<typeof SetSessionBlockedAckRequestSchema>
 export type SessionPinMode = SetSessionPinnedRequest['mode']

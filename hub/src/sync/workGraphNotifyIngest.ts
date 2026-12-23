@@ -12,6 +12,7 @@ import {
     type WorkGraphEventCreate,
     isBlockedNotifyStatus,
     normalizeNotifyStatus,
+    clampNotifyNote,
     pickNotifyNote,
     type SessionNotifySignal
 } from '@hapi/protocol'
@@ -837,11 +838,220 @@ export function extractSessionNotifySignal(
         return null
     }
 
+    const blocked = isBlockedNotifyStatus(status)
     return {
         status,
         at: ts,
-        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null
+        note: isBlockedNotifyStatus(status) ? pickNotifyNote(notify) : null,
+        // Hub-only: unclamped action+summary so clipped display notes can
+        // still distinguish same-`at` replacements (#2967).
+        ...(blocked
+            ? {
+                sourceKey: [
+                    typeof notify.action === 'string' ? notify.action.trim() : '',
+                    typeof notify.summary === 'string' ? notify.summary.trim() : ''
+                ].join('\n')
+            }
+            : {})
     }
+}
+
+/**
+ * True when a transcript footer could have produced the stored display note.
+ *
+ * Accepts the current joined pickNotifyNote form and the legacy action-first /
+ * summary-only forms (pre-upgrade notes stored only `action` even when
+ * `summary` existed). Matching a legacy single-field note recovers both
+ * original fields — that is not ambiguity.
+ */
+function footerMatchesStoredDisplayNote(
+    footer: NotifySummary,
+    expectedNote: string
+): boolean {
+    const picked = pickNotifyNote(footer)
+    if (picked != null && picked.trim() === expectedNote) return true
+    const action = clampNotifyNote(footer.action)
+    if (action != null && action.trim() === expectedNote) return true
+    const summary = clampNotifyNote(footer.summary)
+    if (summary != null && summary.trim() === expectedNote) return true
+    // Stored notes may still be the joined action+summary form even though
+    // display now prefers action alone. Matching that form recovers both
+    // original fields without treating it as a new display policy.
+    if (action && summary && action !== summary) {
+        const joined = clampNotifyNote(`${action}\n${summary}`)
+        if (joined != null && joined.trim() === expectedNote) return true
+    }
+    return false
+}
+
+/**
+ * Find the transcript message that produced the session's current notify
+ * footer and return its original {@link NotifySummary} fields (#2966 Approach).
+ *
+ * Matching is status + authorship `at` first. When the stored display note is
+ * available, it narrows the source after a Codex Desktop merge can append a
+ * second footer that shares status+at with the retained unresolved one.
+ * When multiple matches still disagree on original fields, return null
+ * (fail closed) rather than guessing. A legacy action-only note that matches
+ * exactly one footer's action is not ambiguity — recover that row's fields.
+ */
+export function findMatchingNotifySummaryInMessages(
+    messages: ReadonlyArray<{ id?: string; content: unknown; createdAt: number }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string> }
+): NotifySummary | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    const matches: NotifySummary[] = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (!message) continue
+        if (
+            options?.excludeMessageIds
+            && message.id
+            && options.excludeMessageIds.has(message.id)
+        ) continue
+        if (message.createdAt !== notify.at) continue
+        // Reuse the same eligibility gates as list chrome / ledger ingest.
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        matches.push(footer)
+    }
+    if (matches.length === 0) return null
+
+    let candidates = matches
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    if (expectedNote.length > 0) {
+        const noteMatched = matches.filter((footer) =>
+            footerMatchesStoredDisplayNote(footer, expectedNote)
+        )
+        // Stored note available but no transcript row reproduces it → ambiguous.
+        if (noteMatched.length === 0) return null
+        candidates = noteMatched
+    }
+
+    const fingerprints = new Set(
+        candidates.map((footer) => `${footer.action ?? ''}\0${footer.summary ?? ''}`)
+    )
+    if (fingerprints.size > 1) return null
+    return candidates[0] ?? null
+}
+
+/**
+ * Transcript occurrence for a stored footer (#2998).
+ *
+ * Display-note and sourceKey recovery fail closed when two same-`at` rows
+ * share clipped text. The message id does not: each stored row is a distinct
+ * occurrence even when the footer text is identical.
+ */
+export function findUniqueMatchingNotifyMessageId(
+    messages: ReadonlyArray<{ id?: string; content: unknown; createdAt: number }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string> }
+): string | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    const matches: Array<{ id: string; footer: NotifySummary }> = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i]
+        if (!message?.id) continue
+        if (options?.excludeMessageIds?.has(message.id)) continue
+        if (message.createdAt !== notify.at) continue
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        matches.push({ id: message.id, footer })
+    }
+    if (matches.length === 0) return null
+
+    let candidates = matches
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    if (expectedNote.length > 0) {
+        const noteMatched = matches.filter((entry) =>
+            footerMatchesStoredDisplayNote(entry.footer, expectedNote)
+        )
+        if (noteMatched.length === 0) return null
+        candidates = noteMatched
+    }
+    if (candidates.length !== 1) return null
+    return candidates[0]?.id ?? null
+}
+
+/**
+ * Current transcript occurrence for a stored footer (#2998).
+ *
+ * When two rows share timestamp and identical text, unique recovery fails.
+ * The live projection is the newest matching row, which is the occurrence a
+ * fresh dismissal is acknowledging.
+ */
+export function findCurrentMatchingNotifyMessageId(
+    messages: ReadonlyArray<{
+        id?: string
+        content: unknown
+        createdAt: number
+        receivedAt?: number | null
+        seq?: number
+    }>,
+    notify: { status: string; at: number; note?: string | null },
+    options?: { excludeMessageIds?: ReadonlySet<string>; receivedAt?: number | null }
+): string | null {
+    const expectedStatus = normalizeNotifyStatus(notify.status)
+    if (!expectedStatus) return null
+
+    const requiredReceivedAt = options?.receivedAt
+    const constrainReceipt = typeof requiredReceivedAt === 'number'
+    let best: { id: string; receivedAt: number; seq: number } | null = null
+    const receiptMatches: string[] = []
+    const expectedNote = typeof notify.note === 'string' ? notify.note.trim() : ''
+    for (const message of messages) {
+        if (!message.id) continue
+        if (options?.excludeMessageIds?.has(message.id)) continue
+        if (message.createdAt !== notify.at) continue
+        if (extractSessionNotifySignal(message.content, message.createdAt) == null) continue
+
+        const agentBody = unwrapRoleWrappedRecordEnvelope(message.content)
+        const agentContent = agentBody?.role === 'agent' ? agentBody.content : message.content
+        const plainText = extractAssistantPlainText(agentContent)
+        if (!plainText) continue
+        const footer = extractNotifySummary(plainText)
+        if (!footer) continue
+        if (normalizeNotifyStatus(footer.status) !== expectedStatus) continue
+        if (expectedNote.length > 0 && !footerMatchesStoredDisplayNote(footer, expectedNote)) {
+            continue
+        }
+        const receivedAt = messageReceivedAt(message)
+        if (constrainReceipt) {
+            if (receivedAt === requiredReceivedAt) receiptMatches.push(message.id)
+            continue
+        }
+        const seq = typeof message.seq === 'number' ? message.seq : 0
+        if (
+            best === null
+            || receivedAt > best.receivedAt
+            || (receivedAt === best.receivedAt && seq > best.seq)
+        ) {
+            best = { id: message.id, receivedAt, seq }
+        }
+    }
+    if (constrainReceipt) {
+        return receiptMatches.length === 1 ? receiptMatches[0]! : null
+    }
+    return best?.id ?? null
 }
 
 /**
@@ -900,4 +1110,141 @@ export function buildOperatorUnblockEvent(input: {
         },
         principal: { kind: 'human', id: principalId }
     }
+}
+
+type NotifyDerivationMessage = {
+    id: string
+    content: unknown
+    createdAt: number
+    receivedAt?: number | null
+    seq: number
+    localId: string | null
+    invokedAt: number | null
+    scheduledAt: number | null
+    sweptAt?: number | null
+    agentDelivered?: number | null
+}
+
+export type DerivedNotifyState = {
+    signal: {
+        status: string
+        at: number
+        note: string | null
+        receivedAt?: number | null
+        identity: string
+        messageId: string
+    } | null
+    boundaryAt: number | null
+    boundaryPosition: [number, number] | null
+    authorCutoff: number | null
+}
+
+function positionAtOrBefore(a: [number, number], b: [number, number]): boolean {
+    return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
+}
+
+type NotifyFooterCandidate = {
+    signal: { status: string; at: number; note: string | null }
+    position: [number, number]
+    identity: string
+    messageId: string
+}
+
+function scanNotifyFooters(scanned: ReadonlyArray<NotifyDerivationMessage>): {
+    eligible: NotifyFooterCandidate[]
+    boundaryAt: number | null
+    boundaryPosition: [number, number] | null
+    authorCutoff: number | null
+} {
+    const position = (message: NotifyDerivationMessage): [number, number] =>
+        [messageReceivedAt(message), message.seq]
+
+    let boundary: [number, number] | null = null
+    let boundaryAt: number | null = null
+    for (const message of scanned) {
+        if (!isDeliveredOperatorReply(message)) continue
+        const here: [number, number] = [operatorReplyDeliveredAt(message), message.seq]
+        if (boundary === null || !positionAtOrBefore(here, boundary)) {
+            boundary = here
+            boundaryAt = here[0]
+        }
+    }
+
+    let authorCutoff: number | null = null
+    const supersededIdentities = new Set<string>()
+    const footers: NotifyFooterCandidate[] = []
+    for (const message of scanned) {
+        const signal = extractSessionNotifySignal(message.content, message.createdAt)
+        if (!signal) continue
+        const here = position(message)
+        footers.push({
+            signal,
+            position: here,
+            identity: notifySignalIdentity(message, signal),
+            messageId: message.id
+        })
+        if (boundary !== null && positionAtOrBefore(here, boundary)) {
+            if (authorCutoff === null || signal.at > authorCutoff) authorCutoff = signal.at
+            supersededIdentities.add(notifySignalIdentity(message, signal))
+        }
+    }
+
+    const eligible = footers.filter((footer) => {
+        if (boundary !== null && positionAtOrBefore(footer.position, boundary)) return false
+        if (authorCutoff !== null && footer.signal.at < authorCutoff) return false
+        if (supersededIdentities.has(footer.identity)) return false
+        return true
+    })
+    return {
+        eligible,
+        boundaryAt,
+        boundaryPosition: boundary,
+        authorCutoff
+    }
+}
+
+/**
+ * Newest unanswered footer in a retained transcript (#1717 / #2998).
+ *
+ * Shared by rewind, import reconciliation, duplicate-merge projection, and
+ * legacy dismissal binding.
+ */
+export function deriveNotifyStateFromMessages(
+    scanned: ReadonlyArray<NotifyDerivationMessage>
+): DerivedNotifyState {
+    const { eligible, boundaryAt, boundaryPosition, authorCutoff } = scanNotifyFooters(scanned)
+    let best: NotifyFooterCandidate | null = null
+    for (const footer of eligible) {
+        if (best === null
+            || footer.signal.at > best.signal.at
+            || (footer.signal.at === best.signal.at && !positionAtOrBefore(footer.position, best.position))) {
+            best = footer
+        }
+    }
+    return {
+        signal: best === null ? null : {
+            ...best.signal,
+            receivedAt: best.position[0],
+            identity: best.identity,
+            messageId: best.messageId
+        },
+        boundaryAt,
+        boundaryPosition,
+        authorCutoff
+    }
+}
+
+/**
+ * True when this transcript row is still an unanswered footer under the
+ * retained reply boundary and replay rules (#2998).
+ *
+ * A later sibling can win derivation without making an earlier live footer
+ * ineligible. An answered candidate is ineligible even if derivation still
+ * selects a different live row such as a later `done` footer.
+ */
+export function isNotifyFooterEligible(
+    scanned: ReadonlyArray<NotifyDerivationMessage>,
+    messageId: string
+): boolean {
+    return scanNotifyFooters(scanned).eligible.some((footer) => footer.messageId === messageId)
 }

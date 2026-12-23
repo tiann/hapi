@@ -7,6 +7,7 @@ import {
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
     SendMessageRequestSchema,
+    SetSessionBlockedAckRequestSchema,
     UpdateHubSettingsRequestSchema
 } from './apiTypes'
 
@@ -240,5 +241,26 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
             agentTitlePolicy: 'name_once',
             autoBridgeTransientModelErrors: true
         }).success).toBe(true)
+    })
+})
+
+describe('SetSessionBlockedAckRequestSchema', () => {
+    it('accepts public blocker keys and rejects hub-only occurrence bindings', () => {
+        expect(SetSessionBlockedAckRequestSchema.safeParse({
+            reason: 'handled',
+            observedKey: 'notify:1'
+        }).success).toBe(true)
+        expect(SetSessionBlockedAckRequestSchema.safeParse({
+            reason: 'handled',
+            observedKey: 'request:r0'
+        }).success).toBe(true)
+        expect(SetSessionBlockedAckRequestSchema.safeParse({
+            reason: 'handled',
+            observedKey: 'nfi:1:forged-row'
+        }).success).toBe(false)
+        expect(SetSessionBlockedAckRequestSchema.safeParse({
+            reason: 'handled',
+            observedKey: 'nfs:1:abcd'
+        }).success).toBe(false)
     })
 })
