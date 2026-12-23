@@ -7,6 +7,14 @@ import { promisify } from 'node:util'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { MachinePathPolicy } from '@/api/machinePathPolicy'
+import { configuration } from '@/configuration'
+import {
+    clearGeneratedImages,
+    flushGeneratedImageDiskWritesForTesting,
+    registerGeneratedImage,
+    resetGeneratedMediaSessionForTesting,
+    setGeneratedMediaSession
+} from './generatedImages'
 import { MAX_WORKSPACE_FILE_BYTES, registerWorkspaceFileHandlers, type WorkspaceFilePathPolicy } from './workspaceFileHandlers'
 
 const execFileAsync = promisify(execFile)
@@ -437,6 +445,117 @@ describe('workspace file RPC handlers', () => {
             })
             expect(escapedDiff).toMatchObject({ success: true })
             expect(String(escapedDiff.stdout)).not.toContain('sibling changed')
+        }
+    })
+
+    it('blocks reading, listing, statting, and searching the generated media cache when a workspace contains it', async () => {
+        const prevCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        const prevToken = configuration.cliApiToken
+        const cacheBaseDir = join(rootDir, '.hapi', 'cache')
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = cacheBaseDir
+            configuration._setCliApiToken('workspace-cache-test')
+            resetGeneratedMediaSessionForTesting()
+            setGeneratedMediaSession('owner-session')
+            registerGeneratedImage({
+                id: 'owner-secret-image',
+                path: 'secret.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from('TOP_SECRET_MEDIA_BYTES'),
+                sessionId: 'owner-session',
+            })
+            await flushGeneratedImageDiskWritesForTesting()
+            await writeFile(join(cacheBaseDir, 'sibling-visible.txt'), 'visible')
+
+            const mediaDir = join(cacheBaseDir, 'generated-media')
+            const { readdir } = await import('node:fs/promises')
+            const binName = (await readdir(mediaDir)).find((name) => name.endsWith('.bin'))
+            expect(binName).toBeTruthy()
+            await symlink(mediaDir, join(cacheBaseDir, 'media-link'), process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
+
+            const readDirect = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: `.hapi/cache/generated-media/${binName}`,
+            })
+            expect(readDirect).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            const readLink = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: `.hapi/cache/media-link/${binName}`,
+            })
+            expect(readLink).toMatchObject({ success: false, reason: 'outside-workspace' })
+
+            const listCacheDir = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceListDirectory, {
+                cwd: rootDir,
+                path: '.hapi/cache/generated-media',
+            })
+            expect(listCacheDir.success).toBe(false)
+
+            const listParent = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceListDirectory, {
+                cwd: rootDir,
+                path: '.hapi/cache',
+            })
+            expect(listParent.success).toBe(true)
+            expect((listParent.entries as Array<{ name: string }>).map((e) => e.name)).toEqual(['sibling-visible.txt'])
+
+            const statSnapshot = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
+                cwd: rootDir,
+                paths: [`.hapi/cache/generated-media/${binName}`],
+            })
+            expect(statSnapshot.success).toBe(false)
+
+            const statMediaDir = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
+                cwd: rootDir,
+                paths: ['.hapi/cache/generated-media'],
+            })
+            expect(statMediaDir.success).toBe(false)
+
+            const rgInCache = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: mediaDir,
+                args: ['--files'],
+            })
+            expect(rgInCache.success).toBe(false)
+
+            const rgExplicitPath = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--files', '.hapi/cache/generated-media'],
+            })
+            expect(rgExplicitPath.success).toBe(false)
+
+            const rgExplicitAfterSeparator = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['TOP_SECRET_MEDIA_BYTES', '--', `.hapi/cache/generated-media/${binName}`],
+            })
+            expect(rgExplicitAfterSeparator.success).toBe(false)
+
+            const rgParentFiles = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--files', '--hidden', '--no-ignore'],
+                fileSearch: { query: 'generated-media', limit: 20 },
+            })
+            expect(rgParentFiles.success).toBe(true)
+            expect(String(rgParentFiles.stdout)).not.toContain('generated-media')
+
+            const rgParentContent = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--hidden', '--no-ignore', 'TOP_SECRET_MEDIA_BYTES', '.'],
+            })
+            expect(rgParentContent.success).toBe(true)
+            expect(String(rgParentContent.stdout)).not.toContain('TOP_SECRET_MEDIA_BYTES')
+
+            const rgParentSibling = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+                cwd: rootDir,
+                args: ['--hidden', '--no-ignore', 'visible', '.'],
+            })
+            expect(rgParentSibling.success).toBe(true)
+            expect(String(rgParentSibling.stdout)).toContain('sibling-visible.txt')
+        } finally {
+            clearGeneratedImages()
+            await flushGeneratedImageDiskWritesForTesting()
+            resetGeneratedMediaSessionForTesting()
+            configuration._setCliApiToken(prevToken)
+            if (prevCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevCacheDir
         }
     })
 })

@@ -36,6 +36,7 @@ import type {
 import { AgentStateSchema, CliMessagesResponseSchema, MetadataSchema, UserMessageSchema } from './types'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
+import { setGeneratedMediaSession } from '../modules/common/generatedImages'
 import { cleanupUploadDir, preserveUploadDirOnExit } from '../modules/common/handlers/uploads'
 import { TerminalManager } from '@/terminal/TerminalManager'
 import { applyVersionedAck } from './versionedUpdate'
@@ -267,6 +268,7 @@ export class ApiSessionClient extends EventEmitter {
         super()
         this.token = token
         this.sessionId = session.id
+        setGeneratedMediaSession(this.sessionId)
         this.metadata = session.metadata
         this.reconcileCommittedRewindCursor(this.metadata)
         this.metadataVersion = session.metadataVersion
@@ -282,7 +284,7 @@ export class ApiSessionClient extends EventEmitter {
         })
 
         if (this.metadata?.path) {
-            registerCommonHandlers(this.rpcHandlerManager, this.metadata.path)
+            registerCommonHandlers(this.rpcHandlerManager, this.metadata.path, this.sessionId)
         }
 
         this.socket = io(`${configuration.apiUrl}/cli`, {
@@ -1248,7 +1250,7 @@ if (isReconnect) {
         void this.materialize()
     }
 
-    sendAgentMessage(body: unknown, localId?: string): void {
+    sendAgentMessage(body: unknown, localId?: string, options?: { legacyGeneratedImageId?: string }): void {
         const content = {
             role: 'agent',
             content: {
@@ -1263,7 +1265,8 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                ...(options?.legacyGeneratedImageId ? { legacyGeneratedImageId: options.legacyGeneratedImageId } : {})
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })

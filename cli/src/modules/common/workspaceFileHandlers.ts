@@ -10,10 +10,15 @@ import type {
 } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
-import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
+import { normalizeWindowsDriveRoot, resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import { runGitCommand } from './handlers/git'
 import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
-import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import {
+    isPathWithinGeneratedMediaCache,
+    MAX_GENERATED_IMAGE_BYTES,
+    readBoundedRegularFile,
+    resolveCanonicalGeneratedMediaCacheDir,
+} from './generatedImages'
 import { classifyFileReadError, FileReadFailureError } from './fileReadFailures'
 import { getErrorMessage, rpcError } from './rpcResponses'
 
@@ -72,9 +77,73 @@ type ResolvedWorkspacePath = { cwd: string; path: string } | { error: string }
 
 const OUTSIDE_WORKSPACE_ERROR = 'Path is outside workspace roots'
 const OUTSIDE_SESSION_WORKSPACE_ERROR = 'Path is outside the session workspace'
+const GENERATED_MEDIA_CACHE_ERROR = 'Access denied: path is inside the generated media cache'
 const STAT_FILES_BATCH_SIZE = 16
 type StatFileEntry = NonNullable<StatFilesResponse['entries']>[number]
 export const MAX_WORKSPACE_FILE_BYTES = MAX_GENERATED_IMAGE_BYTES
+
+function normalizeForCacheComparison(targetPath: string): string {
+    const normalized = normalizeWindowsDriveRoot(resolve(targetPath))
+    return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+function isSameOrChildPath(target: string, root: string): boolean {
+    const child = relative(root, target)
+    return child === '' || (child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child))
+}
+
+function escapeRipgrepGlob(pattern: string): string {
+    return pattern.replace(/[\[\]{}*?!]/g, '\\$&')
+}
+
+function candidateRipgrepPaths(args: readonly string[]): string[] {
+    const separatorIndex = args.indexOf('--')
+    if (separatorIndex >= 0) {
+        return args.slice(separatorIndex + 1)
+    }
+    const valueFlags = new Set([
+        '-e', '--regexp', '-f', '--file', '-g', '--glob', '--iglob',
+        '-t', '--type', '-T', '--type-not', '-m', '--max-count',
+        '-A', '-B', '-C', '--context', '--max-depth', '--max-filesize',
+        '--type-add', '--replace', '-r', '--encoding', '-E', '--color',
+        '--colors', '--sort', '--sortr', '--threads', '-j', '--engine',
+        '--pre', '--pre-glob', '--path-separator', '--field-match-separator',
+        '--field-context-separator', '--context-separator', '--hostname-bin',
+        '--dfa-size-limit', '--regex-size-limit',
+    ])
+    let seenPattern = args.includes('--files')
+    const candidates: string[] = []
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!
+        if (arg.startsWith('-')) {
+            if (arg === '-e' || arg === '--regexp' || arg.startsWith('--regexp=')) {
+                seenPattern = true
+            }
+            if (valueFlags.has(arg)) i += 1
+            continue
+        }
+        if (!seenPattern) {
+            seenPattern = true
+            continue
+        }
+        candidates.push(arg)
+    }
+    return candidates
+}
+
+function withExcludedCacheGlob(args: string[], canonicalCwd: string, canonicalCacheRoot: string): string[] {
+    const rel = relative(canonicalCwd, canonicalCacheRoot)
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        return args
+    }
+    const escaped = escapeRipgrepGlob(rel.split(sep).join('/'))
+    const globArgs = ['--glob', `!${escaped}`, '--glob', `!${escaped}/**`]
+    const separatorIndex = args.indexOf('--')
+    if (separatorIndex >= 0) {
+        return [...args.slice(0, separatorIndex), ...globArgs, ...args.slice(separatorIndex)]
+    }
+    return [...globArgs, ...args]
+}
 
 function isWithinRoot(root: string, target: string): boolean {
     const child = relative(root, target)
@@ -136,10 +205,21 @@ async function resolveWorkspacePath(
 }
 
 async function listDirectory(path: string): Promise<ListDirectoryResponse> {
-    const entries = await readdir(path, { withFileTypes: true })
-    const directoryEntries: DirectoryEntry[] = await Promise.all(
-        entries.map(async (entry) => {
+    const [entries, canonicalDirPath, canonicalCacheRoot] = await Promise.all([
+        readdir(path, { withFileTypes: true }),
+        realpath(path).catch(() => resolve(path)),
+        resolveCanonicalGeneratedMediaCacheDir(),
+    ])
+    const normalizedDirPath = normalizeForCacheComparison(canonicalDirPath)
+    const directoryEntries: DirectoryEntry[] = (await Promise.all(
+        entries.map(async (entry): Promise<DirectoryEntry | null> => {
             const fullPath = join(path, entry.name)
+            const insideCache = entry.isSymbolicLink()
+                ? await isPathWithinGeneratedMediaCache(fullPath)
+                : isSameOrChildPath(normalizeForCacheComparison(join(normalizedDirPath, entry.name)), canonicalCacheRoot)
+            if (insideCache) {
+                return null
+            }
             let type: DirectoryEntry['type'] = 'other'
             let size: number | undefined
             let modified: number | undefined
@@ -162,7 +242,7 @@ async function listDirectory(path: string): Promise<ListDirectoryResponse> {
 
             return { name: entry.name, type, size, modified }
         }),
-    )
+    )).filter((entry): entry is DirectoryEntry => entry !== null)
 
     directoryEntries.sort((left, right) => {
         if (left.type === 'directory' && right.type !== 'directory') return -1
@@ -207,6 +287,9 @@ export function registerWorkspaceFileHandlers(
                 if (containmentError) {
                     return rpcError(containmentError, { reason: 'outside-workspace' as const })
                 }
+                if (await isPathWithinGeneratedMediaCache(readPath)) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR, { reason: 'outside-workspace' as const })
+                }
                 const stats = await stat(readPath)
                 if (!stats.isFile()) {
                     throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
@@ -237,6 +320,9 @@ export function registerWorkspaceFileHandlers(
                 if (outside) {
                     return rpcError(outside, { reason: 'outside-workspace' as const })
                 }
+                if (inferredTarget && await isPathWithinGeneratedMediaCache(inferredTarget)) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR, { reason: 'outside-workspace' as const })
+                }
                 return rpcError(getErrorMessage(error, 'Failed to read file'), {
                     reason: failure.reason,
                     ...(failure.size === undefined ? {} : { size: failure.size }),
@@ -251,6 +337,9 @@ export function registerWorkspaceFileHandlers(
             const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path, { allowEmptyPath: true })
             if ('error' in resolved) {
                 return rpcError(resolved.error)
+            }
+            if (await isPathWithinGeneratedMediaCache(resolved.path)) {
+                return rpcError(GENERATED_MEDIA_CACHE_ERROR)
             }
 
             try {
@@ -285,6 +374,9 @@ export function registerWorkspaceFileHandlers(
                 }
                 if (!isWithinRoot(cwd.cwd, path)) {
                     return rpcError(OUTSIDE_SESSION_WORKSPACE_ERROR)
+                }
+                if (await isPathWithinGeneratedMediaCache(path)) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR)
                 }
                 resolvedPaths.push({ requested, path })
             }
@@ -388,12 +480,30 @@ export function registerWorkspaceFileHandlers(
             if ('error' in resolved) {
                 return rpcError(resolved.error)
             }
+            if (await isPathWithinGeneratedMediaCache(resolved.cwd)) {
+                return rpcError(GENERATED_MEDIA_CACHE_ERROR)
+            }
+            for (const candidate of candidateRipgrepPaths(data.args)) {
+                signal?.throwIfAborted()
+                if (await isPathWithinGeneratedMediaCache(resolve(resolved.cwd, candidate))) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR)
+                }
+            }
+            const [canonicalCwd, canonicalCacheRoot] = await Promise.all([
+                realpath(resolved.cwd).catch(() => resolved.cwd),
+                resolveCanonicalGeneratedMediaCacheDir(),
+            ])
+            const effectiveArgs = withExcludedCacheGlob(
+                data.args,
+                normalizeForCacheComparison(canonicalCwd),
+                canonicalCacheRoot,
+            )
 
             try {
                 signal?.throwIfAborted()
                 const result = data.fileSearch
-                    ? await runFileSearch(data.args, { ...data.fileSearch, cwd: resolved.cwd }, signal)
-                    : await runRipgrep(data.args, { cwd: resolved.cwd })
+                    ? await runFileSearch(effectiveArgs, { ...data.fileSearch, cwd: resolved.cwd }, signal)
+                    : await runRipgrep(effectiveArgs, { cwd: resolved.cwd })
                 return {
                     success: true,
                     exitCode: result.exitCode,

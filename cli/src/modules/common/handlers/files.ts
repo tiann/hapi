@@ -7,7 +7,7 @@ import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/ap
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { validatePath } from '../pathSecurity'
-import { getGeneratedImage, readBoundedRegularFile } from '../generatedImages'
+import { isPathWithinGeneratedMediaCache, readBoundedRegularFile, resolveGeneratedImage } from '../generatedImages'
 import { classifyFileReadError, FileReadFailureError } from '../fileReadFailures'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
@@ -57,12 +57,18 @@ async function resolveReadablePath(path: string, workingDirectory: string): Prom
             if (relativeDestination === '..' || relativeDestination.startsWith(`..${sep}`) || isAbsolute(relativeDestination)) {
                 throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
             }
+            if (await isPathWithinGeneratedMediaCache(destination)) {
+                throw new FileReadFailureError('outside-workspace', 'Access denied: path is inside the generated media cache')
+            }
         }
         throw error
     }
     const relativePath = relative(realWorkingDirectory, realPath)
     if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
         throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
+    }
+    if (await isPathWithinGeneratedMediaCache(realPath)) {
+        throw new FileReadFailureError('outside-workspace', 'Access denied: path is inside the generated media cache')
     }
     return realPath
 }
@@ -81,13 +87,17 @@ function isPermissionError(error: unknown): boolean {
     return code === 'EACCES' || code === 'EPERM'
 }
 
-export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
+export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string, sessionId?: string): void {
     rpcHandlerManager.registerHandler<ReadFileRequest, ReadFileResponse>(RPC_METHODS.ReadFile, async (data) => {
         logger.debug('Read file request:', data.path)
 
         const validation = validatePath(data.path, workingDirectory)
         if (!validation.valid) {
             return rpcError(validation.error ?? 'Invalid file path', { reason: 'outside-workspace' as const })
+        }
+
+        if (await isPathWithinGeneratedMediaCache(resolve(workingDirectory, data.path))) {
+            return rpcError('Access denied: path is inside the generated media cache', { reason: 'outside-workspace' as const })
         }
 
         try {
@@ -120,7 +130,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
     rpcHandlerManager.registerHandler<ReadGeneratedImageRequest, ReadGeneratedImageResponse>(RPC_METHODS.ReadGeneratedImage, async (data) => {
         logger.debug('Read generated image request:', data.id)
 
-        const image = getGeneratedImage(data.id)
+        const image = sessionId ? await resolveGeneratedImage(data.id, sessionId) : null
         if (!image) {
             return rpcError('Generated image not found')
         }
@@ -144,6 +154,10 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
         const validation = validatePath(data.path, workingDirectory)
         if (!validation.valid) {
             return rpcError(validation.error ?? 'Invalid file path', { reason: 'outside-workspace' as const })
+        }
+
+        if (await isPathWithinGeneratedMediaCache(resolve(workingDirectory, data.path))) {
+            return rpcError('Access denied: path is inside the generated media cache', { reason: 'outside-workspace' as const })
         }
 
         try {

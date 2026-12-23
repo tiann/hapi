@@ -69,7 +69,8 @@ const messageSchema = z.object({
     // Client-provided origin timestamp (epoch ms) — e.g. a Claude transcript
     // entry's own `timestamp`. Only honored for agent messages (no localId);
     // see addMessage in messages.ts.
-    createdAt: z.number().optional()
+    createdAt: z.number().optional(),
+    legacyGeneratedImageId: z.string().regex(/^[a-f0-9]{64}$/).optional()
 })
 
 const updateMetadataSchema = z.object({
@@ -175,7 +176,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const { sid, localId, createdAt } = parsed.data
+        const { sid, localId, createdAt, legacyGeneratedImageId } = parsed.data
         const raw = parsed.data.message
 
         const content = typeof raw === 'string'
@@ -233,7 +234,50 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const progressAt = stored.updated ? Date.now() : msg.createdAt
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
-        if (wasStored) return
+        if (wasStored) {
+            if (localId && legacyGeneratedImageId) {
+                const reconciled = store.messages.reconcileLegacyGeneratedImageMessage(
+                    sid,
+                    localId,
+                    content,
+                    legacyGeneratedImageId
+                )
+                if (reconciled) {
+                    const update = {
+                        id: randomUUID(),
+                        seq: reconciled.seq,
+                        createdAt: Date.now(),
+                        body: {
+                            t: 'new-message' as const,
+                            sid,
+                            message: {
+                                id: reconciled.id,
+                                seq: reconciled.seq,
+                                createdAt: reconciled.createdAt,
+                                localId: reconciled.localId,
+                                content: reconciled.content
+                            }
+                        }
+                    }
+                    socket.to(`session:${sid}`).emit('update', update)
+                    onWebappEvent?.({
+                        type: 'message-received',
+                        sessionId: sid,
+                        message: {
+                            id: reconciled.id,
+                            seq: reconciled.seq,
+                            localId: reconciled.localId,
+                            content: reconciled.content,
+                            createdAt: reconciled.createdAt,
+                            receivedAt: reconciled.receivedAt,
+                            invokedAt: reconciled.invokedAt,
+                            ...(reconciled.contentRevision ? { contentRevision: reconciled.contentRevision } : {})
+                        }
+                    })
+                }
+            }
+            return
+        }
 
         // A reasoning stream arrives as a series of growing snapshots under one
         // stable id, so a stream should cost one row rather than one per

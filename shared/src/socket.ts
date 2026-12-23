@@ -257,7 +257,10 @@ export interface ClientToServerEvents {
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
-    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    // legacyGeneratedImageId: optional pre-PR memory-only generated-image ID
+    // so replay can compare-and-swap a legacy transcript reference to its
+    // content-addressed snapshot ID without rebinding already-migrated rows.
+    message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number; legacyGeneratedImageId?: string }) => void
     'session-alive': (data: {
         sid: string
         time: number

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -7,8 +8,107 @@ import { SharedCodexProjection, inputText } from './projection';
 import { codexPlanProposalId } from './plan';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { asyncQuestionsForItem } from './asyncQuestions';
+import {
+    clearGeneratedImages,
+    flushGeneratedImageDiskWritesForTesting,
+    resetGeneratedImageMemoryCacheForTesting,
+    resetGeneratedMediaSessionForTesting,
+    resolveGeneratedImage,
+    setGeneratedMediaSession
+} from '@/modules/common/generatedImages';
+import { configuration } from '@/configuration';
 
 describe('shared history projection', () => {
+    it('publishes media under the originating session after a second session starts', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-scope-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('first-session');
+            const send = vi.fn();
+            const session = { sessionId: 'first-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const projection = new SharedCodexProjection(session, 'thread', async () => {});
+            setGeneratedMediaSession('second-session');
+            const path = join(directory, 'image.png');
+            await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+            await projection.notification('item/completed', {
+                threadId: 'thread', turnId: 'turn',
+                item: { type: 'imageView', id: 'view-1', path }
+            });
+            const imageId = send.mock.calls[0]?.[0]?.imageId;
+            expect(imageId).toBeTruthy();
+            expect(await resolveGeneratedImage(imageId, 'first-session')).not.toBeNull();
+            expect(await resolveGeneratedImage(imageId, 'second-session')).toBeNull();
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('emits legacyGeneratedImageId when replay recovers a pre-PR Codex image under a content-addressed ID', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-upgrade-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-upgrade-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('upgrade-session');
+            const originalBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+            const changedBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9, 9]);
+            const path = join(directory, 'shot.png');
+            await writeFile(path, originalBytes);
+
+            const send = vi.fn();
+            const session = { sessionId: 'upgrade-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const projection = new SharedCodexProjection(session, 'thread-1', async () => {});
+            const item = { type: 'imageView', id: 'view-legacy', path };
+            await projection.history({ turns: [{ id: 'turn-1', status: 'completed', items: [item] }] });
+
+            const key = 'turn-1:view-legacy:viewed_image';
+            const legacyId = createHash('sha256').update(`thread-1:${key}`).digest('hex');
+            const expectedContentId = createHash('sha256').update(legacyId).update(originalBytes).digest('hex');
+            expect(send).toHaveBeenCalledOnce();
+            expect(send.mock.calls[0]?.[0]).toMatchObject({ type: 'generated-image', imageId: expectedContentId });
+            expect(send.mock.calls[0]?.[1]).toBe('codex:thread-1:turn-1:view-legacy:viewed_image');
+            expect(send.mock.calls[0]?.[2]).toEqual({ legacyGeneratedImageId: legacyId });
+            expect(await resolveGeneratedImage(legacyId, 'upgrade-session')).toBeNull();
+            expect((await resolveGeneratedImage(expectedContentId, 'upgrade-session'))?.content).toEqual(originalBytes);
+
+            // Simulate cache eviction and source file edit; replay must not overwrite either ID.
+            await flushGeneratedImageDiskWritesForTesting();
+            clearGeneratedImages();
+            resetGeneratedImageMemoryCacheForTesting();
+            await writeFile(path, changedBytes);
+            projection.reset();
+            send.mockClear();
+
+            await projection.history({ turns: [{ id: 'turn-1', status: 'completed', items: [item] }] });
+            const changedContentId = createHash('sha256').update(legacyId).update(changedBytes).digest('hex');
+            expect(changedContentId).not.toBe(expectedContentId);
+            expect(send.mock.calls[0]?.[0]).toMatchObject({ type: 'generated-image', imageId: changedContentId });
+            expect(send.mock.calls[0]?.[2]).toEqual({ legacyGeneratedImageId: legacyId });
+            expect(await resolveGeneratedImage(legacyId, 'upgrade-session')).toBeNull();
+            expect(await resolveGeneratedImage(expectedContentId, 'upgrade-session')).toBeNull();
+            expect((await resolveGeneratedImage(changedContentId, 'upgrade-session'))?.content).toEqual(changedBytes);
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('replays nothing for a legacy row until its turns are captured (#2086)', async () => {
         let metadata: Record<string, unknown> = { codexLegacyTurns: {} };
         const user = vi.fn();
