@@ -466,6 +466,8 @@ export const MetadataSchema = z.object({
     // Hub-owned: this session is being moved to its runner's build. Survives a
     // hub restart so a stopped session is still brought back.
     buildRestart: SessionBuildRestartSchema.optional(),
+    /** Hub-owned: files (or uploads in progress) not sent yet, and since when. They are deleted with the process. */
+    unsentUploads: z.record(z.string(), z.number()).optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),

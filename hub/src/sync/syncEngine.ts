@@ -19,7 +19,7 @@ import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
-import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SessionBuildRestart, SyncEvent } from '@hapi/protocol/types'
+import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, Metadata, PermissionMode, Session, SessionBuildRestart, SyncEvent } from '@hapi/protocol/types'
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
@@ -183,7 +183,7 @@ export type LocalResumeTargetByAgentResult =
 
 export type LocalResumePrepareResult =
     | { type: 'success'; revived: boolean }
-    | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'session_active' }
+    | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'session_active' | 'session_restarting' }
 
 export type LocalHandoffResult =
     | { type: 'success' }
@@ -379,8 +379,8 @@ export class SyncEngine {
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private readonly buildRestarts: SessionBuildRestarter
-    /** Session id → files (or uploads in progress) not sent yet, and since when; they are deleted with its process. */
-    private readonly unsentUploads = new Map<string, Map<string, number>>()
+    /** Session id → upload calls running now. What they leave behind is in `metadata.unsentUploads`. */
+    private readonly uploadCalls = new Map<string, number>()
     /** Sessions whose background tasks this hub was told about. */
     private readonly backgroundTasksKnown = new Set<string>()
     private countOpenTerminals: (sessionId: string) => number = () => 0
@@ -588,7 +588,8 @@ export class SyncEngine {
             getSessions: () => this.sessionCache.getSessions(),
             getSession: (sessionId) => this.sessionCache.getSession(sessionId),
             getMachine: (machineId) => this.machineCache.getMachine(machineId),
-            writeRecord: (session, record) => this.writeBuildRestart(session, record),
+            runnerConnected: (machineId) => this.rpcGateway.spawnTarget(machineId) !== undefined,
+            writeRecord: (session, record) => this.writeHubMetadata(session.id, () => ({ buildRestart: record })),
             publish: (sessionId, update) => this.sessionCache.noteBuildUpdate(sessionId, update),
             waitReasons: (session) => this.buildRestartWaitReasons(session),
             exclusive: (sessionId, run) => {
@@ -625,19 +626,24 @@ export class SyncEngine {
         })
     }
 
-    private writeBuildRestart(session: Session, record: SessionBuildRestart | null): void {
+    /** Null removes a field; an undefined result changes nothing. */
+    private writeHubMetadata(
+        sessionId: string,
+        change: (metadata: Metadata) => { buildRestart?: SessionBuildRestart | null; unsentUploads?: Record<string, number> | null } | undefined
+    ): void {
         for (let attempt = 0; attempt < 5; attempt += 1) {
-            const current = this.sessionCache.refreshSession(session.id)
-            if (!current?.metadata) return
-            const result = this.store.sessions.updateSessionMetadata(session.id, { ...current.metadata, buildRestart: record },
+            const current = this.sessionCache.refreshSession(sessionId)
+            const fields = current?.metadata && change(current.metadata)
+            if (!current || !fields) return
+            const result = this.store.sessions.updateSessionMetadata(sessionId, { ...current.metadata, ...fields },
                 current.metadataVersion, current.namespace, { touchUpdatedAt: false })
             if (result.result === 'success') {
-                this.sessionCache.refreshSession(session.id)
+                this.sessionCache.refreshSession(sessionId)
                 return
             }
             if (result.result === 'error') break
         }
-        throw new Error('Failed to persist the session restart')
+        throw new Error('Failed to persist session metadata')
     }
 
     private buildRestartWaitReasons(session: Session): SessionBuildWaitReason[] {
@@ -648,7 +654,8 @@ export class SyncEngine {
         if (session.derivedToolWork) reasons.push('tool-work')
         if ((metadata?.peerReplyWaits ?? 0) > 0) reasons.push('peer-reply')
         if (this.countOpenTerminals(id) > 0) reasons.push('terminal')
-        if ([...this.unsentUploads.get(id)?.values() ?? []].some((since) => now - since < UNSENT_UPLOAD_HOLD_MS)) reasons.push('upload')
+        if (this.uploadCalls.has(id)
+            || Object.values(metadata?.unsentUploads ?? {}).some((since) => now - since < UNSENT_UPLOAD_HOLD_MS)) reasons.push('upload')
         // Already handed to the process, which has not said it took it.
         if (this.store.messages.getUninvokedLocalMessages(id).some((message) =>
             unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user'
@@ -2317,7 +2324,7 @@ export class SyncEngine {
         // One that is only being restarted comes back and may still answer.
         if (!isBuildRestartInProgress(before?.metadata)) this.receiptService?.onSessionEnded(payload.sid)
         this.backgroundTasksKnown.delete(payload.sid)
-        this.unsentUploads.delete(payload.sid)
+        if (before?.metadata?.unsentUploads) this.noteUploads(payload.sid, { removeAll: true })
         this.buildRestarts.forgetSession(payload.sid)
         this.markSteerDispatchesUncertain(this.sessionCache.getSession(payload.sid))
         // ACP flavors (dsh, kimi, cursor, copilot, agy) emit no claude-style
@@ -3162,7 +3169,6 @@ export class SyncEngine {
         for (const id of expired) {
             this.receiptService?.onExpired(id)
             this.backgroundTasksKnown.delete(id)
-            this.unsentUploads.delete(id)
             this.buildRestarts.forgetSession(id)
         }
         // Sort by most recent first so dedup keeps the newest session when multiple
@@ -3361,7 +3367,7 @@ export class SyncEngine {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
         })
-        for (const attachment of payload.attachments ?? []) this.unsentUploads.get(sessionId)?.delete(attachment.path)
+        if (payload.attachments?.length) this.noteUploads(sessionId, { remove: payload.attachments.map((attachment) => attachment.path) })
         // A replayed localId reuses its row, which an earlier steer may already have delivered.
         if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
@@ -5706,7 +5712,6 @@ export class SyncEngine {
         if (this.buildRestarts.isRunning(sessionId)) await this.buildRestarts.cancel(sessionId)
         this.assertSessionDeletable(sessionId)
         await this.sessionCache.deleteSession(sessionId)
-        this.unsentUploads.delete(sessionId)
         this.backgroundTasksKnown.delete(sessionId)
         this.buildRestarts.forgetSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
@@ -6467,6 +6472,8 @@ export class SyncEngine {
         if (access.session.active) {
             return { type: 'error', message: 'Session is active; hand it off before reopening locally', code: 'session_active' }
         }
+        const restarting = this.buildRestartPending(sessionId, namespace)
+        if (restarting) return { type: 'error', message: restarting.message, code: 'session_restarting' }
         const metadata = access.session.metadata
         if (metadata?.lifecycleState !== 'archived' || metadata.archivedBy !== 'hub') {
             return { type: 'success', revived: false }
@@ -6780,7 +6787,10 @@ export class SyncEngine {
         if (this.resolveAgentResumeId(session, namespace)) {
             return false
         }
-        return this.store.messages.getFirstMessages(sessionId, 1).length === 0
+        // The first prompt can arrive while the hub restarts the empty session; no process has seen it.
+        const messages = this.store.messages.getFirstMessages(sessionId, 50)
+        return messages.length === 0
+            || (isBuildRestartInProgress(metadata) && messages.every((message) => message.localId !== null && message.invokedAt === null))
     }
 
     private isOpenCodeClearSource(session: Session): boolean {
@@ -7511,6 +7521,9 @@ export class SyncEngine {
         if (access.session.metadata?.capabilities?.concurrentClients) {
             return { type: 'error', message: 'Shared sessions attach without handoff', code: 'control_mode_not_applicable' }
         }
+        if (isBuildRestartInProgress(access.session.metadata)) {
+            return { type: 'error', message: 'Session is restarting; retry when it is back', code: 'handoff_failed' }
+        }
         if (!access.session.active) {
             return { type: 'success' }
         }
@@ -8144,67 +8157,71 @@ export class SyncEngine {
         }
     }
 
-    private holdUpload(sessionId: string, key: string): void {
-        const held = this.unsentUploads.get(sessionId) ?? new Map<string, number>()
-        this.unsentUploads.set(sessionId, held.set(key, Date.now()))
+    /** Best effort: this only delays a restart, so a failed write must not fail the upload or the prompt. */
+    private noteUploads(sessionId: string, change: { add?: string; remove?: string[]; removeAll?: true }): void {
+        try {
+            this.writeHubMetadata(sessionId, ({ unsentUploads = {} }) => {
+                const now = Date.now()
+                const next = Object.fromEntries(Object.entries(unsentUploads).filter(([key, since]) =>
+                    !change.removeAll && !change.remove?.includes(key) && now - since < UNSENT_UPLOAD_HOLD_MS))
+                if (change.add) next[change.add] = now
+                const same = !change.add && Object.keys(next).length === Object.keys(unsentUploads).length
+                return same ? undefined : { unsentUploads: Object.keys(next).length > 0 ? next : null }
+            })
+        } catch (error) {
+            console.warn('[build-restart] could not note uploads', { sessionId, error: String(error) })
+        }
     }
 
     /**
      * Uploaded files are deleted with the session's process: keep it until each is
-     * sent or removed, and take none while it is replaced. `next` names what the
-     * finished call left there; `key` covers the call itself and stays when it failed.
+     * sent or removed, and take none while it is replaced.
      */
     private async holdDuringUpload<T extends { success: boolean }>(
-        sessionId: string, key: string, run: () => Promise<T>, next: (result: T) => string | undefined
+        sessionId: string, run: () => Promise<T>, left: (result: T) => { add?: string; remove?: string[] }
     ): Promise<T | { success: false; error: string }> {
         if (this.buildRestarts.isRunning(sessionId)) return { success: false, error: 'Session is restarting; upload again when it is back' }
-        this.holdUpload(sessionId, key)
-        const result = await run()
-        if (result.success) {
-            const left = next(result)
-            if (left) this.holdUpload(sessionId, left)
-            this.unsentUploads.get(sessionId)?.delete(key)
+        this.uploadCalls.set(sessionId, (this.uploadCalls.get(sessionId) ?? 0) + 1)
+        try {
+            const result = await run()
+            if (result.success) this.noteUploads(sessionId, left(result))
+            return result
+        } finally {
+            const others = this.uploadCalls.get(sessionId)! - 1
+            if (others > 0) this.uploadCalls.set(sessionId, others)
+            else this.uploadCalls.delete(sessionId)
         }
-        return result
     }
 
     async uploadFile(sessionId: string, filename: string, content: string, mimeType: string): Promise<RpcUploadFileResponse> {
-        const key = randomUUID()
-        try {
-            return await this.holdDuringUpload(sessionId, key,
-                () => this.rpcGateway.uploadFile(sessionId, filename, content, mimeType), (result) => result.path)
-        } finally {
-            this.unsentUploads.get(sessionId)?.delete(key)
-        }
+        return await this.holdDuringUpload(sessionId,
+            () => this.rpcGateway.uploadFile(sessionId, filename, content, mimeType), (result) => ({ add: result.path }))
     }
 
     async initChunkedUpload(sessionId: string, request: InitChunkedUploadRequest): Promise<InitChunkedUploadResponse> {
-        const key = randomUUID()
-        try {
-            return await this.holdDuringUpload(sessionId, key,
-                () => this.rpcGateway.initChunkedUpload(sessionId, request), (result) => result.uploadId)
-        } finally {
-            this.unsentUploads.get(sessionId)?.delete(key)
-        }
+        return await this.holdDuringUpload(sessionId,
+            () => this.rpcGateway.initChunkedUpload(sessionId, request), (result) => ({ add: result.uploadId }))
     }
 
     async uploadFileChunk(sessionId: string, uploadId: string, index: number, content: string): Promise<UploadChunkResponse> {
-        if (this.unsentUploads.get(sessionId)?.has(uploadId)) this.holdUpload(sessionId, uploadId)
+        // A long upload outlives the hold it began with; writing for every chunk would be too much.
+        const since = this.sessionCache.getSession(sessionId)?.metadata?.unsentUploads?.[uploadId]
+        if (since !== undefined && Date.now() - since > UNSENT_UPLOAD_HOLD_MS / 3) this.noteUploads(sessionId, { add: uploadId })
         return await this.rpcGateway.uploadFileChunk(sessionId, uploadId, index, content)
     }
 
     async finalizeChunkedUpload(sessionId: string, uploadId: string): Promise<RpcUploadFileResponse> {
-        return await this.holdDuringUpload(sessionId, uploadId,
-            () => this.rpcGateway.finalizeChunkedUpload(sessionId, uploadId), (result) => result.path)
+        return await this.holdDuringUpload(sessionId,
+            () => this.rpcGateway.finalizeChunkedUpload(sessionId, uploadId), (result) => ({ add: result.path, remove: [uploadId] }))
     }
 
     async abortChunkedUpload(sessionId: string, uploadId: string): Promise<AbortChunkedUploadResponse> {
-        this.unsentUploads.get(sessionId)?.delete(uploadId)
+        this.noteUploads(sessionId, { remove: [uploadId] })
         return await this.rpcGateway.abortChunkedUpload(sessionId, uploadId)
     }
 
     async deleteUploadFile(sessionId: string, path: string): Promise<RpcDeleteUploadResponse> {
-        this.unsentUploads.get(sessionId)?.delete(path)
+        this.noteUploads(sessionId, { remove: [path] })
         return await this.rpcGateway.deleteUploadFile(sessionId, path)
     }
 

@@ -420,6 +420,119 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.processes.get('a')).toBe(NEW)
     })
 
+    it('hands a prompt that arrives during the last idle check to the old process', async () => {
+        world.session('a')
+        pastBoot()
+        let sent = false
+        world.onStep = () => {
+            if (sent) return
+            sent = true
+            setImmediate(() => void world.engine.sendMessage('a', { text: 'hello', localId: 'l1' }))
+        }
+        await world.settle(1)
+        world.heartbeat('a')
+        expect(world.calls).toEqual([])
+        expect(world.delivered).toEqual(['l1@1000'])
+    })
+
+    it('keeps the hold on uploaded files across a lost connection and a hub restart', async () => {
+        world.session('a')
+        pastBoot()
+        await world.engine.uploadFile('a', 'one', '', 'text/plain')
+        ;(world.engine as unknown as { expireInactive(): void }).expireInactive()
+        world.engine.stop()
+        world.boot()
+        world.machine('m1', NEW)
+        world.heartbeat('a')
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.state('a')?.waitingFor).toEqual(['upload'])
+        world.advance(31 * 60_000)
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('does not stop a session while its runner is not connected', async () => {
+        world.session('a')
+        pastBoot()
+        world.runnerConnected = false
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('machine-offline')
+
+        // Lost during the last idle check.
+        world.runnerConnected = true
+        world.onStep = () => { world.runnerConnected = false }
+        await world.settle(1)
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+        world.onStep = null
+        world.runnerConnected = true
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('finishes a stop the last hub had asked for even when a prompt arrives meanwhile', async () => {
+        world.session('a')
+        const row = store.sessions.getSession('a')!
+        store.sessions.updateSessionMetadata('a', { ...row.metadata as object, buildRestart: { state: 'stopping', startedAt: 1, stopRequested: true, fromCliMtimeMs: OLD } }, row.metadataVersion, NS)
+        world.engine.stop()
+        world.boot()
+        world.machine('m1', NEW)
+        world.heartbeat('a')
+        await world.engine.sendMessage('a', { text: 'hello', localId: 'l1' })
+        pastBoot()
+        await world.settle()
+        world.heartbeat('a')
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.record('a')).toBeUndefined()
+        expect(world.delivered).toEqual(['l1@2000'])
+    })
+
+    it('starts a session that never ran again when its first prompt arrives during the restart', async () => {
+        world.session('a', 'm1', { claudeSessionId: undefined })
+        pastBoot()
+        world.exitDelay = 2
+        let sent = false
+        world.onStep = () => {
+            if (sent || world.processes.has('a')) return
+            sent = true
+            void world.engine.sendMessage('a', { text: 'first', localId: 'l1' })
+        }
+        await world.settle()
+        world.heartbeat('a')
+        expect(sent).toBe(true)
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.delivered).toEqual(['l1@2000'])
+    })
+
+    it('does not let a terminal take the session over while it is being restarted', async () => {
+        world.session('a')
+        pastBoot()
+        world.exitDelay = 2
+        const answers: Array<Promise<unknown>> = []
+        world.onStep = () => {
+            if (!world.processes.has('a')) answers.push(world.engine.prepareLocalResume('a', NS))
+            else answers.push(world.engine.handoffSessionToLocal('a', NS))
+        }
+        await world.settle()
+        const codes = (await Promise.all(answers) as Array<{ type: string; code?: string }>).map((answer) => answer.code)
+        expect(new Set(codes)).toEqual(new Set(['handoff_failed', 'session_restarting']))
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('ignores a session that names a runner of another namespace', async () => {
+        world.session('a')
+        world.engine.getOrCreateSession('foreign', {
+            path: '/work', host: 'h', flavor: 'claude', claudeSessionId: 'n', startedBy: 'runner', machineId: 'm1', buildRestart: { state: 'failed', startedAt: 1 }
+        }, null, 'other', undefined, undefined, undefined, 'foreign')
+        pastBoot()
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.engine.restartSessionOnRunnerBuild('foreign')).toBe('unsupported')
+    })
+
     it('uses the session\'s own runner when two share a host', async () => {
         world.machine('m2', OLD)
         world.session('a', 'm1')
