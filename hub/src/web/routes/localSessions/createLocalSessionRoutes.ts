@@ -125,9 +125,14 @@ function extractLaunchConfig(body: Record<string, unknown>): {
         }
     }
     if (has('collaborationMode')) {
-        launch.collaborationMode = typeof body.collaborationMode === 'string'
-            ? body.collaborationMode as CodexCollaborationMode
-            : null
+        launch.collaborationMode = body.collaborationMode === null || body.collaborationMode === undefined
+            ? null
+            : typeof body.collaborationMode === 'string'
+                ? body.collaborationMode as CodexCollaborationMode
+                : undefined
+        if (launch.collaborationMode !== null && launch.collaborationMode !== 'default' && launch.collaborationMode !== 'plan') {
+            return { launch, validationError: 'Invalid collaborationMode' }
+        }
     }
     return { launch }
 }

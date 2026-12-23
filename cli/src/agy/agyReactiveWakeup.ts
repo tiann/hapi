@@ -172,21 +172,74 @@ const JSONL_CACHE_LIMIT = 8;
 const JSONL_HEAD_CHECK_BYTES = 128;
 const jsonlFileCache = new Map<string, JsonlCacheEntry>();
 
-function parseJsonlChunk(raw: string, out: AgyTranscriptStep[]): boolean {
+function isOptionalString(value: unknown): boolean {
+    return value === undefined || typeof value === 'string';
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidFreshAgyStep(step: Record<string, unknown>): boolean {
+    if (
+        !isOptionalString(step.source)
+        || !isOptionalString(step.type)
+        || !isOptionalString(step.status)
+        || !isOptionalString(step.created_at)
+    ) {
+        return false;
+    }
+    if (
+        step.truncated_fields !== undefined
+        && (!Array.isArray(step.truncated_fields) || !step.truncated_fields.every((field) => typeof field === 'string'))
+    ) {
+        return false;
+    }
+    if (step.type === 'USER_INPUT' && step.source !== 'SYSTEM') {
+        return isOptionalString(step.content);
+    }
+    if (step.source === 'SYSTEM' && step.type === 'SYSTEM_MESSAGE') {
+        return isOptionalString(step.content);
+    }
+    if (step.source === 'MODEL' && step.type === 'PLANNER_RESPONSE') {
+        if (!isOptionalString(step.thinking) || !isOptionalString(step.content)) {
+            return false;
+        }
+        if (step.tool_calls !== undefined) {
+            if (!Array.isArray(step.tool_calls)) return false;
+            for (const call of step.tool_calls) {
+                if (!isPlainRecord(call)) return false;
+                if (typeof call.name !== 'string' || call.name.trim().length === 0) return false;
+                if (call.args !== undefined && !isPlainRecord(call.args)) return false;
+            }
+        }
+        return true;
+    }
+    if (step.source === 'MODEL') {
+        return isOptionalString(step.content);
+    }
+    return true;
+}
+
+function parseJsonlChunk(
+    raw: string,
+    out: AgyTranscriptStep[],
+    mode: 'incremental' | 'fresh' = 'incremental'
+): boolean {
     let malformedRow = false;
     for (const line of raw.split('\n')) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
-            const parsed = JSON.parse(trimmed) as Partial<AgyTranscriptStep>;
+            const parsed = JSON.parse(trimmed) as unknown;
             if (
-                parsed
-                && typeof parsed === 'object'
+                isPlainRecord(parsed)
                 && typeof parsed.step_index === 'number'
                 && Number.isInteger(parsed.step_index)
                 && parsed.step_index >= 0
+                && (mode !== 'fresh' || isValidFreshAgyStep(parsed))
             ) {
-                out.push(parsed as AgyTranscriptStep);
+                out.push(parsed as unknown as AgyTranscriptStep);
             } else {
                 malformedRow = true;
             }
@@ -252,7 +305,7 @@ function readCompleteJsonlSteps(
                 const lastNewline = slice.lastIndexOf(0x0a);
                 if (lastNewline >= 0) {
                     const completeBytes = slice.subarray(0, lastNewline);
-                    malformedRow = parseJsonlChunk(completeBytes.toString('utf8'), steps);
+                    malformedRow = parseJsonlChunk(completeBytes.toString('utf8'), steps, mode);
                     parsedOffset = startOffset + lastNewline + 1;
                 }
             }
@@ -408,16 +461,8 @@ export function collectOpenAgyImportedBackgroundCommands(
         if (step.source === 'MODEL') {
             const pending = pendingCalls.shift();
             if (!pending) continue;
-            const killedTaskId = killedTaskFromToolCall(pending.call, step);
-            if (killedTaskId) {
-                const killIdx = openBackgroundCommands.findIndex(
-                    (entry) =>
-                        entry.callId === killedTaskId
-                        || (entry.taskId !== undefined && matchesBackgroundTaskId(killedTaskId, entry.taskId))
-                );
-                if (killIdx >= 0) {
-                    openBackgroundCommands.splice(killIdx, 1);
-                }
+            if (killedTaskFromToolCall(pending.call, step)) {
+                consumeKilledAgyBackgroundCommand(pending.call, step, openBackgroundCommands);
                 continue;
             }
             if (pending.call.name !== 'run_command' || isAgyStepContentTruncated(step)) continue;
@@ -702,6 +747,26 @@ export function agyTerminalPlannerEndIndex(steps: AgyTranscriptStep[], index: nu
     const { actionSteps, nextIndex } = collectPlannerActionSteps(steps, index, calls.length);
     return actionSteps.length === calls.length && calls.every((call, i) => isCompletedOrBackgroundedBatchAction(call, actionSteps[i]!))
         ? nextIndex : null;
+}
+
+/**
+ * If `call` + `action` represent a successful `manage_task(Action="kill")` for
+ * an open background command, removes and returns that entry.
+ */
+export function consumeKilledAgyBackgroundCommand(
+    call: AgyTranscriptToolCall,
+    action: AgyTranscriptStep | undefined,
+    openBackgroundCommands: AgyOpenBackgroundCommand[]
+): AgyOpenBackgroundCommand | null {
+    const killedTaskId = killedTaskFromToolCall(call, action);
+    if (!killedTaskId) return null;
+    const killIdx = openBackgroundCommands.findIndex(
+        (entry) =>
+            entry.callId === killedTaskId
+            || (entry.taskId !== undefined && matchesBackgroundTaskId(killedTaskId, entry.taskId))
+    );
+    if (killIdx < 0) return null;
+    return openBackgroundCommands.splice(killIdx, 1)[0]!;
 }
 
 /** Extracts `TaskId` values from completed `manage_task(Action="kill")` calls in `steps`. */
@@ -1603,17 +1668,9 @@ export function convertAgyReactiveSteps(
             const call = toolCalls[callIdx]!;
             const action = actionSteps[callIdx];
             const decodedArgs = decodeAgyTranscriptArgs(call.args);
-            const killedTaskId = killedTaskFromToolCall(call, action);
-            if (killedTaskId) {
-                const killIdx = openBackgroundCommands.findIndex(
-                    (entry) =>
-                        entry.callId === killedTaskId
-                        || (entry.taskId !== undefined && matchesBackgroundTaskId(killedTaskId, entry.taskId))
-                );
-                if (killIdx >= 0) {
-                    const killed = openBackgroundCommands.splice(killIdx, 1)[0]!;
-                    messages.push(buildAgyBackgroundKilledToolResult(killed.callId));
-                }
+            const killed = consumeKilledAgyBackgroundCommand(call, action, openBackgroundCommands);
+            if (killed) {
+                messages.push(buildAgyBackgroundKilledToolResult(killed.callId));
             }
             const id = `agy-wakeup-${sessionId}-${step.step_index}-${callIdx}`;
             const resultInfo = action

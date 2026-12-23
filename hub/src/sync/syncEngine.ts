@@ -404,6 +404,8 @@ export class SyncEngine {
     private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
     private readonly reopenConfigChains = new Map<string, Promise<unknown>>()
     private readonly agyPendingStopMachines = new Map<string, string>()
+    /** Active imported-AGY resume attempts tracking explicit handleSessionEnd confirmation. */
+    private readonly agyResumeEndObserved = new Map<string, boolean>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
     private readonly followUpSteerChains = new Map<string, Promise<void>>()
@@ -2179,6 +2181,9 @@ export class SyncEngine {
         // A session's unanswered steers die with it; nothing can confirm them.
         forgetSessionSteerSentAt(payload.sid)
         this.agyPendingStopMachines?.delete(payload.sid)
+        if (this.agyResumeEndObserved?.has(payload.sid)) {
+            this.agyResumeEndObserved.set(payload.sid, true)
+        }
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -6929,6 +6934,9 @@ export class SyncEngine {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
             }
+            if (requiresAgyNativeReady) {
+                this.agyResumeEndObserved.set(access.sessionId, false)
+            }
             const spawnResult = await this.rpcGateway.spawnSession(
                 targetMachine.id,
                 directory,
@@ -7127,13 +7135,16 @@ export class SyncEngine {
                         }
                     }
                     if (requiresAgyNativeReady) {
-                        if (readyResult === 'timeout') {
+                        const explicitEndConfirmed = this.agyResumeEndObserved.get(access.sessionId) === true
+                        if (readyResult === 'timeout' || (readyResult === 'ended' && !explicitEndConfirmed)) {
                             this.agyPendingStopMachines.set(access.sessionId, targetMachine.id)
                             const inactive = await this.reconcilePendingAgyStop(access.sessionId)
                             if (!inactive) {
                                 return {
                                     type: 'error',
-                                    message: 'Antigravity native resume timed out and is still pending on the runner',
+                                    message: readyResult === 'timeout'
+                                        ? 'Antigravity native resume timed out and is still pending on the runner'
+                                        : 'Antigravity native resume ended without exit confirmation and is still pending on the runner',
                                     code: 'resume_failed',
                                     rollbackSafe: false
                                 }
@@ -7194,6 +7205,9 @@ export class SyncEngine {
             }
             return { type: 'success', sessionId: spawnResult.sessionId }
         } finally {
+            if (requiresAgyNativeReady) {
+                this.agyResumeEndObserved.delete(access.sessionId)
+            }
             if (resumedStartingMode === 'pty') {
                 this.ptyResumeInFlightIds.delete(access.sessionId)
                 // Do not clear a deliberate fail-closed `resuming` marker left
@@ -7289,7 +7303,14 @@ export class SyncEngine {
             const priorConfig: ReopenSessionLaunchConfig = {}
             const hasKey = (key: keyof ReopenSessionLaunchConfig): boolean =>
                 Object.prototype.hasOwnProperty.call(launchConfig, key)
-            if (hasKey('model')) priorConfig.model = access.session.model ?? null
+            if (hasKey('model')) {
+                const piSelected = access.session.metadata?.flavor === 'pi'
+                    ? access.session.metadata.piSelectedModel
+                    : null
+                priorConfig.model = piSelected && access.session.model === piSelected.modelId
+                    ? { provider: piSelected.provider, modelId: piSelected.modelId }
+                    : (access.session.model ?? null)
+            }
             if (hasKey('effort')) priorConfig.effort = access.session.effort ?? null
             if (hasKey('modelReasoningEffort')) priorConfig.modelReasoningEffort = access.session.modelReasoningEffort ?? null
             if (hasKey('permissionMode')) {

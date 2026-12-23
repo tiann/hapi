@@ -775,6 +775,162 @@ describe('agySessions reader', () => {
         }
     })
 
+    it('rejects syntactically valid rows with corrupted step payloads on fresh import reads', async () => {
+        const cases: Array<{ name: string; badRow: Record<string, unknown> }> = [
+            {
+                name: 'USER_INPUT numeric content',
+                badRow: { step_index: 1, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 123 }
+            },
+            {
+                name: 'SYSTEM_MESSAGE object content',
+                badRow: { step_index: 1, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: { text: 'bad' } }
+            },
+            {
+                name: 'PLANNER_RESPONSE non-array tool_calls',
+                badRow: { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: 'oops' }
+            },
+            {
+                name: 'PLANNER_RESPONSE tool_call missing valid name',
+                badRow: { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 42, args: {} }] }
+            },
+            {
+                name: 'PLANNER_RESPONSE tool_call non-object args',
+                badRow: { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: 'bad' }] }
+            },
+            {
+                name: 'MODEL action numeric content',
+                badRow: { step_index: 1, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 99 }
+            }
+        ]
+
+        const root = mkdtempSync(join(tmpdir(), 'hapi-agy-bad-payload-'))
+        try {
+            for (let i = 0; i < cases.length; i += 1) {
+                const sessionId = `conv-bad-payload-${i}`
+                const logsDir = join(root, 'brain', sessionId, '.system_generated', 'logs')
+                mkdirSync(logsDir, { recursive: true })
+                writeFileSync(
+                    join(logsDir, 'transcript.jsonl'),
+                    [
+                        JSON.stringify({
+                            step_index: 0,
+                            source: 'USER_EXPLICIT',
+                            type: 'USER_INPUT',
+                            status: 'DONE',
+                            content: '<USER_REQUEST>\nvalid\n</USER_REQUEST>'
+                        }),
+                        JSON.stringify(cases[i]!.badRow),
+                        JSON.stringify({
+                            step_index: 2,
+                            source: 'MODEL',
+                            type: 'PLANNER_RESPONSE',
+                            status: 'DONE',
+                            content: 'after'
+                        })
+                    ].join('\n') + '\n'
+                )
+
+                const imported = await listLocalAgySessionsWithMessagesByIds(new Set([sessionId]), {
+                    appDataDir: root,
+                    opener: async () => null
+                })
+                expect(imported[0]?.importError, cases[i]!.name).toContain('malformed step row')
+
+                // Incremental wakeup reads remain tolerant.
+                const incremental = readAgyTranscriptStepsAfter(join(root, 'brain'), sessionId, -1)
+                expect(incremental.map((step) => step.step_index), cases[i]!.name).toEqual([0, 1, 2])
+            }
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('emits a terminal stopped tool_result with a stable anchor when manage_task kills a background command', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-agy-bg-kill-'))
+        try {
+            const sessionId = 'conv-bg-kill'
+            const logsDir = join(root, 'brain', sessionId, '.system_generated', 'logs')
+            mkdirSync(logsDir, { recursive: true })
+            writeFileSync(
+                join(logsDir, 'transcript.jsonl'),
+                [
+                    {
+                        step_index: 0,
+                        source: 'USER_EXPLICIT',
+                        type: 'USER_INPUT',
+                        status: 'DONE',
+                        created_at: '2026-12-08T01:00:00Z',
+                        content: '<USER_REQUEST>\nstart and stop server\n</USER_REQUEST>'
+                    },
+                    {
+                        step_index: 1,
+                        source: 'MODEL',
+                        type: 'PLANNER_RESPONSE',
+                        status: 'DONE',
+                        created_at: '2026-12-08T01:00:01Z',
+                        tool_calls: [{ name: 'run_command', args: { CommandLine: '"sleep 60"', Cwd: '"/tmp/repo"' } }]
+                    },
+                    {
+                        step_index: 2,
+                        source: 'MODEL',
+                        type: 'RUN_COMMAND',
+                        status: 'RUNNING',
+                        created_at: '2026-12-08T01:00:02Z',
+                        content: `Tool is running as a background task with task id: ${sessionId}/task-1`
+                    },
+                    {
+                        step_index: 3,
+                        source: 'MODEL',
+                        type: 'PLANNER_RESPONSE',
+                        status: 'DONE',
+                        created_at: '2026-12-08T01:00:03Z',
+                        tool_calls: [{ name: 'manage_task', args: { Action: '"kill"', TaskId: '"task-1"' } }]
+                    },
+                    {
+                        step_index: 4,
+                        source: 'MODEL',
+                        type: 'MANAGE_TASK',
+                        status: 'DONE',
+                        created_at: '2026-12-08T01:00:04Z',
+                        content: 'Killed task-1'
+                    }
+                ].map((row) => JSON.stringify(row)).join('\n') + '\n'
+            )
+
+            const first = (await listLocalAgySessionsWithMessagesByIds(new Set([sessionId]), {
+                appDataDir: root,
+                opener: async () => null
+            }))[0]!
+            const second = (await listLocalAgySessionsWithMessagesByIds(new Set([sessionId]), {
+                appDataDir: root,
+                opener: async () => null
+            }))[0]!
+
+            expect(first.importError).toBeUndefined()
+            expect(first.messages).toEqual(second.messages)
+
+            const killedResult = first.messages.find((message) => message.anchor === 'step:4:killed')
+            expect(killedResult).toMatchObject({
+                localId: `agy:${sessionId}:step:4:killed`,
+                anchor: 'step:4:killed',
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'tool-call-result',
+                            callId: `agy-wakeup-${sessionId}-1-0`,
+                            output: { stdout: 'Background task stopped.' },
+                            is_error: false
+                        }
+                    }
+                }
+            })
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
     it('applies workspace-root filtering before enforcing the discovery limit in both SQLite and fallback modes', async () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-agy-limit-'))
         try {

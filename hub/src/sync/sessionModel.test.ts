@@ -5969,6 +5969,287 @@ describe('session model', () => {
                 store.close()
             }
         })
+
+        it('keeps imported AGY sessions retryable after pre-dispatch spawn disconnects while blocking ambiguous post-send failures', async () => {
+            const store = new Store(':memory:')
+            let socketMode: 'disconnected' | 'timeout' | 'success' = 'disconnected'
+            let stopCalls = 0
+            const rpcRegistry = {
+                getSocketIdForMethod: () => socketMode === 'disconnected' ? undefined : 'socket-1'
+            } as unknown as RpcRegistry
+            const io = {
+                of: () => ({
+                    to: () => ({ emit() {} }),
+                    sockets: {
+                        get: () => socketMode === 'disconnected'
+                            ? undefined
+                            : {
+                                timeout: () => ({
+                                    emitWithAck: async () => {
+                                        if (socketMode === 'timeout') {
+                                            throw new Error('operation has timed out')
+                                        }
+                                        return JSON.stringify({ type: 'success', sessionId: 'agy-presend-retry' })
+                                    }
+                                })
+                            }
+                    }
+                })
+            } as never
+            const engine = new SyncEngine(store, io, rpcRegistry, { broadcast() {} } as never)
+            try {
+                const session = engine.getOrCreateSession(
+                    'agy-presend-retry',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-presend',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-presend',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-presend',
+                    {
+                        host: 'localhost',
+                        platform: 'linux',
+                        happyCliVersion: '0.1.0',
+                        capabilities: ['local-session-import', 'agy-imported-resume']
+                    },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-presend', time: Date.now() })
+                ;(engine as any).rpcGateway.stopRunnerSession = async () => {
+                    stopCalls += 1
+                    return 'unknown'
+                }
+
+                // Pre-dispatch disconnect must not register pending stop or call stopRunnerSession.
+                const preSendFailed = await engine.reopenSession(session.id, 'default')
+                expect(preSendFailed).toMatchObject({ type: 'error', code: 'resume_failed' })
+                expect((preSendFailed as { rollbackSafe?: boolean }).rollbackSafe).not.toBe(false)
+                expect(stopCalls).toBe(0)
+                expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBe('archived')
+
+                // After reconnect, post-send timeout IS ambiguous and must register pending stop.
+                socketMode = 'timeout'
+                const ambiguous = await engine.reopenSession(session.id, 'default')
+                expect(ambiguous).toMatchObject({ type: 'error', code: 'resume_failed', rollbackSafe: false })
+                expect(stopCalls).toBe(1)
+                expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBeUndefined()
+
+                // Retry while runner reports unknown must stay blocked.
+                socketMode = 'success'
+                const stillBlocked = await engine.reopenSession(session.id, 'default')
+                expect(stillBlocked).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed',
+                    message: expect.stringContaining('still pending')
+                })
+                expect(stopCalls).toBe(2)
+
+                // Once pre-dispatch disconnect happens on a clean session, reconnect retries straight to success.
+                const retrySession = engine.getOrCreateSession(
+                    'agy-presend-clean',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-presend',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-presend-clean',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                socketMode = 'disconnected'
+                const firstCleanFail = await engine.reopenSession(retrySession.id, 'default')
+                expect(firstCleanFail).toMatchObject({ type: 'error', code: 'resume_failed' })
+                expect(stopCalls).toBe(2)
+                expect(engine.getSession(retrySession.id)?.metadata?.lifecycleState).toBe('archived')
+
+                socketMode = 'success'
+                ;(engine as any).rpcGateway.spawnSession = async () => {
+                    engine.handleSessionAlive({ sid: retrySession.id, time: Date.now() })
+                    engine.handleSessionReady({ sid: retrySession.id, time: Date.now() })
+                    return { type: 'success', sessionId: retrySession.id }
+                }
+                const recovered = await engine.reopenSession(retrySession.id, 'default')
+                expect(recovered).toEqual({
+                    type: 'success',
+                    sessionId: retrySession.id,
+                    resumed: true
+                })
+                expect(stopCalls).toBe(2)
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+
+        it('verifies wrapper exit when startup heartbeats expire and return ended without session-end', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const session = engine.getOrCreateSession(
+                    'agy-heartbeat-ended',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-hb',
+                        flavor: 'agy',
+                        agySessionId: 'agy-conv-hb',
+                        agyImportedAt: 1_700,
+                        lifecycleState: 'archived'
+                    },
+                    null,
+                    'default'
+                )
+                engine.getOrCreateMachine(
+                    'machine-hb',
+                    {
+                        host: 'localhost',
+                        platform: 'linux',
+                        happyCliVersion: '0.1.0',
+                        capabilities: ['local-session-import', 'agy-imported-resume']
+                    },
+                    null,
+                    'default'
+                )
+                engine.handleMachineAlive({ machineId: 'machine-hb', time: Date.now() })
+
+                let stopResult: 'still_alive' | 'stopped' | 'already_gone' = 'still_alive'
+                let spawnCalls = 0
+                let emitExplicitEnd = false
+                ;(engine as any).rpcGateway.stopRunnerSession = async (_machineId: string, sid: string) => {
+                    if (stopResult === 'stopped') {
+                        engine.handleSessionEnd({ sid, time: Date.now(), reason: 'error' })
+                    }
+                    return stopResult
+                }
+                ;(engine as any).rpcGateway.spawnSession = async () => {
+                    spawnCalls += 1
+                    engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                    return { type: 'success', sessionId: session.id }
+                }
+                ;(engine as any).waitForSessionReady = async (sid: string) => {
+                    if (emitExplicitEnd) {
+                        engine.handleSessionEnd({ sid, time: Date.now(), reason: 'error' })
+                    }
+                    return 'ended'
+                }
+
+                // Simulate 30s heartbeat expiration (inactive with no handleSessionEnd): must block rollback and retry.
+                const expired = await engine.reopenSession(session.id, 'default')
+                expect(expired).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed',
+                    rollbackSafe: false,
+                    message: expect.stringContaining('without exit confirmation')
+                })
+                expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBeUndefined()
+                expect(spawnCalls).toBe(1)
+
+                const blockedRetry = await engine.reopenSession(session.id, 'default')
+                expect(blockedRetry).toMatchObject({
+                    type: 'error',
+                    code: 'resume_failed',
+                    message: expect.stringContaining('still pending')
+                })
+                expect(spawnCalls).toBe(1)
+
+                // Once runner confirms stopped, retry proceeds; an explicit session-end allows normal archive rollback.
+                stopResult = 'stopped'
+                let stopCallsBeforeExplicit = 0
+                const origStop = (engine as any).rpcGateway.stopRunnerSession
+                ;(engine as any).rpcGateway.stopRunnerSession = async (machineId: string, sid: string) => {
+                    stopCallsBeforeExplicit += 1
+                    return await origStop(machineId, sid)
+                }
+                const archivedRow = store.sessions.getSessionByNamespace(session.id, 'default')!
+                store.sessions.updateSessionMetadata(
+                    session.id,
+                    { ...(archivedRow.metadata as Record<string, unknown>), lifecycleState: 'archived' },
+                    archivedRow.metadataVersion,
+                    'default'
+                )
+                ;(engine as any).sessionCache.refreshSession(session.id)
+                emitExplicitEnd = true
+                const confirmedEnd = await engine.reopenSession(session.id, 'default')
+                expect(confirmedEnd).toMatchObject({ type: 'error', code: 'resume_failed' })
+                expect((confirmedEnd as { rollbackSafe?: boolean }).rollbackSafe).not.toBe(false)
+                expect(spawnCalls).toBe(2)
+                // Only the pending-stop reconcile ran before retry; the explicit session-end did not trigger another stop RPC.
+                expect(stopCallsBeforeExplicit).toBe(1)
+                expect(engine.getSession(session.id)?.metadata?.lifecycleState).toBe('archived')
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
+
+        it('preserves Pi model provider metadata when a configured reopen fails', async () => {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(
+                store,
+                { of: () => ({ to: () => ({ emit() {} }) }) } as never,
+                new RpcRegistry(),
+                { broadcast() {} } as never
+            )
+            try {
+                const session = engine.getOrCreateSession(
+                    'pi-reopen-provider',
+                    {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        machineId: 'machine-offline-pi',
+                        flavor: 'pi',
+                        piSessionId: 'pi-conv-1',
+                        lifecycleState: 'archived',
+                        piSelectedModel: { provider: 'openai', modelId: 'gpt-5' }
+                    },
+                    null,
+                    'default'
+                )
+                await engine.applySessionConfig(session.id, {
+                    model: { provider: 'openai', modelId: 'gpt-5' }
+                })
+
+                const failedObject = await engine.reopenSession(session.id, 'default', {
+                    model: { provider: 'anthropic', modelId: 'claude-4' }
+                })
+                expect(failedObject).toMatchObject({ type: 'error', code: 'no_machine_online' })
+                expect(engine.getSession(session.id)?.model).toBe('gpt-5')
+                expect(engine.getSession(session.id)?.metadata?.piSelectedModel).toEqual({
+                    provider: 'openai',
+                    modelId: 'gpt-5'
+                })
+
+                const failedString = await engine.reopenSession(session.id, 'default', {
+                    model: 'other-model'
+                })
+                expect(failedString).toMatchObject({ type: 'error', code: 'no_machine_online' })
+                expect(engine.getSession(session.id)?.model).toBe('gpt-5')
+                expect(engine.getSession(session.id)?.metadata?.piSelectedModel).toEqual({
+                    provider: 'openai',
+                    modelId: 'gpt-5'
+                })
+            } finally {
+                engine.stop()
+                store.close()
+            }
+        })
     })
 })
 

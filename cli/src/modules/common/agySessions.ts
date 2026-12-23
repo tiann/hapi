@@ -17,7 +17,10 @@ import {
     AGY_WAKEUP_CONTINUE_PROMPT,
     type AgyOpenBackgroundCommand,
     type AgyTranscriptStep,
+    type AgyTranscriptToolCall,
     agyTranscriptPaths,
+    buildAgyBackgroundKilledToolResult,
+    consumeKilledAgyBackgroundCommand,
     convertAgyReactiveSteps,
     decodeAgyTranscriptArgs,
     extractAgyBackgroundTaskId,
@@ -317,7 +320,7 @@ export function convertAgyTranscriptStepsToMessages(
     const messages: AgyImportedMessage[] = []
     const openBackgroundCommands: AgyOpenBackgroundCommand[] = []
     const toolNativeNames = new Map<string, string>()
-    const pendingActionCalls: Array<{ callId: string; nativeName: string }> = []
+    const pendingActionCalls: Array<{ callId: string; nativeName: string; call: AgyTranscriptToolCall }> = []
     let firstUserMessage: string | null = null
     let lastUserMessage: string | null = null
 
@@ -432,7 +435,7 @@ export function convertAgyTranscriptStepsToMessages(
                         content: payload
                     })
                 }
-                pendingActionCalls.push({ callId, nativeName: call.name })
+                pendingActionCalls.push({ callId, nativeName: call.name, call })
             }
             continue
         }
@@ -447,13 +450,32 @@ export function convertAgyTranscriptStepsToMessages(
                 buildActionStepToolResult(pending, step, openBackgroundCommands),
                 toolNativeNames
             )
-            if (!payload) continue
-            messages.push({
-                localId: `agy:${sessionId}:step:${step.step_index}:0`,
-                anchor: `step:${step.step_index}:0`,
-                createdAt,
-                content: payload
-            })
+            if (payload) {
+                messages.push({
+                    localId: `agy:${sessionId}:step:${step.step_index}:0`,
+                    anchor: `step:${step.step_index}:0`,
+                    createdAt,
+                    content: payload
+                })
+            }
+            const killed = consumeKilledAgyBackgroundCommand(pending.call, step, openBackgroundCommands)
+            if (killed) {
+                const killedPayload = toAgyAgentContent(
+                    sessionId,
+                    step.step_index,
+                    'killed',
+                    buildAgyBackgroundKilledToolResult(killed.callId),
+                    toolNativeNames
+                )
+                if (killedPayload) {
+                    messages.push({
+                        localId: `agy:${sessionId}:step:${step.step_index}:killed`,
+                        anchor: `step:${step.step_index}:killed`,
+                        createdAt,
+                        content: killedPayload
+                    })
+                }
+            }
         }
     }
 
