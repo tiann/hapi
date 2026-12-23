@@ -818,6 +818,16 @@ function countNewRenderableMessages(
     return count
 }
 
+/**
+ * Paging can leave a history window above its usual size. Only paging may
+ * shrink it again, because only paging restores the reading position: a live
+ * row or an edit must not remove rows that are on screen.
+ */
+function historyMergeLimit(held: DecryptedMessage[], merged: DecryptedMessage[]): number {
+    const heldRows = held.filter((message) => !isQueuedForInvocation(message) && !isCodexAgentRunMessage(message))
+    return Math.max(HISTORY_WINDOW_SIZE, heldRows.length + merged.filter(isQueuedForInvocation).length)
+}
+
 function mergeIntoWindow(
     previous: InternalState,
     incoming: DecryptedMessage[],
@@ -832,9 +842,9 @@ function mergeIntoWindow(
         return previous
     }
     const mode = options.mode ?? (previous.viewMode === 'history' ? 'prepend' : 'append')
-    const regularLimit = options.regularLimit
-        ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
+    const regularLimit = options.regularLimit
+        ?? (previous.viewMode === 'history' ? historyMergeLimit(previous.messages, merged) : VISIBLE_WINDOW_SIZE)
     const { kept, dropped, oldest: oldestKept, newest: contiguousNewest } = trimPreservingQueued(merged, regularLimit, mode)
     const next = buildState(previous, {
         messages: kept,

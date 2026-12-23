@@ -2585,13 +2585,52 @@ describe('paging evicted newer rows back into ordinary history', () => {
         expect(seqs(id).at(-1)).toBe(TOTAL + 1)
     })
 
+    it('keeps every loaded row when a live update edits one of them', async () => {
+        const id = sessionId('live-edit-keeps-window')
+        await openAndLoadOlder(id, 5)
+        const before = getMessageWindowState(id)
+        expect(before.messages).toHaveLength(OLDER_LOAD_WINDOW_SIZE)
+
+        ingestIncomingMessages(id, [{ ...before.messages[10]!, contentRevision: 2 }])
+        const after = getMessageWindowState(id)
+        expect(after.messages[10]!.contentRevision).toBe(2)
+        expect(seqs(id)).toEqual(before.messages.map((message) => message.seq))
+    })
+
+    it('leaves a new live row to forward paging instead of dropping the rows being read', async () => {
+        const id = sessionId('live-row-keeps-window')
+        const { api, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        const held = seqs(id)
+        expect(held.length).toBeGreaterThan(HISTORY_WINDOW_SIZE)
+
+        server.head = TOTAL + 1
+        ingestIncomingMessages(id, [row(TOTAL + 1)])
+        expect(seqs(id)).toEqual(held)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        expect(seqs(id).at(-1)).toBe(TOTAL + 1)
+    })
+
+    it('keeps every loaded row when a prompt is queued while reading', async () => {
+        const id = sessionId('queued-row-keeps-window')
+        await openAndLoadOlder(id, 5)
+        const held = seqs(id)
+        ingestIncomingMessages(id, [makeUserMessage({
+            id: 'queued', localId: 'queued-local', seq: TOTAL + 1, createdAt: (TOTAL + 1) * 1_000, invokedAt: null
+        })])
+        const state = getMessageWindowState(id)
+        expect(state.messages.map((message) => message.id)).toContain('queued')
+        expect(state.messages.filter((message) => message.id !== 'queued').map((message) => message.seq)).toEqual(held)
+    })
+
     it('discards a forward page when a live update moved the window boundary', async () => {
         const id = sessionId('evicted-newer-boundary-moved')
         const { api, getMessages } = await openAndLoadOlder(id, 5)
-        const edited = getMessageWindowState(id).messages[0]!
         getMessages.mockImplementationOnce(async () => {
-            // An in-place update re-trims the 800-row window to 600 rows.
-            ingestIncomingMessages(id, [{ ...edited }])
+            // A row that belongs inside the full window pushes its newest row out.
+            ingestIncomingMessages(id, [{ ...row(700), id: 'late-row', seq: TOTAL + 1 }])
             return afterResponse(range(1_381, 1_580), {
                 hasMore: true,
                 nextAfterAt: 1_580_000,
