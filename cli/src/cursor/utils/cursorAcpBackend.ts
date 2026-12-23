@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import {
-    absolutizePathEntries,
+    absolutizeEnvPath,
     cursorSpawnEnv,
     filterEnv,
     getCursorPathOverride,
@@ -96,10 +96,7 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
             : 'Cursor Agent CLI could not be resolved');
     }
     const trustedCwd = getCursorResolveCwd();
-    const env = filterEnv(process.env);
-    if (typeof env.PATH === 'string') {
-        env.PATH = absolutizePathEntries(env.PATH, trustedCwd);
-    }
+    const env = absolutizeEnvPath(filterEnv(process.env), trustedCwd);
     return new AcpSdkBackend({
         command,
         args: buildCursorAcpArgs(opts),

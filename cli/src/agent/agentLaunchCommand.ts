@@ -178,6 +178,11 @@ export function resolveExecutable(
     return resolved ? absoluteCandidate(resolved) : null
 }
 
+/** A Windows drive-relative entry (`C:bin`, not `C:\bin`) resolves against that drive's own current directory, not `trustedCwd` — treat it as unsafe rather than let it pass through unresolved. */
+function isWin32DriveRelative(entry: string): boolean {
+    return /^[A-Za-z]:(?![\\/])/.test(entry)
+}
+
 /**
  * Rewrite relative and empty PATH entries against the trusted resolve
  * directory so a launcher's helper lookup cannot reach the session workspace.
@@ -187,16 +192,24 @@ export function absolutizePathEntries(
     trustedCwd: string,
     platform: NodeJS.Platform = process.platform,
 ): string {
-    const pathApi = platform === 'win32' ? win32 : posix
-    const pathDelimiter = platform === 'win32' ? ';' : delimiter
+    const isWin32 = platform === 'win32'
+    const pathApi = isWin32 ? win32 : posix
+    const pathDelimiter = isWin32 ? ';' : ':'
     return pathValue
         .split(pathDelimiter)
-        .map((entry) => {
-            if (!entry) return trustedCwd
-            if (pathApi.isAbsolute(entry) || (platform === 'win32' && win32.isAbsolute(entry))) {
-                return entry
+        .map((rawEntry) => {
+            if (!rawEntry) return trustedCwd
+            const quoted = isWin32 && rawEntry.length >= 2 && rawEntry.startsWith('"') && rawEntry.endsWith('"')
+            const entry = quoted ? rawEntry.slice(1, -1) : rawEntry
+            const needsRewrite = !entry
+                || (isWin32 && isWin32DriveRelative(entry))
+                || !pathApi.isAbsolute(entry)
+            if (!needsRewrite) {
+                return rawEntry
             }
-            return pathApi.resolve(trustedCwd, entry)
+            const target = isWin32 && isWin32DriveRelative(entry) ? entry.slice(2) : entry
+            const resolved = pathApi.resolve(trustedCwd, target)
+            return quoted || resolved.includes(' ') ? `"${resolved}"` : resolved
         })
         .join(pathDelimiter)
 }
@@ -210,6 +223,24 @@ export function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
         }
     }
     return result
+}
+
+/** Case-insensitive PATH key lookup — Windows commonly stores the variable as `Path`, not `PATH`, and a plain object copy of `process.env` loses Node's case-insensitive accessor. */
+export function pathEnvKey(env: Record<string, string>): string {
+    return Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+}
+
+/** Rewrite a spawn env's PATH (whichever casing it was stored under) against the trusted resolve directory. No-op when the env carries no PATH. */
+export function absolutizeEnvPath(
+    env: Record<string, string>,
+    trustedCwd: string,
+    platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+    const key = pathEnvKey(env)
+    if (typeof env[key] !== 'string') {
+        return env
+    }
+    return { ...env, [key]: absolutizePathEntries(env[key], trustedCwd, platform) }
 }
 
 /**

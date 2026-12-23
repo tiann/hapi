@@ -1,7 +1,7 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
 import {
-    absolutizePathEntries,
+    absolutizeEnvPath,
     cursorSpawnEnv,
     filterEnv,
     getCursorPathOverride,
@@ -101,10 +101,7 @@ export async function cursorLocal(opts: {
     // stays the session workspace; helper lookup is closed separately
     // (PATH rewrite + Windows cwd-search disable), same as the ACP backend.
     const trustedCwd = getCursorResolveCwd();
-    const env = filterEnv(process.env);
-    if (typeof env.PATH === 'string') {
-        env.PATH = absolutizePathEntries(env.PATH, trustedCwd);
-    }
+    const env = absolutizeEnvPath(filterEnv(process.env), trustedCwd);
 
     await spawnWithTerminalGuard({
         command,

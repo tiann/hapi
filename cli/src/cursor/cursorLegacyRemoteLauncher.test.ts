@@ -255,6 +255,30 @@ describe('cursorLegacyRemoteLauncher', () => {
         }
     });
 
+    it('rewrites a relative PATH entry against the trusted resolve cwd, not the session workspace, before spawning the legacy resume', async () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-legacy-trusted-'));
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        try {
+            process.env.HAPI_CURSOR_RESOLVE_CWD = runnerRoot;
+            process.env.PATH = `relative-bin${delimiter}${fakeAgentDir ?? ''}`;
+
+            const child = makeChild();
+            spawnMock.mockReturnValue(child);
+            const queue = new MessageQueue2<EnhancedMode>(() => 'm');
+            queue.push('hello', { permissionMode: 'default' });
+            queue.close();
+            const { cursorLegacyRemoteLauncher } = await import('./cursorLegacyRemoteLauncher');
+            await cursorLegacyRemoteLauncher(makeSession(queue, makeClient()));
+
+            const options = spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> };
+            expect(options?.env?.PATH?.split(delimiter)[0]).toBe(join(runnerRoot, 'relative-bin'));
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(runnerRoot, { recursive: true, force: true });
+        }
+    });
+
     it('requeues the user message and surfaces an auth banner when agent exits with auth-required stderr', async () => {
         const queue = new MessageQueue2<EnhancedMode>(() => 'm');
         queue.push('do thing', { permissionMode: 'default' });
