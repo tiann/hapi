@@ -192,6 +192,8 @@ export const SessionBuildRestartSchema = z.object({
     neverStarted: z.literal(true).optional(),
     /** The old process was told to stop and is not confirmed gone; until then nothing has been done to it. */
     stopRequested: z.literal(true).optional(),
+    /** That process, so that a later one can be told apart from it. */
+    fromPid: z.number().optional(),
     /** Build the session ran when the restart began; absent when it never reported one. */
     fromCliMtimeMs: z.number().optional(),
     /** Known only to the hub process otherwise, so it would not survive a hub restart. */

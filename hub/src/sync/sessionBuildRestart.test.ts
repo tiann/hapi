@@ -63,7 +63,8 @@ class World {
         Object.assign(internals.rpcGateway, {
             spawnTarget: () => this.runnerConnected ? 'socket' : undefined,
             uploadFile: async (_id: string, filename: string) => ({ success: true, path: `/up/${filename}` }),
-            deleteUploadFile: async () => ({ success: true }),
+            initChunkedUpload: async () => ({ success: true, uploadId: 'upload-1' }),
+            finalizeChunkedUpload: async () => ({ success: true, path: '/up/big' }),
             killSession: async (id: string) => {
                 this.calls.push(`kill:${id}`)
                 if (!this.processes.has(id)) throw new RpcTargetMissingError('KillSession', 'handler-not-registered')
@@ -220,16 +221,16 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.processes.get('a')).toBe(NEW)
     })
 
-    it('does not trust an older Claude process whose background tasks a new hub never heard of', async () => {
-        world.session('a')
+    it.each(['claude', 'codex'])('leaves an older %s process, which cannot say what it would lose, to the operator', async (flavor) => {
+        world.session('a', 'm1', { flavor, codexSessionId: 'native' })
         world.run('a', 'm1', undefined)
         pastBoot()
         await world.settle()
-        expect(world.state('a')?.waitingFor).toEqual(['background-unknown'])
-
-        world.engine.handleBackgroundTasks('a', [])
+        expect(world.calls).toEqual([])
+        expect(world.state('a')?.waitingFor).toEqual(['older-version'])
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('started')
         await world.settle()
-        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.calls).toContain('spawn:a:m1')
     })
 
     it('retries an unconfirmed stop instead of leaving the session down', async () => {
@@ -504,23 +505,18 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         expect(world.engine.restartSessionOnRunnerBuild('foreign')).toBe('unsupported')
     })
 
-    it('waits for an upload to finish, and for good when an older process would delete the file', async () => {
+    it('waits for an upload to finish, however slow it is', async () => {
         world.session('a')
-        world.session('old')
-        world.run('old', 'm1', undefined)
-        world.engine.handleBackgroundTasks('old', [])
         pastBoot()
-        world.advance(20_000)
-        await world.engine.uploadFile('a', 'one', '', 'text/plain')
-        await world.engine.uploadFile('old', 'two', '', 'text/plain')
+        await world.engine.uploadFile('a', 'small', '', 'text/plain')
+        await world.engine.initChunkedUpload('a', { filename: 'big', size: 2, mimeType: 'text/plain' })
+        world.advance(10 * 60_000)
         await world.settle()
         expect(world.calls).toEqual([])
         expect(world.state('a')?.waitingFor).toEqual(['upload'])
-        world.advance(60_000)
+        await world.engine.finalizeChunkedUpload('a', 'upload-1')
         await world.settle()
         expect(world.processes.get('a')).toBe(NEW)
-        expect(world.processes.get('old')).toBeUndefined()
-        expect(world.state('old')?.waitingFor).toEqual(['upload'])
     })
 
     it('keeps a prompt when the old process ends only after the stop timed out', async () => {
@@ -535,11 +531,21 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         }
         await world.settle()
         expect(world.state('a')?.state).toBe('failed')
+        // The runner goes back to the old build while the old process still looks alive.
+        world.engine.getSession('a')!.active = true
+        world.engine.getMachine('m1')!.metadata!.startedCliMtimeMs = OLD
+        world.engine.getMachine('m1')!.metadata!.installedCliMtimeMs = OLD
+        world.onStep = null
+        await world.settle(1)
+        expect(world.record('a')?.state).toBe('failed')
+        world.engine.getMachine('m1')!.metadata!.startedCliMtimeMs = NEW
+        world.engine.getMachine('m1')!.metadata!.installedCliMtimeMs = NEW
         world.engine.sweepImmediateQueuedOnSessionEnd('a', Date.now())
         world.engine.handleSessionEnd({ sid: 'a', time: Date.now() })
         expect(store.messages.lookupQueuedMessage('a', 'l1').status).toBe('queued')
 
         world.exitDelay = 0
+        await world.settle()
         expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('started')
         await world.settle()
         world.heartbeat('a')
