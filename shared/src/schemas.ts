@@ -1174,3 +1174,21 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+/**
+ * One stretch of a turn split by steers, carried as `segments` on the turn's
+ * single stats record. A value the agent does not report is absent.
+ */
+export const RoundSegmentSchema = z.object({
+    /** The message that opened this segment; absent on the first one. */
+    steer_local_id: z.string().optional(),
+    duration_ms: z.number().nonnegative(),
+    /** Prompt tokens, cache included. */
+    input_tokens: z.number().int().nonnegative().optional(),
+    /** Generated tokens, reasoning included. */
+    output_tokens: z.number().int().nonnegative().optional(),
+    generation_ms: z.number().int().positive().optional(),
+    generation_output_tokens: z.number().int().positive().optional()
+})
+
+export type RoundSegment = z.infer<typeof RoundSegmentSchema>

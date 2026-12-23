@@ -1,4 +1,5 @@
 import type { AgentEventBlock, AgentReasoningBlock, AgentTextBlock, ChatBlock, CliOutputBlock, CodexReviewBlock, RoundSummary, ToolCallBlock, ToolPermission, UserTextBlock } from '@/chat/types'
+import type { RoundSegment } from '@hapi/protocol/schemas'
 import type { TracedMessage } from '@/chat/tracer'
 import { createCliOutputBlock, isCliOutputText, mergeCliOutputBlocks } from '@/chat/reducerCliOutput'
 import { parseMessageAsEvent } from '@/chat/reducerEvents'
@@ -106,7 +107,43 @@ function mapAgentRunStatusToToolState(status: string | null): ToolCallBlock['too
     return 'running'
 }
 
-function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: RoundSummary): void {
+/**
+ * Puts each segment of a steered turn on the replies it covers: the last one
+ * joins the turn's totals, the earlier ones go before the steer that ended them.
+ */
+function attachRoundSegments(blocks: ChatBlock[], tailIndex: number, summary: RoundSummary, segments: RoundSegment[] | undefined): void {
+    if (!segments) return
+    const isUser = (block: ChatBlock) => block.kind === 'user-text' || (block.kind === 'cli-output' && block.source === 'user')
+    const tail = blocks[tailIndex]
+    if (tail && tail.kind !== 'user-text' && tail.kind !== 'agent-event' && tail.roundSummary) {
+        tail.roundSummary = { ...tail.roundSummary, segment: { ...segments[segments.length - 1], last: true } }
+    }
+    const models = Object.keys(summary.modelUsage)
+    for (let segmentIndex = segments.length - 1; segmentIndex > 0; segmentIndex -= 1) {
+        const steerLocalId = segments[segmentIndex].steer_local_id
+        const steerIndex = steerLocalId
+            ? blocks.findLastIndex(block => block.kind === 'user-text' && block.localId === steerLocalId)
+            : -1
+        if (steerIndex === -1) return
+        let firstIndex = -1
+        for (let index = steerIndex - 1; index >= 0 && !isUser(blocks[index]); index -= 1) {
+            if (blocks[index].kind !== 'agent-event') firstIndex = index
+            else if (firstIndex !== -1) break
+        }
+        const target = blocks[firstIndex]
+        if (!target || target.kind === 'user-text' || target.kind === 'agent-event') continue
+        target.roundSummary = {
+            // Codex already reported this side's own requests.
+            ...(target.roundSummary?.provider === 'codex'
+                ? target.roundSummary
+                : { provider: summary.provider, modelUsage: models.length === 1 ? { [models[0]]: {} } : {} }),
+            segment: { ...segments[segmentIndex - 1], last: false }
+        }
+    }
+}
+
+/** Returns the index of the block that carries the summary, or -1. */
+function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: RoundSummary): number {
     type SummaryTargetBlock = Exclude<ChatBlock, UserTextBlock | AgentEventBlock>
     const isSummaryTarget = (block: ChatBlock): block is SummaryTargetBlock =>
         block.kind !== 'user-text'
@@ -120,7 +157,7 @@ function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: Roun
     if (targetIndex === -1 && summary.usage) {
         for (let index = blocks.length - 1; index >= 0 && isSummaryTarget(blocks[index]); index -= 1) {
             const meta = blocks[index].meta
-            if (isObject(meta) && typeof meta.codexTurnId === 'string') return
+            if (isObject(meta) && typeof meta.codexTurnId === 'string') return -1
         }
         targetIndex = blocks.length - 1
     }
@@ -129,7 +166,7 @@ function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: Roun
         if (!isSummaryTarget(blocks[index])) break
         firstIndex = index
     }
-    if (firstIndex === -1) return
+    if (firstIndex === -1) return -1
 
     const firstBlock = blocks[firstIndex]
     if (isSummaryTarget(firstBlock)) {
@@ -137,7 +174,7 @@ function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: Roun
         if (previousSummary?.turnId && summary.turnId && previousSummary.turnId !== summary.turnId) {
             for (let index = targetIndex + 1; index < blocks.length && isSummaryTarget(blocks[index]); index += 1) {
                 const meta = blocks[index].meta
-                if (isObject(meta) && meta.codexTurnId === previousSummary.turnId) return
+                if (isObject(meta) && meta.codexTurnId === previousSummary.turnId) return -1
             }
         }
         const previous = previousSummary?.provider === 'codex'
@@ -149,6 +186,7 @@ function attachCodexRoundSummaryToLatestGroup(blocks: ChatBlock[], summary: Roun
             durationMs: summary.durationMs ?? previous?.durationMs
         }
     }
+    return firstIndex
 }
 
 function isTerminalAgentRunState(state: ToolCallBlock['tool']['state']): boolean {
@@ -593,7 +631,7 @@ export function reduceTimeline(
                 continue
             }
             if (msg.content.type === 'turn-summary') {
-                const summary = msg.content.summary as RoundSummary
+                const { segments, ...summary } = msg.content.summary as RoundSummary
                 type SummaryTargetBlock = Exclude<ChatBlock, UserTextBlock | AgentEventBlock>
                 const isSummaryTarget = (block: ChatBlock): block is SummaryTargetBlock =>
                     block.kind !== 'user-text'
@@ -616,21 +654,23 @@ export function reduceTimeline(
                     const summaryTarget = blocks[firstIndex]
                     if (isSummaryTarget(summaryTarget)) summaryTarget.roundSummary = summary
                 }
+                attachRoundSegments(blocks, firstIndex, summary, segments)
                 continue
             }
             if (msg.content.type === 'turn-duration') {
                 if (msg.content.provider === 'codex') {
                     // The pair rides conditionally: a later usage summary must
                     // not wipe a duration summary's generation fields.
-                    const durationContent = msg.content as { generationMs?: unknown; generationOutputTokens?: unknown }
+                    const durationContent = msg.content as { generationMs?: unknown; generationOutputTokens?: unknown; segments?: RoundSegment[] }
                     const generationMs = typeof durationContent.generationMs === 'number' ? durationContent.generationMs : undefined
                     const generationOutputTokens = typeof durationContent.generationOutputTokens === 'number' ? durationContent.generationOutputTokens : undefined
                     const generation = generationMs !== undefined && generationOutputTokens !== undefined
                         ? { generationMs, generationOutputTokens } : {}
-                    attachCodexRoundSummaryToLatestGroup(blocks, {
+                    const summary: RoundSummary = {
                         provider: 'codex', turnId: msg.content.turnId as string, modelUsage: {}, numTurns: 1, durationMs: msg.content.durationMs as number,
                         ...generation
-                    })
+                    }
+                    attachRoundSegments(blocks, attachCodexRoundSummaryToLatestGroup(blocks, summary), summary, durationContent.segments)
                     continue
                 }
                 const targetId = msg.content.targetMessageId
