@@ -38,13 +38,17 @@ type Phase = 'waiting' | 'thinking' | 'responding' | ToolCallBlock
 /**
  * What the agent is doing, judged from this turn's newest blocks. The blocks on
  * screen can belong to an earlier turn: a queued prompt is not shown yet, and
- * history can replace the tail. Without a start time the last prompt is the limit.
+ * history can replace the tail. So text and reasoning count only when they are
+ * known to be from this turn. A running tool speaks for itself, even if the page
+ * noticed the turn after the tool had started.
  */
-function getPhase(blocks: readonly ChatBlock[], startedAt: number | null): Phase {
+function getPhase(turn: { blocks: readonly ChatBlock[]; hubStartedAt: number | null; startedAt: number | null }): Phase {
+    const { blocks, hubStartedAt, startedAt } = turn
     let afterTool = false
     for (let index = blocks.length - 1; index >= 0; index -= 1) {
         const block = blocks[index]
-        if (startedAt !== null && (block.invokedAt ?? block.createdAt) < startedAt) return 'waiting'
+        const time = block.invokedAt ?? block.createdAt
+        if (hubStartedAt !== null && time < hubStartedAt) return 'waiting'
         if (block.kind === 'tool-call') {
             if (block.tool.state === 'running' || block.tool.state === 'pending') return block
             // An older call of the same batch can still be running.
@@ -52,9 +56,13 @@ function getPhase(blocks: readonly ChatBlock[], startedAt: number | null): Phase
             continue
         }
         if (block.kind === 'agent-event') continue
-        // Neither a prompt queued behind this turn nor one steered into it starts a new phase.
-        if (block.kind === 'user-text' && (block.invokedAt == null || block.steered)) continue
-        if (afterTool) return 'waiting'
+        if (block.kind === 'user-text') {
+            // Queued behind this turn, steered into it, or, within the hub's
+            // turn, either the prompt itself or a steer that lost its flag.
+            if (block.invokedAt == null || block.steered || hubStartedAt !== null) continue
+            return 'waiting'
+        }
+        if (afterTool || startedAt === null || time < startedAt) return 'waiting'
         if (block.kind === 'agent-reasoning') return 'thinking'
         if (block.kind === 'agent-text') return 'responding'
         return 'waiting'
@@ -71,7 +79,9 @@ export function getWorkingLabel(input: {
     model: string | null
     blocks: readonly ChatBlock[]
     metadata: SessionMetadataSummary | null
-    /** Turn start on the hub's clock, if known. */
+    /** Turn start stamped by the hub; it stamps only prompts sent to an idle agent. */
+    hubStartedAt: number | null
+    /** The hub's start, else when this page saw the turn begin, which can be late. */
     startedAt: number | null
     /** Fixed for the whole turn. */
     wordSeed: number
@@ -86,7 +96,7 @@ export function getWorkingLabel(input: {
         case 'codex':
             return timed ? `Working (${ELAPSED})` : 'Working'
         case 'grok': {
-            const phase = getPhase(input.blocks, input.startedAt)
+            const phase = getPhase(input)
             const text = phase === 'waiting' ? 'Waiting for response'
                 : phase === 'thinking' ? 'Thinking'
                     : phase === 'responding' ? 'Responding'
@@ -101,13 +111,13 @@ export function getWorkingLabel(input: {
             return timed ? `${text}… ${ELAPSED}` : `${text}…`
         }
         case 'cursor': {
-            const phase = getPhase(input.blocks, input.startedAt)
+            const phase = getPhase(input)
             if (phase === 'thinking') return 'Thinking'
             const verb = typeof phase === 'string' ? undefined : CURSOR_VERBS[getToolGroupActionKind(phase)]
             return verb ?? (input.model?.toLowerCase().includes('composer') ? 'Composing' : 'Working')
         }
         case 'kimi': {
-            const phase = getPhase(input.blocks, input.startedAt)
+            const phase = getPhase(input)
             if (phase !== 'thinking' && phase !== 'responding') return null
             return timed ? `Working for ${ELAPSED}` : 'Working…'
         }

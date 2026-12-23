@@ -1830,17 +1830,17 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
-    const workingTurn = useWorkingTurn(props.session.thinking, props.session.activeTurnStartedAt ?? null)
-    // History can hold only older turns, which nothing separates from this one without a start time.
-    const phaseBlocksUnknown = workingTurn.startedAt === null && props.viewMode !== 'tail'
+    const hubTurnStartedAt = props.session.activeTurnStartedAt ?? null
+    const workingTurn = useWorkingTurn(props.session.thinking, hubTurnStartedAt)
     // From the full list: the concise view hides the tool that is running.
     const workingLabel = useMemo(
         () => props.session.thinking
             ? getWorkingLabel({
                 flavor: agentFlavor,
                 model: props.session.model ?? null,
-                blocks: phaseBlocksUnknown ? [] : reconciled.blocks,
+                blocks: reconciled.blocks,
                 metadata: props.session.metadata,
+                hubStartedAt: hubTurnStartedAt,
                 startedAt: workingTurn.startedAt,
                 wordSeed: workingTurn.wordSeed
             })
@@ -1849,8 +1849,8 @@ function SessionChatInner(props: SessionChatProps) {
             props.session.thinking,
             props.session.model,
             props.session.metadata,
+            hubTurnStartedAt,
             workingTurn,
-            phaseBlocksUnknown,
             agentFlavor,
             reconciled.blocks
         ]
