@@ -1596,7 +1596,6 @@ export function HappyThread(props: {
             // message instead of silently dropping out of tail mode.
             if (
                 autoScrollEnabledRef.current
-                && !hasMoreNewerRef.current
                 && !searchTargetHistoryLockRef.current
                 && !intent.isScrollingUp
                 && viewport.scrollTop >= lastScrollTopRef.current

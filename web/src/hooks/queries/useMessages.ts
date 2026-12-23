@@ -150,7 +150,7 @@ export function useMessages(
         const loaded = await loadMessageContext(api, sessionId, messageId)
         // Background resyncs would replace the context with the latest page.
         // Returning to the tail or leaving the session releases the lock.
-        if (loaded && mountedSessionRef.current === sessionId && getMessageWindowState(sessionId).viewMode === 'history') {
+        if (loaded && mountedSessionRef.current === sessionId) {
             setMessageWindowTargetLock(sessionId, true)
         }
         return loaded

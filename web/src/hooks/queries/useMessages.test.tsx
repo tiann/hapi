@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
-import { clearMessageWindow } from '@/lib/message-window-store'
+import { clearMessageWindow, syncTailMessages } from '@/lib/message-window-store'
 import { useMessages } from './useMessages'
 
 const sessionId = 'use-messages-search-target-cache'
@@ -134,5 +134,38 @@ describe('useMessages cachedTailFirstFrame composition', () => {
 
         await act(async () => { result.current.setViewMode('tail') })
         await waitFor(() => expect(result.current.messages.map((message) => message.id)).toEqual(['latest']))
+    })
+
+    it('does not lock a session that was left while its context was loading', async () => {
+        const latest = {
+            messages: [],
+            page: {
+                direction: 'latest', limit: 20, epoch: 1, reset: false, hasMore: false,
+                nextBeforeAt: null, nextBeforeSeq: null, nextAfterAt: null, nextAfterSeq: null,
+                snapshotHeadAt: null, snapshotHeadSeq: null,
+            },
+        }
+        const target = {
+            id: 'target', seq: 40, localId: null, createdAt: 40_000, invokedAt: 40_000,
+            content: { role: 'agent', content: { type: 'text', text: 'target' } },
+        } as unknown as DecryptedMessage
+        let respond!: () => void
+        const api = {
+            getMessages: vi.fn(async () => latest),
+            getMessageContext: vi.fn(() => new Promise((resolve) => {
+                respond = () => resolve({ messages: [target], targetMessageId: 'target', page: { ...latest.page, hasMore: true } })
+            })),
+        } as unknown as ApiClient
+        const { result, unmount } = renderHook(() => useMessages(api, tailSessionId))
+        await waitFor(() => expect(result.current.isSyncingTail).toBe(false))
+        const loading = result.current.loadMessageContext('target')
+        await waitFor(() => expect(api.getMessageContext).toHaveBeenCalled())
+        unmount()
+        respond()
+        expect(await loading).toBe(true)
+
+        const requests = vi.mocked(api.getMessages).mock.calls.length
+        await syncTailMessages(api, tailSessionId)
+        expect(api.getMessages).toHaveBeenCalledTimes(requests + 1)
     })
 })
