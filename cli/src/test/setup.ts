@@ -2,6 +2,29 @@ import { readFileSync, existsSync } from 'node:fs'
 import { inject } from 'vitest'
 import { HAPI_TEST_CONFIG_PROVIDE_KEY, requireInjectedTestConfigFile } from './testConfigPath'
 
+// Git exports these to hooks and `git rebase --exec` children. Left in place,
+// `git` in a temporary fixture directory would act on the caller's repository.
+// The list is the output of `git rev-parse --local-env-vars`.
+for (const name of [
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    'GIT_COMMON_DIR',
+    'GIT_CONFIG',
+    'GIT_CONFIG_COUNT',
+    'GIT_CONFIG_PARAMETERS',
+    'GIT_DIR',
+    'GIT_GRAFT_FILE',
+    'GIT_IMPLICIT_WORK_TREE',
+    'GIT_INDEX_FILE',
+    'GIT_NO_REPLACE_OBJECTS',
+    'GIT_OBJECT_DIRECTORY',
+    'GIT_PREFIX',
+    'GIT_REPLACE_REF_BASE',
+    'GIT_SHALLOW_FILE',
+    'GIT_WORK_TREE',
+]) {
+    delete process.env[name]
+}
+
 // This file runs at the top level of each vitest worker, before any test file
 // is imported. It reads the hub config written by globalSetup.ts and injects
 // the env vars so the CLI configuration singleton sees the temp hub.
