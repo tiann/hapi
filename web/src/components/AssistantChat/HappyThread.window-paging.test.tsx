@@ -13,6 +13,11 @@ vi.mock('@/hooks/queries/useMachines', () => ({
     useMachines: () => ({ machines: [] })
 }))
 
+vi.mock('@assistant-ui/react-markdown', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@assistant-ui/react-markdown')>()),
+    MarkdownTextPrimitive: () => <div data-test-message>reasoning text</div>
+}))
+
 vi.mock('@assistant-ui/react', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@assistant-ui/react')>()
     return {
@@ -29,7 +34,7 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
                 if (parts.length === 1) return <div id={`hapi-message-user-text:${messageId}`} data-test-message>{messageId}</div>
                 return (
                     <div id={`hapi-message-agent-text:${parts[0]}`}>
-                        {parts.map((part) => <div key={part} data-hapi-source-message-id={part} data-test-message>{part}</div>)}
+                        {parts.map((part) => <MessagePart key={part} part={part} />)}
                     </div>
                 )
             }
@@ -38,8 +43,28 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
 })
 
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
+import { Reasoning } from '@/components/assistant-ui/reasoning'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
+
+/**
+ * Render one part of a joined reply. Text and tool parts carry the singular
+ * source marker their real components emit; a `reasoning:` part renders
+ * through the real Reasoning component, exactly as the runtime hands it the
+ * part's source message id.
+ */
+function MessagePart({ part }: { part: string }) {
+    if (part.startsWith('reasoning:')) {
+        const props = {
+            type: 'reasoning',
+            text: 'reasoning text',
+            status: { type: 'complete' },
+            sourceMessageId: part.slice('reasoning:'.length)
+        } as ComponentProps<typeof Reasoning>
+        return <Reasoning {...props} />
+    }
+    return <div data-hapi-source-message-id={part} data-test-message>{part}</div>
+}
 
 const ROW_HEIGHT = 100
 const VIEWPORT_HEIGHT = 500
@@ -341,6 +366,24 @@ describe('reading up into the start of a reply', () => {
         // Ten older parts arrive, ten newest rows leave: the height is unchanged.
         thread.update({ hasMoreNewerMessages: true }, [rows(-9, 10).join(' ')])
         expect(thread.topRow()).toBe('m3')
+    })
+})
+
+describe('reading a reply whose visible parts are only reasoning', () => {
+    it('keeps the reading row when a page renames a reasoning-only reply that fills the viewport', async () => {
+        // The reasoning-only reply is the whole window: no sibling row and no
+        // tool/text marker can anchor the restore, only the reasoning parts.
+        runtime.rows = [rows(1, 18).map((id) => `reasoning:${id}`).join(' ')]
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_400)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        await act(async () => { await Promise.resolve() })
+
+        // The page trims the start of the reply, renaming its row.
+        thread.update({}, [rows(6, 18).map((id) => `reasoning:${id}`).join(' '), ...rows(19, 30)])
+        expect(thread.topRow()).toBe('reasoning:m14')
     })
 })
 

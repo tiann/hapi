@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, fireEvent, act, cleanup, screen } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import React from 'react'
 
 // ReasoningGroup consumes assistant-ui message state. Mock it so the message
@@ -324,6 +325,26 @@ describe('ReasoningGroup', () => {
 })
 
 describe('Reasoning', () => {
+    it('carries its source message id as the paging marker, the way tool cards do', () => {
+        // Window paging renames a joined reply's row, and the restore looks the
+        // visible part back up through this singular marker.
+        const props = {
+            type: 'reasoning',
+            text: 'thinking text',
+            status: { type: 'complete' },
+            sourceMessageId: 'm3'
+        } as ComponentProps<typeof Reasoning>
+        const { container } = render(<Reasoning {...props} />)
+
+        const marker = container.querySelector('[data-hapi-source-message-id]')
+        expect(marker).toHaveAttribute('data-hapi-source-message-id', 'm3')
+        expect(marker).toContainElement(screen.getByTestId('reasoning-markdown'))
+
+        cleanup()
+        const unmarked = render(<Reasoning type="reasoning" text="thinking text" status={{ type: 'complete' }} />)
+        expect(unmarked.container.querySelector('[data-hapi-source-message-id]')).toBeNull()
+    })
+
     it('keeps the typewriter for a newly mounted running reasoning part', () => {
         const view = renderReasoning('Already thought.', 'running')
 

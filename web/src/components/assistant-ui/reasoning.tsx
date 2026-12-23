@@ -48,7 +48,14 @@ function ShimmerDot() {
     )
 }
 
-export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
+type SourceAwareReasoningMessagePartProps = {
+    sourceMessageId?: string
+    sourceMessageIds?: string[]
+}
+
+export const Reasoning: ReasoningMessagePartComponent = (props) => {
+    const { text, status } = props
+    const sourceMessageId = (props as SourceAwareReasoningMessagePartProps).sourceMessageId
     const previousTextRef = useRef(text)
     const runStartedWithRunningRef = useRef(status.type === 'running')
     const hasTextChangedDuringRunRef = useRef(false)
@@ -72,15 +79,21 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
 
     return (
         <UriConfirmProvider>
-            <MarkdownTextPrimitive
-                smooth={smooth}
-                remarkPlugins={MARKDOWN_PLUGINS}
-                rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
-                components={defaultComponents}
-                componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
-                urlTransform={denyOnlyTransform}
-                className={cn(MARKDOWN_CLASSNAME, 'aui-reasoning-content text-[13.5px] text-[var(--app-hint)]')}
-            />
+            {/* A joined reply is one row named after its first loaded part, so
+                window paging can rename the row out from under the reader. Carry
+                the part's source message id the way tool cards do, so the
+                restore can still find this part after the rename. */}
+            <div data-hapi-source-message-id={sourceMessageId}>
+                <MarkdownTextPrimitive
+                    smooth={smooth}
+                    remarkPlugins={MARKDOWN_PLUGINS}
+                    rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+                    components={defaultComponents}
+                    componentsByLanguage={MARKDOWN_COMPONENTS_BY_LANGUAGE}
+                    urlTransform={denyOnlyTransform}
+                    className={cn(MARKDOWN_CLASSNAME, 'aui-reasoning-content text-[13.5px] text-[var(--app-hint)]')}
+                />
+            </div>
         </UriConfirmProvider>
     )
 }
