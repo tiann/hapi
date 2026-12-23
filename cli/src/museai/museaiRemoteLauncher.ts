@@ -1039,31 +1039,31 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     this.currentOperatingMode = 'cloud_muse'
                     this.session.setOperatingMode('cloud_muse')
                 } else {
-                    // runMuseai.ts optimistically displays the requested mode
-                    // before this RPC runs (session.setOperatingMode(preferredMode)),
-                    // so leaving the display untouched on failure would show a
-                    // mode the adapter just refused as if it applied. Prefer
-                    // the adapter's own report of its current mode — but only
-                    // when it differs from the mode that was just rejected: an
-                    // observation equal to the failed request is not evidence
-                    // (the config option may simply echo the input rather than
-                    // confirm applied state, and this backend's successful
-                    // setMode calls don't update it either — session/load is
-                    // the only point it's known fresh). With nothing
-                    // trustworthy to show, fall back to the same guaranteed
-                    // default as a fresh session: still a guess for an
-                    // established conversation, but a documented one, not a
-                    // silently-wrong confirmation.
-                    // When no observation is trustworthy either, there is no
-                    // safe guess left: 'cloud_muse' is the adapter's
-                    // guaranteed default on a session that has never been
-                    // reopened (the !resumed branch above), not a fact about
-                    // an established one. Hardcoding it here previously
-                    // collided with the rejected mode whenever that mode
-                    // was itself 'cloud_muse', publishing a switch that just
-                    // failed as if it had applied. Leave the runtime mode as
-                    // it already is rather than overwrite a possibly-correct
-                    // display with an unconfirmed one.
+                    // Prefer the adapter's own report of its current mode —
+                    // but only when it differs from the mode that was just
+                    // rejected: an observation equal to the failed request
+                    // is not evidence (the config option may simply echo the
+                    // input rather than confirm applied state, and this
+                    // backend's successful setMode calls don't update it
+                    // either — session/load is the only point it's known
+                    // fresh).
+                    //
+                    // KNOWN GAP (tiann/hapi#3064, declined on #3033 after
+                    // review): when no observation is trustworthy either,
+                    // runMuseai.ts has already optimistically displayed the
+                    // requested mode before this RPC ran
+                    // (session.setOperatingMode(preferredMode), before ACP
+                    // initialization), and this branch leaves that value in
+                    // place rather than guess — 'cloud_muse' is only a
+                    // guaranteed fact on a session that has never been
+                    // reopened (the !resumed branch above), not on an
+                    // established one, so there is no safe default to
+                    // replace it with. The unconfirmed value then persists
+                    // as preferredMuseaiMode via the keepalive below. A
+                    // correct fix needs a third, "unknown" mode state the
+                    // protocol doesn't have (MuseaiOperatingMode is exactly
+                    // cloud_muse | local_coding) — not a museai-only patch
+                    // defensible under a flavor-addition PR.
                     const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
                     if ((observed === 'cloud_muse' || observed === 'local_coding') && observed !== mode) {
                         this.currentOperatingMode = observed

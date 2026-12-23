@@ -80,6 +80,18 @@ export function createMuseaiBackend(
     if (requestedMode) {
         launchEnv.MUSEAI_MODE = requestedMode
     }
+    // KNOWN GAP (tiann/hapi#3065, declined on #3033 after review): the
+    // adapter's documented in-conversation `/mode local_coding|cloud_muse`
+    // slash command (docs/guide/agents.md:389) is a normal prompt turn, not
+    // an HAPI RPC — a successful one changes the adapter's actual mode with
+    // no signal back to the launcher's own runtime-mode tracking, which only
+    // updates at establishment and through applyOperatingMode. The
+    // composer/preferredMuseaiMode stay stale until the next full reopen.
+    // Detecting it needs either per-turn re-polling of the adapter's `mode`
+    // config option (no such per-turn mechanism exists today — even model
+    // discovery only runs once, at establishment) or ACP-level push support
+    // for config-option changes, which this shared backend doesn't have
+    // either. Not a museai-only patch until one of those is built.
     return new AcpSdkBackend({
         command,
         args,
