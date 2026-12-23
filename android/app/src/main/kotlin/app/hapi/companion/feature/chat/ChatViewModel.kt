@@ -1013,11 +1013,14 @@ class ChatViewModel(
         .transform { inputs ->
             emit(inputs)
             // Long live text is parsed and laid out again as a whole, so it
-            // updates less often. A stored message ends the wait.
+            // updates less often. A stored message or a user action ends the wait.
             val (stored, live) = inputs
             repeat(minOf(4, 1 + live.streams.sumOf { it.text.length } / 10_000)) {
                 delay(pipelineIntervalMs)
-                if (windowStore.value?.state?.value !== stored.window) return@transform
+                if (windowStore.value?.state?.value !== stored.window ||
+                    permissionOverrides.value !== stored.permissionOverrides ||
+                    historyActionPending.value != stored.historyActionPending
+                ) return@transform
             }
         }
         .map { (inputs, live) -> buildUiState(inputs, live) }
@@ -3741,9 +3744,15 @@ class ChatViewModel(
         if (streams != liveStreams) {
             liveStreams = streams
             liveBlocks = streams.map(LiveTextStream::toBlock)
-            markdownCache.prepareLive(streams.map { it.text })
         }
-        return stored.copy(liveBlocks = liveBlocks, liveRowIds = liveRowIds)
+        // Also without a change, so that the cache lets go of the previous version.
+        markdownCache.prepareLive(streams.map { it.text })
+        return stored.copy(
+            liveBlocks = liveBlocks,
+            liveRowIds = liveRowIds,
+            isInitialLoading = stored.isInitialLoading && liveBlocks.isEmpty(),
+            loadFailed = stored.loadFailed && liveBlocks.isEmpty(),
+        )
     }
 
     /**
