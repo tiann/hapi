@@ -157,7 +157,17 @@ describe('runMuseai', () => {
             existingSessionId: 'hapi-session-1',
             resumeSessionId: 'museai-native-other',
             workingDirectory: '/tmp/project'
-        })).rejects.toThrow('has no bound conversation yet')
+        })).rejects.toThrow('is not a Muse.ai session')
+        expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects an ordinary reopen (no resumeSessionId) when the target row belongs to a different flavor', async () => {
+        harness.getSession.mockResolvedValue({ metadata: { flavor: 'claude', machineId: 'm1' } })
+
+        await expect(runMuseai({
+            existingSessionId: 'hapi-session-1',
+            workingDirectory: '/tmp/project'
+        })).rejects.toThrow('is not a Muse.ai session')
         expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
     })
 
@@ -186,6 +196,9 @@ describe('runMuseai', () => {
     })
 
     it('proceeds on an ordinary reopen with no resumeSessionId supplied', async () => {
+        harness.getSession.mockResolvedValue({
+            metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
+        })
         harness.bootstrapExistingSession.mockResolvedValue({
             api: {},
             session: harness.session,

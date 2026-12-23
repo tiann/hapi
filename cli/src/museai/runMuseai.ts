@@ -47,36 +47,31 @@ export async function runMuseai(opts: {
     if (!opts.existingSessionId && opts.resumeSessionId !== undefined) {
         throw new Error('Use "hapi resume <session-id>" to reopen a Muse.ai conversation; --resume is not supported without an existing, already-bound session.')
     }
-    // Validate a supplied native ID against the target row BEFORE calling
-    // bootstrapExistingSession: that call restamps path/machine/lifecycle
-    // unconditionally and flushes the rewrite synchronously whenever the
-    // row already carries a confirmation marker, so checking only after
-    // the call (the prior round's guard) still let a REJECTED attempt
-    // mutate the very row it was rejecting. A plain read-only fetch here
-    // costs one extra round-trip but leaves a rejected row untouched.
-    if (opts.existingSessionId && opts.resumeSessionId !== undefined) {
+    // Validate the target row BEFORE calling bootstrapExistingSession: that
+    // call restamps path/machine/lifecycle unconditionally and flushes the
+    // rewrite synchronously whenever the row already carries a confirmation
+    // marker, so checking only after the call (an earlier round's guard)
+    // still let a REJECTED attempt mutate the row it was rejecting. A plain
+    // read-only fetch here costs one extra round-trip but leaves a rejected
+    // row untouched, and runs for EVERY existing-session launch — not only
+    // when a native ID is also supplied — so `--existing-session-id <id>`
+    // alone can no longer stamp a row of another flavor as museai. Other
+    // flavors' runX.ts entry points (dsh, claude, opencode, ...) still have
+    // this exposure via the same flavor-blind bootstrapExistingSession; that
+    // shared gap is declined and tracked in #3063, not fixed here.
+    if (opts.existingSessionId) {
         const preflightApi = await ApiClient.create()
         const preflightMetadata = (await preflightApi.getSession(opts.existingSessionId)).metadata
-        const preflightBoundNativeId = preflightMetadata?.flavor === 'museai'
-            ? (preflightMetadata?.museaiSessionId ?? null)
-            : null
-        if (opts.resumeSessionId !== preflightBoundNativeId) {
+        if (preflightMetadata?.flavor !== 'museai') {
+            throw new Error(`Session ${opts.existingSessionId} is not a Muse.ai session (flavor: ${preflightMetadata?.flavor ?? 'unknown'}).`)
+        }
+        const preflightBoundNativeId = preflightMetadata.museaiSessionId ?? null
+        if (opts.resumeSessionId !== undefined && opts.resumeSessionId !== preflightBoundNativeId) {
             throw new Error(preflightBoundNativeId === null
                 ? 'This Muse.ai session has no bound conversation yet; --resume cannot adopt one directly (no cross-session lookup exists to verify it is not already owned elsewhere).'
                 : 'Supplied --resume ID does not match this Muse.ai session\'s own conversation; use "hapi resume <session-id>" to reopen it, or omit --resume.')
         }
     }
-    // KNOWN GAP (tiann/hapi#3063, declined on #3033 after review): this
-    // only validates the row's flavor when a native ID is also supplied.
-    // `--existing-session-id <id>` alone, with no `--resume`, accepts ANY
-    // row regardless of flavor — bootstrapExistingSession below rewrites
-    // metadata.flavor to 'museai' unconditionally, reassigning a row that
-    // belonged to another flavor. Not museai-specific: sessionFactory.ts's
-    // bootstrapExistingSession has no flavor-match check at all, and every
-    // other flavor's runX.ts (dsh, claude, opencode, ...) has the identical
-    // exposure — confirmed by grepping all of them for a flavor comparison
-    // and finding none. Needs a fix in the shared bootstrap path, not a
-    // museai-only patch.
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
             sessionId: opts.existingSessionId,
