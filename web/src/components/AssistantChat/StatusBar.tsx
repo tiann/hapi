@@ -7,10 +7,11 @@ import {
 } from '@hapi/protocol'
 import type { PermissionModeTone } from '@hapi/protocol'
 import * as Popover from '@radix-ui/react-popover'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
 import type { ConversationStatus } from '@/realtime/types'
 import { getContextBudgetTokens } from '@/chat/modelConfig'
+import { ELAPSED, formatWorkingElapsed } from '@/chat/workingLabel'
 import {
     formatReasoningLabel,
     formatCompactReasoningLabel,
@@ -27,25 +28,6 @@ import {
     getPendingRequestStatusText,
     type PendingRequestEntry
 } from '@/lib/pendingRequests'
-
-// Vibing messages for thinking state
-const VIBING_MESSAGES = [
-    "Accomplishing", "Actioning", "Actualizing", "Baking", "Booping", "Brewing",
-    "Calculating", "Cerebrating", "Channelling", "Churning", "Clauding", "Coalescing",
-    "Cogitating", "Computing", "Combobulating", "Concocting", "Conjuring", "Considering",
-    "Contemplating", "Cooking", "Crafting", "Creating", "Crunching", "Deciphering",
-    "Deliberating", "Determining", "Discombobulating", "Divining", "Doing", "Effecting",
-    "Elucidating", "Enchanting", "Envisioning", "Finagling", "Flibbertigibbeting",
-    "Forging", "Forming", "Frolicking", "Generating", "Germinating", "Hatching",
-    "Herding", "Honking", "Ideating", "Imagining", "Incubating", "Inferring",
-    "Manifesting", "Marinating", "Meandering", "Moseying", "Mulling", "Mustering",
-    "Musing", "Noodling", "Percolating", "Perusing", "Philosophising", "Pontificating",
-    "Pondering", "Processing", "Puttering", "Puzzling", "Reticulating", "Ruminating",
-    "Scheming", "Schlepping", "Shimmying", "Simmering", "Smooshing", "Spelunking",
-    "Spinning", "Stewing", "Sussing", "Synthesizing", "Thinking", "Tinkering",
-    "Transmuting", "Unfurling", "Unravelling", "Vibing", "Wandering", "Whirring",
-    "Wibbling", "Wizarding", "Working", "Wrangling"
-]
 
 const PERMISSION_TONE_CLASSES: Record<PermissionModeTone, string> = {
     neutral: 'text-[var(--app-hint)]',
@@ -64,7 +46,7 @@ function getConnectionStatus(
     voiceStatus: ConversationStatus | undefined,
     backgroundTaskCount: number,
     t: (key: string) => string
-): { text: string; color: string; dotColor: string; isPulsing: boolean; hasPendingRequests: boolean } {
+): { text: string; color: string; dotColor: string; isPulsing: boolean; hasPendingRequests: boolean; isWorking?: boolean } {
     // Voice connecting takes priority
     if (voiceStatus === 'connecting') {
         return {
@@ -98,13 +80,13 @@ function getConnectionStatus(
     }
 
     if (thinking) {
-        const vibingMessage = VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
         return {
-            text: vibingMessage,
+            text: '',
             color: 'text-[#007AFF]',
             dotColor: 'bg-[#007AFF]',
             isPulsing: true,
-            hasPendingRequests: false
+            hasPendingRequests: false,
+            isWorking: true
         }
     }
 
@@ -250,6 +232,32 @@ function InputTranslationChip(props: StatusBarInputTranslation) {
     )
 }
 
+/** Owns the one-second timer, so a tick re-renders only this text. */
+function WorkingLabel(props: { label: string | null | undefined; startedAt: number | null | undefined }) {
+    const [now, setNow] = useState(() => Date.now())
+    const [text, afterElapsed] = props.label?.split(ELAPSED) ?? []
+    const hasElapsed = afterElapsed !== undefined
+    useEffect(() => {
+        if (!hasElapsed) return
+        setNow(Date.now())
+        const timer = window.setInterval(() => setNow(Date.now()), 1000)
+        return () => window.clearInterval(timer)
+    }, [hasElapsed, props.startedAt])
+
+    if (!text) return <span className="sr-only">Working</span>
+    const word = text.trimEnd()
+    return (
+        <span className="flex whitespace-pre">
+            <span className="max-w-[40vw] truncate sm:max-w-64">{word}</span>
+            {hasElapsed ? (
+                <span className="tabular-nums">
+                    {text.slice(word.length)}{formatWorkingElapsed(now - (props.startedAt ?? now))}{afterElapsed}
+                </span>
+            ) : null}
+        </span>
+    )
+}
+
 export function StatusBar(props: {
     inputTranslation?: StatusBarInputTranslation
     active: boolean
@@ -257,6 +265,9 @@ export function StatusBar(props: {
     machineId?: string | null
     thinking: boolean
     agentState: AgentState | null | undefined
+    /** What the agent's own terminal would show now; see getWorkingLabel. */
+    workingLabel?: string | null
+    activeTurnStartedAt?: number | null
     backgroundTaskCount?: number
     contextSize?: number
     contextCacheRead?: number
@@ -458,7 +469,9 @@ export function StatusBar(props: {
                             className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
                         />
                         <span className={`whitespace-nowrap text-xs ${connectionStatus.color}`}>
-                            {connectionStatus.text}
+                            {connectionStatus.isWorking
+                                ? <WorkingLabel label={props.workingLabel} startedAt={props.activeTurnStartedAt} />
+                                : connectionStatus.text}
                         </span>
                     </div>
                 )}

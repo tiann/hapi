@@ -29,6 +29,7 @@ import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
 import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
+import { getWorkingLabel } from '@/chat/workingLabel'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
@@ -1828,6 +1829,30 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
+    // Read only when a turn begins, so the word survives later changes to its start time.
+    const workingWordSeed = useMemo(() => props.session.activeTurnStartedAt ?? 0, [props.session.thinking])
+    // From the full list: the concise view hides the tool that is running.
+    const workingLabel = useMemo(
+        () => props.session.thinking
+            ? getWorkingLabel({
+                flavor: agentFlavor,
+                model: props.session.model ?? null,
+                blocks: reconciled.blocks,
+                metadata: props.session.metadata,
+                startedAt: props.session.activeTurnStartedAt ?? null,
+                wordSeed: workingWordSeed
+            })
+            : null,
+        [
+            props.session.thinking,
+            props.session.model,
+            props.session.metadata,
+            props.session.activeTurnStartedAt,
+            workingWordSeed,
+            agentFlavor,
+            reconciled.blocks
+        ]
+    )
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
             goal: reduced.latestGoal,
@@ -2713,6 +2738,8 @@ function SessionChatInner(props: SessionChatProps) {
                         onVoiceSessionResolved={props.onVoiceSessionResolved}
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
+                        workingLabel={workingLabel}
+                        activeTurnStartedAt={props.session.activeTurnStartedAt}
                         agentState={props.session.agentState}
                         onPendingRequestClick={locatePendingRequest}
                         backgroundTaskCount={props.session.backgroundTaskCount}
