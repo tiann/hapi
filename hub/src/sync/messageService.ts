@@ -509,6 +509,10 @@ export class MessageService {
                 snapshotHeadSeq: snapshotHead?.seq ?? null,
                 snapshotHeadAt: snapshotHead?.at ?? null,
                 hasMore,
+                // ACCEPTED RESIDUAL (declined on #1934)
+                // COUNT(*) stays on every messages page, including empty catch-up.
+                // The scan is index-backed by idx_messages_session, and inspect
+                // already falls back to snapshotHeadSeq when totalCount is absent.
                 totalCount: this.store.messages.countMessages(sessionId)
             }
         }
@@ -544,6 +548,10 @@ export class MessageService {
                     snapshotHeadSeq: snapshotHead?.seq ?? null,
                     snapshotHeadAt: snapshotHead?.at ?? null,
                     hasMore: false,
+                    // ACCEPTED RESIDUAL (declined on #1934)
+                    // COUNT(*) stays on every messages page, including empty catch-up.
+                    // The scan is index-backed by idx_messages_session, and inspect
+                    // already falls back to snapshotHeadSeq when totalCount is absent.
                     totalCount: this.store.messages.countMessages(sessionId)
                 }
             }
@@ -574,6 +582,10 @@ export class MessageService {
                 snapshotHeadSeq: snapshotHead.seq,
                 snapshotHeadAt: snapshotHead.at,
                 hasMore,
+                // ACCEPTED RESIDUAL (declined on #1934)
+                // COUNT(*) stays on every messages page, including empty catch-up.
+                // The scan is index-backed by idx_messages_session, and inspect
+                // already falls back to snapshotHeadSeq when totalCount is absent.
                 totalCount: this.store.messages.countMessages(sessionId)
             }
         }

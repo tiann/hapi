@@ -504,4 +504,71 @@ describe('Session.onSessionFound resume mismatch (#1933)', () => {
 
         expect(session.hasUnmaterializedFreshId(fresh)).toBe(true)
     })
+
+    it('restores awaiting-transcript when the runner supplies the resume id in CLI arguments', () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333'
+        const metadata: Record<string, unknown> = {
+            claudeSessionId: fresh,
+            claudeAwaitingTranscript: true
+        }
+        const session = new Session({
+            api: {} as never,
+            client: {
+                updateMetadata: vi.fn((handler: (meta: Record<string, unknown>) => Record<string, unknown>) => {
+                    Object.assign(metadata, handler(metadata))
+                    return metadata
+                }),
+                keepAlive() {},
+                emitMessagesConsumed() {},
+                sendSessionEvent: vi.fn(),
+                getMetadata: () => metadata
+            } as never,
+            path: '/tmp',
+            logPath: '/tmp/test.log',
+            sessionId: null,
+            claudeArgs: ['--resume', fresh],
+            mcpServers: {},
+            messageQueue: { onBatchConsumed: null } as never,
+            onModeChange: () => {},
+            startedBy: 'runner',
+            startingMode: 'remote',
+            hookSettingsPath: '/tmp/hooks.json'
+        })
+
+        expect(session.hasUnmaterializedFreshId(fresh)).toBe(true)
+    })
+
+    it('does not treat a leftover transcript row from the previous id as materializing a /clear replacement', () => {
+        const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const afterClear = 'dddddddd-4444-4444-8444-444444444444'
+        const { session, metadata } = makeSession({ sessionId: previous })
+
+        session.onSessionFound(previous)
+        session.markFreshMaterialized()
+        session.acceptContextReset(afterClear)
+        session.noteTranscriptMaterialized(previous)
+
+        expect(session.hasUnmaterializedFreshId(afterClear)).toBe(true)
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+        expect(metadata.claudeSessionId).toBe(afterClear)
+
+        session.noteTranscriptMaterialized(afterClear)
+        expect(session.hasUnmaterializedFreshId(afterClear)).toBe(false)
+        expect(metadata.claudeAwaitingTranscript).toBeUndefined()
+    })
+
+    it('marks the next mint as awaiting a transcript after a reset with no replacement id', () => {
+        const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const next = 'eeeeeeee-5555-4555-8555-555555555555'
+        const { session, metadata } = makeSession({ sessionId: previous })
+
+        session.onSessionFound(previous)
+        session.clearSessionId()
+        session.armResumeGuard(null)
+        session.onSessionFound(next)
+
+        expect(session.hasUnmaterializedFreshId(next)).toBe(true)
+        expect(metadata.claudeAwaitingTranscript).toBe(true)
+        expect(metadata.claudeSessionId).toBe(next)
+    })
 })

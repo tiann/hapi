@@ -64,7 +64,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             if (!isImportableClaudeEntry(message)) {
                 return
             }
-            session.noteTranscriptMaterialized()
+            session.noteTranscriptMaterialized(message.sessionId)
             stampContextWindow(message, session.localContextModel)
             // Native JSONL from the local scanner — preserve chain ids (#2853).
             toolResultImages.send(session.client, message, { nativeChainIds: true })

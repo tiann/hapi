@@ -205,6 +205,20 @@ describe('claudeLocalLauncher message filtering', () => {
         expect(getMetadata().summary?.text).toBe('Existing title')
     })
 
+    it('forwards the transcript session id when noting that a row materialized', async () => {
+        const { session } = createSessionStub()
+        await claudeLocalLauncher(session as never)
+
+        harness.scannerOnMessage!({
+            type: 'user',
+            uuid: 'u1',
+            sessionId: 'previous-session-id',
+            message: { role: 'user', content: 'leftover' }
+        })
+
+        expect(session.noteTranscriptMaterialized).toHaveBeenCalledWith('previous-session-id')
+    })
+
     it('filters out invisible system messages', async () => {
         const { session, sentMessages } = createSessionStub()
         await claudeLocalLauncher(session as never)

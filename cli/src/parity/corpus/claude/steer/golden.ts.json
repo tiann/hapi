@@ -578,7 +578,7 @@
                 "event": "message"
               },
               {
-                "contains": "\"claudeSessionId\":",
+                "count": 3,
                 "event": "update-metadata",
                 "result": "success"
               },
@@ -794,84 +794,7 @@
             "sid": "<uuid:1>"
           }
         ]
-      }
-    ],
-    "1/update-state": [
-      {
-        "event": "update-state",
-        "connection": 1,
-        "ack": [
-          {
-            "agentState": {
-              "controlledByUser": false,
-              "startingMode": "remote",
-              "steeringActive": true
-            },
-            "result": "success",
-            "version": 4
-          }
-        ],
-        "ackRequested": true,
-        "args": [
-          {
-            "agentState": {
-              "controlledByUser": false,
-              "startingMode": "remote",
-              "steeringActive": true
-            },
-            "expectedVersion": 3,
-            "sid": "<uuid:1>"
-          }
-        ]
-      }
-    ],
-    "2/others": [
-      {
-        "event": "update-ack",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          {
-            "accepted": true,
-            "removed": false
-          }
-        ]
-      }
-    ],
-    "2/step": [
-      {
-        "event": "step",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          {
-            "expectAck": {
-              "accepted": true,
-              "removed": false
-            },
-            "sendUpdate": {
-              "localId": "local-2",
-              "message": {
-                "content": {
-                  "content": {
-                    "text": "follow up",
-                    "type": "text"
-                  },
-                  "role": "user"
-                },
-                "createdAt": 2,
-                "id": "message-2",
-                "localId": "local-2",
-                "seq": 2
-              },
-              "messageId": "message-2",
-              "t": "retry-queued-message"
-            }
-          }
-        ]
-      }
-    ],
-    "2/update-metadata": [
+      },
       {
         "event": "update-metadata",
         "connection": 1,
@@ -970,6 +893,81 @@
               "version": "<version>"
             },
             "sid": "<uuid:1>"
+          }
+        ]
+      }
+    ],
+    "1/update-state": [
+      {
+        "event": "update-state",
+        "connection": 1,
+        "ack": [
+          {
+            "agentState": {
+              "controlledByUser": false,
+              "startingMode": "remote",
+              "steeringActive": true
+            },
+            "result": "success",
+            "version": 4
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "agentState": {
+              "controlledByUser": false,
+              "startingMode": "remote",
+              "steeringActive": true
+            },
+            "expectedVersion": 3,
+            "sid": "<uuid:1>"
+          }
+        ]
+      }
+    ],
+    "2/others": [
+      {
+        "event": "update-ack",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          {
+            "accepted": true,
+            "removed": false
+          }
+        ]
+      }
+    ],
+    "2/step": [
+      {
+        "event": "step",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          {
+            "expectAck": {
+              "accepted": true,
+              "removed": false
+            },
+            "sendUpdate": {
+              "localId": "local-2",
+              "message": {
+                "content": {
+                  "content": {
+                    "text": "follow up",
+                    "type": "text"
+                  },
+                  "role": "user"
+                },
+                "createdAt": 2,
+                "id": "message-2",
+                "localId": "local-2",
+                "seq": 2
+              },
+              "messageId": "message-2",
+              "t": "retry-queued-message"
+            }
           }
         ]
       }

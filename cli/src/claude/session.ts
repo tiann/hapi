@@ -147,11 +147,11 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.awaitingFreshAdopt = this.durableResumeId == null;
         const persisted = opts.client.getMetadata?.();
         if (
-            typeof opts.sessionId === 'string'
+            typeof this.durableResumeId === 'string'
             && persisted?.claudeAwaitingTranscript === true
-            && persisted.claudeSessionId === opts.sessionId
+            && persisted.claudeSessionId === this.durableResumeId
         ) {
-            this.unmaterializedFreshId = opts.sessionId;
+            this.unmaterializedFreshId = this.durableResumeId;
         }
     }
 
@@ -220,7 +220,14 @@ export class Session extends AgentSessionBase<EnhancedMode> {
      * First transcript write for a fresh mint or /clear replacement. Until this
      * runs, hub reopen must start without --resume if the wrapper has exited.
      */
-    noteTranscriptMaterialized = (): void => {
+    noteTranscriptMaterialized = (transcriptId?: string | null): void => {
+        const incoming = typeof transcriptId === 'string' ? transcriptId.trim() : '';
+        if (incoming.length > 0) {
+            const expected = this.unmaterializedFreshId ?? this.getClaudeResumeSessionId() ?? this.sessionId;
+            if (typeof expected === 'string' && expected.trim().length > 0 && incoming !== expected.trim()) {
+                return;
+            }
+        }
         this.markFreshMaterialized();
     };
 
@@ -357,7 +364,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.durableResumeId = null;
         this.spawnForkRequested = false;
         this.unmaterializedFreshId = null;
-        this.awaitingFreshAdopt = false;
+        this.awaitingFreshAdopt = true;
         this.client.updateMetadata((metadata) => {
             const previous = typeof metadata.claudeSessionId === 'string'
                 ? metadata.claudeSessionId
