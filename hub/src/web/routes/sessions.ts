@@ -1,5 +1,6 @@
 import { compareSessionSummaries } from '@hapi/protocol'
 import {
+    AiSessionSearchRequestSchema,
     ATTACHED_JOB_STALE_MS,
     AcknowledgeModelErrorRequestSchema,
     AttachedJobPatchSchema,
@@ -57,6 +58,12 @@ import type { WebAppEnv } from '../middleware/auth'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'
 import { validateScratchlistAttachmentsForWrite, scratchlistSessionBytesBeforeForPut } from '../../scratchlistAttachments/validate'
 import { TitleSuggestionError } from '../../sync/titleSuggestion'
+import {
+    AiSessionSearchError,
+    resolveAiSearchAgents,
+    runAiSessionSearch
+} from '../../sync/aiSessionSearch'
+import { getSettingsFile, readSettingsOrThrowCached } from '../../config/settings'
 import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import {
     MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES,
@@ -524,6 +531,124 @@ export function createSessionsRoutes(
                         .filter(Boolean)
                 )]
             return respondToSessionContentSearch(c, engine, query, limit, sessionIds)
+        }
+    )
+
+    const readConfiguredAiSearchConfig = async () => {
+        try {
+            const settings = await readSettingsOrThrowCached(getSettingsFile(getConfiguration().dataDir))
+            return {
+                agent: settings.aiSearchAgent ?? 'auto',
+                models: settings.aiSearchModels ?? {}
+            }
+        } catch {
+            return {
+                agent: 'auto' as const,
+                models: {}
+            }
+        }
+    }
+
+    app.get('/sessions/ai-search/agents', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+        const config = await readConfiguredAiSearchConfig()
+        const response = await resolveAiSearchAgents(engine, c.get('namespace'), config.agent, config.models)
+        c.header('Cache-Control', 'no-store')
+        return c.json(response)
+    })
+
+    app.post(
+        '/sessions/ai-search',
+        bodyLimit({
+            maxSize: MAX_CONTENT_SEARCH_REQUEST_BYTES,
+            onError: (c) => c.json({ error: 'AI search request too large' }, 413)
+        }),
+        async (c) => {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) {
+                return engine
+            }
+
+            let rawBody: unknown = null
+            try {
+                rawBody = await c.req.json()
+            } catch (error) {
+                if (error instanceof Error && error.name === 'BodyLimitError') {
+                    return c.json({ error: 'AI search request too large' }, 413)
+                }
+                rawBody = null
+            }
+
+            const parsed = AiSessionSearchRequestSchema.safeParse(rawBody)
+            if (!parsed.success) {
+                return c.json({ error: 'Invalid AI search request' }, 400)
+            }
+
+            const namespace = c.get('namespace')
+            const config = await readConfiguredAiSearchConfig()
+            const configuredAgent = parsed.data.agent ?? config.agent
+            try {
+                const outcome = await runAiSessionSearch(engine, {
+                    namespace,
+                    query: parsed.data.query,
+                    limit: parsed.data.limit,
+                    sessionIds: parsed.data.sessionIds,
+                    configuredAgent,
+                    configuredModels: config.models,
+                    model: parsed.data.model,
+                    signal: c.req.raw.signal
+                })
+                const matchedIds = outcome.results.map((item) => item.session.id)
+                const scheduledCounts = engine.getFutureScheduledMessageCounts(matchedIds)
+                const nextScheduledAt = engine.getNextScheduledAtBySessionIds(matchedIds)
+                const attachedJobVersions = new Map(
+                    matchedIds.map((id) => [id, engine.allocateAttachedJobVersion(id)])
+                )
+                const attachedJobs = engine.getPrimaryAttachedJobsBySessionIds(matchedIds)
+                return c.json({
+                    query: outcome.query,
+                    agent: outcome.agent,
+                    model: outcome.model,
+                    machineId: outcome.machineId,
+                    keywords: outcome.keywords,
+                    candidateCount: outcome.candidateCount,
+                    contentMatchCount: outcome.contentMatchCount,
+                    results: outcome.results.map((item) => {
+                        const summary = toSessionSummary(item.session, {
+                            attachedJob: attachedJobs.get(item.session.id) ?? null,
+                            attachedJobUpdatedAt: attachedJobVersions.get(item.session.id) ?? 0
+                        })
+                        return {
+                            session: {
+                                ...summary,
+                                futureScheduledMessageCount: scheduledCounts.get(item.session.id) ?? 0,
+                                nextScheduledAt: nextScheduledAt.get(item.session.id) ?? null
+                            },
+                            score: item.score,
+                            reason: item.reason,
+                            match: item.match
+                                ? {
+                                    messageId: item.match.messageId,
+                                    role: item.match.role,
+                                    seq: item.match.seq,
+                                    createdAt: item.match.createdAt,
+                                    snippet: item.match.snippet,
+                                    truncated: item.match.truncated
+                                }
+                                : null
+                        }
+                    })
+                })
+            } catch (error) {
+                if (error instanceof AiSessionSearchError) {
+                    return c.json({ error: error.message, code: error.code }, error.status)
+                }
+                const message = error instanceof Error ? error.message : 'AI session search failed'
+                return c.json({ error: message, code: 'failed' }, 502)
+            }
         }
     )
 

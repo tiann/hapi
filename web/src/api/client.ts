@@ -48,6 +48,9 @@ import type {
     SessionTitleSuggestionResponse,
     ScratchlistSessionIdsResponse,
     SessionsResponse,
+    AiSearchAgentSetting,
+    AiSearchAgentsResponse,
+    AiSessionSearchResponse,
     SessionContentSearchResponse
 } from '@/types/api'
 import type {
@@ -639,6 +642,37 @@ export class ApiClient {
         return await this.request<SessionContentSearchResponse>(
             `/api/sessions/content-search?${params.toString()}`,
             { signal }
+        )
+    }
+
+    async getAiSearchAgents(signal?: AbortSignal): Promise<AiSearchAgentsResponse> {
+        return await this.request<AiSearchAgentsResponse>(
+            '/api/sessions/ai-search/agents',
+            { signal }
+        )
+    }
+
+    async aiSearchSessions(
+        query: string,
+        options: {
+            limit?: number
+            sessionIds?: readonly string[]
+            agent?: AiSearchAgentSetting
+            signal?: AbortSignal
+        } = {}
+    ): Promise<AiSessionSearchResponse> {
+        return await this.request<AiSessionSearchResponse>(
+            '/api/sessions/ai-search',
+            {
+                method: 'POST',
+                signal: options.signal,
+                body: JSON.stringify({
+                    query: query.trim(),
+                    ...(options.limit !== undefined ? { limit: options.limit } : {}),
+                    ...(options.sessionIds !== undefined ? { sessionIds: [...new Set(options.sessionIds)] } : {}),
+                    ...(options.agent !== undefined ? { agent: options.agent } : {})
+                })
+            }
         )
     }
 

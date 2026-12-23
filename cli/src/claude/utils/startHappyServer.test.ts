@@ -132,6 +132,7 @@ describe('startHappyServer skill_lookup', () => {
         const tools = await mcp.listTools()
 
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'ai_search_sessions',
             'change_title',
             'display_image',
             'display_media',
@@ -497,6 +498,7 @@ describe('startHappyServer skill_lookup', () => {
             'display_media',
             'list_peers',
             'search_peers',
+            'ai_search_sessions',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -504,6 +506,7 @@ describe('startHappyServer skill_lookup', () => {
             'session_waiting',
         ])
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+            'ai_search_sessions',
             'display_image',
             'display_media',
             'display_video',
@@ -1182,6 +1185,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'display_media',
             'list_peers',
             'search_peers',
+            'ai_search_sessions',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -1197,6 +1201,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'mcp__hapi__session_waiting',
             'mcp__hapi__skill_lookup'
         ])
+        expect(toClaudeAllowedHapiMcpTools(['ai_search_sessions'])).not.toContain('mcp__hapi__ai_search_sessions')
         expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
         expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__hapi__display_media')
     })

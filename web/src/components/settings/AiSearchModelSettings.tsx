@@ -1,0 +1,139 @@
+import type {
+    AiSearchAgent,
+    AiSearchAgentSetting,
+    AiSearchAgentStatus,
+    AiSearchModels
+} from '@hapi/protocol'
+import type { ApiClient } from '@/api/client'
+import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
+import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
+import { useTranslation } from '@/lib/use-translation'
+
+type ModelOption = { value: string; label: string }
+
+export function AiSearchModelSettings(props: {
+    api: ApiClient | null
+    configuredAgent: AiSearchAgentSetting
+    resolvedAgent: AiSearchAgent | null
+    agents: readonly AiSearchAgentStatus[]
+    models: AiSearchModels
+    disabled: boolean
+    onChangeModel: (agent: AiSearchAgent, model: string) => void
+}) {
+    const { t } = useTranslation()
+
+    const activeAgent: AiSearchAgent | null = props.configuredAgent === 'auto'
+        ? props.resolvedAgent
+        : props.configuredAgent
+    const activeStatus = activeAgent
+        ? props.agents.find((entry) => entry.agent === activeAgent)
+        : undefined
+    const machineId = activeStatus?.available ? (activeStatus.machineId ?? null) : null
+
+    const claudeModels = useClaudeModels({
+        api: props.api,
+        machineId,
+        enabled: Boolean(activeAgent === 'claude' && machineId)
+    })
+    const piModels = usePiModelsForMachine({
+        api: props.api,
+        machineId,
+        enabled: Boolean(activeAgent === 'pi' && machineId)
+    })
+
+    if (!activeAgent) {
+        return null
+    }
+
+    if (activeAgent === 'provider') {
+        const configuredModel = props.models.provider ?? activeStatus?.model ?? ''
+        return (
+            <div
+                data-testid="ai-search-model-settings"
+                className="flex flex-col gap-1.5 border-t border-[var(--app-border)] px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+            >
+                <div className="min-w-0">
+                    <div className="text-sm font-medium text-[var(--app-fg)]">
+                        {t('settings.general.aiSearch.model.selectLabel', { agent: activeAgent })}
+                    </div>
+                    <div className="text-xs text-[var(--app-hint)]">
+                        {t('settings.general.aiSearch.model.providerHint')}
+                    </div>
+                </div>
+                <div
+                    data-testid="ai-search-model-provider"
+                    className="shrink-0 truncate rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2.5 py-1.5 text-sm text-[var(--app-fg)] sm:max-w-64"
+                >
+                    {configuredModel || t('settings.general.aiSearch.model.cliDefault')}
+                </div>
+            </div>
+        )
+    }
+
+    let options: ModelOption[] = []
+    let loading = false
+
+    if (activeAgent === 'claude') {
+        options = claudeModels.availableModels.map((item) => ({
+            value: item.value,
+            label: item.displayName ? `${item.displayName} (${item.value})` : item.value
+        }))
+    } else if (activeAgent === 'pi') {
+        options = piModels.availableModels.map((item) => {
+            const value = item.provider ? `${item.provider}/${item.modelId}` : item.modelId
+            return {
+                value,
+                label: item.name ? `${item.name} (${value})` : value
+            }
+        })
+        loading = piModels.isLoading
+    }
+
+    const value = props.models[activeAgent] ?? ''
+    const hasCurrent = !value || options.some((opt) => opt.value === value)
+    const selectOptions = hasCurrent
+        ? options
+        : [{ value, label: value }, ...options]
+
+    return (
+        <div
+            data-testid="ai-search-model-settings"
+            className="flex flex-col gap-1.5 border-t border-[var(--app-border)] px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+        >
+            <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-sm font-medium text-[var(--app-fg)]">
+                    <span>{t('settings.general.aiSearch.model.selectLabel', { agent: activeAgent })}</span>
+                    {!activeStatus?.available ? (
+                        <span className="rounded bg-[var(--app-subtle-bg)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--app-hint)]">
+                            {t('settings.general.aiSearch.model.unavailable')}
+                        </span>
+                    ) : null}
+                </div>
+                <div className="text-xs text-[var(--app-hint)]">
+                    {loading
+                        ? t('settings.general.aiSearch.model.loading')
+                        : options.length > 0
+                            ? t('settings.general.aiSearch.model.tip')
+                            : t('settings.general.aiSearch.model.defaultOnly')}
+                </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2 sm:w-64">
+                <select
+                    aria-label={t('settings.general.aiSearch.model.selectLabel', { agent: activeAgent })}
+                    data-testid={`ai-search-model-${activeAgent}`}
+                    value={value}
+                    disabled={props.disabled}
+                    onChange={(event) => props.onChangeModel(activeAgent, event.target.value)}
+                    className="w-full min-w-0 rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-sm text-[var(--app-fg)] outline-none focus:border-[var(--app-link)] disabled:opacity-50"
+                >
+                    <option value="">{t('settings.general.aiSearch.model.cliDefault')}</option>
+                    {selectOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                        </option>
+                    ))}
+                </select>
+            </div>
+        </div>
+    )
+}

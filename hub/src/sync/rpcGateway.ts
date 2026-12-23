@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
+    AI_SEARCH_DEFAULT_TIMEOUT_MS,
+    RunAiSearchPromptResponseSchema,
+    type RunAiSearchPromptRequest,
+    type RunAiSearchPromptResponse
+} from '@hapi/protocol'
+import {
     UsageQueryResultSchema,
     UsageQuerySettingsResponseSchema,
     type UsageQueryAgent,
@@ -433,6 +439,22 @@ export class RpcGateway {
     async getAgentAvailability(machineId: string): Promise<AgentAvailabilityResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.AgentAvailability, {})
         return AgentAvailabilityResponseSchema.parse(result)
+    }
+
+    async runAiSearchPrompt(
+        machineId: string,
+        request: RunAiSearchPromptRequest,
+        timeoutMs: number = AI_SEARCH_DEFAULT_TIMEOUT_MS + 5_000,
+        signal?: AbortSignal
+    ): Promise<RunAiSearchPromptResponse> {
+        const result = await this.machineRpc(
+            machineId,
+            RPC_METHODS.RunAiSearchPrompt,
+            request,
+            timeoutMs,
+            signal
+        )
+        return RunAiSearchPromptResponseSchema.parse(result)
     }
 
     async getUsageQuerySettings(machineId: string, agent: UsageQueryAgent): Promise<RpcUsageQuerySettingsResponse> {

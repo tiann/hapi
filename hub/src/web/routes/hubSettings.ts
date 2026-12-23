@@ -1,5 +1,12 @@
 import { Hono } from 'hono'
-import { UpdateHubSettingsRequestSchema, type HubSettingsResponse } from '@hapi/protocol'
+import {
+    AI_SEARCH_AGENTS,
+    UpdateHubSettingsRequestSchema,
+    normalizeAiSearchModel,
+    normalizeAiSearchModels,
+    type AiSearchAgentSetting,
+    type HubSettingsResponse
+} from '@hapi/protocol'
 import { mergePeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import {
     agentTitlePolicyFromSettings,
@@ -20,6 +27,14 @@ import type { WebAppEnv } from '../middleware/auth'
 
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
+function normalizeAiSearchAgentSetting(value: unknown): AiSearchAgentSetting {
+    if (value === 'auto') return 'auto'
+    if (typeof value === 'string' && (AI_SEARCH_AGENTS as readonly string[]).includes(value)) {
+        return value as AiSearchAgentSetting
+    }
+    return 'auto'
+}
+
 /** Pure serializer — no runtime mutations (PUT must not apply policy pre-commit). */
 function serializeHubSettings(settings: Settings): HubSettingsResponse {
     return {
@@ -29,6 +44,8 @@ function serializeHubSettings(settings: Settings): HubSettingsResponse {
         translateInputByDefault: settings.translateInputByDefault === true,
         followUpDefault: settings.followUpDefault === 'queue' ? 'queue' : 'steer',
         agentTitlePolicy: agentTitlePolicyFromSettings(settings),
+        aiSearchAgent: normalizeAiSearchAgentSetting(settings.aiSearchAgent),
+        aiSearchModels: normalizeAiSearchModels(settings.aiSearchModels),
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
     }
 }
@@ -69,7 +86,9 @@ export function createHubSettingsRoutes(
             parsed.data.autoBridgeTransientModelErrors,
             parsed.data.translateInputByDefault,
             parsed.data.followUpDefault,
-            parsed.data.agentTitlePolicy
+            parsed.data.agentTitlePolicy,
+            parsed.data.aiSearchAgent,
+            parsed.data.aiSearchModels
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
             return c.json({ error: 'Update one hub setting per request' }, 400)
@@ -120,6 +139,24 @@ export function createHubSettingsRoutes(
             }
             if (parsed.data.agentTitlePolicy !== undefined) {
                 settings.agentTitlePolicy = normalizeAgentTitlePolicy(parsed.data.agentTitlePolicy)
+            }
+            if (parsed.data.aiSearchAgent !== undefined) {
+                settings.aiSearchAgent = normalizeAiSearchAgentSetting(parsed.data.aiSearchAgent)
+            }
+            if (parsed.data.aiSearchModels !== undefined) {
+                const nextModels = { ...normalizeAiSearchModels(current.aiSearchModels) }
+                for (const agent of AI_SEARCH_AGENTS) {
+                    if (Object.prototype.hasOwnProperty.call(parsed.data.aiSearchModels, agent)) {
+                        const raw = parsed.data.aiSearchModels[agent]
+                        const normalized = normalizeAiSearchModel(raw)
+                        if (normalized) {
+                            nextModels[agent] = normalized
+                        } else {
+                            delete nextModels[agent]
+                        }
+                    }
+                }
+                settings.aiSearchModels = nextModels
             }
             if (parsed.data.peerSpawnDefaults !== undefined) {
                 settings.peerSpawnDefaults = applyPeerSpawnDefaultsPatch(

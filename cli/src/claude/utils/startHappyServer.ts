@@ -23,6 +23,7 @@ import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
+import { aiSearchSessions, formatAiSearchSessionsResult } from "@/modules/aiSessionSearch/aiSearchSessions";
 import { resolveSkill } from "@/modules/common/skills";
 import {
     SESSION_NAME_MAX_LENGTH,
@@ -114,6 +115,7 @@ export type HapiMcpToolName =
     | 'display_links'
     | 'list_peers'
     | 'search_peers'
+    | 'ai_search_sessions'
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
@@ -362,6 +364,7 @@ export function resolveMcpSpawnPeerCwd(options: {
 const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_media',
     'display_video',
+    'ai_search_sessions',
     'ping_peer',
     'inspect_peer',
     'spawn_peer'
@@ -593,6 +596,15 @@ function createHapiMcpServer(
         ),
         limit: z.number().int().min(1).max(100).optional().describe(
             'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+        ),
+    });
+
+    const aiSearchSessionsInputSchema: z.ZodTypeAny = z.object({
+        query: z.string().trim().min(1).max(500).describe(
+            'Natural-language description or keywords for finding historical HAPI sessions across metadata and indexed message content.'
+        ),
+        limit: z.number().int().min(1).max(50).optional().describe(
+            'Max sessions to return (default 15, max 50).'
         ),
     });
 
@@ -1179,6 +1191,49 @@ function createHapiMcpServer(
                 };
             }
         });
+
+        registerTool('ai_search_sessions', {
+            description: 'Use single-turn AI ranking over historical HAPI sessions (metadata plus FTS5 message content index) to find sessions matching a natural-language query. Returns ranked session IDs with short match reasons and relevant message snippets.',
+            title: 'AI Search Sessions',
+            inputSchema: aiSearchSessionsInputSchema,
+        }, async (args: { query: string; limit?: number }) => {
+            logger.debug('[hapiMCP] ai_search_sessions');
+            try {
+                const limit = args.limit ?? 15;
+                const response = await aiSearchSessions({
+                    query: args.query,
+                    limit: Math.min(50, limit + 1),
+                });
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: formatAiSearchSessionsResult(response, {
+                                excludeSessionId: client.sessionId,
+                                maxRows: limit,
+                            }),
+                        },
+                    ],
+                    isError: false,
+                };
+            } catch (error) {
+                const message = error instanceof PingPeerError
+                    ? error.message
+                    : error instanceof Error
+                        ? error.message
+                        : String(error);
+                logger.debug('[hapiMCP] ai_search_sessions failed');
+                return {
+                    content: [
+                        {
+                            type: 'text' as const,
+                            text: `Failed to AI-search sessions: ${message}`,
+                        },
+                    ],
+                    isError: true,
+                };
+            }
+        });
     }
 
 
@@ -1264,7 +1319,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames.push(buildDisplayLinksToolName(client.sessionId));
     }
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'ai_search_sessions', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }

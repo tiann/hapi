@@ -5,6 +5,7 @@ import {
     getPermissionModesForFlavor,
     getPermissionModeLabel,
     type AgentFlavor,
+    type AiSearchAgent,
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
@@ -12,6 +13,7 @@ import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
+import { AiSearchModelSettings } from '@/components/settings/AiSearchModelSettings'
 import { PasskeySettings } from '@/components/settings/PasskeySettings'
 import { PeerDefaultModels } from '@/components/settings/PeerDefaultModels'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
@@ -61,6 +63,17 @@ export default function SettingsGeneralPage() {
         retry: false,
     })
 
+    const aiSearchAgentsQuery = useQuery({
+        queryKey: queryKeys.aiSearchAgents,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getAiSearchAgents()
+        },
+        enabled: Boolean(api) && isOwner,
+        staleTime: 15_000,
+        retry: false,
+    })
+
     const hubSettingsMutation = useMutation({
         // Each response is a full snapshot, so PUTs run one at a time in edit order.
         scope: { id: 'hub-settings' },
@@ -70,11 +83,28 @@ export default function SettingsGeneralPage() {
         },
         onSuccess: (data) => {
             queryClient.setQueryData(queryKeys.hubSettings, data)
+            void queryClient.invalidateQueries({ queryKey: queryKeys.aiSearchAgents })
         },
     })
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
+    const aiSearchAgents = aiSearchAgentsQuery.data?.agents ?? []
+    const aiSearchAvailableAgents = aiSearchAgents.filter((entry) => entry.available)
+    const aiSearchResolvedAgent = aiSearchAgentsQuery.data?.resolvedAgent ?? null
+    const aiSearchAnyAvailable = aiSearchAvailableAgents.length > 0
+    const aiSearchChoiceOptions: Array<{ value: AiSearchAgent; label: string }> =
+        aiSearchAvailableAgents.map((entry) => ({ value: entry.agent, label: entry.agent }))
+    const configuredAiSearchAgent = hubSettingsQuery.data?.aiSearchAgent
+    const selectedAiSearchAgent: AiSearchAgent | null =
+        configuredAiSearchAgent && configuredAiSearchAgent !== 'auto'
+            ? configuredAiSearchAgent
+            : (aiSearchResolvedAgent ?? aiSearchAvailableAgents[0]?.agent ?? null)
+    const aiSearchColumns: 2 | 3 | 4 = aiSearchChoiceOptions.length === 4
+        ? 4
+        : aiSearchChoiceOptions.length <= 2
+            ? 2
+            : 3
     const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
@@ -188,6 +218,56 @@ export default function SettingsGeneralPage() {
                         />
                     ) : null}
                 </SettingsSection>
+            ) : null}
+            {isOwner ? (
+                <div id="ai-search">
+                    <SettingsSection
+                        title={t('settings.general.aiSearch.title')}
+                        description={t('settings.general.aiSearch.description')}
+                    >
+                        {hubSettingsQuery.data ? (
+                            aiSearchChoiceOptions.length > 0 && selectedAiSearchAgent ? (
+                                <>
+                                    <SettingsChoiceGroup
+                                        hideLabel
+                                        label={t('settings.general.aiSearch.agent.label')}
+                                        description={t('settings.general.aiSearch.agent.desc')}
+                                        value={selectedAiSearchAgent}
+                                        options={aiSearchChoiceOptions}
+                                        columns={aiSearchColumns}
+                                        onChange={(value) => {
+                                            if (hubSettingsMutation.isPending) return
+                                            hubSettingsMutation.mutate({
+                                                aiSearchAgent: value as AiSearchAgent
+                                            })
+                                        }}
+                                    />
+                                    <AiSearchModelSettings
+                                        api={api}
+                                        configuredAgent={selectedAiSearchAgent}
+                                        resolvedAgent={aiSearchResolvedAgent}
+                                        agents={aiSearchAgents}
+                                        models={hubSettingsQuery.data.aiSearchModels ?? {}}
+                                        disabled={hubSettingsMutation.isPending}
+                                        onChangeModel={(agent, model) => {
+                                            hubSettingsMutation.mutate({
+                                                aiSearchModels: { [agent]: model }
+                                            })
+                                        }}
+                                    />
+                                </>
+                            ) : (
+                                <div className="px-3 py-3 text-sm text-[var(--app-hint)]">
+                                    {aiSearchAgentsQuery.isLoading
+                                        ? t('settings.general.aiSearch.model.loading')
+                                        : aiSearchAnyAvailable
+                                            ? t('settings.general.aiSearch.agent.desc')
+                                            : t('settings.general.aiSearch.agent.noneAvailable')}
+                                </div>
+                            )
+                        ) : null}
+                    </SettingsSection>
+                </div>
             ) : null}
             {isOwner ? (
                 <SettingsSection

@@ -191,6 +191,8 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         translateInputByDefault: true,
         followUpDefault: 'queue',
         agentTitlePolicy: 'name_once',
+        aiSearchAgent: 'claude',
+        aiSearchModels: { claude: 'sonnet' },
         peerSpawnDefaults: { agent: 'claude' },
         sessionStartTimeoutMs: 60_000
     }

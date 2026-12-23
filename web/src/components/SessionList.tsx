@@ -2,7 +2,7 @@ import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
-import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
+import type { AiSessionSearchResponse, SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
@@ -1269,6 +1269,28 @@ function ScopeContentIcon(props: { className?: string }) {
     )
 }
 
+/** AI scope: sparkles glyph for single-turn AI search over sessions and index. */
+function ScopeAiIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+            aria-hidden="true"
+        >
+            <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2Z" />
+            <path d="M19 3v3M20.5 4.5h-3" />
+        </svg>
+    )
+}
+
 function PlusIcon(props: { className?: string }) {
     return (
         <svg
@@ -1569,8 +1591,10 @@ export function SessionListSearch(props: {
     expanded: boolean
     onExpandedChange: (expanded: boolean) => void
     showDateFilter?: boolean
-    searchMode?: 'metadata' | 'content'
-    onSearchModeChange?: (mode: 'metadata' | 'content') => void
+    searchMode?: 'metadata' | 'content' | 'ai'
+    onSearchModeChange?: (mode: 'metadata' | 'content' | 'ai') => void
+    onSubmitAiSearch?: () => void
+    aiSearchLoading?: boolean
     searchMatchMode?: SessionSearchMode
     onSearchMatchModeChange?: (mode: SessionSearchMode) => void
     /** Minimum width of icon + clear. Query text may shrink; these may not. */
@@ -1589,6 +1613,7 @@ export function SessionListSearch(props: {
     const collapsedButtonRef = useRef<HTMLButtonElement>(null)
     const scopeButtonRef = useRef<HTMLButtonElement>(null)
     const scopeFue = useFue('session-list-search-scope')
+    const aiSearchFue = useFue('session-list-ai-search')
 
     const [datePickerOpen, setDatePickerOpen] = useState(false)
     const dateButtonRef = useRef<HTMLButtonElement>(null)
@@ -1698,17 +1723,27 @@ export function SessionListSearch(props: {
     const canChangeSearchMatchMode = Boolean(props.onSearchMatchModeChange)
     const searchLabel = searchMode === 'content'
         ? t('sessions.search.content.placeholder')
-        : t('sessions.search.open')
+        : searchMode === 'ai'
+            ? t('sessions.search.ai.placeholder')
+            : t('sessions.search.open')
 
-    // Metadata/content scope is a two-state toggle; include/exclude is an
-    // orthogonal metadata-search control and is hidden while searching content.
-    const otherSearchMode = searchMode === 'content' ? 'metadata' : 'content'
+    // Cycle metadata -> content -> ai -> metadata. Include/exclude is an
+    // orthogonal metadata-search control and is hidden outside metadata mode.
+    const otherSearchMode = searchMode === 'metadata'
+        ? 'content'
+        : searchMode === 'content'
+            ? 'ai'
+            : 'metadata'
     const scopeHint = t('sessions.search.scope.' + searchMode + '.description')
         + '. '
         + t('sessions.search.scope.switch', {
             scope: t('sessions.search.scope.' + otherSearchMode + '.name'),
         })
-    const ScopeIcon = searchMode === 'content' ? ScopeContentIcon : ScopeMetadataIcon
+    const ScopeIcon = searchMode === 'content'
+        ? ScopeContentIcon
+        : searchMode === 'ai'
+            ? ScopeAiIcon
+            : ScopeMetadataIcon
 
     const renderSearchScope = () => canSearchContent ? (
         <>
@@ -1718,7 +1753,11 @@ export function SessionListSearch(props: {
                 data-testid="session-list-search-scope"
                 data-search-scope={searchMode}
                 onClick={() => {
-                    scopeFue.engage()
+                    if (otherSearchMode === 'ai') {
+                        aiSearchFue.engage()
+                    } else {
+                        scopeFue.engage()
+                    }
                     props.onSearchModeChange?.(otherSearchMode)
                 }}
                 // Hit target matches the clear endcap so the scope is as tappable
@@ -1727,7 +1766,7 @@ export function SessionListSearch(props: {
                     'session-list-search-scope relative flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center',
                     'border-r border-[var(--app-border)] transition-colors',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset',
-                    searchMode === 'content'
+                    searchMode === 'content' || searchMode === 'ai'
                         ? 'bg-[var(--app-subtle-bg)] text-[var(--app-link)] hover:bg-[var(--app-secondary-bg)]'
                         : 'text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
                 )}
@@ -1735,9 +1774,9 @@ export function SessionListSearch(props: {
                 aria-label={scopeHint}
             >
                 <ScopeIcon className="h-5 w-5 shrink-0" />
-                {scopeFue.status !== 'acknowledged' ? (
+                {scopeFue.status !== 'acknowledged' || aiSearchFue.status === 'unseen' ? (
                     <FueDot
-                        pulsing={scopeFue.status === 'unseen'}
+                        pulsing={scopeFue.status === 'unseen' || aiSearchFue.status === 'unseen'}
                         ariaLabel={t('fue.newFeatureDot')}
                     />
                 ) : null}
@@ -1747,6 +1786,26 @@ export function SessionListSearch(props: {
                     title={t('sessions.search.scope.fueTitle')}
                     body={t('sessions.search.scope.fueBody')}
                     onDismiss={scopeFue.dismiss}
+                    dismissLabel={t('fue.gotIt')}
+                    closeAriaLabel={t('fue.closeAriaLabel')}
+                    anchorRef={scopeButtonRef}
+                />
+            ) : aiSearchFue.status === 'engaging' ? (
+                <FueCallout
+                    title={t('sessions.search.ai.fueTitle')}
+                    body={(
+                        <div className="space-y-1.5">
+                            <p>{t('sessions.search.ai.fueBody')}</p>
+                            <a
+                                href="/settings/general#ai-search"
+                                onClick={() => aiSearchFue.dismiss()}
+                                className="inline-block font-medium text-[var(--app-link)] underline underline-offset-2"
+                            >
+                                {t('sessions.search.ai.configureLink')}
+                            </a>
+                        </div>
+                    )}
+                    onDismiss={aiSearchFue.dismiss}
                     dismissLabel={t('fue.gotIt')}
                     closeAriaLabel={t('fue.closeAriaLabel')}
                     anchorRef={scopeButtonRef}
@@ -1880,7 +1939,9 @@ export function SessionListSearch(props: {
                               */}
                             {hasTextQuery && searchMode === 'content'
                                 ? <ScopeContentIcon className="h-5 w-5 shrink-0" />
-                                : <SearchIcon className="h-5 w-5 shrink-0" />}
+                                : hasTextQuery && searchMode === 'ai'
+                                    ? <ScopeAiIcon className="h-5 w-5 shrink-0" />
+                                    : <SearchIcon className="h-5 w-5 shrink-0" />}
                         </span>
                         {hasTextQuery ? (
                             <span className="min-w-0 truncate text-xs font-medium">{props.value}</span>
@@ -1946,13 +2007,37 @@ export function SessionListSearch(props: {
                     type="search"
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
+                    onKeyDown={(event) => {
+                        if (searchMode === 'ai' && event.key === 'Enter') {
+                            event.preventDefault()
+                            props.onSubmitAiSearch?.()
+                        }
+                    }}
                     placeholder={searchMode === 'content'
                         ? t('sessions.search.content.placeholder')
-                        : t('sessions.search.placeholder')}
+                        : searchMode === 'ai'
+                            ? t('sessions.search.ai.placeholder')
+                            : t('sessions.search.placeholder')}
                     aria-label={searchLabel}
                     title={searchLabel}
                     className="min-w-0 flex-1 appearance-none bg-transparent px-2 py-1.5 text-sm text-[var(--app-fg)] outline-none placeholder:text-[var(--app-hint)] [text-overflow:ellipsis] [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden"
                 />
+
+                {searchMode === 'ai' && props.value.trim().length > 0 ? (
+                    <button
+                        type="button"
+                        data-testid="session-list-ai-search-submit"
+                        disabled={props.aiSearchLoading}
+                        onClick={() => props.onSubmitAiSearch?.()}
+                        className="flex min-h-[48px] min-w-[44px] shrink-0 items-center justify-center border-l border-[var(--app-border)] text-[var(--app-link)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset"
+                        title={t('sessions.search.ai.submit')}
+                        aria-label={t('sessions.search.ai.submit')}
+                    >
+                        {props.aiSearchLoading
+                            ? <LoaderIcon className="h-4 w-4 animate-spin" />
+                            : <ScopeAiIcon className="h-4 w-4" />}
+                    </button>
+                ) : null}
 
                 {showDateFilter ? renderDateButton('embedded') : null}
 
@@ -3051,11 +3136,16 @@ export function SessionList(props: {
     const { machineFilter, setMachineFilter } = useSessionListMachineFilter()
     const showDetailedStatus = sessionListStatusMode === 'detailed'
     const [searchQuery, setSearchQuery] = useState('')
-    const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
+    const [searchMode, setSearchMode] = useState<'metadata' | 'content' | 'ai'>('metadata')
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
+    const [aiSearchResponse, setAiSearchResponse] = useState<AiSessionSearchResponse | null>(null)
+    const [aiSearchLoading, setAiSearchLoading] = useState(false)
+    const [aiSearchError, setAiSearchError] = useState<string | null>(null)
+    const [aiSearchSubmittedQuery, setAiSearchSubmittedQuery] = useState<string | null>(null)
+    const aiSearchAbortRef = useRef<AbortController | null>(null)
     const [searchExpanded, setSearchExpanded] = useState(false)
     const [customStart, setCustomStart] = useState('')
     const [customEnd, setCustomEnd] = useState('')
@@ -3212,6 +3302,10 @@ export function SessionList(props: {
     const isFiltering = ephemeralFilter || listView.unreadOnly
 
     const contentSearchActive = searchMode === 'content' && normalizedQuery.length > 0
+    const aiSearchActive = searchMode === 'ai' && normalizedQuery.length > 0
+    const aiSearchHasSubmittedCurrent = aiSearchActive
+        && aiSearchSubmittedQuery !== null
+        && aiSearchSubmittedQuery === normalizedQuery
     const contentSearchReady = contentSearchActive
         && Array.from(normalizedQuery).length >= MIN_CONTENT_SEARCH_QUERY_LENGTH
     const contentSearchHasIncompleteResults = contentSearchActive
@@ -3283,7 +3377,7 @@ export function SessionList(props: {
         () => new Set(allSessions.map(session => formatDateValue(new Date(session.updatedAt)))),
         [allSessions]
     )
-    const hasTextQuery = normalizedQuery.length > 0 && !contentSearchActive
+    const hasTextQuery = normalizedQuery.length > 0 && !contentSearchActive && !aiSearchActive
     const timeScopedSessions = useMemo(
         () => timeRange === null
             ? allSessions
@@ -3320,6 +3414,17 @@ export function SessionList(props: {
                     : byStatus
                 return unreadFiltered.filter(session => sessionMatchesTimeRange(session, timeRange, filterExemptId))
             }
+            if (aiSearchActive) {
+                const results = (aiSearchHasSubmittedCurrent ? (aiSearchResponse?.results ?? []) : []).map(
+                    (result) => sessionsById.get(result.session.id) ?? result.session
+                )
+                const prepared = prepareSidebarSessions(results, filterExemptId)
+                const byStatus = filterSessionsForListStatus(prepared, listView.status, filterExemptId)
+                const unreadFiltered = listView.unreadOnly
+                    ? filterUnreadSessionsOnly(byStatus, isSessionUnread, filterExemptId)
+                    : byStatus
+                return unreadFiltered.filter(session => sessionMatchesTimeRange(session, timeRange, filterExemptId))
+            }
             if (!isFiltering) return allSessions
             const matched = searchMatchMode === 'exclude'
                 ? timeScopedSessions.filter(session => sessionMatchesSearchMode(
@@ -3340,29 +3445,52 @@ export function SessionList(props: {
             }
             return matched
         },
-        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
+        [allSessions, aiSearchActive, aiSearchHasSubmittedCurrent, aiSearchResponse, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
+        if (aiSearchActive && aiSearchHasSubmittedCurrent) {
+            for (const result of aiSearchResponse?.results ?? []) {
+                const parts = [result.reason, result.match?.snippet].filter(Boolean)
+                if (parts.length > 0) {
+                    snippets.set(result.session.id, parts.join(' — '))
+                }
+            }
+            return snippets
+        }
         for (const result of contentSearchResponse?.results ?? []) {
             snippets.set(result.session.id, result.match.snippet)
         }
         return snippets
-    }, [contentSearchResponse])
+    }, [aiSearchActive, aiSearchHasSubmittedCurrent, aiSearchResponse, contentSearchResponse])
     const contentTargetMessageIdBySessionId = useMemo(() => {
         const messageIds = new Map<string, string>()
+        if (aiSearchActive && aiSearchHasSubmittedCurrent) {
+            for (const result of aiSearchResponse?.results ?? []) {
+                if (result.match?.messageId) {
+                    messageIds.set(result.session.id, result.match.messageId)
+                }
+            }
+            return messageIds
+        }
         for (const result of contentSearchResponse?.results ?? []) {
             messageIds.set(result.session.id, result.match.messageId)
         }
         return messageIds
-    }, [contentSearchResponse])
+    }, [aiSearchActive, aiSearchHasSubmittedCurrent, aiSearchResponse, contentSearchResponse])
     const contentSearchTruncatedBySessionId = useMemo(() => {
         const truncated = new Set<string>()
+        if (aiSearchActive && aiSearchHasSubmittedCurrent) {
+            for (const result of aiSearchResponse?.results ?? []) {
+                if (result.match?.truncated) truncated.add(result.session.id)
+            }
+            return truncated
+        }
         for (const result of contentSearchResponse?.results ?? []) {
             if (result.match.truncated) truncated.add(result.session.id)
         }
         return truncated
-    }, [contentSearchResponse])
+    }, [aiSearchActive, aiSearchHasSubmittedCurrent, aiSearchResponse, contentSearchResponse])
     const allGroups = useMemo(
         () => groupSessionsByDirectory(allSessions),
         [allSessions]
@@ -3558,6 +3686,52 @@ export function SessionList(props: {
         }
     }, [api, contentSearchReady, contentSearchSessionIds, contentSearchRevisionSignature, normalizedQuery])
 
+
+    useEffect(() => {
+        if (!aiSearchActive) {
+            aiSearchAbortRef.current?.abort()
+            aiSearchAbortRef.current = null
+            setAiSearchLoading(false)
+            setAiSearchError(null)
+            setAiSearchResponse(null)
+            setAiSearchSubmittedQuery(null)
+        } else if (aiSearchSubmittedQuery !== null && aiSearchSubmittedQuery !== normalizedQuery) {
+            setAiSearchError(null)
+        }
+    }, [aiSearchActive, aiSearchSubmittedQuery, normalizedQuery])
+
+    useEffect(() => () => {
+        aiSearchAbortRef.current?.abort()
+    }, [])
+
+    const runAiSearch = useCallback(() => {
+        const query = normalizedQuery
+        if (!api || !query) return
+        aiSearchAbortRef.current?.abort()
+        const controller = new AbortController()
+        aiSearchAbortRef.current = controller
+        setAiSearchLoading(true)
+        setAiSearchError(null)
+        setAiSearchResponse(null)
+        setAiSearchSubmittedQuery(query)
+        void api.aiSearchSessions(query, {
+            limit: 20,
+            sessionIds: contentSearchSessionIds.length > 0 ? contentSearchSessionIds : undefined,
+            signal: controller.signal
+        })
+            .then((response) => {
+                if (controller.signal.aborted) return
+                setAiSearchResponse(response)
+            })
+            .catch((error) => {
+                if (controller.signal.aborted) return
+                setAiSearchResponse(null)
+                setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setAiSearchLoading(false)
+            })
+    }, [api, contentSearchSessionIds, normalizedQuery, t])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions
@@ -5359,6 +5533,8 @@ export function SessionList(props: {
                             showDateFilter={false}
                             searchMode={searchMode}
                             onSearchModeChange={setSearchMode}
+                            onSubmitAiSearch={runAiSearch}
+                            aiSearchLoading={aiSearchLoading}
                             searchMatchMode={searchMatchMode}
                             onSearchMatchModeChange={setSearchMatchMode}
                             chromeMinPx={searchQuery.length > 0 ? searchChromePx : 0}
@@ -5667,6 +5843,35 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
+                {props.sessions.length > 0 && aiSearchActive && aiSearchLoading ? (
+                    <div role="status" className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+                        {t('sessions.search.ai.searching')}
+                    </div>
+                ) : null}
+
+                {props.sessions.length > 0 && aiSearchActive && !aiSearchLoading && aiSearchError ? (
+                    <div role="alert" className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
+                        {aiSearchError}
+                    </div>
+                ) : null}
+
+                {props.sessions.length > 0 && aiSearchActive && !aiSearchLoading && !aiSearchError && aiSearchHasSubmittedCurrent && aiSearchResponse ? (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        className="mx-2 my-1 flex items-center gap-1.5 rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2.5 py-1.5 text-xs text-[var(--app-hint)]"
+                    >
+                        <ScopeAiIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-link)]" />
+                        <span>
+                            {t('sessions.search.ai.via', {
+                                agent: aiSearchResponse.model
+                                    ? `${aiSearchResponse.agent} · ${aiSearchResponse.model}`
+                                    : aiSearchResponse.agent
+                            })}
+                        </span>
+                    </div>
+                ) : null}
+
                 {props.sessions.length > 0 && contentSearchHasIncompleteResults ? (
                     <div
                         role="status"
@@ -5682,15 +5887,34 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !aiSearchLoading && !aiSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
-                        {contentSearchActive
-                            ? contentSearchReady
-                                ? contentSearchResponse?.hasPotentiallyIncompleteResults
-                                    ? t('sessions.search.content.noResultsIncomplete')
-                                    : t('sessions.search.content.noResults')
-                                : t('sessions.search.content.minQuery')
-                            : t('sessions.search.noResults')}
+                        {aiSearchActive
+                            ? aiSearchHasSubmittedCurrent
+                                ? t('sessions.search.ai.noResults')
+                                : (
+                                    <div className="mx-auto max-w-xs space-y-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3 py-3 text-left">
+                                        <div className="text-xs font-semibold text-[var(--app-fg)]">
+                                            {t('sessions.search.ai.hintTitle')}
+                                        </div>
+                                        <p className="text-xs leading-relaxed text-[var(--app-hint)]">
+                                            {t('sessions.search.ai.hintBody')}
+                                        </p>
+                                        <a
+                                            href="/settings/general#ai-search"
+                                            className="inline-block text-xs font-medium text-[var(--app-link)] underline underline-offset-2"
+                                        >
+                                            {t('sessions.search.ai.configureLink')}
+                                        </a>
+                                    </div>
+                                )
+                            : contentSearchActive
+                                ? contentSearchReady
+                                    ? contentSearchResponse?.hasPotentiallyIncompleteResults
+                                        ? t('sessions.search.content.noResultsIncomplete')
+                                        : t('sessions.search.content.noResults')
+                                    : t('sessions.search.content.minQuery')
+                                : t('sessions.search.noResults')}
                     </div>
                 ) : null}
 

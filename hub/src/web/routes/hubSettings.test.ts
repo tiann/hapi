@@ -47,6 +47,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -66,6 +68,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -77,6 +81,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -98,6 +104,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -117,6 +125,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
@@ -130,6 +140,60 @@ describe('GET/PUT /api/hub-settings', () => {
         })
         expect(put.status).toBe(200)
         expect(((await (await app.request('/api/hub-settings')).json()) as { followUpDefault?: string }).followUpDefault).toBe('queue')
+    })
+
+    it('persists aiSearchAgent for owner and rejects unsupported agents', async () => {
+        const { app } = await createApp()
+        const bad = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ aiSearchAgent: 'unknown-agent' })
+        })
+        expect(bad.status).toBe(400)
+
+        const putPi = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ aiSearchAgent: 'pi' })
+        })
+        expect(putPi.status).toBe(200)
+        expect(((await putPi.json()) as { aiSearchAgent?: string }).aiSearchAgent).toBe('pi')
+        const get = await app.request('/api/hub-settings')
+        expect(((await get.json()) as { aiSearchAgent?: string }).aiSearchAgent).toBe('pi')
+    })
+
+    it('merges and clears per-agent aiSearchModels for owner', async () => {
+        const { app } = await createApp()
+        const putClaude = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ aiSearchModels: { claude: 'haiku' } })
+        })
+        expect(putClaude.status).toBe(200)
+        expect(((await putClaude.json()) as { aiSearchModels?: Record<string, string> }).aiSearchModels).toEqual({
+            claude: 'haiku'
+        })
+
+        const putPi = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ aiSearchModels: { pi: 'openai/gpt-5-mini' } })
+        })
+        expect(putPi.status).toBe(200)
+        expect(((await putPi.json()) as { aiSearchModels?: Record<string, string> }).aiSearchModels).toEqual({
+            claude: 'haiku',
+            pi: 'openai/gpt-5-mini'
+        })
+
+        const clearClaude = await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ aiSearchModels: { claude: '' } })
+        })
+        expect(clearClaude.status).toBe(200)
+        expect(((await clearClaude.json()) as { aiSearchModels?: Record<string, string> }).aiSearchModels).toEqual({
+            pi: 'openai/gpt-5-mini'
+        })
     })
 
     it('persists agentTitlePolicy name_once for owner', async () => {
@@ -148,6 +212,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'name_once',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
         // Runtime flag applies only after a successful settings commit (#2831).
@@ -177,6 +243,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: {
                 agent: 'cursor',
                 permissionMode: 'yolo',
@@ -221,6 +289,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: {
                 agent: 'codex',
                 permissionMode: 'default',
@@ -297,6 +367,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 
@@ -321,6 +393,8 @@ describe('GET/PUT /api/hub-settings', () => {
             translateInputByDefault: false,
             followUpDefault: 'steer',
             agentTitlePolicy: 'allow_rename',
+            aiSearchAgent: 'auto',
+            aiSearchModels: {},
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
     })
