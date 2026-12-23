@@ -77,6 +77,34 @@ describe('applySessionConfig enum validation', () => {
         expect(reloaded?.permissionMode).toBeUndefined()
     })
 
+    it('leaves the session fully unchanged when one field in a mixed reply is invalid (all-or-nothing)', async () => {
+        // Regression: the three enum fields were validated and applied one
+        // at a time in sequence (permissionMode, then ..., then museaiMode
+        // last). A reply with a VALID permissionMode alongside an INVALID
+        // museaiMode let the permissionMode write land before the
+        // museaiMode check threw — the caller saw the whole call fail, but
+        // part of the config had already silently taken effect. All enums
+        // are now validated before any mutation runs.
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+
+        const session = engine.getOrCreateSession(
+            'apply-config-mixed-valid-invalid',
+            { path: '/tmp/project', host: 'localhost', flavor: 'museai' },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+
+        await expect(engine.applySessionConfig(session.id, {
+            permissionMode: 'yolo',
+            museaiMode: 'not-a-real-mode' as never
+        })).rejects.toThrow('Invalid Muse.ai mode')
+
+        const reloaded = engine.getSession(session.id)
+        expect(reloaded?.permissionMode).toBeUndefined()
+        expect(reloaded?.museaiMode).toBe('cloud_muse')
+    })
+
     it('still accepts valid values for all three', async () => {
         const store = new Store(':memory:')
         const engine = createEngine(store)

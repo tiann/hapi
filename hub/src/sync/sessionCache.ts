@@ -1949,21 +1949,29 @@ export class SessionCache {
             return
         }
 
-        const appliedAt = Date.now()
         // This config may come straight from an already-validated REST route
         // (inactive-session branch in SyncEngine.applySessionConfig) or from
         // the runner's own RPC reply (active-session branch) — the latter is
         // not independently validated anywhere else, so an outdated or buggy
         // runner echoing an unsupported value would otherwise persist it the
-        // same way an unvalidated session-alive keepalive would (see
-        // isMuseaiOperatingMode's use below). Unlike a keepalive, this call
-        // has a return path to the original caller, so an invalid value
-        // throws rather than being silently ignored — the requester gets a
-        // clear failure instead of a silent no-op that looks like success.
+        // same way an unvalidated session-alive keepalive would. Validate
+        // every supplied enum BEFORE any mutation below: a mixed reply
+        // (e.g. a valid permissionMode alongside an invalid museaiMode)
+        // previously let the earlier field's write land before the later
+        // field's check threw, reporting failure to the caller while part
+        // of the config had already silently taken effect.
+        if (config.permissionMode !== undefined && !isPermissionMode(config.permissionMode)) {
+            throw new Error(`Invalid permission mode: ${String(config.permissionMode)}`)
+        }
+        if (config.copilotAgentMode !== undefined && !isCopilotAgentMode(config.copilotAgentMode)) {
+            throw new Error(`Invalid Copilot agent mode: ${String(config.copilotAgentMode)}`)
+        }
+        if (config.museaiMode !== undefined && !isMuseaiOperatingMode(config.museaiMode)) {
+            throw new Error(`Invalid Muse.ai mode: ${String(config.museaiMode)}`)
+        }
+
+        const appliedAt = Date.now()
         if (config.permissionMode !== undefined) {
-            if (!isPermissionMode(config.permissionMode)) {
-                throw new Error(`Invalid permission mode: ${String(config.permissionMode)}`)
-            }
             session.permissionMode = config.permissionMode
             this.persistPreferredPermissionMode(session, config.permissionMode)
             this.markRuntimeConfigUpdated(sessionId, 'permissionMode', appliedAt)
@@ -2033,17 +2041,11 @@ export class SessionCache {
             this.markRuntimeConfigUpdated(sessionId, 'collaborationMode', appliedAt)
         }
         if (config.copilotAgentMode !== undefined) {
-            if (!isCopilotAgentMode(config.copilotAgentMode)) {
-                throw new Error(`Invalid Copilot agent mode: ${String(config.copilotAgentMode)}`)
-            }
             session.copilotAgentMode = config.copilotAgentMode
             this.persistPreferredCopilotAgentMode(session, config.copilotAgentMode)
             this.markRuntimeConfigUpdated(sessionId, 'copilotAgentMode', appliedAt)
         }
         if (config.museaiMode !== undefined) {
-            if (!isMuseaiOperatingMode(config.museaiMode)) {
-                throw new Error(`Invalid Muse.ai mode: ${String(config.museaiMode)}`)
-            }
             session.museaiMode = config.museaiMode
             this.persistPreferredMuseaiMode(session, config.museaiMode)
             this.markRuntimeConfigUpdated(sessionId, 'museaiMode', appliedAt)
