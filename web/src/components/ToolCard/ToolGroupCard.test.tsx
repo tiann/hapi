@@ -125,6 +125,16 @@ describe('ToolGroupCard', () => {
         expect(view.container.innerHTML).toContain('bg-[var(--app-tool-group-bg)]')
     })
 
+    it('keeps its source marker when an older page joins more tools at its start', () => {
+        const markerOf = (block: ToolGroupBlock) => renderCard(block).container
+            .querySelector('[data-hapi-source-message-id]')?.getAttribute('data-hapi-source-message-id')
+        const group = makeGroup()
+
+        expect(markerOf(group)).toBe('tool-call:bash-1')
+        cleanup()
+        expect(markerOf(makeGroup({ tools: [makeToolBlock('read-0', 'Read'), ...group.tools] }))).toBe('tool-call:bash-1')
+    })
+
     it('derives completed group wall-clock timing from the earliest start and latest finish', () => {
         const first = makeToolBlock('read-1', 'Read')
         first.tool.startedAt = 1_000

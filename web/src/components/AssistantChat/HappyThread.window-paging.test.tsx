@@ -1,0 +1,313 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ComponentProps, PropsWithChildren } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/lib/i18n-context'
+
+const runtime = vi.hoisted(() => ({
+    extras: { messagesVersion: 1, historyVersion: 0 },
+    rows: [] as string[]
+}))
+
+vi.mock('@/hooks/queries/useMachines', () => ({
+    useMachines: () => ({ machines: [] })
+}))
+
+vi.mock('@assistant-ui/react', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@assistant-ui/react')>()
+    return {
+        ...actual,
+        useAuiState: (selector: (state: unknown) => unknown) => selector({ thread: { extras: runtime.extras } }),
+        unstable_useThreadMessageIds: () => runtime.rows,
+        ThreadPrimitive: {
+            ...actual.ThreadPrimitive,
+            Root: ({ children }: PropsWithChildren) => <div>{children}</div>,
+            Viewport: ({ children }: PropsWithChildren) => children,
+            // A joined reply is one row named after its first loaded part.
+            Unstable_MessageById: ({ messageId }: { messageId: string }) => {
+                const parts = messageId.split(' ')
+                if (parts.length === 1) return <div id={`hapi-message-user-text:${messageId}`} data-test-message>{messageId}</div>
+                return (
+                    <div id={`hapi-message-agent-text:${parts[0]}`}>
+                        {parts.map((part) => <div key={part} data-hapi-source-message-id={part} data-test-message>{part}</div>)}
+                    </div>
+                )
+            }
+        }
+    }
+})
+
+import { HappyThread } from '@/components/AssistantChat/HappyThread'
+import type { ApiClient } from '@/api/client'
+import type { Session } from '@/types/api'
+
+const ROW_HEIGHT = 100
+const VIEWPORT_HEIGHT = 500
+const originals = {
+    scrollTo: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo'),
+    scrollIntoView: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView'),
+    getBoundingClientRect: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getBoundingClientRect')
+}
+
+type ThreadProps = ComponentProps<typeof HappyThread>
+
+const messagesOf = (rowIds: string[]) => rowIds.flatMap((row) => row.split(' '))
+
+/** Every message is 100px tall and the viewport shows five of them. */
+function installLayout() {
+    const viewportOf = (element: Element) => element.closest<HTMLElement>('.chat-scroll-y')
+    const rect = (top: number, height: number) => ({
+        top, bottom: top + height, height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON: () => ({})
+    }) as DOMRect
+    HTMLElement.prototype.getBoundingClientRect = function getRect(this: HTMLElement) {
+        const viewport = viewportOf(this)
+        if (!viewport || viewport === this) return rect(0, VIEWPORT_HEIGHT)
+        const messages = [...viewport.querySelectorAll('[data-test-message]')]
+        const own = this.closest('.happy-thread-messages > *') ? messages.filter((message) => this.contains(message)) : []
+        if (own.length > 0) return rect(messages.indexOf(own[0]!) * ROW_HEIGHT - viewport.scrollTop, own.length * ROW_HEIGHT)
+        return rect(-viewport.scrollTop, 1)
+    }
+    HTMLElement.prototype.scrollIntoView = function scrollIntoView(this: HTMLElement) {
+        const viewport = viewportOf(this)
+        if (viewport && viewport !== this) viewport.scrollTop += this.getBoundingClientRect().top
+    }
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+        configurable: true,
+        writable: true,
+        value(this: HTMLElement, options: ScrollToOptions) {
+            this.scrollTop = options.top ?? 0
+        }
+    })
+}
+
+function installViewportGeometry(viewport: HTMLElement) {
+    let top = 0
+    Object.defineProperties(viewport, {
+        clientHeight: { configurable: true, value: VIEWPORT_HEIGHT },
+        scrollHeight: { configurable: true, get: () => messagesOf(runtime.rows).length * ROW_HEIGHT },
+        scrollTop: {
+            configurable: true,
+            get: () => top,
+            set: (value: number) => {
+                top = Math.max(0, Math.min(value, viewport.scrollHeight - VIEWPORT_HEIGHT))
+            }
+        }
+    })
+}
+
+function rows(from: number, to: number): string[] {
+    return Array.from({ length: to - from + 1 }, (_, index) => `m${from + index}`)
+}
+
+function renderThread(initial: Partial<ThreadProps> = {}) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const spies = {
+        onViewModeChange: vi.fn(),
+        onLoadMore: vi.fn<ThreadProps['onLoadMore']>().mockResolvedValue({ kind: 'stopped', reason: 'exhausted' }),
+        onLoadNewer: vi.fn<NonNullable<ThreadProps['onLoadNewer']>>().mockResolvedValue(false),
+        onLoadMessageContext: vi.fn<NonNullable<ThreadProps['onLoadMessageContext']>>().mockResolvedValue(true),
+        onOutlineOpenChange: vi.fn(),
+        onCancelLoadMore: vi.fn()
+    }
+    let current: Partial<ThreadProps> = initial
+    const build = () => (
+        <QueryClientProvider client={queryClient}>
+            <I18nProvider>
+                <HappyThread
+                    api={{ getHubSettings: vi.fn().mockResolvedValue({}) } as unknown as ApiClient}
+                    session={{ metadata: {} } as Session}
+                    sessionId="window-paging-session"
+                    metadata={null}
+                    disabled={false}
+                    onRefresh={vi.fn()}
+                    isSyncingTail={false}
+                    messagesWarning={null}
+                    hasMoreMessages={true}
+                    isLoadingMoreMessages={false}
+                    unseenCount={0}
+                    rawMessagesCount={runtime.rows.length}
+                    normalizedMessagesCount={runtime.rows.length}
+                    messagesVersion={runtime.extras.messagesVersion}
+                    historyVersion={runtime.extras.historyVersion}
+                    forceScrollToken={0}
+                    outlineOpen={false}
+                    outlineItems={[]}
+                    {...spies}
+                    {...current}
+                />
+            </I18nProvider>
+        </QueryClientProvider>
+    )
+    const result = render(build())
+    const viewport = result.container.querySelector<HTMLElement>('.chat-scroll-y')!
+    installViewportGeometry(viewport)
+    act(() => { vi.advanceTimersByTime(3_000) })
+    const update = (props: Partial<ThreadProps>, nextRows?: string[]) => {
+        current = { ...current, ...props }
+        if (nextRows) {
+            runtime.rows = nextRows
+            runtime.extras = {
+                messagesVersion: runtime.extras.messagesVersion + 1,
+                historyVersion: runtime.extras.historyVersion + 1
+            }
+        }
+        act(() => { result.rerender(build()) })
+    }
+    const scrollTo = (top: number) => {
+        viewport.scrollTop = top
+        fireEvent.scroll(viewport)
+    }
+    const topRow = () => messagesOf(runtime.rows)[Math.floor(viewport.scrollTop / ROW_HEIGHT)]
+    return { ...result, ...spies, viewport, update, scrollTo, topRow }
+}
+
+beforeEach(() => {
+    vi.useFakeTimers()
+    runtime.extras = { messagesVersion: 1, historyVersion: 0 }
+    runtime.rows = rows(1, 20)
+    vi.stubGlobal('ResizeObserver', class {
+        observe() {}
+        disconnect() {}
+    })
+    installLayout()
+})
+
+afterEach(() => {
+    cleanup()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    for (const [name, descriptor] of Object.entries(originals)) {
+        if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor)
+        else Reflect.deleteProperty(HTMLElement.prototype, name)
+    }
+})
+
+describe('reading down a window whose newest rows were trimmed', () => {
+    it('asks for the next page at the bottom instead of resetting to the tail', async () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.onViewModeChange.mockClear()
+
+        thread.scrollTo(1_500)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        expect(thread.onViewModeChange).not.toHaveBeenCalledWith('tail')
+        // The latest messages are not on screen, so the way back stays visible.
+        expect(thread.queryByRole('button', { name: /scroll to bottom/i })).not.toBeNull()
+
+        // The page lands: the reader keeps their row and is not dragged along.
+        await act(async () => { await Promise.resolve() })
+        const readingRow = thread.topRow()
+        thread.update({}, rows(6, 30))
+        expect(thread.topRow()).toBe(readingRow)
+        fireEvent.scroll(thread.viewport)
+        expect(thread.topRow()).toBe(readingRow)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+    })
+
+    it('returns to the tail at the bottom once nothing newer is left', () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.update({ hasMoreNewerMessages: false }, rows(1, 30))
+        thread.onViewModeChange.mockClear()
+
+        thread.scrollTo(2_500)
+        expect(thread.onLoadNewer).not.toHaveBeenCalled()
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+    })
+
+    it('asks again for the page when the first request is refused at the bottom', async () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.onLoadNewer.mockResolvedValueOnce(false)
+
+        thread.scrollTo(1_500)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        // The reader is already at the bottom: no scroll event follows the
+        // refused request, so the page must be asked for again.
+        await act(async () => { await Promise.resolve() })
+        await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(2)
+    })
+
+    it('resumes the tail when the last page adds nothing below the reader', async () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        await act(async () => { await Promise.resolve() })
+        thread.onViewModeChange.mockClear()
+
+        // No scroll event can follow: the reader already sits at the bottom.
+        thread.update({ hasMoreNewerMessages: false }, rows(1, 20))
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+    })
+
+    it('does not page forward again on its own when loading earlier evicts the visible rows', async () => {
+        const thread = renderThread({ outlineOpen: true })
+        thread.onLoadMore.mockImplementation(async (onBeforeApply) => {
+            onBeforeApply?.(1)
+            return { kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 }
+        })
+        // Load earlier while still at the bottom of the conversation.
+        await act(async () => {
+            fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+            await Promise.resolve()
+        })
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+        thread.update({ hasMoreNewerMessages: true }, rows(-9, 10))
+        fireEvent.scroll(thread.viewport)
+
+        expect(thread.onLoadNewer).not.toHaveBeenCalled()
+        // One downward step is enough to continue towards the latest messages.
+        thread.scrollTo(1_500)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+    })
+
+    it('pages forward when the reader stops a few pixels short of the bottom', () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+
+        // Fractional scroll positions can end a few pixels short of the bottom.
+        thread.scrollTo(1_497)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the reading row when the page trims the start of the reply being read', async () => {
+        runtime.rows = [rows(1, 18).join(' '), ...rows(19, 20)]
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        await act(async () => { await Promise.resolve() })
+        expect(thread.topRow()).toBe('m16')
+
+        thread.update({}, [rows(6, 18).join(' '), ...rows(19, 30)])
+        expect(thread.topRow()).toBe('m16')
+    })
+})
+
+describe('reading up into the start of a reply', () => {
+    it('keeps the reading row when older parts join the reply and the newest rows are trimmed', async () => {
+        runtime.rows = [rows(1, 12).join(' '), ...rows(13, 20)]
+        const thread = renderThread({ outlineOpen: true })
+        thread.onLoadMore.mockImplementation(async (onBeforeApply) => {
+            onBeforeApply?.(1)
+            return { kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 }
+        })
+        thread.scrollTo(200)
+        await act(async () => {
+            fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+            await Promise.resolve()
+        })
+        expect(thread.topRow()).toBe('m3')
+
+        // Ten older parts arrive, ten newest rows leave: the height is unchanged.
+        thread.update({ hasMoreNewerMessages: true }, [rows(-9, 10).join(' ')])
+        expect(thread.topRow()).toBe('m3')
+    })
+})

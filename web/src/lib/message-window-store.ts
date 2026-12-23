@@ -823,7 +823,7 @@ function mergeIntoWindow(
         ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
     const merged = mergeMessages(previous.messages, retainedIncoming)
     const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
-    let next = buildState(previous, {
+    const next = buildState(previous, {
         messages: kept,
         ...(options.advanceTailRevision
             ? { tailRevision: previous.tailRevision + 1 }
@@ -839,47 +839,86 @@ function mergeIntoWindow(
             oldestPositionSeq: oldestKept?.seq ?? next.oldestPositionSeq
         })
     }
+    // Rows left the newest end, so this window stops short of the session head
+    // exactly like a search/context window does. Keep the authoritative head in
+    // newestPosition* (replacing it with the retained boundary would make
+    // forward reading believe it had caught up with itself) and clamp the
+    // forward cursor to what is retained, so any caller that trims from the
+    // newest end, older pages and live SSE alike, leaves the rows reachable.
     const forwardCursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
-    // A hit already inside the rendered window skips loadMessageContext, so it
-    // has no cursor yet. Once older paging trims newer rows off such a
-    // search-locked window those messages become unreachable, so seed the
-    // cursor here from what is retained.
-    const searchLocked = messageWindowTargetLocks.has(previous.sessionId)
-    if (forwardCursor || searchLocked) {
-        // A context window deliberately keeps the authoritative session head
-        // in newestPosition*. Replacing it with the retained boundary (as the
-        // ordinary tail case does below) would make forward reading believe it
-        // had caught up with itself. Clamp the forward cursor instead, so any
-        // caller that trims from the newest end — older pages and live SSE
-        // alike — stays consistent.
-        const contiguousNewest = derivePosition(
-            kept.filter((message) => (
-                !isQueuedForInvocation(message) && !optimisticMessage(message)
-            )),
-            'newest'
-        )
-        const clamped = !forwardCursor
+    const contiguousNewest = derivePosition(
+        kept.filter((message) => (
+            !isQueuedForInvocation(message) && !optimisticMessage(message)
+        )),
+        'newest'
+    )
+    const clamped = !forwardCursor
+        ? contiguousNewest
+        : contiguousNewest && comparePosition(contiguousNewest, forwardCursor) < 0
             ? contiguousNewest
-            : contiguousNewest && comparePosition(contiguousNewest, forwardCursor) < 0
-                ? contiguousNewest
-                : forwardCursor
-        const head = readPosition(previous.newestPositionAt, previous.newestPositionSeq)
-        return buildState(next, {
-            requiresLatestReset: true,
-            contextNewestAt: clamped?.at ?? previous.contextNewestAt,
-            contextNewestSeq: clamped?.seq ?? previous.contextNewestSeq,
-            hasMoreNewer: clamped !== null
-                && head !== null
-                && comparePosition(clamped, head) < 0
-        })
-    }
-    const newest = derivePosition(kept, 'newest')
-    next = buildState(next, {
+            : forwardCursor
+    // A live row can be evicted by the very merge that delivered it, before
+    // any caller recorded it as the head.
+    const head = newerPosition(
+        readPosition(previous.newestPositionAt, previous.newestPositionSeq),
+        derivePosition(dropped.filter((message) => !optimisticMessage(message)), 'newest')
+    )
+    return buildState(next, {
+        // A window without the tail is history: tail mode with a pending reset
+        // reads as "still syncing" and blocks any further paging.
+        viewMode: 'history',
         requiresLatestReset: true,
-        newestPositionAt: newest?.at ?? null,
-        newestPositionSeq: newest?.seq ?? null
+        newestPositionAt: head?.at ?? null,
+        newestPositionSeq: head?.seq ?? null,
+        contextNewestAt: clamped?.at ?? previous.contextNewestAt,
+        contextNewestSeq: clamped?.seq ?? previous.contextNewestSeq,
+        hasMoreNewer: clamped !== null
+            && head !== null
+            && comparePosition(clamped, head) < 0
     })
-    return next
+}
+
+function newerPosition(left: MessagePosition | null, right: MessagePosition | null): MessagePosition | null {
+    if (!left || !right) return left ?? right
+    return comparePosition(left, right) >= 0 ? left : right
+}
+
+/** The session head a live row moved past while a request was in flight. That
+ *  response predates the row, so it cannot decide that the window caught up. */
+function headAdvancedInFlight(initial: InternalState, current: InternalState): MessagePosition | null {
+    const before = readPosition(initial.newestPositionAt, initial.newestPositionSeq)
+    const now = readPosition(current.newestPositionAt, current.newestPositionSeq)
+    return now && (!before || comparePosition(now, before) > 0) ? now : null
+}
+
+/**
+ * Split off live rows that lie beyond a window which stops short of the head.
+ * Appending them would glue the newest message onto the middle of history;
+ * forward paging delivers them in order instead.
+ */
+function withoutRowsPastForwardGap(
+    previous: InternalState,
+    incoming: DecryptedMessage[]
+): { rows: DecryptedMessage[]; head: MessagePosition | null } {
+    const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
+    if (!previous.hasMoreNewer || !cursor) {
+        return { rows: incoming, head: null }
+    }
+    const heldIds = new Set(previous.messages.flatMap((message) => (
+        message.localId ? [message.id, message.localId] : [message.id]
+    )))
+    const beyond = incoming.filter((message) => {
+        if (isQueuedForInvocation(message) || optimisticMessage(message)) return false
+        if (heldIds.has(message.id) || (message.localId && heldIds.has(message.localId))) return false
+        const position = messagePosition(message)
+        return position !== null && comparePosition(position, cursor) > 0
+    })
+    if (beyond.length === 0) return { rows: incoming, head: null }
+    const skipped = new Set(beyond)
+    return {
+        rows: incoming.filter((message) => !skipped.has(message)),
+        head: derivePosition(beyond, 'newest')
+    }
 }
 
 function pagePosition(at: number | null, seq: number | null): MessagePosition | null {
@@ -1781,9 +1820,9 @@ export async function loadMessageContext(
                 !isQueuedForInvocation(message) && !optimisticMessage(message)
             ))
             const contextNewest = derivePosition(contiguous, 'newest')
-            const snapshotHead = pagePosition(
-                response.page.snapshotHeadAt,
-                response.page.snapshotHeadSeq
+            const snapshotHead = newerPosition(
+                pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq),
+                headAdvancedInFlight(initial, previous)
             )
             return buildState(previous, {
                 messages: kept,
@@ -1792,8 +1831,8 @@ export async function loadMessageContext(
                 viewMode: 'history',
                 oldestPositionAt: response.page.nextBeforeAt,
                 oldestPositionSeq: response.page.nextBeforeSeq,
-                newestPositionAt: response.page.snapshotHeadAt,
-                newestPositionSeq: response.page.snapshotHeadSeq,
+                newestPositionAt: snapshotHead?.at ?? null,
+                newestPositionSeq: snapshotHead?.seq ?? null,
                 contextNewestAt: contextNewest?.at ?? null,
                 contextNewestSeq: contextNewest?.seq ?? null,
                 hasMoreNewer: contextNewest !== null
@@ -1881,8 +1920,16 @@ export async function fetchNewerMessages(
 
         const retained = response.messages.filter(shouldRetainWindowMessage)
         let added = 0
+        let cursorMoved = false
         updateState(sessionId, (previous) => {
             if (previous.olderGeneration !== generation) return previous
+            const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
+            if (!cursor || comparePosition(cursor, after) !== 0) {
+                // A live merge trimmed the newest end meanwhile. This page
+                // starts past the new boundary and would leave a hole.
+                cursorMoved = true
+                return buildState(previous, { isLoadingMore: false, warning: null })
+            }
             const merged = mergeMessages(previous.messages, retained)
             // Trim from the old end: the reader is moving forward, so the
             // newly appended rows are the ones that must survive — unless the
@@ -1923,7 +1970,9 @@ export async function fetchNewerMessages(
             const head = responseHead && recordedHead
                 ? (comparePosition(responseHead, recordedHead) > 0 ? responseHead : recordedHead)
                 : responseHead ?? recordedHead
+            const liveHead = headAdvancedInFlight(initial, previous)
             const caughtUp = !response.page.hasMore
+                && (!liveHead || comparePosition(contextNewest, liveHead) >= 0)
             return buildState(previous, {
                 messages: kept,
                 isLoadingMore: false,
@@ -1942,6 +1991,9 @@ export async function fetchNewerMessages(
             })
         }, true)
 
+        if (cursorMoved) {
+            return { kind: 'stopped', reason: 'invalidated' }
+        }
         const settled = getState(sessionId)
         return settled.hasMoreNewer
             ? { kind: 'loaded', added }
@@ -1992,9 +2044,21 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
     updateState(sessionId, (previous) => {
-        let merged = mergeIntoWindow(previous, incoming, {
+        const { rows, head } = withoutRowsPastForwardGap(previous, incoming)
+        let merged = mergeIntoWindow(previous, rows, {
             advanceTailRevision: true
         })
+        if (head) {
+            const newestHead = newerPosition(
+                readPosition(merged.newestPositionAt, merged.newestPositionSeq),
+                head
+            )
+            merged = buildState(merged, {
+                tailRevision: previous.tailRevision + 1,
+                newestPositionAt: newestHead?.at ?? null,
+                newestPositionSeq: newestHead?.seq ?? null
+            })
+        }
         if (merged.epoch === null || merged.requiresLatestReset) {
             return merged
         }

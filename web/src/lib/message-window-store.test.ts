@@ -2433,6 +2433,200 @@ describe('reading forward from a context window', () => {
     })
 })
 
+describe('paging evicted newer rows back into ordinary history', () => {
+    const TOTAL = 1_600
+    const row = (seq: number) => makeAgentMessage({ id: `row-${seq}`, seq, at: seq * 1_000 })
+    const range = (from: number, to: number) =>
+        Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => row(from + index))
+
+    /** A hub holding rows 1..head that answers latest/before/after pages. */
+    function createPagingApi(server: { head: number }) {
+        const getMessages = vi.fn(async (_id: string, query: {
+            beforeSeq?: number | null
+            afterSeq?: number | null
+            limit?: number
+        }) => {
+            const limit = query.limit ?? 200
+            if (query.afterSeq != null) {
+                const to = Math.min(server.head, query.afterSeq + limit)
+                return afterResponse(range(query.afterSeq + 1, to), {
+                    hasMore: to < server.head,
+                    nextAfterAt: to * 1_000,
+                    nextAfterSeq: to,
+                    snapshotHeadAt: server.head * 1_000,
+                    snapshotHeadSeq: server.head
+                })
+            }
+            const to = query.beforeSeq != null ? query.beforeSeq - 1 : server.head
+            const from = Math.max(1, to - limit + 1)
+            const page = { hasMore: from > 1, nextBeforeAt: from * 1_000, nextBeforeSeq: from }
+            return query.beforeSeq != null
+                ? beforeResponse(range(from, to), { epoch: 0, ...page })
+                : latestResponse(range(from, to), page)
+        })
+        return { api: createApi(getMessages), getMessages }
+    }
+
+    const seqs = (id: string) => getMessageWindowState(id).messages.map((message) => message.seq)
+
+    async function openAndLoadOlder(id: string, pages: number, server = { head: TOTAL }) {
+        const { api, getMessages } = createPagingApi(server)
+        await syncTailMessages(api, id)
+        for (let page = 0; page < pages; page += 1) {
+            expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
+        }
+        return { api, getMessages, server }
+    }
+
+    it('marks the evicted newer rows reachable and keeps loading older pages', async () => {
+        const id = sessionId('evicted-newer-flag')
+        await openAndLoadOlder(id, 5)
+
+        // 20 (cold tail) + 5 * 200 rows were loaded; the newest 220 were evicted.
+        const state = getMessageWindowState(id)
+        expect(seqs(id)).toEqual(range(581, 1_380).map((message) => message.seq))
+        expect(state.hasMoreNewer).toBe(true)
+        // The window no longer shows the tail, so it must not claim tail mode:
+        // the UI reads tail + requiresLatestReset as "still syncing".
+        expect(state.viewMode).toBe('history')
+    })
+
+    it('leaves the tail state alone while nothing is evicted', async () => {
+        const id = sessionId('evicted-newer-none')
+        await openAndLoadOlder(id, 3)
+
+        const state = getMessageWindowState(id)
+        expect(state.messages).toHaveLength(620)
+        expect(state.hasMoreNewer).toBe(false)
+        expect(state.requiresLatestReset).toBe(false)
+        expect(state.viewMode).toBe('tail')
+    })
+
+    it('pages forward by position until the latest row is back, without holes', async () => {
+        const id = sessionId('evicted-newer-forward')
+        const { api, getMessages } = await openAndLoadOlder(id, 7)
+        expect(seqs(id).at(-1)).toBe(980)
+
+        await fetchNewerMessages(api, id)
+        expect(getMessages.mock.calls.at(-1)?.[1]).toMatchObject({ afterAt: 980_000, afterSeq: 980 })
+        expect(seqs(id).at(-1)).toBe(1_180)
+        expect(getMessageWindowState(id).hasMore).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        await fetchNewerMessages(api, id)
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('does not show a live row right after an old context', async () => {
+        const id = sessionId('live-row-after-context')
+        const server = { head: TOTAL }
+        const { api } = createPagingApi(server)
+        await syncTailMessages(api, id)
+        api.getMessageContext = vi.fn(async () => contextResponse(range(480, 520), {
+            epoch: 0,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: TOTAL * 1_000,
+            snapshotHeadSeq: TOTAL,
+            targetMessageId: 'row-500'
+        }))
+        expect(await loadMessageContext(api, id, 'row-500')).toBe(true)
+
+        server.head += 1
+        ingestIncomingMessages(id, [row(server.head)])
+        expect(seqs(id)).toEqual(range(480, 520).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+    })
+
+    it('keeps a live row reachable instead of splicing it across the gap', async () => {
+        const id = sessionId('evicted-newer-live')
+        const { api, server } = await openAndLoadOlder(id, 7)
+        server.head = TOTAL + 1
+        const tailRevision = getMessageWindowState(id).tailRevision
+        ingestIncomingMessages(id, [row(TOTAL + 1)])
+
+        expect(seqs(id)).not.toContain(TOTAL + 1)
+        expect(getMessageWindowState(id).tailRevision).toBe(tailRevision + 1)
+
+        for (let page = 0; page < 10 && getMessageWindowState(id).hasMoreNewer; page += 1) {
+            await fetchNewerMessages(api, id)
+        }
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, TOTAL + 1).map((message) => message.seq))
+    })
+
+    it('keeps a live row that lands while the last forward page is in flight', async () => {
+        const id = sessionId('evicted-newer-live-in-flight')
+        const { api, getMessages, server } = await openAndLoadOlder(id, 5)
+        await fetchNewerMessages(api, id)
+        expect(seqs(id).at(-1)).toBe(1_580)
+
+        // The hub answered before the row existed, so this page cannot carry it.
+        const page = afterResponse(range(1_581, TOTAL), {
+            nextAfterAt: TOTAL * 1_000,
+            nextAfterSeq: TOTAL,
+            snapshotHeadAt: TOTAL * 1_000,
+            snapshotHeadSeq: TOTAL
+        })
+        getMessages.mockImplementationOnce(async () => {
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return page
+        })
+        // This page says "no more", but the live row is already past it.
+        server.head = TOTAL + 1
+        expect((await fetchNewerMessages(api, id)).kind).toBe('loaded')
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id).at(-1)).toBe(TOTAL + 1)
+    })
+
+    it('discards a forward page when a live update moved the window boundary', async () => {
+        const id = sessionId('evicted-newer-boundary-moved')
+        const { api, getMessages } = await openAndLoadOlder(id, 5)
+        const edited = getMessageWindowState(id).messages[0]!
+        getMessages.mockImplementationOnce(async () => {
+            // An in-place update re-trims the 800-row window to 600 rows.
+            ingestIncomingMessages(id, [{ ...edited }])
+            return afterResponse(range(1_381, 1_580), {
+                hasMore: true,
+                nextAfterAt: 1_580_000,
+                nextAfterSeq: 1_580,
+                snapshotHeadAt: TOTAL * 1_000,
+                snapshotHeadSeq: TOTAL
+            })
+        })
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'stopped', reason: 'invalidated' })
+
+        await fetchNewerMessages(api, id)
+        const loaded = seqs(id)
+        expect(loaded).toEqual(range(loaded[0]!, loaded.at(-1)!).map((message) => message.seq))
+    })
+
+    it('keeps a live row reachable when it overflows a caught-up history window', async () => {
+        const id = sessionId('evicted-live-head-merge')
+        const { api, server } = await openAndLoadOlder(id, 5)
+        await fetchNewerMessages(api, id)
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        // A caught-up history window sitting exactly on the 600-row budget.
+        expect(getMessageWindowState(id).messages).toHaveLength(HISTORY_WINDOW_SIZE)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        // Its own merge evicts the row, before any caller records it as the head.
+        server.head = TOTAL + 1
+        ingestIncomingMessages(id, [row(TOTAL + 1)])
+        expect(seqs(id)).not.toContain(TOTAL + 1)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id)).toContain(TOTAL + 1)
+    })
+})
+
 describe('search-target message context', () => {
     it('lets an initial tail sync register before requesting search context', async () => {
         const id = sessionId('search-context-initial-tail-race')

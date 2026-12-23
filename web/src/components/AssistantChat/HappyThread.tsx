@@ -49,6 +49,8 @@ import { matchesSearchQuery } from '@hapi/protocol'
 type ScrollAnchor = {
     id: string
     topOffset: number
+    /** Other messages on screen, for when the row itself is renamed. */
+    fallbacks?: ScrollAnchor[]
 }
 
 type PrependAnchorMetrics = {
@@ -166,6 +168,7 @@ export function prependMissingUserSnapshot(
 }
 
 const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id]'
+const PAGING_ANCHOR_SELECTOR = `${MESSAGE_ANCHOR_SELECTOR}, .happy-thread-messages [data-hapi-source-message-id]`
 const SEARCH_TARGET_HIGHLIGHT_CLASS = 'hapi-message-search-target'
 const PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS = 'hapi-message-pending-target'
 const SEARCH_TARGET_MATCH_ATTRIBUTE = 'data-hapi-source-search-match'
@@ -185,10 +188,19 @@ const MANUAL_SCROLL_EPSILON_PX = 1
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
 const HISTORY_PRELOAD_MARGIN_PX = 200
+// Scrolling can stop a few pixels short of the exact bottom, so a window with
+// newer rows asks for its next page this close to the end.
+const FORWARD_PAGE_TRIGGER_PX = 4
+// A viewport that lands on the end of a trimmed window is parked this far off
+// the bottom. It must stay above the trigger: restoring the position after
+// "Load earlier" would otherwise page forward again on its own.
+const TRIMMED_WINDOW_BOTTOM_GAP_PX = 8
 // Bounded backoff for the same logical history load. A failed page leaves the
 // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
 const COVERAGE_FAILURE_RETRY_DELAY_MS = 1000
 const MAX_COVERAGE_LOAD_RETRIES = 3
+const FORWARD_PAGE_RETRY_DELAY_MS = 250
+const MAX_FORWARD_PAGE_RETRIES = 3
 // Show feedback early, but require a deliberate pull before release loads.
 const TOP_PULL_FEEDBACK_PX = 16
 const TOP_PULL_TRIGGER_PX = 64
@@ -322,6 +334,31 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
     return null
 }
 
+/**
+ * A reply is one row named after its first loaded part, so a page that trims or
+ * prepends parts of that reply renames the row. Keep every part and row on
+ * screen too: they still say where the reader is.
+ */
+function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
+    const anchor = captureScrollAnchor(viewport)
+    if (!anchor) return null
+    const viewportRect = viewport.getBoundingClientRect()
+    // One message can render several parts, and a lookup finds the first.
+    const seen = new Set([anchor.id])
+    const fallbacks: ScrollAnchor[] = []
+    for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
+        const id = element.getAttribute('data-hapi-source-message-id') ?? element.id
+        if (seen.has(id)) continue
+        seen.add(id)
+        const rect = element.getBoundingClientRect()
+        if (rect.top >= viewportRect.bottom) break
+        if (rect.bottom > viewportRect.top) {
+            fallbacks.push({ id, topOffset: rect.top - viewportRect.top })
+        }
+    }
+    return { ...anchor, fallbacks }
+}
+
 function capturePrependFirstCardMetrics(
     viewport: HTMLElement,
     anchor: ScrollAnchor | null
@@ -339,9 +376,9 @@ function capturePrependFirstCardMetrics(
 }
 
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id)
+    const target = document.getElementById(anchor.id) ?? findConversationMessageAnchor(anchor.id)
     if (!target || !viewport.contains(target)) {
-        return false
+        return anchor.fallbacks?.some((fallback) => restoreScrollAnchor(viewport, fallback)) ?? false
     }
     const viewportRect = viewport.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
@@ -425,6 +462,10 @@ function createSearchMatchMarker(range: Range, sourceMessageId: string | null): 
         fallback?.classList.add(SEARCH_TARGET_HIGHLIGHT_CLASS)
         return fallback
     }
+}
+
+function isAtForwardPageTrigger(viewport: HTMLElement): boolean {
+    return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= FORWARD_PAGE_TRIGGER_PX
 }
 
 function findScrollableAncestor(element: HTMLElement): HTMLElement | null {
@@ -1034,8 +1075,14 @@ export function HappyThread(props: {
         isLoadingMoreRef.current = props.isLoadingMoreMessages
     }, [props.isLoadingMoreMessages])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         hasMoreNewerRef.current = props.hasMoreNewerMessages === true
+        if (props.hasMoreNewerMessages !== true) return
+        // The loaded rows end before the latest message, so their bottom is not
+        // the tail: following it would pull the reader through every page.
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
+        setShowScrollToBottom(true)
     }, [props.hasMoreNewerMessages])
 
     useEffect(() => {
@@ -1043,19 +1090,30 @@ export function HappyThread(props: {
     }, [props.onLoadNewer])
 
     useEffect(() => {
-        requestForwardPageRef.current = () => {
+        const requestForwardPage = (attempt: number) => {
             if (!hasMoreNewerRef.current || loadingNewerRef.current) return
             const load = onLoadNewerRef.current
             if (!load) return
             loadingNewerRef.current = true
             const viewport = viewportRef.current
-            pendingForwardAnchorRef.current = viewport ? captureScrollAnchor(viewport) : null
+            pendingForwardAnchorRef.current = viewport ? capturePagingAnchor(viewport) : null
             // Resolved when the page is applied, so a reader who scrolled
             // during the request keeps the row they are on rather than the
             // one they started from.
             void load(() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current))
-                .finally(() => { loadingNewerRef.current = false })
+                .finally(() => {
+                    loadingNewerRef.current = false
+                    // A refused page (a sync was running, a live merge moved
+                    // the cursor) changes nothing on screen, so a reader who is
+                    // already at the end gets no scroll event to ask again.
+                    if (attempt >= MAX_FORWARD_PAGE_RETRIES) return
+                    window.setTimeout(() => {
+                        const current = viewportRef.current
+                        if (current && isAtForwardPageTrigger(current)) requestForwardPage(attempt + 1)
+                    }, FORWARD_PAGE_RETRY_DELAY_MS)
+                })
         }
+        requestForwardPageRef.current = () => requestForwardPage(0)
     }, [])
 
     // A coalesced context (streamed cards, collapsed tool groups) can render
@@ -1355,11 +1413,6 @@ export function HappyThread(props: {
                 // reached while the historical search window is being mounted.
                 // Do not let that transient event re-enter tail mode.
                 atBottomRef.current = false
-                // The window stops short of the head, so this bottom is the
-                // end of the loaded context rather than the end of the
-                // conversation. Pull the next page forward instead of
-                // stranding the reader (tiann/hapi#1598 review).
-                requestForwardPageRef.current()
                 return
             }
             atBottomRef.current = atBottom
@@ -1432,7 +1485,7 @@ export function HappyThread(props: {
             // the eventual prepend will preserve that row instead.
             const pending = pendingScrollRef.current
             if (pending && historyLoaderRef.current.runId === pending.runId) {
-                const anchor = captureScrollAnchor(viewport)
+                const anchor = capturePagingAnchor(viewport)
                 pending.anchor = anchor
                 pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
                 pending.scrollTop = viewport.scrollTop
@@ -1443,13 +1496,13 @@ export function HappyThread(props: {
             // captured when the request started would drag the user back to
             // where they were before they scrolled away.
             if (pendingForwardAnchorRef.current) {
-                pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
+                pendingForwardAnchorRef.current = capturePagingAnchor(viewport)
             }
 
             // A wrap anchor can reach the end of the viewport without the
             // reader choosing to resume following the latest messages.
             if (consumeCodeWrapScroll(viewport)) {
-                if (intent.isNearBottom && searchTargetHistoryLockRef.current) {
+                if (intent.isNearBottom) {
                     requestForwardPageRef.current()
                 }
                 return
@@ -1516,6 +1569,7 @@ export function HappyThread(props: {
             // message instead of silently dropping out of tail mode.
             if (
                 autoScrollEnabledRef.current
+                && !hasMoreNewerRef.current
                 && !searchTargetHistoryLockRef.current
                 && !intent.isScrollingUp
                 && viewport.scrollTop >= lastScrollTopRef.current
@@ -1540,6 +1594,17 @@ export function HappyThread(props: {
                 setShowScrollToBottom(shouldShowScrollToBottomButton(intent))
                 setAutoScrollMode(false)
                 setAtBottomMode(false)
+                return
+            }
+
+            if (hasMoreNewerRef.current && isAtForwardPageTrigger(viewport)) {
+                // End of the loaded rows, not of the conversation: read on by
+                // position instead of replacing the window with the latest page.
+                tailScrollInProgressRef.current = false
+                setShowScrollToBottom(true)
+                setAutoScrollMode(false)
+                setAtBottomMode(false)
+                requestForwardPageRef.current()
                 return
             }
 
@@ -1676,6 +1741,11 @@ export function HappyThread(props: {
             keyboardResumeActive = false
             if (event.deltaY >= 0) {
                 wheelIntentUntil = 0
+                // Already at the end of the loaded rows: no scroll event will
+                // follow, so a page that was refused earlier is retried here.
+                if (event.deltaY > 0 && isAtForwardPageTrigger(viewport)) {
+                    requestForwardPageRef.current()
+                }
                 return
             }
             // One trigger per gesture: a trackpad swipe is a burst of wheel
@@ -1864,6 +1934,7 @@ export function HappyThread(props: {
         }
         autoScrollEnabledRef.current = true
         atBottomRef.current = true
+        hasMoreNewerRef.current = false
         if (props.onJumpToTail) {
             // A historical search window can look like it is already at the
             // bottom after a clamped/programmatic scroll. Always use the
@@ -2388,7 +2459,7 @@ export function HappyThread(props: {
             && atBottomRef.current
             && !searchTargetHistoryLockRef.current
             && distanceFromBottom <= AUTO_SCROLL_RESUME_THRESHOLD_PX
-        const anchor = captureScrollAnchor(viewport)
+        const anchor = capturePagingAnchor(viewport)
         pendingScrollRef.current = {
             runId,
             anchor,
@@ -2775,6 +2846,20 @@ export function HappyThread(props: {
                 lastScrollTopRef.current = forwardViewport.scrollTop
             }
             pendingForwardAnchorRef.current = null
+            // The last page can add nothing below the reader. They already sit
+            // at the bottom, so no scroll event would resume tail-following.
+            if (
+                forwardViewport
+                && !hasMoreNewerRef.current
+                && !searchTargetHistoryLockRef.current
+                && forwardViewport.scrollHeight - forwardViewport.scrollTop - forwardViewport.clientHeight
+                    <= AUTO_SCROLL_RESUME_THRESHOLD_PX
+            ) {
+                setShowScrollToBottom(false)
+                autoScrollEnabledRef.current = true
+                atBottomRef.current = true
+                onViewModeChangeRef.current('tail')
+            }
         }
     }, [appliedHistoryVersion])
 
@@ -2811,14 +2896,23 @@ export function HappyThread(props: {
                                 restoredByAnchor = true
                             }
                         }
-                        if (!restoredByAnchor) {
-                            restoredByAnchor = restoreScrollAnchor(viewport, pending.anchor)
-                        }
+                    }
+                    if (!restoredByAnchor) {
+                        restoredByAnchor = restoreScrollAnchor(viewport, pending.anchor)
                     }
                 }
                 if (!restoredByAnchor) {
                     const delta = viewport.scrollHeight - pending.scrollHeight
                     viewport.scrollTop = pending.scrollTop + delta
+                }
+                if (hasMoreNewerRef.current) {
+                    // The rows below the reader (or the anchor itself) were
+                    // trimmed. Landing exactly on the bottom would page forward
+                    // at once and undo the page that was just asked for.
+                    viewport.scrollTop = Math.min(
+                        viewport.scrollTop,
+                        viewport.scrollHeight - viewport.clientHeight - TRIMMED_WINDOW_BOTTOM_GAP_PX
+                    )
                 }
             }
             const loaderState = historyLoaderRef.current
