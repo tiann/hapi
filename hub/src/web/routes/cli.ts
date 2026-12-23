@@ -169,6 +169,8 @@ export function createCliRoutes(
             if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
                 const record = { ...(metadata as Record<string, unknown>) }
                 delete record.groupLeaderId
+                delete record.buildRestart
+                delete record.unsentUploads
                 const isAdopt = parsed.data.adopt === true && Boolean(parsed.data.id)
                 metadata = !isAdopt && record.lifecycleState === 'archived'
                     ? withoutArchivedLifecycleFields(record)

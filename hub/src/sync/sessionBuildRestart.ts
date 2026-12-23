@@ -31,6 +31,8 @@ export type SessionBuildRestartDeps = {
     getSessions: () => Session[]
     getSession: (sessionId: string) => Session | undefined
     getMachine: (machineId: string) => Machine | undefined
+    /** Whether the machine's runner can be reached right now; `active` lags behind by up to 45 s. */
+    runnerConnected: (machineId: string) => boolean
     /** Persist the record; null removes it. */
     writeRecord: (session: Session, record: SessionBuildRestart | null) => void
     publish: (sessionId: string, update: SessionBuildUpdate | null) => void
@@ -115,7 +117,7 @@ export class SessionBuildRestarter {
         const sessions = this.deps.getSessions()
         const failedMachines = new Set<string>()
         for (const session of sessions) {
-            const machineId = session.metadata?.machineId
+            const machineId = this.machineIdOf(session)
             if (session.metadata?.buildRestart?.state !== 'failed' || !machineId) continue
             // Brought back by hand since.
             if (session.active && this.outdated(session) === false) this.save(session, null)
@@ -130,7 +132,7 @@ export class SessionBuildRestarter {
             Number(isBuildRestartInProgress(b.metadata)) - Number(isBuildRestartInProgress(a.metadata)))
         for (const session of ordered) {
             const metadata = this.deps.getSession(session.id)?.metadata
-            const machineId = metadata?.machineId
+            const machineId = this.machineIdOf(session)
             const record = metadata?.buildRestart
             if (!machineId) {
                 this.deps.publish(session.id, null)
@@ -169,9 +171,9 @@ export class SessionBuildRestarter {
     /** The operator asked for it now: running work in the session is stopped. */
     request(sessionId: string): RequestRestartResult {
         const session = this.deps.getSession(sessionId)
-        const machineId = session?.metadata?.machineId
+        const machineId = session && this.machineIdOf(session)
         if (!session || !machineId || !this.eligible(session)) return 'unsupported'
-        if (!this.deps.getMachine(machineId)?.active) return 'machine-offline'
+        if (!this.deps.getMachine(machineId)?.active || !this.deps.runnerConnected(machineId)) return 'machine-offline'
         if (this.isRunning(sessionId) || isBuildRestartInProgress(session.metadata)) return 'busy'
         if (session.metadata?.buildRestart?.state !== 'failed' && (!session.active || !this.outdated(session))) return 'not-outdated'
         if (this.deps.waitReasons(session).some((reason) => HARD_BUILD_WAIT_REASONS.includes(reason))) return 'unsupported'
@@ -188,16 +190,23 @@ export class SessionBuildRestarter {
         }
     }
 
+    /** Undefined for a machine of another namespace: that runner is not this session's. */
+    private machineIdOf(session: Session): string | undefined {
+        const machineId = session.metadata?.machineId
+        const machine = machineId ? this.deps.getMachine(machineId) : undefined
+        return machine && machine.namespace !== session.namespace ? undefined : machineId
+    }
+
     private outdated(session: Session): boolean | null {
         const machineId = session.metadata?.machineId
         const machine = machineId ? this.deps.getMachine(machineId) : undefined
         return machine?.active ? isSessionBuildOutdated(session.metadata, machine.metadata) : null
     }
 
-    /** False for a while after another runner process took over the machine. */
+    /** False without a connected runner, and for a while after another runner process took over the machine. */
     private runnerSettled(machineId: string): boolean {
         const machine = this.deps.getMachine(machineId)
-        if (!machine?.active) return false
+        if (!machine?.active || !this.deps.runnerConnected(machineId)) return false
         const runner = machine.runnerState as { pid?: number } | null
         const identity = `${machine.metadata?.startedCliMtimeMs}:${runner?.pid}`
         const seen = this.runners.get(machineId)
@@ -262,14 +271,13 @@ export class SessionBuildRestarter {
         if (!session) return { type: 'canceled' }
         // Left by a hub that stopped halfway: the stop may already be under way.
         const recovering = isBuildRestartInProgress(session.metadata)
-        if (recovering && session.active && this.outdated(session) === false) {
+        const starting = recovering && session.metadata?.buildRestart?.state === 'starting'
+        if (recovering && session.active && (starting || this.outdated(session) === false)) {
             // It had already returned; only the record was left.
             this.deps.writeRecord(session, null)
-            return { type: 'restarted', sessionId }
+            return this.outdated(session) === false ? { type: 'restarted', sessionId } : { type: 'deferred' }
         }
-
-        const stopRequested = recovering
-            && (session.metadata?.buildRestart?.state === 'starting' || session.metadata?.buildRestart?.stopRequested === true)
+        const stopRequested = starting || (recovering && session.metadata?.buildRestart?.stopRequested === true)
         if (!session.active && !stopRequested && !force) {
             // The last hub had not stopped anything yet, so it went away by itself.
             this.deps.writeRecord(session, null)
@@ -281,8 +289,9 @@ export class SessionBuildRestarter {
         this.deps.writeRecord(session, record)
 
         // A turn can have begun just before the hold took effect. Only a
-        // heartbeat sent after it says that none did.
-        if (session.active && !force) {
+        // heartbeat sent after it says that none did. A stop already asked for
+        // may be under way, so that one is only finished.
+        if (session.active && !force && !stopRequested) {
             const heldAt = this.now()
             const heard = await this.until(() => interrupted()
                 || (this.heartbeatAt.get(sessionId) ?? 0) > heldAt
@@ -290,10 +299,8 @@ export class SessionBuildRestarter {
             if (interrupted()) return { type: 'canceled' }
             session = this.deps.getSession(sessionId)
             if (!session) return { type: 'canceled' }
-            if (session.active && !heard && stopRequested) return { type: 'waiting' }
             // Gone quiet does not mean gone: it may be working without its connection.
-            const lost = !session.active && !stopRequested
-            if (lost || (session.active && (!heard || this.deps.waitReasons(session).length > 0))) {
+            if (!session.active || !heard || this.deps.waitReasons(session).length > 0 || !this.deps.runnerConnected(machineId)) {
                 this.deps.writeRecord(session, null)
                 return { type: 'deferred' }
             }
