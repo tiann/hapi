@@ -794,25 +794,23 @@ export class SessionCache {
      */
     private hasUnacknowledgedBlockerBefore(
         target: StoredSession,
-        source: StoredSession | null,
-        ackAt: number
+        ackAt: number,
+        fromMerge: { footer: boolean; requestIds: ReadonlySet<string> }
     ): boolean {
         const ownAckAt = target.blockedAckAt ?? null
         const silences = (at: number): boolean => at <= ackAt && (ownAckAt === null || at > ownAckAt)
         const notifyAt = target.lastNotifyAt
         if (getNotifyBlockReason(target.lastNotifyStatus) !== null && notifyAt !== null
-            && notifyAt !== source?.lastNotifyAt && silences(notifyAt)) {
+            && !fromMerge.footer && silences(notifyAt)) {
             return true
         }
         const targetState = AgentStateSchema.safeParse(target.agentState)
-        const sourceState = AgentStateSchema.safeParse(source?.agentState)
-        const sourceRequests = (sourceState.success ? sourceState.data.requests : null) ?? {}
         return computePendingRequests(
             targetState.success ? targetState.data : null,
             target.updatedAt,
             Number.MAX_SAFE_INTEGER
         ).some((request) => !request.nonBlocking
-            && !Object.hasOwn(sourceRequests, request.id)
+            && !fromMerge.requestIds.has(request.id)
             && silences(request.since))
     }
 
@@ -910,10 +908,10 @@ export class SessionCache {
         // deleted (#1717 cold-review round 36) has nothing left to read
         // live — it must snapshot the source's ack before deletion and
         // pass it through here instead.
-        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null },
+        fromMerge: { footer: boolean; requestIds: ReadonlySet<string> } = { footer: false, requestIds: new Set() }
     ): void {
-        const sourceRow = sourceSnapshot ? null : this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
-        const source = sourceSnapshot ?? sourceRow
+        const source = sourceSnapshot ?? this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
         const sourceAckAt = source?.blockedAckAt ?? null
         if (!source || sourceAckAt === null) return
         const target = this.store.sessions.getSessionByNamespace(toSessionId, namespace)
@@ -944,7 +942,7 @@ export class SessionCache {
         // resurrect work the operator already dismissed.
         const transferKeyless = mergedKeys.length === 0
             && (targetAckAt === null || sourceAckAt > targetAckAt)
-            && !this.hasUnacknowledgedBlockerBefore(target, sourceRow, sourceAckAt)
+            && !this.hasUnacknowledgedBlockerBefore(target, sourceAckAt, fromMerge)
         if (mergedKeys.length === 0 && !transferKeyless) return
         const targetSession = this.sessions.get(toSessionId)
         const livePendingKeys = new Set<string>()
@@ -3450,6 +3448,7 @@ export class SessionCache {
         // approvals on inactive duplicates are not lost. Active duplicates keep their
         // own agentState because permission approve/deny RPCs are routed by session id.
         // Read the latest target state right before writing to avoid overwriting live updates.
+        const fromMerge = { footer: false, requestIds: new Set<string>() }
         if ((options.mergeAgentState ?? true) && oldStored.agentState !== null) {
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
@@ -3462,6 +3461,14 @@ export class SessionCache {
                     latest.agentStateVersion,
                     namespace
                 )
+                if (result.result === 'success') {
+                    const sourceState = AgentStateSchema.safeParse(oldStored.agentState)
+                    const targetState = AgentStateSchema.safeParse(latest.agentState)
+                    const targetRequests = (targetState.success ? targetState.data.requests : null) ?? {}
+                    for (const id of Object.keys((sourceState.success ? sourceState.data.requests : null) ?? {})) {
+                        if (!Object.hasOwn(targetRequests, id)) fromMerge.requestIds.add(id)
+                    }
+                }
                 if (result.result !== 'version-mismatch') break
                 // version-mismatch: retry with fresh snapshot
             }
@@ -3533,6 +3540,7 @@ export class SessionCache {
                     receivedAt: oldStored.lastNotifyReceivedAt
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
+                    fromMerge.footer = true
                     applyNotifyCacheUpdate = () => {
                         const session = this.sessions.get(newSessionId)
                         if (session) this.applyLastNotifyToCache(session, signal)
@@ -3556,7 +3564,7 @@ export class SessionCache {
         //
         // Keyless acks (written before the identity existed) keep the old
         // watermark semantics, so the later of the two still wins for them.
-        this.transferBlockedAck(oldSessionId, newSessionId, namespace)
+        this.transferBlockedAck(oldSessionId, newSessionId, namespace, undefined, undefined, fromMerge)
 
         if (oldStored.teamState !== null && oldStored.teamStateUpdatedAt !== null) {
             this.store.sessions.setSessionTeamState(

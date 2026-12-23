@@ -1477,11 +1477,13 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
     }
 
     async function mergeKeyless(
-        seed: (cache: SessionCache, store: Store, source: string, target: string) => void
+        seed: (cache: SessionCache, store: Store, source: string, target: string) => void,
+        targetActive = true
     ) {
         const { cache, store } = makeCache()
         const source = makeSession(cache, 'merge-keyless-source')
         const target = makeSession(cache, 'merge-keyless-target')
+        if (targetActive) cache.markSessionActive(target)
         cache.setSessionBlockedAck(source, 'source dismissal', 5_000)
         seed(cache, store, source, target)
 
@@ -1531,6 +1533,40 @@ describe('blocked acknowledgement across a session merge (#1717)', () => {
         })
 
         expect(ack?.at).toBe(5_000)
+    })
+
+    it('does not silence a destination footer that ties the source footer timestamp', async () => {
+        const ack = await mergeKeyless((cache, _store, source, target) => {
+            cache.setSessionLastNotify(target, { status: 'blocked', at: 4_000, note: 'unseen' })
+            cache.setSessionLastNotify(source, { status: 'blocked', at: 4_000, note: 'seen' })
+        })
+
+        expect(ack).toBeNull()
+    })
+
+    it('does not silence a destination request that shares its id with a source one', async () => {
+        const ack = await mergeKeyless((cache, store, source, target) => {
+            addRequest(cache, store, target, 'shared-request', 4_000)
+            addRequest(cache, store, source, 'shared-request', 6_000)
+        })
+
+        expect(ack).toBeNull()
+    })
+
+    it('does not silence a request of a destination that is only temporarily inactive', async () => {
+        const ack = await mergeKeyless((cache, store, _source, target) => {
+            addRequest(cache, store, target, 'pending-request', 4_000)
+        }, false)
+
+        expect(ack).toBeNull()
+    })
+
+    it('does not silence the footer of an inactive destination', async () => {
+        const ack = await mergeKeyless((cache, _store, _source, target) => {
+            cache.setSessionLastNotify(target, { status: 'blocked', at: 4_000, note: 'unseen' })
+        }, false)
+
+        expect(ack).toBeNull()
     })
 
     it('still carries the watermark when the destination has nothing it would newly silence', async () => {
