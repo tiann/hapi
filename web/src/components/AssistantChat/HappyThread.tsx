@@ -2745,6 +2745,9 @@ export function HappyThread(props: {
         onViewModeChangeRef.current('history')
         pendingForwardAnchorRef.current = null
         const align = () => findTarget()?.scrollIntoView({ block: 'start', behavior: wasRendered ? 'smooth' : 'auto' })
+        // A search jump can land while this one waits; its recentering would
+        // pull the reader back to the search hit.
+        clearSearchTargetScrollTimers()
         align()
         // Reader input cancels these, exactly like search-target recentering.
         searchTargetScrollTimersRef.current = OUTLINE_JUMP_REALIGN_DELAYS_MS.map((delay) => window.setTimeout(align, delay))
@@ -2752,6 +2755,7 @@ export function HappyThread(props: {
     }, [
         cancelActiveHistoryLoad,
         clearInitialScrollTimers,
+        clearSearchTargetScrollTimers,
         isFollowingTail,
         props.onLoadMessageContext,
         props.onOutlineItemClick,

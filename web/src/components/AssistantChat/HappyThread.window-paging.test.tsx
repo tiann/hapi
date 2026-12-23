@@ -506,6 +506,27 @@ describe('jumping to an outline entry', () => {
         expect(thread.topRow()).toBe('m-500')
     })
 
+    it('is not pulled back by a search jump that lands while the click waits', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-5')] })
+        const finish: Array<(loaded: boolean) => void> = []
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
+        thread.update({ initialTargetMessageId: 'm2' })
+        await flush()
+        thread.update({ isLoadingMoreMessages: true })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-5/ }))
+
+        thread.update({ isLoadingMoreMessages: false }, rows(-3, 20))
+        await act(async () => { finish[0]!(true) })
+        await settle(200)
+        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-5')
+
+        // The entry's context still holds the search hit further down.
+        thread.update({}, rows(-25, 15))
+        await act(async () => { finish[1]!(true) })
+        await settle(10_000)
+        expect(thread.topRow()).toBe('m-5')
+    })
+
     it('gives up after the bounded retries and hands the viewport back', async () => {
         const thread = renderThread({ outlineOpen: true, outlineItems: [item('gone')] })
         thread.onLoadMessageContext.mockResolvedValue(false)
