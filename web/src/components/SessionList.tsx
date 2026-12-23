@@ -2014,7 +2014,12 @@ const UnblockDialogRequestContext = createContext<((target: UnblockDialogTarget)
 const BlockedDialogOpenContext = createContext<string | null>(null)
 const CollapsiblePanelOpenContext = createContext(true)
 
-type QuickUnpinFocusTarget = { sessionId: string; pending: boolean }
+type QuickUnpinFocusTarget = {
+    sessionId: string
+    pending: boolean
+    /** The row's summary when the request settled, to tell a list that has not refreshed yet. */
+    settledSession?: SessionSummary
+}
 const QuickUnpinFocusContext = createContext<{ current: QuickUnpinFocusTarget | null } | null>(null)
 const QUICK_ACTION_BUTTON_CLASS_NAME = 'flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait'
 
@@ -2288,6 +2293,8 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         return () => observer.disconnect()
     })
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
+    const latestSessionRef = useRef(s)
+    latestSessionRef.current = s
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const requestUnblockDialog = useContext(UnblockDialogRequestContext)
     // The dialog itself lives in `SessionList` so it outlives this row moving
@@ -2395,6 +2402,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         } finally {
             if (quickUnpinFocusRef?.current?.sessionId === s.id) {
                 quickUnpinFocusRef.current.pending = false
+                quickUnpinFocusRef.current.settledSession = latestSessionRef.current
             }
         }
     }
@@ -4542,8 +4550,16 @@ export function SessionList(props: {
             return
         }
 
+        // The request can settle before the refetched list renders. Until the
+        // row changes, it is still in its old place, so keep the target.
+        const targetSession = props.sessions.find((session) => session.id === target.sessionId)
+        const awaitingRefresh = targetSession !== undefined
+            && targetSession === target.settledSession
+            && Boolean(targetSession.pinned || targetSession.globalPinned)
+        const settled = !target.pending && !awaitingRefresh
+
         if (globalPinnedSessions.some((session) => session.id === target.sessionId)) {
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -4563,7 +4579,7 @@ export function SessionList(props: {
                 return
             }
             if (globalPinnedSessions.some((session) => session.id === targetLeaderId)) {
-                if (!target.pending) quickUnpinFocusRef.current = null
+                if (settled) quickUnpinFocusRef.current = null
                 return
             }
         }
@@ -4587,7 +4603,7 @@ export function SessionList(props: {
                     row.focus({ preventScroll: true })
                 }
             }
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -4621,7 +4637,7 @@ export function SessionList(props: {
                     row.focus({ preventScroll: true })
                 }
             }
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -4648,7 +4664,7 @@ export function SessionList(props: {
                     return next
                 })
             }
-            if (!expanding && !target.pending) {
+            if (!expanding && settled) {
                 quickUnpinFocusRef.current = null
             }
             return

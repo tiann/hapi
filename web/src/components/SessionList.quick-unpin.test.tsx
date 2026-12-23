@@ -81,6 +81,13 @@ function renderList(
     }
 }
 
+// Lets the unpin request settle and the list re-render before the refreshed
+// sessions arrive, the usual order after the mutation's query invalidation.
+async function settleBeforeRefresh(finishUnpin: () => void) {
+    await act(async () => finishUnpin())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unpin' })).toBeEnabled())
+}
+
 describe('session row hover unpin', () => {
     it.each([
         ['project-pinned', { pinned: true }],
@@ -477,7 +484,7 @@ describe('session row hover unpin', () => {
         fireEvent.click(unpinButton)
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('global-pin-blocked-2', 'none'))
 
-        await act(async () => finishUnpin())
+        await settleBeforeRefresh(finishUnpin)
         rerenderSessions(sessions(false))
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
@@ -591,7 +598,7 @@ describe('session row hover unpin', () => {
         fireEvent.click(unpinButton)
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-work', 'none'))
 
-        await act(async () => finishUnpin())
+        await settleBeforeRefresh(finishUnpin)
         rerenderSessions(sessions(false))
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
@@ -651,6 +658,49 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
         const movedRowButton = screen.getByRole('button', { name: /Title global-pin/ })
         expect(document.activeElement).toBe(movedRowButton)
+    })
+
+    it('keeps following a settled project pin while another session updates before the list refreshes', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const newerSessions = Array.from({ length: DEFAULT_SESSION_PREVIEW_LIMIT + 1 }, (_, i) => {
+            const updatedAt = 2000 + i
+            markSessionSeen(`busy-${i}`, updatedAt)
+            return makeSession({
+                id: `busy-${i}`,
+                active: i === 0,
+                updatedAt,
+                metadata: { path: '/work/quiet', name: `Busy ${i}` },
+            })
+        })
+        markSessionSeen('project-pin', 1000)
+        const sessions = (pinned: boolean) => [
+            makeSession({
+                id: 'project-pin',
+                active: false,
+                pinned,
+                updatedAt: 1000,
+                metadata: { path: '/work/quiet', name: 'Title project-pin' },
+            }),
+            ...newerSessions,
+        ]
+        const initial = sessions(true)
+        const { rerenderSessions } = renderList(initial, { setSessionPinMode })
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('project-pin', 'none'))
+
+        await settleBeforeRefresh(finishUnpin)
+        // Another session changes first; the pinned row is still the old one.
+        rerenderSessions([initial[0]!, { ...initial[1]!, updatedAt: 3000 }, ...initial.slice(2)])
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title project-pin/ }))
     })
 
     it('keeps a project group open when keyboard-unpinning its sole unselected read inactive project pin', async () => {
