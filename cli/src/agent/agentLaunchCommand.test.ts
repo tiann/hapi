@@ -37,6 +37,17 @@ describe('absolutizePathEntries', () => {
         const result = absolutizePathEntries('"C:\\Program Files\\x"', 'C:\\trusted', 'win32')
         expect(result).toBe('"C:\\Program Files\\x"')
     })
+
+    it('does not quote a rewritten posix PATH entry when the trusted cwd contains spaces', () => {
+        const result = absolutizePathEntries('bin:/usr/bin', '/trusted dir', 'linux')
+        expect(result).toBe('/trusted dir/bin:/usr/bin')
+        expect(result.includes('"')).toBe(false)
+    })
+
+    it('qualifies a drive-rooted win32 PATH entry against the trusted resolve directory', () => {
+        const result = absolutizePathEntries('\\Tools;C:\\Windows', 'C:\\trusted', 'win32')
+        expect(result.split(';')).toEqual(['C:\\Tools', 'C:\\Windows'])
+    })
 })
 
 describe('pathEnvKey', () => {

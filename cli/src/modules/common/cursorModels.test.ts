@@ -93,7 +93,17 @@ function installFakeCursorAgent(): { path: string; restore: () => void } {
         writeFileSync(join(binDir, 'node'), 'node')
         writeFileSync(join(binDir, 'index.js'), 'v1')
     } else {
-        writeFileSync(join(binDir, 'cursor-agent.ps1'), '# official launcher\n')
+        writeFileSync(join(binDir, 'cursor-agent.ps1'), [
+            '$scriptPath = Split-Path -parent $MyInvocation.MyCommand.Definition',
+            'if (Test-Path "$scriptPath\\node.exe") {',
+            '    & "$scriptPath\\node.exe" "$scriptPath\\index.js" $args',
+            '    exit $LASTEXITCODE',
+            '}',
+            '$versionDir = Get-ChildItem -Path "$scriptPath\\versions" -Directory',
+            '$nodePath = "$scriptPath\\versions\\$versionName\\node.exe"',
+            '& "$nodePath" "$scriptPath\\versions\\$versionName\\index.js" $args',
+            ''
+        ].join('\n'))
         const payloadDir = join(binDir, 'versions', '2026.01.01-aaaaaaa')
         mkdirSync(payloadDir, { recursive: true })
         writeFileSync(join(payloadDir, 'node.exe'), 'node')

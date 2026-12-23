@@ -1,6 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, resolve, win32 } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import lockfile from 'proper-lockfile';
 import type { CursorModelsResponse } from '@hapi/protocol/apiTypes';
 import {
@@ -8,7 +8,7 @@ import {
     cursorModelBaseId,
     cursorModelBaseMatches
 } from '@hapi/protocol';
-import { resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import { isAbsoluteLaunchPath, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
 import { isBunCompiled, projectPath } from '@/projectPath';
 
@@ -315,7 +315,7 @@ function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | nul
     let resolved: string;
     if (hadDirToken) {
         resolved = join(shimDir, stripped.replace(/^[\\/]+/, ''));
-    } else if (isAbsolute(stripped) || win32.isAbsolute(stripped)) {
+    } else if (isAbsoluteLaunchPath(stripped)) {
         resolved = stripped;
     } else {
         return null;
@@ -342,6 +342,41 @@ function officialWindowsCursorPayload(installRoot: string): string | null {
     return cursorPayloadIndex(installRoot) ?? findCursorVersionsPayload(installRoot) ?? null;
 }
 
+function stripPowerShellComments(text: string): string {
+    return text.split(/\r?\n/).map((line) => {
+        const trimmed = line.trim();
+        return trimmed.startsWith('#') ? '' : line;
+    }).join('\n');
+}
+
+/**
+ * Date a Windows payload only when the PowerShell launcher itself selects it.
+ * Official cursor-agent.ps1 binds $scriptPath from the script file, then runs
+ * sibling node.exe/index.js or the newest versions\ payload. A trampoline that
+ * invokes another .ps1 is unverifiable even if unused adjacent files exist.
+ */
+function officialWindowsPowerShellPayload(ps1Path: string): string | null {
+    const text = readLauncherText(ps1Path);
+    if (!text) {
+        return null;
+    }
+    const live = stripPowerShellComments(text);
+    if (!/\$scriptPath\s*=/.test(live)) {
+        return null;
+    }
+    // Official launcher never invokes another script. Any extra .ps1 or
+    // PowerShell hop means the adjacent payload is not the one that runs.
+    if (/\.ps1\b/i.test(live) || /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(live)) {
+        return null;
+    }
+    const siblingLaunch = /\$scriptPath\\node\.exe/i.test(live) && /\$scriptPath\\index\.js/i.test(live);
+    const versionsLaunch = /\$scriptPath\\versions\b/i.test(live);
+    if (!siblingLaunch && !versionsLaunch) {
+        return null;
+    }
+    return officialWindowsCursorPayload(dirname(realpathSync(ps1Path)));
+}
+
 function resolveCursorIdentityTarget(resolved: string): string | null {
     const realPath = realpathSync(resolved);
     const ext = extname(realPath).toLowerCase();
@@ -350,17 +385,18 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
         if (name !== 'cursor-agent.ps1' && name !== 'agent.ps1') {
             return null;
         }
-        return officialWindowsCursorPayload(dirname(realPath));
+        return officialWindowsPowerShellPayload(realPath);
     }
     if (isCursorLauncherShim(resolved) || isCursorLauncherShim(realPath)) {
         // Layout alone is not enough: a custom .cmd can sit beside an unused
-        // versions tree while launching a different install.
+        // versions tree while launching a different install, and a sibling
+        // cursor-agent.ps1 can itself delegate elsewhere.
         const ps1 = invokedOfficialCursorPowerShellLauncher(resolved)
             ?? invokedOfficialCursorPowerShellLauncher(realPath);
         if (!ps1) {
             return null;
         }
-        return officialWindowsCursorPayload(dirname(ps1));
+        return officialWindowsPowerShellPayload(ps1);
     }
     const unixPayload = invokedOfficialUnixCursorPayload(resolved);
     if (unixPayload) {

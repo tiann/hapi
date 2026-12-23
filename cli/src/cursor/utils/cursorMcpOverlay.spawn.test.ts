@@ -45,16 +45,28 @@ describe('default Cursor MCP enable spawn', () => {
         if (process.platform !== 'win32') chmodSync(selected, 0o755)
         process.env.HAPI_CURSOR_PATH = selected
 
-        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
-            serverId: 'hapi-cross-spawn-enable',
-            mcpConfigDir: join(cwd, '.cursor'),
-        })
+        const trustedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-mcp-trusted-'))
+        roots.push(trustedCwd)
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD
+        process.env.HAPI_CURSOR_RESOLVE_CWD = trustedCwd
 
-        expect(spawnSyncCross).toHaveBeenCalledWith(
-            selected,
-            ['mcp', 'enable', 'hapi-cross-spawn-enable'],
-            expect.objectContaining({ cwd })
-        )
+        try {
+            installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
+                serverId: 'hapi-cross-spawn-enable',
+                mcpConfigDir: join(cwd, '.cursor'),
+            })
+
+            expect(spawnSyncCross).toHaveBeenCalledWith(
+                selected,
+                ['mcp', 'enable', 'hapi-cross-spawn-enable'],
+                expect.objectContaining({
+                    cwd: process.platform === 'win32' ? trustedCwd : cwd,
+                })
+            )
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd
+        }
     })
 
     it('runs a Windows batch MCP enable from the trusted resolve directory', () => {
