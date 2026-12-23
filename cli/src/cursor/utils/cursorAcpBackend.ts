@@ -1,8 +1,8 @@
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getCursorPathOverride, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getCursorPathOverride, getCursorResolveCwd, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -75,6 +75,23 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
     return join(homedir(), '.cursor', 'worktrees', basename(repoPath), name);
 }
 
+/**
+ * Windows batch launchers resolve unqualified helpers from the process cwd
+ * before PATH. Start those children in the trusted resolve directory and keep
+ * the session workspace on ACP session/new and session/load.
+ */
+export function cursorAcpSpawnCwd(
+    command: string,
+    workspace: string,
+    platform: NodeJS.Platform = process.platform,
+): string {
+    const ext = extname(command).toLowerCase();
+    if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
+        return getCursorResolveCwd();
+    }
+    return workspace;
+}
+
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
     // Resolve before the child cwd becomes the workspace. A missing binary
     // must fail here: a sentinel path can still be spawned if that file exists.
@@ -95,7 +112,7 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
             CURSOR_CONFIG_DIR: getCursorCatalogProfileDir(),
         },
         flavor: 'cursor',
-        spawnCwd: opts.cwd,
+        spawnCwd: cursorAcpSpawnCwd(command, opts.cwd),
     });
 }
 

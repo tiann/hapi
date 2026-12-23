@@ -609,6 +609,9 @@ describe('checkSpawnModel', () => {
             writeFileSync(join(firstDir, 'index.js'), 'payload-a');
             writeFileSync(join(secondDir, 'node'), 'node-b');
             writeFileSync(join(secondDir, 'index.js'), 'payload-b');
+            // $0-based launchers load the payload beside the invoked symlink.
+            writeFileSync(join(binDir, 'node'), 'node-link');
+            writeFileSync(join(binDir, 'index.js'), 'payload-link');
             chmodSync(first, 0o755);
             chmodSync(second, 0o755);
             const stamp = new Date('2026-01-01T00:00:00Z');

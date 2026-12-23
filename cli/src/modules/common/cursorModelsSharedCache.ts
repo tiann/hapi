@@ -232,6 +232,10 @@ function readLauncherText(filePath: string): string | null {
     }
 }
 
+function stripWindowsBatchComments(text: string): string {
+    return text.split(/\r?\n/).filter((line) => !/^\s*(?:@?rem(?:\s|$)|::)/i.test(line)).join('\n');
+}
+
 function stripUnixShellComments(text: string): string {
     return text.split(/\r?\n/).map((line) => {
         let out = '';
@@ -281,10 +285,11 @@ function shimAssignsScriptDirFromOwnDirectory(text: string): boolean {
 }
 
 function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | null {
-    const text = readLauncherText(shimPath) ?? readLauncherText(realpathSync(shimPath));
-    if (!text) {
+    const rawText = readLauncherText(shimPath) ?? readLauncherText(realpathSync(shimPath));
+    if (!rawText) {
         return null;
     }
+    const text = stripWindowsBatchComments(rawText);
     const match = text.match(/-File\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i);
     const raw = match?.[1] ?? match?.[2] ?? match?.[3];
     if (!raw) {
@@ -351,7 +356,7 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
         }
         return officialWindowsCursorPayload(dirname(ps1));
     }
-    const unixPayload = invokedOfficialUnixCursorPayload(realPath);
+    const unixPayload = invokedOfficialUnixCursorPayload(resolved);
     if (unixPayload) {
         // Official Unix cursor-agent is a shell script that execs sibling
         // node + index.js. Date the payload, not the wrapper.
@@ -365,7 +370,8 @@ function resolveCursorIdentityTarget(resolved: string): string | null {
     return realPath;
 }
 
-function invokedOfficialUnixCursorPayload(realPath: string): string | null {
+function invokedOfficialUnixCursorPayload(resolved: string): string | null {
+    const realPath = realpathSync(resolved);
     if (!fileLooksLikeShebang(realPath)) {
         return null;
     }
@@ -396,7 +402,17 @@ function invokedOfficialUnixCursorPayload(realPath: string): string | null {
     if (execLines.some((line) => !/\$NODE_BIN\b/.test(line) || !/\$SCRIPT_DIR\/index\.js\b/.test(line))) {
         return null;
     }
-    return cursorPayloadIndex(dirname(realPath));
+    const usesRealpath = scriptDirAssignments.some((match) => /\brealpath\b/.test(match[1] ?? ''));
+    const usesBareDollar0 = scriptDirAssignments.some((match) => !/\brealpath\b/.test(match[1] ?? ''));
+    if (usesRealpath && usesBareDollar0 && resolved !== realPath) {
+        // ACCEPTED RESIDUAL (declined on #1753)
+        // Official launchers fall back from realpath to readlink/$0. A
+        // symlink makes those branches disagree about which payload runs,
+        // so identity stays unverifiable rather than dating the wrong file.
+        return null;
+    }
+    const payloadDir = usesRealpath ? dirname(realPath) : dirname(resolved);
+    return cursorPayloadIndex(payloadDir);
 }
 
 function fileLooksLikeShebang(filePath: string): boolean {

@@ -5,6 +5,7 @@ import { delimiter, join } from 'node:path';
 import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
+    cursorAcpSpawnCwd,
     CURSOR_ACP_REQUIRED_MESSAGE,
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
@@ -64,6 +65,20 @@ describe('createCursorAcpBackend', () => {
             // itself is resolved from the trusted launch cwd.
             expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
         });
+    });
+
+    it('starts Windows batch launchers from the trusted resolve cwd', () => {
+        const trusted = mkdtempSync(join(tmpdir(), 'hapi-cursor-batch-spawn-'));
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        try {
+            process.env.HAPI_CURSOR_RESOLVE_CWD = trusted;
+            expect(cursorAcpSpawnCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32')).toBe(trusted);
+            expect(cursorAcpSpawnCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux')).toBe('/tmp/session-workspace');
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(trusted, { recursive: true, force: true });
+        }
     });
 
     it('launches the PATH-resolved Cursor binary instead of a bare agent command', () => {
