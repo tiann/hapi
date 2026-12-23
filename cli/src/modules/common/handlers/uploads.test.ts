@@ -23,16 +23,16 @@ describe('isPathWithinUploadDir', () => {
         const other = await mkdtemp(join(getHapiBlobsDir(), `${sessionId}-2-`));
         const dir = await mkdtemp(join(getHapiBlobsDir(), `${sessionId}-`));
         try {
-            const kept = join(dir, 'report.part');
+            const kept = join(dir, '1-report.part');
             await writeFile(kept, 'x');
-            await writeFile(join(dir, 'half.png.hapi-part'), 'x');
+            await writeFile(join(dir, 'part-1-half.png'), 'x');
             await writeFile(join(other, 'image.png'), 'x');
             expect(isAuthorizedUploadFile(kept, sessionId, await stat(kept))).toBe(false);
 
             adoptUploadDir(sessionId);
             expect(isAuthorizedUploadFile(kept, sessionId, await stat(kept))).toBe(true);
             expect(isPathWithinUploadDir(kept, sessionId)).toBe(true);
-            expect(await readdir(dir)).toEqual(['report.part']);
+            expect(await readdir(dir)).toEqual(['1-report.part']);
 
             await cleanupUploadDir(sessionId);
             await expect(stat(dir)).rejects.toThrow();
@@ -400,7 +400,7 @@ describe('chunked upload handlers', () => {
             const finalRes = await finalize({ sessionId, uploadId: initRes.uploadId });
             expect(finalRes.success).toBe(true);
             expect(basename(finalRes.path)).toMatch(/\.mp4$/);
-            expect(Buffer.byteLength(`${basename(finalRes.path)}.hapi-part`)).toBeLessThanOrEqual(255);
+            expect(Buffer.byteLength(`part-${basename(finalRes.path)}`)).toBeLessThanOrEqual(255);
         } finally {
             await cleanupUploadDir(sessionId);
         }

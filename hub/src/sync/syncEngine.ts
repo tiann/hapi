@@ -613,17 +613,12 @@ export class SyncEngine {
                 this.resumeTails.set(sessionId, resumed)
                 return done
             },
-            stop: async (sessionId, { mustReach }) => {
+            stop: async (sessionId) => {
                 // Tells the process why it ends, so that it leaves its uploaded files to the next one.
-                // The kill call that follows takes the same connection, so its answer confirms this too.
+                // The kill call that follows takes the same connection; a process that gets neither
+                // is ended by its runner's signal, which leaves the files too.
                 this.emitCliSessionMetadataUpdate(sessionId)
-                try {
-                    await this.archiveSessionUnlocked(sessionId, { restarting: true, mustReach })
-                    return 'stopped'
-                } catch (error) {
-                    if (error instanceof RpcTargetMissingError) return 'unreachable'
-                    throw error
-                }
+                await this.archiveSessionUnlocked(sessionId, { restarting: true })
             },
             // Another runner on this host may be a different user or build (tiann/hapi#2064).
             start: async (session) => {
@@ -688,8 +683,12 @@ export class SyncEngine {
      */
     private buildRestartPending(sessionId: string, namespace: string): { type: 'error'; message: string; code: 'no_machine_online' } | null {
         const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
-        return session && !session.active && isBuildRestartInProgress(session.metadata)
-            ? { type: 'error', message: 'Session is restarting and comes back by itself once its runner is ready', code: 'no_machine_online' }
+        if (!session || session.active) return null
+        if (isBuildRestartInProgress(session.metadata)) {
+            return { type: 'error', message: 'Session is restarting and comes back by itself once its runner is ready', code: 'no_machine_online' }
+        }
+        return holdsPromptsForBuildRestart(session.metadata)
+            ? { type: 'error', message: 'The old process of this session may still be running. Use "Restart now", which makes sure that it is gone', code: 'no_machine_online' }
             : null
     }
 
@@ -5249,7 +5248,7 @@ export class SyncEngine {
         } finally { this.historyActionsInFlight.delete(sessionId) }
     }
 
-    private async archiveSessionUnlocked(sessionId: string, options?: { restarting?: boolean; mustReach?: boolean }): Promise<void> {
+    private async archiveSessionUnlocked(sessionId: string, options?: { restarting?: boolean }): Promise<void> {
         // Windows may need longer than the ordinary 30s RPC timeout to prove a
         // complete tree exited. All PID fallbacks share this bounded operation
         // budget; an acknowledgement timeout must never become archive success.
@@ -5278,7 +5277,7 @@ export class SyncEngine {
             killPid = killResult.pid
             killProcessStartMarker = killResult.processStartMarker
         } catch (error) {
-            if (error instanceof RpcTargetMissingError && !options?.mustReach) {
+            if (error instanceof RpcTargetMissingError) {
                 cliUnreachable = true
             } else {
                 throw error
