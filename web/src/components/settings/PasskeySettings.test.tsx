@@ -77,6 +77,24 @@ describe('PasskeyRow', () => {
         expect(lastUsedLine).not.toBe(rpIdLine)
     })
 
+    it('lets the last-used line wrap instead of truncating with an ellipsis', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date('2026-12-20T00:00:00Z'))
+        const lastUsedAt = new Date('2026-09-21T00:00:00Z').getTime()
+
+        render(
+            <I18nProvider>
+                <ul>
+                    <PasskeyRow passkey={passkey({ lastUsedAt })} onDelete={vi.fn()} deleting={false} />
+                </ul>
+            </I18nProvider>
+        )
+
+        const lastUsedLine = screen.getByText(/last used/i)
+        expect(lastUsedLine.className).toContain('break-words')
+        expect(lastUsedLine.className).not.toContain('truncate')
+    })
+
     it('shows no last-used segment when the passkey has never been used', () => {
         render(
             <I18nProvider>

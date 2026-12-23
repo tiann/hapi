@@ -32,7 +32,7 @@ export function PasskeyRow(props: { passkey: PasskeySummary; onDelete: () => voi
                     {t('settings.passkeys.created', { date: formatSessionListDate(new Date(passkey.createdAt)) })}
                 </div>
                 {lastUsed && (
-                    <div className="truncate text-xs text-[var(--app-hint)]">
+                    <div className="break-words text-xs text-[var(--app-hint)]">
                         {t('settings.passkeys.lastUsed', { time: lastUsed })}
                     </div>
                 )}
