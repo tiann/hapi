@@ -508,6 +508,86 @@ describe('jumping to an outline entry', () => {
         expect(thread.topRow()).toBe('m3')
     })
 
+    it.each([
+        ['evicts it', rows(-9, 10), true],
+        ['keeps it', rows(-9, 20), false]
+    ])('lands on a rendered entry after a running older load %s', async (_, loaded, evicted) => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m14')] })
+        let respond!: () => void
+        thread.onLoadMore.mockImplementation((onBeforeApply) => new Promise((resolve) => {
+            respond = () => {
+                onBeforeApply?.(1)
+                resolve({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 })
+            }
+        }))
+        thread.onLoadMessageContext.mockImplementation(async () => {
+            thread.update({}, rows(8, 28))
+            return true
+        })
+        fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+        await flush()
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        // Longer than the realignment that follows a landing.
+        await settle(3_000)
+        expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+
+        await act(async () => { respond() })
+        thread.update({ hasMoreNewerMessages: evicted }, loaded)
+        await settle(200)
+        await settle(3_000)
+        expect(thread.onLoadMessageContext.mock.calls).toEqual(evicted ? [['m14']] : [])
+        expect(thread.topRow()).toBe('m14')
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+    })
+
+    it('does not wait for a sync to land on a rendered entry', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')], isSyncingTail: true })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await flush()
+        expect(thread.topRow()).toBe('m3')
+    })
+
+    it('does not wait for the retry of a failed older load', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')] })
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+        thread.onLoadMore.mockResolvedValue({ kind: 'failed', error: new Error('offline') })
+        fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+        await flush()
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await settle(200)
+        expect(thread.topRow()).toBe('m3')
+
+        // A retry now could evict the entry the reader just landed on.
+        await settle(10_000)
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+        consoleError.mockRestore()
+    })
+
+    it('lands on a rendered entry after a search jump replaced the messages', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m14')] })
+        const finish: Array<(loaded: boolean) => void> = []
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
+        thread.update({ initialTargetMessageId: 'm-500' })
+        await flush()
+        thread.update({ isLoadingMoreMessages: true })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        await settle(200)
+
+        // The store has the search context before the thread renders it.
+        thread.update({ isLoadingMoreMessages: false, hasMoreNewerMessages: true, messagesVersion: 2 })
+        await settle(200)
+        expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+        thread.update({}, rows(-520, -480))
+        await act(async () => { finish[0]!(true) })
+        await settle(200)
+        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m14')
+        thread.update({}, rows(8, 28))
+        await act(async () => { finish[1]!(true) })
+        await settle(10_000)
+        expect(thread.topRow()).toBe('m14')
+    })
+
     it('keeps only the last of two quick clicks', async () => {
         const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500'), item('m3')] })
         let contextLoaded!: (loaded: boolean) => void

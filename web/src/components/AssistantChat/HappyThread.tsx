@@ -1390,13 +1390,13 @@ export function HappyThread(props: {
         resolve?.(result)
     }, [])
 
-    const cancelActiveHistoryLoad = useCallback(() => {
+    const cancelActiveHistoryLoad = useCallback((options: { includeConsumerRetry?: boolean } = {}) => {
         const state = historyLoaderRef.current
         // `awaiting-render` is pre-armed by onBeforeApply and published with an
         // immediate store notification, so browser input cannot observe the
         // old DOM after trimming. Only network/backoff work is cancellable.
         if (
-            state.source === 'consumer'
+            (state.source === 'consumer' && !(options.includeConsumerRetry && state.phase === 'backoff'))
             || (state.phase !== 'loading' && state.phase !== 'backoff')
         ) {
             return
@@ -2725,13 +2725,17 @@ export function HappyThread(props: {
         }
         const messageId = item.targetMessageId.replace(/^user-text:/, '')
         const findTarget = () => findConversationMessageAnchor(messageId)
-        const isIdle = () => !isSyncingTailRef.current && !isLoadingMoreRef.current && !pendingLoadPromiseRef.current
+        // A load is over once the rows it brought are rendered.
+        const isPageLoading = () => isLoadingMoreRef.current
+            || pendingLoadPromiseRef.current !== null
+            || appliedMessagesVersionRef.current !== messagesVersionRef.current
+        const isIdle = () => !isSyncingTailRef.current && !isPageLoading()
 
         // Own the viewport like a search target: no tail pinning, automatic
         // coverage or anchor restore may move it while the jump is under way.
         const wasFollowingTail = isFollowingTail()
         releaseSearchTargetHistoryLock()
-        cancelActiveHistoryLoad()
+        cancelActiveHistoryLoad({ includeConsumerRetry: true })
         clearInitialScrollTimers()
         initialScrollDeadlineRef.current = 0
         userCancelledInitialTailRef.current = true
@@ -2743,8 +2747,15 @@ export function HappyThread(props: {
         props.onOutlineItemClick?.(item)
         props.onOutlineOpenChange(false)
 
-        const wasRendered = findTarget() !== null
-        if (!wasRendered) setIsLocatingSearchTarget(true)
+        let wasRendered = findTarget() !== null
+        if (!wasRendered || isPageLoading()) setIsLocatingSearchTarget(true)
+        if (wasRendered) {
+            // A page still loading can evict an entry that is on screen now.
+            // A sync is not waited for: offline it may not settle, and one that
+            // replaces the window moves the reader wherever they are.
+            await waitUntil(() => !isPageLoading())
+            wasRendered = findTarget() !== null
+        }
         for (
             let attempt = 0;
             !findTarget() && props.onLoadMessageContext && attempt <= MAX_SEARCH_TARGET_CONTEXT_RETRIES;
