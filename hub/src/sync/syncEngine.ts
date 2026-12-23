@@ -613,10 +613,17 @@ export class SyncEngine {
                 this.resumeTails.set(sessionId, resumed)
                 return done
             },
-            stop: (sessionId) => {
+            stop: async (sessionId, { mustReach }) => {
                 // Tells the process why it ends, so that it leaves its uploaded files to the next one.
+                // The kill call that follows takes the same connection, so its answer confirms this too.
                 this.emitCliSessionMetadataUpdate(sessionId)
-                return this.archiveSessionUnlocked(sessionId, { restarting: true })
+                try {
+                    await this.archiveSessionUnlocked(sessionId, { restarting: true, mustReach })
+                    return 'stopped'
+                } catch (error) {
+                    if (error instanceof RpcTargetMissingError) return 'unreachable'
+                    throw error
+                }
             },
             // Another runner on this host may be a different user or build (tiann/hapi#2064).
             start: async (session) => {
@@ -5242,7 +5249,7 @@ export class SyncEngine {
         } finally { this.historyActionsInFlight.delete(sessionId) }
     }
 
-    private async archiveSessionUnlocked(sessionId: string, options?: { restarting?: boolean }): Promise<void> {
+    private async archiveSessionUnlocked(sessionId: string, options?: { restarting?: boolean; mustReach?: boolean }): Promise<void> {
         // Windows may need longer than the ordinary 30s RPC timeout to prove a
         // complete tree exited. All PID fallbacks share this bounded operation
         // budget; an acknowledgement timeout must never become archive success.
@@ -5271,7 +5278,7 @@ export class SyncEngine {
             killPid = killResult.pid
             killProcessStartMarker = killResult.processStartMarker
         } catch (error) {
-            if (error instanceof RpcTargetMissingError) {
+            if (error instanceof RpcTargetMissingError && !options?.mustReach) {
                 cliUnreachable = true
             } else {
                 throw error

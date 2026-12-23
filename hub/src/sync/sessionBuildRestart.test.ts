@@ -26,6 +26,7 @@ class World {
     /** Build a spawned process reports, when not its runner's. */
     spawnBuild: number | null = null
     runnerConnected = true
+    sessionConnected = true
     onStep: (() => void) | null = null
     private pid = 100
 
@@ -67,7 +68,7 @@ class World {
             finalizeChunkedUpload: async () => ({ success: true, path: '/up/big' }),
             killSession: async (id: string) => {
                 this.calls.push(`kill:${id}`)
-                if (!this.processes.has(id)) throw new RpcTargetMissingError('KillSession', 'handler-not-registered')
+                if (!this.processes.has(id) || !this.sessionConnected) throw new RpcTargetMissingError('KillSession', 'handler-not-registered')
                 this.processes.delete(id)
                 // What the CLI does on its way out.
                 this.engine.sweepImmediateQueuedOnSessionEnd(id, Date.now())
@@ -503,6 +504,19 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         await world.settle()
         expect(world.processes.get('a')).toBe(NEW)
         expect(world.engine.restartSessionOnRunnerBuild('foreign')).toBe('unsupported')
+    })
+
+    it('does not stop a process through its runner when it cannot be told to keep its files', async () => {
+        world.session('a')
+        pastBoot()
+        world.sessionConnected = false
+        await world.settle()
+        expect(world.calls.some((call) => call.startsWith('spawn'))).toBe(false)
+        expect(world.record('a')).toBeUndefined()
+        expect(world.engine.getSession('a')?.active).toBe(true)
+        world.sessionConnected = true
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
     })
 
     it('waits for an upload to finish, however slow it is', async () => {
