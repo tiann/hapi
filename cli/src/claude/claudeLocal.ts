@@ -38,7 +38,8 @@ export async function claudeLocal(opts: {
     abort: AbortSignal,
     sessionId: string | null,
     allowUnmaterializedFresh?: boolean,
-    onResumeTranscriptFound?: () => void,
+    /** Receives the verified id (source or child) so the caller can tell which one. */
+    onResumeTranscriptFound?: (verifiedId: string) => void,
     onUnmaterializedFreshStart?: () => void,
     mcpServers?: Record<string, any>,
     path: string,
@@ -82,7 +83,7 @@ export async function claudeLocal(opts: {
                 throw new ClaudeResumeUnavailableError(startFrom);
             }
         } else {
-            opts.onResumeTranscriptFound?.();
+            opts.onResumeTranscriptFound?.(startFrom);
         }
     }
     if (

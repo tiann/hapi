@@ -220,7 +220,7 @@ describe('claudeLocal resume probe (#1933)', () => {
 
         expect(getSpawnArgs()).toContain('--resume')
         expect(getSpawnArgs()).toContain(fresh)
-        expect(onResumeTranscriptFound).toHaveBeenCalledTimes(1)
+        expect(onResumeTranscriptFound).toHaveBeenCalledWith(fresh)
         expect(onUnmaterializedFreshStart).not.toHaveBeenCalled()
     })
 })

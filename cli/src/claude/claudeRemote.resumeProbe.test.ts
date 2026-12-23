@@ -98,6 +98,7 @@ describe('claudeRemote resume probe (#1933)', () => {
         vi.mocked(query).mockImplementation(() => {
             throw new Error('spawned-from-source')
         })
+        const onResumeTranscriptFound = vi.fn()
 
         await expect(claudeRemote({
             sessionId: child,
@@ -110,10 +111,43 @@ describe('claudeRemote resume probe (#1933)', () => {
             isAborted: () => false,
             onSessionFound: () => {},
             onMessage: () => {},
+            onResumeTranscriptFound,
             claudeArgs: ['--resume', source, '--fork-session']
         })).rejects.toThrow('spawned-from-source')
 
         expect(claudeCheckSession).toHaveBeenCalledWith(source, '/tmp/proj')
+        // The caller (Session.noteResumeTranscriptFound) tells the SOURCE
+        // apart from the CHILD by this id. Reporting the child here would
+        // make it look like the child transcript exists and clear pending-fork
+        // recovery prematurely -- the same bug this retry branch exists to fix.
+        expect(onResumeTranscriptFound).toHaveBeenCalledWith(source)
+    })
+
+    it('reports the CHILD id to onResumeTranscriptFound when the child transcript already exists (no fork retry needed)', async () => {
+        const source = 'cccccccc-4444-4444-8444-444444444444'
+        const child = 'dddddddd-5555-4555-8555-555555555555'
+        vi.mocked(claudeCheckSession).mockImplementation((id) => id === child)
+        vi.mocked(query).mockImplementation(() => {
+            throw new Error('resumed-child-directly')
+        })
+        const onResumeTranscriptFound = vi.fn()
+
+        await expect(claudeRemote({
+            sessionId: child,
+            path: '/tmp/proj',
+            allowedTools: [],
+            hookSettingsPath: '/tmp/hooks.json',
+            canCallTool: async () => ({ behavior: 'allow' } as never),
+            nextMessage: async () => null,
+            onReady: () => {},
+            isAborted: () => false,
+            onSessionFound: () => {},
+            onMessage: () => {},
+            onResumeTranscriptFound,
+            claudeArgs: ['--resume', source, '--fork-session']
+        })).rejects.toThrow('resumed-child-directly')
+
+        expect(onResumeTranscriptFound).toHaveBeenCalledWith(child)
     })
 
     it('starts fresh when a newly announced id has no transcript yet', async () => {
@@ -170,7 +204,7 @@ describe('claudeRemote resume probe (#1933)', () => {
         expect(query).toHaveBeenCalled()
         const sdkOptions = vi.mocked(query).mock.calls[0]?.[0] as { options?: { resume?: string } }
         expect(sdkOptions?.options?.resume).toBe(fresh)
-        expect(onResumeTranscriptFound).toHaveBeenCalledTimes(1)
+        expect(onResumeTranscriptFound).toHaveBeenCalledWith(fresh)
         expect(onUnmaterializedFreshStart).not.toHaveBeenCalled()
     })
 

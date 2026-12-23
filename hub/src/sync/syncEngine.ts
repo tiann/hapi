@@ -6872,6 +6872,21 @@ export class SyncEngine {
                     // from the persisted source instead of probing only the
                     // missing child id.
                     if (pendingForkSource) {
+                        // Without a saved boundary, Claude versions lacking
+                        // historical fork support never captured where the
+                        // fork started. The source may have advanced since
+                        // then; recreating without a boundary would fork from
+                        // its CURRENT tip, diverging from the hub history the
+                        // child's row still shows. Fail closed rather than
+                        // guess which point the operator intended.
+                        const pendingBoundary = session.metadata?.claudePendingForkResumeAt?.trim()
+                        if (!pendingBoundary) {
+                            return {
+                                type: 'error',
+                                message: 'Claude fork cannot be recreated without a saved resume boundary',
+                                code: 'resume_unavailable'
+                            }
+                        }
                         const sourceStatus = await this.rpcGateway.getClaudeTranscriptStatus(
                             targetMachine.id,
                             directory,
@@ -6886,10 +6901,7 @@ export class SyncEngine {
                         }
                         resumeToken = pendingForkSource
                         forkSession = true
-                        const pendingBoundary = session.metadata?.claudePendingForkResumeAt?.trim()
-                        if (pendingBoundary) {
-                            resumeSessionAt = pendingBoundary
-                        }
+                        resumeSessionAt = pendingBoundary
                     } else if (session.metadata?.claudeAwaitingTranscript === true) {
                         // Fresh SessionStart can persist an id before the first
                         // turn writes a transcript. Reopen that window as a new

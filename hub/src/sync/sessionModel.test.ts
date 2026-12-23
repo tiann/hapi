@@ -4146,6 +4146,65 @@ describe('session model', () => {
         }
     })
 
+    it('refuses to recreate an unmaterialized Claude fork with no saved resume boundary', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const sourceNativeId = 'cccccccc-3333-4333-8333-333333333333'
+            const childNativeId = 'dddddddd-4444-4444-8444-444444444444'
+            const session = engine.getOrCreateSession(
+                'claude-unmaterialized-fork-no-boundary',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: childNativeId,
+                    claudeAwaitingTranscript: true,
+                    forkedFrom: 'source-hapi-session',
+                    claudePendingForkSourceId: sourceNativeId
+                    // No claudePendingForkResumeAt: this Claude version lacked
+                    // historical fork support when the original fork started.
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let spawnCalled = false
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async (
+                _machineId: string,
+                _directory: string,
+                resumeToken: string
+            ) => ({ onDisk: resumeToken === sourceNativeId })
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCalled = true
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toMatchObject({ type: 'error', code: 'resume_unavailable' })
+            expect(spawnCalled).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('soft-fails Cursor reopen when chat-store probe throws (missing handler / skew)', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

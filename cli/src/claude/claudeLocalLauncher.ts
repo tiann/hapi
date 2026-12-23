@@ -124,7 +124,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                     path: session.path,
                     sessionId: announcedResumeId,
                     allowUnmaterializedFresh,
-                    onResumeTranscriptFound: () => session.markFreshMaterialized(),
+                    onResumeTranscriptFound: (verifiedId) => session.noteResumeTranscriptFound(verifiedId),
                     onUnmaterializedFreshStart: () => session.beginUnmaterializedFreshStart(forkRequested),
                     abort: abortSignal,
                     claudeEnvVars: session.claudeEnvVars,

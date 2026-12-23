@@ -674,4 +674,53 @@ describe('Session pending-fork recovery metadata (#1934 follow-up)', () => {
         expect(metadata.claudePendingForkSourceId).toBeUndefined()
         expect(metadata.claudePendingForkResumeAt).toBeUndefined()
     })
+
+    it('clears pending-fork recovery when a resume probe verifies the CHILD transcript, even without a materialization event', () => {
+        // The wrapper can resume straight into an already-materialized child
+        // (file written, process exited before noteTranscriptMaterialized
+        // ran) and then idle waiting for input -- no later event would ever
+        // clear the stale recovery fields without this path.
+        const sourceId = 'source-transcript-id'
+        const child = '12121212-1212-4212-8212-121212121212'
+        const { session, metadata } = makeSession({ sessionId: child })
+        metadata.claudePendingForkSourceId = sourceId
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        session.noteResumeTranscriptFound(child)
+
+        expect(metadata.claudePendingForkSourceId).toBeUndefined()
+        expect(metadata.claudePendingForkResumeAt).toBeUndefined()
+    })
+
+    it('does not clear pending-fork recovery when a resume probe only verifies the fork SOURCE', () => {
+        const sourceId = 'source-transcript-id'
+        const child = '34343434-3434-4434-8434-343434343434'
+        const { session, metadata } = makeSession({ sessionId: child })
+        metadata.claudePendingForkSourceId = sourceId
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        session.noteResumeTranscriptFound(sourceId)
+
+        expect(metadata.claudePendingForkSourceId).toBe(sourceId)
+        expect(metadata.claudePendingForkResumeAt).toBe('2026-01-01T00:00:00.000Z')
+    })
+
+    it('does not clear pending-fork recovery at the FIRST fork spawn, before the child id is even bound', () => {
+        // Before the child reports its own id, the session's own resume
+        // target (durableResumeId / getClaudeResumeSessionId) resolves to the
+        // SOURCE too -- a positive predicate ("clear when verifiedId matches
+        // this session's own resume target", i.e. delegating to
+        // noteTranscriptMaterialized) would match and clear here, re-breaking
+        // the bug fixed at a8206c248. Only the negative predicate against the
+        // recorded source id is correct.
+        const sourceId = 'source-transcript-id'
+        const { session, metadata } = makeSession({ sessionId: sourceId })
+        metadata.claudePendingForkSourceId = sourceId
+        metadata.claudePendingForkResumeAt = '2026-01-01T00:00:00.000Z'
+
+        session.noteResumeTranscriptFound(sourceId)
+
+        expect(metadata.claudePendingForkSourceId).toBe(sourceId)
+        expect(metadata.claudePendingForkResumeAt).toBe('2026-01-01T00:00:00.000Z')
+    })
 })

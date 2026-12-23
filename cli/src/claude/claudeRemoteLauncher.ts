@@ -688,7 +688,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     await claudeRemote({
                         sessionId: resumeSessionId,
                         allowUnmaterializedFresh,
-                        onResumeTranscriptFound: () => session.markFreshMaterialized(),
+                        onResumeTranscriptFound: (verifiedId) => session.noteResumeTranscriptFound(verifiedId),
                         onUnmaterializedFreshStart: () => session.beginUnmaterializedFreshStart(forkRequested),
                         path: session.path,
                         claudeArgs: spawnArgs,

@@ -101,8 +101,8 @@ export async function claudeRemote(opts: {
     sessionId: string | null,
     /** Fresh SessionStart bound this id before a usable transcript existed. */
     allowUnmaterializedFresh?: boolean,
-    /** Probe found the resume transcript; the fresh id is now a real resume target. */
-    onResumeTranscriptFound?: () => void,
+    /** Probe found the resume transcript; the fresh id is now a real resume target. Receives the verified id (source or child) so the caller can tell which one. */
+    onResumeTranscriptFound?: (verifiedId: string) => void,
     /** Fresh id still has no transcript; this spawn starts without --resume. */
     onUnmaterializedFreshStart?: () => void,
     path: string,
@@ -200,7 +200,7 @@ export async function claudeRemote(opts: {
                 throw new ClaudeResumeUnavailableError(startFrom)
             }
         } else {
-            opts.onResumeTranscriptFound?.()
+            opts.onResumeTranscriptFound?.(startFrom)
         }
         if (startFrom && startFrom !== opts.sessionId) {
             logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);

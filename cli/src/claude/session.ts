@@ -233,6 +233,31 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     };
 
     /**
+     * Resume probe verified `verifiedId` is on disk. Pending-fork recovery is
+     * needed only while the CHILD's own transcript might still be missing —
+     * so clear it here too, unless the verified id is the recorded fork
+     * SOURCE (meaning the child still doesn't exist; this probe just found
+     * what `--fork-session` is about to branch from). Without this, recovery
+     * metadata only clears via {@link noteTranscriptMaterialized}'s own
+     * write-confirmed path, which an idle wrapper waiting for input may never
+     * reach even though the child transcript already verifiably exists —
+     * leaving stale fields that, if that file later disappears, would
+     * recreate a fresh fork and lose the child's real continuation instead of
+     * correctly failing resume_unavailable.
+     */
+    noteResumeTranscriptFound = (verifiedId: string): void => {
+        this.markFreshMaterialized();
+        const pendingSource = this.client.getMetadata?.()?.claudePendingForkSourceId?.trim();
+        const probedSource = typeof pendingSource === 'string'
+            && pendingSource.length > 0
+            && verifiedId.trim() === pendingSource;
+        if (probedSource) {
+            return;
+        }
+        this.clearPendingForkRecovery();
+    };
+
+    /**
      * First transcript write for a fresh mint or /clear replacement. Until this
      * runs, hub reopen must start without --resume if the wrapper has exited.
      * Scanner rows without a primary transcript id are not evidence: leftover
