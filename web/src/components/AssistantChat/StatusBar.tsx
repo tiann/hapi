@@ -292,6 +292,10 @@ export function StatusBar(props: {
     )
 
     const contextHeuristicModel = props.contextModel ?? props.model
+    const trimmedModel = props.model?.trim()
+    const quotaModel = trimmedModel && trimmedModel.toLowerCase() !== 'default'
+        ? trimmedModel
+        : props.contextModel
     const contextWarning = useMemo(
         () => {
             if (props.contextSize === undefined) return null
@@ -523,7 +527,11 @@ export function StatusBar(props: {
                     </Popover.Root>
                 ) : null}
                 {props.machineId ? (
-                    <AgentQuotaStatus machineId={props.machineId} agentFlavor={props.agentFlavor} />
+                    <AgentQuotaStatus
+                        machineId={props.machineId}
+                        agentFlavor={props.agentFlavor}
+                        model={quotaModel}
+                    />
                 ) : null}
             </div>
 
