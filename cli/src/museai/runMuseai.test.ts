@@ -27,10 +27,16 @@ const harness = vi.hoisted(() => {
         registerLocalHandoffHandler: vi.fn(),
         launcherLaunch: vi.fn(async () => {}),
         launcherConstructor: vi.fn(),
-        museaiSessionConstructor: vi.fn()
+        museaiSessionConstructor: vi.fn(),
+        getSession: vi.fn()
     }
 })
 
+vi.mock('@/api/api', () => ({
+    ApiClient: {
+        create: vi.fn(async () => ({ getSession: harness.getSession }))
+    }
+}))
 vi.mock('@/agent/sessionFactory', () => ({
     bootstrapExistingSession: harness.bootstrapExistingSession,
     bootstrapSession: harness.bootstrapSession
@@ -101,6 +107,7 @@ describe('runMuseai', () => {
         harness.launcherLaunch.mockClear()
         harness.launcherConstructor.mockClear()
         harness.museaiSessionConstructor.mockClear()
+        harness.getSession.mockReset()
         harness.session.getMetadata.mockReturnValue({})
         harness.bootstrapSession.mockResolvedValue({
             api: {},
@@ -117,34 +124,21 @@ describe('runMuseai', () => {
         expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
     })
 
-    it('rejects a supplied native ID on an existing session with no native id bound yet', async () => {
-        harness.bootstrapExistingSession.mockResolvedValue({
-            api: {},
-            session: harness.session,
-            sessionInfo: {
-                id: 'hapi-session-1',
-                metadata: { flavor: 'museai', machineId: 'm1' }
-            },
-            machineId: 'm1'
-        })
+    it('rejects a supplied native ID on an existing session with no native id bound yet, before bootstrap mutates it', async () => {
+        harness.getSession.mockResolvedValue({ metadata: { flavor: 'museai', machineId: 'm1' } })
 
         await expect(runMuseai({
             existingSessionId: 'hapi-session-1',
             resumeSessionId: 'museai-native-other',
             workingDirectory: '/tmp/project'
         })).rejects.toThrow('has no bound conversation yet')
+        expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
         expect(harness.launcherConstructor).not.toHaveBeenCalled()
     })
 
-    it('rejects a supplied native ID that disagrees with the existing session\'s own conversation', async () => {
-        harness.bootstrapExistingSession.mockResolvedValue({
-            api: {},
-            session: harness.session,
-            sessionInfo: {
-                id: 'hapi-session-1',
-                metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
-            },
-            machineId: 'm1'
+    it('rejects a supplied native ID that disagrees with the existing session\'s own conversation, before bootstrap mutates it', async () => {
+        harness.getSession.mockResolvedValue({
+            metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
         })
 
         await expect(runMuseai({
@@ -152,10 +146,25 @@ describe('runMuseai', () => {
             resumeSessionId: 'museai-native-other',
             workingDirectory: '/tmp/project'
         })).rejects.toThrow('Supplied --resume ID does not match')
+        expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
         expect(harness.launcherConstructor).not.toHaveBeenCalled()
     })
 
+    it('rejects a supplied native ID when the target row belongs to a different flavor', async () => {
+        harness.getSession.mockResolvedValue({ metadata: { flavor: 'claude', machineId: 'm1' } })
+
+        await expect(runMuseai({
+            existingSessionId: 'hapi-session-1',
+            resumeSessionId: 'museai-native-other',
+            workingDirectory: '/tmp/project'
+        })).rejects.toThrow('has no bound conversation yet')
+        expect(harness.bootstrapExistingSession).not.toHaveBeenCalled()
+    })
+
     it('proceeds when the supplied native ID matches the existing session\'s own conversation', async () => {
+        harness.getSession.mockResolvedValue({
+            metadata: { flavor: 'museai', machineId: 'm1', museaiSessionId: 'museai-native-owned' }
+        })
         harness.bootstrapExistingSession.mockResolvedValue({
             api: {},
             session: harness.session,
