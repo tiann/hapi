@@ -9,6 +9,10 @@ const { mockUseSessionSummaryInChat } = vi.hoisted(() => ({
     mockUseSessionSummaryInChat: vi.fn(() => true)
 }))
 
+vi.mock('@assistant-ui/react', () => ({
+    useAuiState: () => false
+}))
+
 vi.mock('@/hooks/useSessionSummaryInChat', () => ({
     useSessionSummaryInChat: () => mockUseSessionSummaryInChat()
 }))

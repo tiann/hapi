@@ -59,7 +59,7 @@ const CONTEXT_DANGER_THRESHOLD_PERCENT = 90
 
 function getConnectionStatus(
     active: boolean,
-    thinking: boolean,
+    thinkingLabel: string | null,
     pendingRequests: readonly PendingRequestEntry[],
     voiceStatus: ConversationStatus | undefined,
     backgroundTaskCount: number,
@@ -97,10 +97,9 @@ function getConnectionStatus(
         }
     }
 
-    if (thinking) {
-        const vibingMessage = VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
+    if (thinkingLabel) {
         return {
-            text: vibingMessage,
+            text: thinkingLabel,
             color: 'text-[#007AFF]',
             dotColor: 'bg-[#007AFF]',
             isPulsing: true,
@@ -286,9 +285,12 @@ export function StatusBar(props: {
         () => getPendingRequestEntries(props.agentState?.requests),
         [props.agentState?.requests]
     )
+    const thinkingLabel = useMemo(() => props.thinking
+        ? VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
+        : null, [props.thinking])
     const connectionStatus = useMemo(
-        () => getConnectionStatus(props.active, props.thinking, pendingRequests, props.voiceStatus, props.backgroundTaskCount ?? 0, t),
-        [props.active, props.thinking, pendingRequests, props.voiceStatus, props.backgroundTaskCount, t]
+        () => getConnectionStatus(props.active, thinkingLabel, pendingRequests, props.voiceStatus, props.backgroundTaskCount ?? 0, t),
+        [props.active, thinkingLabel, pendingRequests, props.voiceStatus, props.backgroundTaskCount, t]
     )
 
     const contextHeuristicModel = props.contextModel ?? props.model

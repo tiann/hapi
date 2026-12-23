@@ -1063,11 +1063,12 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
     img: Image,
 } as const) as unknown as DefaultComponentsMap
 
-export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+export function MarkdownText({ smooth, text }: { smooth?: boolean; text?: string } = {}) {
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
                 smooth={smooth}
+                preprocess={text === undefined ? undefined : () => text}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                 components={defaultComponents}

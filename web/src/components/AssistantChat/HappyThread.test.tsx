@@ -383,6 +383,16 @@ describe('scroll anchor helpers', () => {
         viewport.remove()
     })
 
+    it('requires a gesture for small upward steps and ignores downward jitter', () => {
+        const metrics = { previousScrollTop: 600, scrollHeight: 1232, clientHeight: 530 }
+        for (const delta of [0.5, 1]) {
+            const up = { ...metrics, scrollTop: 600 - delta }
+            expect(getScrollIntent(up).isScrollingUp).toBe(false)
+            expect(getScrollIntent({ ...up, hasExplicitUpwardIntent: true }).isScrollingUp).toBe(true)
+            expect(getScrollIntent({ ...metrics, scrollTop: 600 + delta }).isScrollingDown).toBe(false)
+        }
+    })
+
     it('treats upward motion near the bottom as manual scroll intent', () => {
         expect(getScrollIntent({
             scrollTop: 690,
@@ -503,6 +513,15 @@ describe('scroll anchor helpers', () => {
         })
 
         expect(shouldCancelInitialScrollSettling(intent, false)).toBe(false)
+    })
+
+    it('releases the tail on a deliberate pixel but ignores fractional layout jitter', () => {
+        const bottom = { scrollHeight: 1232, clientHeight: 530, previousScrollTop: 702 }
+        const step = getScrollIntent({ ...bottom, scrollTop: 701, hasExplicitUpwardIntent: true })
+        expect(shouldCancelInitialScrollSettling(step, true)).toBe(true)
+        const jitter = getScrollIntent({ ...bottom, scrollTop: 701.9999999, hasExplicitUpwardIntent: true })
+        expect(shouldCancelInitialScrollSettling(jitter, true)).toBe(false)
+        expect(getScrollIntent({ ...bottom, scrollTop: 701 }).isScrollingUp).toBe(false)
     })
 
     it('keeps initial scroll settling for negligible movement at the bottom', () => {

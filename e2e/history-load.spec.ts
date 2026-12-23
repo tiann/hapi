@@ -609,6 +609,10 @@ test('touch pull shows staged feedback and loads older on release', async ({ pag
     )).toBe(1)
     await expect(page.getByText('Loading…', { exact: true })).toBeHidden()
 
+    // An epoch reset clears the older-page spinner before tail sync finishes.
+    // Touch input is intentionally ignored until the rewritten tail is ready.
+    await expect(viewport).toContainText('Fixture message 1001 xxxxx')
+
     const dispatchTouch = async (type: 'touchstart' | 'touchmove' | 'touchend', clientY: number) => {
         await viewport.evaluate((element, eventInit) => {
             const event = new Event(eventInit.type, { bubbles: true, cancelable: true })

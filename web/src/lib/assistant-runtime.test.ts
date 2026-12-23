@@ -9,7 +9,8 @@ import {
     buildSourceMessageIdsByBlock,
     findLatestCompletedBoundaryId,
     getBlockPresentationTimestamp,
-    getResponseGroupTimestamps
+    getResponseGroupTimestamps,
+    reconcileAssistantCards
 } from './assistant-runtime'
 import type { AgentEventBlock, AgentTextBlock, CliOutputBlock, ToolCallBlock, UserTextBlock } from '@/chat/types'
 import { buildVisibleChatBlocks, type ToolGroupBlock, type VisibleChatBlock } from '@/chat/toolGroups'
@@ -223,6 +224,25 @@ describe('assignThreadMessageIds', () => {
         }))
         expect(changed[0]).not.toBe(first[0])
         expect(changed[0].aggregate?.roundSummary?.modelUsage['test-model']?.outputTokens).toBe(6)
+    })
+})
+
+describe('reconcileAssistantCards', () => {
+    it('reserves an inherited key for the first group even when the original row is in the second', () => {
+        const a = agentText('a')
+        const b = agentText('b')
+        const initial = reconcileAssistantCards(assignThreadMessageIds([b]), null)
+        const fragment = initial.fragments.get('agent-text:b')!
+        fragment.displayedText = 'visible'
+        const joined = reconcileAssistantCards(assignThreadMessageIds([a, b]), initial)
+        expect(joined.cardKeys.get('agent-text:a')).toBe('agent-text:b')
+        expect(joined.cardKeys.get('agent-text:b')).toBe('agent-text:b')
+        expect(joined.fragments.get('agent-text:b')).toBe(fragment)
+        expect(joined.fragments.get('agent-text:a')?.displayedText).toBeUndefined()
+        const split = reconcileAssistantCards(assignThreadMessageIds([a, userText('u'), b]), joined)
+        expect(split.cardKeys.get('agent-text:a')).toBe('agent-text:b')
+        expect(split.cardKeys.get('agent-text:b')).not.toBe('agent-text:b')
+        expect(new Set(split.cardKeys.values()).size).toBe(2)
     })
 })
 
