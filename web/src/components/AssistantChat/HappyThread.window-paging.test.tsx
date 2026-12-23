@@ -348,6 +348,41 @@ describe('reading down a window whose newest rows were trimmed', () => {
     })
 })
 
+describe('forward paging bookkeeping', () => {
+    it('keeps the part on screen, not the start of the reply, when a page trims the window', () => {
+        runtime.rows = [rows(1, 20).join(' ')]
+        const thread = renderThread({ hasMoreNewerMessages: true })
+        thread.scrollTo(700)
+        thread.scrollTo(1_500)
+        // The store keeps every row from this message on, so the first part of
+        // a long reply would let the window grow with each page.
+        expect(thread.onLoadNewer.mock.lastCall![0]!()).toBe('m16')
+    })
+
+    it('stops following when the loaded rows end before the latest message', () => {
+        const thread = renderThread()
+        expect(thread.topRow()).toBe('m16')
+        thread.update({ hasMoreNewerMessages: true })
+        thread.update({}, rows(1, 25))
+        expect(thread.topRow()).toBe('m16')
+    })
+
+    it('asks again on a downward wheel once the automatic retries are used up', async () => {
+        const thread = renderThread()
+        thread.onLoadNewer.mockResolvedValue(false)
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+        const automatic = thread.onLoadNewer.mock.calls.length
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(automatic)
+
+        fireEvent.wheel(thread.viewport, { deltaY: 50 })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(automatic + 1)
+    })
+})
+
 describe('reading up into the start of a reply', () => {
     it('keeps the reading row when older parts join the reply and the newest rows are trimmed', async () => {
         runtime.rows = [rows(1, 12).join(' '), ...rows(13, 20)]

@@ -50,6 +50,8 @@ type ScrollAnchor = {
     topOffset: number
     /** Other messages on screen, for when the row itself is renamed. */
     fallbacks?: ScrollAnchor[]
+    /** Last message that starts at or above the top edge of the viewport. */
+    messageId?: string | null
 }
 
 type PrependAnchorMetrics = {
@@ -290,6 +292,8 @@ export function shouldCancelInitialScrollSettling(
  */
 export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string | null {
     if (!anchor) return null
+    // A row names a whole reply, whose first part can be far above the reader.
+    if (anchor.messageId) return anchor.messageId
 
     const element = document.getElementById(anchor.id)
     if (element) {
@@ -353,17 +357,20 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
     // One message can render several parts, and a lookup finds the first.
     const seen = new Set([anchor.id])
     const fallbacks: ScrollAnchor[] = []
+    let messageId: string | null = null
     for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
         const id = pagingAnchorId(element)
         if (seen.has(id)) continue
         seen.add(id)
         const rect = element.getBoundingClientRect()
         if (rect.top >= viewportRect.bottom) break
+        // Rows and tool cards are not named after a stored message.
+        if (rect.top <= viewportRect.top && id !== element.id && !id.startsWith('tool-call:')) messageId = id
         if (rect.bottom > viewportRect.top) {
             fallbacks.push({ id, topOffset: rect.top - viewportRect.top })
         }
     }
-    return { ...anchor, fallbacks }
+    return { ...anchor, fallbacks, messageId }
 }
 
 function capturePrependFirstCardMetrics(
