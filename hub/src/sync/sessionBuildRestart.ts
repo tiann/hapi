@@ -230,10 +230,10 @@ export class SessionBuildRestarter {
                 if (outcome.type === 'restarted' || outcome.type === 'failed') this.tick()
                 const current = this.deps.getSession(session.id)
                 // The next tick tries again; until then say what it turned out to be doing.
-                if (outcome.type === 'deferred' && current) {
+                if (outcome.type === 'deferred' && current?.active) {
                     const waitingFor = this.deps.waitReasons(current)
                     this.deps.publish(session.id, { state: 'pending', waitingFor: waitingFor.length > 0 ? waitingFor : ['settling'] })
-                } else if (outcome.type === 'canceled') {
+                } else if (outcome.type === 'deferred' || outcome.type === 'canceled') {
                     this.deps.publish(session.id, null)
                 }
                 return outcome
@@ -268,8 +268,16 @@ export class SessionBuildRestarter {
             return { type: 'restarted', sessionId }
         }
 
+        const stopRequested = recovering
+            && (session.metadata?.buildRestart?.state === 'starting' || session.metadata?.buildRestart?.stopRequested === true)
+        if (!session.active && !stopRequested && !force) {
+            // The last hub had not stopped anything yet, so it went away by itself.
+            this.deps.writeRecord(session, null)
+            return { type: 'canceled' }
+        }
+
         // From here new prompts are stored and not handed to the old process.
-        const record = this.record(session, force)
+        const record: SessionBuildRestart = { ...this.record(session, force), ...(stopRequested ? { stopRequested: true as const } : {}) }
         this.deps.writeRecord(session, record)
 
         // A turn can have begun just before the hold took effect. Only a
@@ -282,13 +290,16 @@ export class SessionBuildRestarter {
             if (interrupted()) return { type: 'canceled' }
             session = this.deps.getSession(sessionId)
             if (!session) return { type: 'canceled' }
-            if (session.active && !heard && recovering) return { type: 'waiting' }
-            if (session.active && (!heard || this.deps.waitReasons(session).length > 0)) {
+            if (session.active && !heard && stopRequested) return { type: 'waiting' }
+            // Gone quiet does not mean gone: it may be working without its connection.
+            const lost = !session.active && !stopRequested
+            if (lost || (session.active && (!heard || this.deps.waitReasons(session).length > 0))) {
                 this.deps.writeRecord(session, null)
                 return { type: 'deferred' }
             }
         }
 
+        this.deps.writeRecord(session, { ...record, stopRequested: true })
         const deadline = this.now() + STOP_DEADLINE_MS
         for (;;) {
             try {
@@ -315,22 +326,25 @@ export class SessionBuildRestarter {
             return started.code === 'no_machine_online' ? { type: 'waiting' } : { type: 'failed', error: started.message }
         }
 
-        // Coming back is not enough: it has to run another build than before.
+        // Coming back is not enough: it has to run its runner's build.
         const returned = await this.until(() => {
             if (interrupted()) return true
             const current = this.deps.getSession(started.sessionId)
-            const build = current?.metadata?.startedCliMtimeMs
-            return current?.active === true && build !== undefined
-                && (build === this.deps.getMachine(machineId)?.metadata?.startedCliMtimeMs || build !== record.fromCliMtimeMs)
+            return current?.active === true && this.outdated(current) === false
         }, RETURN_WAIT_MS)
         if (interrupted()) return { type: 'canceled' }
-        if (!returned) return { type: 'failed', error: 'The session did not come back on the new build in time' }
+        // Up, but on a third build: the binary was replaced again meanwhile. Nothing
+        // is left to bring back, and the next tick compares it like any other session.
+        const back = this.deps.getSession(started.sessionId)
+        const build = back?.metadata?.startedCliMtimeMs
+        const replaced = !returned && back?.active === true && build !== undefined && build !== record.fromCliMtimeMs
+        if (!returned && !replaced) return { type: 'failed', error: 'The session did not come back on the new build in time' }
         // Resume can merge the row into another one.
         for (const id of new Set([sessionId, started.sessionId])) {
             const current = this.deps.getSession(id)
             if (current?.metadata?.buildRestart) this.deps.writeRecord(current, null)
         }
-        return { type: 'restarted', sessionId: started.sessionId }
+        return replaced ? { type: 'deferred' } : { type: 'restarted', sessionId: started.sessionId }
     }
 
     private async until(condition: () => boolean, timeoutMs: number): Promise<boolean> {

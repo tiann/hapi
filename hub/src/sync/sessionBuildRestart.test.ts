@@ -23,6 +23,9 @@ class World {
     /** How many times a stop is answered "still alive" first. */
     exitDelay = 0
     spawnError: string | null = null
+    /** Build a spawned process reports, when not its runner's. */
+    spawnBuild: number | null = null
+    runnerConnected = true
     onStep: (() => void) | null = null
     private pid = 100
 
@@ -58,6 +61,9 @@ class World {
             await new Promise((resolve) => setImmediate(resolve))
         }
         Object.assign(internals.rpcGateway, {
+            spawnTarget: () => this.runnerConnected ? 'socket' : undefined,
+            uploadFile: async (_id: string, filename: string) => ({ success: true, path: `/up/${filename}` }),
+            deleteUploadFile: async () => ({ success: true }),
             killSession: async (id: string) => {
                 this.calls.push(`kill:${id}`)
                 if (!this.processes.has(id)) throw new RpcTargetMissingError('KillSession', 'handler-not-registered')
@@ -69,13 +75,15 @@ class World {
             },
             stopRunnerSession: async (_machine: string, id: string) => {
                 if (this.exitDelay > 0) { this.exitDelay -= 1; return 'still_alive' }
+                if (!this.runnerConnected) throw new RpcTargetMissingError('StopSession', 'socket-disconnected')
                 return this.processes.has(id) ? 'stopped' : 'already_gone'
             },
             spawnSession: async (machineId: string, ...args: unknown[]) => {
                 const id = args.find((arg) => typeof arg === 'string' && this.store.sessions.getSession(arg)) as string
                 this.calls.push(`spawn:${id}:${machineId}`)
+                if (!this.runnerConnected) return { type: 'error', message: 'RPC socket disconnected' }
                 if (this.spawnError) return { type: 'error', message: this.spawnError }
-                this.run(id, machineId, this.build(machineId))
+                this.run(id, machineId, this.spawnBuild ?? this.build(machineId))
                 return { type: 'success', sessionId: id }
             }
         })
@@ -325,6 +333,91 @@ describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () =>
         await world.settle()
         expect(world.calls).toEqual([])
         expect(world.record('a')).toBeUndefined()
+    })
+
+    it('leaves a session alone whose connection drops during the last idle check', async () => {
+        world.session('a')
+        pastBoot()
+        world.onStep = () => { world.engine.getSession('a')!.active = false }
+        world.advance(5_000)
+        const heartbeat = world.heartbeat
+        world.heartbeat = () => {}
+        await world.settle(1)
+        world.heartbeat = heartbeat
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+
+        world.onStep = null
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('does not let an ordinary resume take over a restart the last hub left behind', async () => {
+        world.session('a')
+        world.processes.delete('a')
+        const row = store.sessions.getSession('a')!
+        store.sessions.updateSessionMetadata('a', { ...row.metadata as object, buildRestart: { state: 'starting', startedAt: 1 } }, row.metadataVersion, NS)
+        world.engine.stop()
+        world.boot()
+        world.machine('m1', NEW)
+        world.engine.getSession('a')!.active = false
+        expect(await world.engine.resumeSession('a', NS)).toMatchObject({ type: 'error', code: 'no_machine_online' })
+        expect(await world.engine.reopenSession('a', NS)).toMatchObject({ type: 'error', code: 'no_machine_online' })
+        expect(world.calls).toEqual([])
+        pastBoot()
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('goes on when a runner that disconnected after the stop is back', async () => {
+        world.session('a')
+        pastBoot()
+        world.onStep = () => { if (world.exitDelay > 0 && !world.processes.has('a')) world.exitDelay = 0 }
+        const stop = (world.engine as unknown as { rpcGateway: { spawnSession: (...args: unknown[]) => Promise<unknown> } }).rpcGateway
+        const spawn = stop.spawnSession
+        stop.spawnSession = async (...args) => {
+            world.runnerConnected = false
+            stop.spawnSession = spawn
+            return spawn(...args)
+        }
+        await world.settle(1)
+        expect(world.state('a')).toMatchObject({ state: 'restarting' })
+        expect(world.record('a')?.state).toBe('starting')
+        world.runnerConnected = true
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.record('a')).toBeUndefined()
+    })
+
+    it('does not count a return on a third build as done', async () => {
+        world.session('a')
+        pastBoot()
+        world.spawnBuild = 3_000
+        await world.settle(1)
+        expect(world.engine.getSession('a')?.active).toBe(true)
+        expect(world.record('a')).toBeUndefined()
+        expect(world.state('a')).toMatchObject({ state: 'pending' })
+        world.spawnBuild = null
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('waits for every uploaded file until it is sent or removed', async () => {
+        world.session('a')
+        pastBoot()
+        await Promise.all(['one', 'two', 'three'].map((name) => world.engine.uploadFile('a', name, '', 'text/plain')))
+        const attachment = (name: string) => ({ id: name, filename: name, mimeType: 'text/plain', size: 1, path: `/up/${name}` })
+        await world.engine.sendMessage('a', { text: 'x', localId: 'l1', attachments: [attachment('one')] })
+        store.messages.markMessagesInvoked('a', ['l1'], Date.now())
+        world.advance(20_000)
+        world.heartbeat('a')
+        await world.engine.deleteUploadFile('a', '/up/two')
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.state('a')?.waitingFor).toEqual(['upload'])
+        await world.engine.deleteUploadFile('a', '/up/three')
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
     })
 
     it('uses the session\'s own runner when two share a host', async () => {
