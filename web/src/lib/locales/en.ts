@@ -437,6 +437,7 @@ export default {
   'session.buildUpdate.pending': 'This session still runs the build from before the runner was upgraded. Its restart waits for: {reasons}.',
   'session.buildUpdate.separator': ', ',
   'session.buildUpdate.restarting': 'Restarting on the new build…',
+  'session.buildUpdate.attachmentsLater': 'This session is restarting. Send the attached files when it is back.',
   'session.buildUpdate.failed': 'This session did not come back on the new build, so restarts on this machine stopped: {error}',
   'session.buildUpdate.restartNow': 'Restart now',
   'session.buildUpdate.confirmTitle': 'Restart this session now?',

@@ -91,7 +91,7 @@ export function resolveCursorReopenGate(args: {
     return { disabledReason: 'checking', probeUnverified: false }
 }
 
-/** The hub keeps a text prompt for a session it is restarting itself; a resume would only get in its way. */
-export function sendNeedsNoResume(session: Pick<Session, 'active' | 'buildUpdate'>): boolean {
-    return session.active || session.buildUpdate?.state === 'restarting'
+/** The hub stores a text prompt for a session it is restarting itself; a resume would only get in its way. */
+export function hubKeepsPrompt(session: Pick<Session, 'active' | 'buildUpdate'>): boolean {
+    return !session.active && session.buildUpdate?.state === 'restarting'
 }

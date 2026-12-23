@@ -433,6 +433,7 @@ export default {
   'session.buildUpdate.pending': 'Сессия работает на сборке, запущенной до обновления раннера. Перезапуск ожидает: {reasons}.',
   'session.buildUpdate.separator': ', ',
   'session.buildUpdate.restarting': 'Перезапуск на новой сборке…',
+  'session.buildUpdate.attachmentsLater': 'Сессия перезапускается. Отправьте вложения, когда она вернётся.',
   'session.buildUpdate.failed': 'Сессия не вернулась на новой сборке, перезапуски на этой машине остановлены: {error}',
   'session.buildUpdate.restartNow': 'Перезапустить сейчас',
   'session.buildUpdate.confirmTitle': 'Перезапустить сессию сейчас?',

@@ -437,6 +437,7 @@ export default {
   'session.buildUpdate.pending': '此会话仍在运行 runner 升级前的版本。重启正在等待：{reasons}。',
   'session.buildUpdate.separator': '、',
   'session.buildUpdate.restarting': '正在以新版本重启…',
+  'session.buildUpdate.attachmentsLater': '此会话正在重启，附件请在恢复后再发送。',
   'session.buildUpdate.failed': '此会话未能以新版本恢复，这台机器上的后续重启已停止：{error}',
   'session.buildUpdate.restartNow': '立即重启',
   'session.buildUpdate.confirmTitle': '立即重启此会话？',

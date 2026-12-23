@@ -381,6 +381,7 @@ export default {
   'session.buildUpdate.pending': 'このセッションは runner 更新前のビルドで動作しています。再起動の待機理由: {reasons}。',
   'session.buildUpdate.separator': '、',
   'session.buildUpdate.restarting': '新しいビルドで再起動しています…',
+  'session.buildUpdate.attachmentsLater': 'このセッションは再起動中です。添付ファイルは復帰後に送信してください。',
   'session.buildUpdate.failed': 'このセッションは新しいビルドで復帰できなかったため、このマシンでの再起動を停止しました: {error}',
   'session.buildUpdate.restartNow': '今すぐ再起動',
   'session.buildUpdate.confirmTitle': 'このセッションを今すぐ再起動しますか？',

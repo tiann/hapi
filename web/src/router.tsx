@@ -62,7 +62,7 @@ import { clearDraftsAfterSend } from '@/lib/clearDraftsAfterSend'
 import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { getDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { refreshSessionDetailPreservingActive } from '@/lib/session-detail-optimistic'
-import { inactiveSessionCanResume, resolveCursorReopenGate, sendNeedsNoResume } from '@/lib/sessionResume'
+import { inactiveSessionCanResume, resolveCursorReopenGate, hubKeepsPrompt } from '@/lib/sessionResume'
 import { isOnSessionPage, resolveVoiceSession } from '@/lib/dictationSend'
 import { configureSessionReadState, observeSessionReadStates } from '@/lib/sessionLastSeen'
 import { useSessionBrowserTitle } from '@/hooks/useSessionBrowserTitle'
@@ -424,6 +424,9 @@ function classifySendError(
     if (error instanceof ApiError && error.status === 409 && error.code === 'session_inactive') {
         return { message: t('chat.sendError.sessionInactive'), code: 'session_inactive' }
     }
+    if (error instanceof ApiError && error.code === 'session_restarting') {
+        return { message: t('session.buildUpdate.attachmentsLater'), code: 'session_restarting' }
+    }
     if (error instanceof Error && error.message) {
         return { message: error.message, code: null }
     }
@@ -676,9 +679,14 @@ function SessionPage() {
         }
     }, [api, session, messages.length, cursorChatStoreStatus?.onDisk, t, addToast])
 
-    const resolveSessionIdForSend = useCallback(async (currentSessionId: string) => (
-        session && sendNeedsNoResume(session) ? { sessionId: currentSessionId, resumed: false } : resolveSessionId(currentSessionId)
-    ), [session, resolveSessionId])
+    const resolveSessionIdForSend = useCallback(async (currentSessionId: string) => {
+        if (!session || !hubKeepsPrompt(session)) return resolveSessionId(currentSessionId)
+        // Its files need the running session; sent now, the text would go without them.
+        if ((await getDraftAttachments(currentSessionId)).length > 0) {
+            throw new ApiError(t('session.buildUpdate.attachmentsLater'), 409, 'session_restarting')
+        }
+        return { sessionId: currentSessionId, resumed: false }
+    }, [session, resolveSessionId, t])
 
     const handleSessionResolved = useCallback((resolvedSessionId: string) => {
         if (session) {
