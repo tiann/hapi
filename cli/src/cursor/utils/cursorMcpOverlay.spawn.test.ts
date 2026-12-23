@@ -18,7 +18,7 @@ vi.mock('cross-spawn', () => ({
     sync: spawnSyncCross,
 }))
 
-import { installCursorMcpOverlay } from './cursorMcpOverlay'
+import { cursorMcpEnableCwd, installCursorMcpOverlay } from './cursorMcpOverlay'
 
 describe('default Cursor MCP enable spawn', () => {
     const roots: string[] = []
@@ -55,5 +55,10 @@ describe('default Cursor MCP enable spawn', () => {
             ['mcp', 'enable', 'hapi-cross-spawn-enable'],
             expect.objectContaining({ cwd })
         )
+    })
+
+    it('runs a Windows batch MCP enable from the trusted resolve directory', () => {
+        expect(cursorMcpEnableCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32', '/tmp/trusted-runner')).toBe('/tmp/trusted-runner')
+        expect(cursorMcpEnableCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux', '/tmp/trusted-runner')).toBe('/tmp/session-workspace')
     })
 })

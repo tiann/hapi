@@ -456,6 +456,26 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('refuses identity when a Windows shim logs a sibling PowerShell command before delegating', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-logged-file-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(join(root, 'cursor-agent.ps1'), '# unused sibling launcher\n');
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-unused');
+            writeFileSync(join(payloadDir, 'index.js'), 'unused-v1');
+            writeFileSync(
+                shim,
+                '@echo off\r\necho powershell -File "%~dp0cursor-agent.ps1" %*\r\ncall "C:\\other\\agent.cmd" %*\r\n'
+            );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)).toBeNull();
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('refuses identity when a Windows shim only mentions a sibling launcher in a REM comment', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-rem-file-'));
         try {

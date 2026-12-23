@@ -290,7 +290,13 @@ function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | nul
         return null;
     }
     const text = stripWindowsBatchComments(rawText);
-    const match = text.match(/-File\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i);
+    const launchLines = text.split(/\r?\n/).filter((line) => (
+        /^\s*(?:@)?(?:powershell|pwsh)(?:\.exe)?\b/i.test(line) && /-File\b/i.test(line)
+    ));
+    if (launchLines.length !== 1) {
+        return null;
+    }
+    const match = launchLines[0]?.match(/-File\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i);
     const raw = match?.[1] ?? match?.[2] ?? match?.[3];
     if (!raw) {
         return null;
