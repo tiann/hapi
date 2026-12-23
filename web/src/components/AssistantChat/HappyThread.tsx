@@ -219,6 +219,9 @@ const TOP_PULL_TRIGGER_PX = 64
 const WHEEL_GESTURE_GAP_MS = 250
 const POINTER_CANCEL_INTENT_WINDOW_MS = 750
 const UPWARD_SCROLL_KEYS = new Set(['ArrowUp', 'PageUp', 'Home'])
+const DOWNWARD_SCROLL_KEYS = new Set(['ArrowDown', 'PageDown', 'End', ' '])
+// Finger travel that tells a swipe from a tap.
+const FORWARD_SWIPE_PX = 16
 
 export function getPullToLoadState(distancePx: number): PullToLoadState {
     if (distancePx >= TOP_PULL_TRIGGER_PX) {
@@ -1660,6 +1663,13 @@ export function HappyThread(props: {
         // touch users progressive feedback, then load only when they release
         // after crossing the threshold.
         let pullStartY: number | null = null
+        let forwardSwipeStartY: number | null = null
+
+        // At the end of the loaded rows a downward gesture moves nothing, so no
+        // scroll event follows it. Ask here for a page that was refused earlier.
+        const retryForwardPageAtEnd = () => {
+            if (isAtForwardPageTrigger(viewport)) requestForwardPageRef.current()
+        }
 
         const updatePullToLoadState = (state: PullToLoadState) => {
             if (pullToLoadStateRef.current === state) {
@@ -1681,13 +1691,20 @@ export function HappyThread(props: {
                 || event.altKey
                 || event.ctrlKey
                 || event.metaKey
-                || !UPWARD_SCROLL_KEYS.has(event.key)
                 || target instanceof HTMLInputElement
                 || target instanceof HTMLTextAreaElement
                 || (target instanceof HTMLElement && target.isContentEditable)
             ) {
                 return
             }
+            if (DOWNWARD_SCROLL_KEYS.has(event.key)) {
+                // Space also activates the focused control, and scrolls up with Shift.
+                const scrollsDown = event.key !== ' '
+                    || (!event.shiftKey && !(target instanceof Element && target.closest('button, a, summary, select, [role="button"]')))
+                if (scrollsDown) retryForwardPageAtEnd()
+                return
+            }
+            if (!UPWARD_SCROLL_KEYS.has(event.key)) return
             cancelSearchRecentering()
             // Native keyboard scrolling can outlive a fixed intent timeout.
             // Keep this gesture armed until consumed, completed, or cancelled.
@@ -1767,11 +1784,7 @@ export function HappyThread(props: {
             keyboardResumeActive = false
             if (event.deltaY >= 0) {
                 wheelIntentUntil = 0
-                // Already at the end of the loaded rows: no scroll event will
-                // follow, so a page that was refused earlier is retried here.
-                if (event.deltaY > 0 && isAtForwardPageTrigger(viewport)) {
-                    requestForwardPageRef.current()
-                }
+                if (event.deltaY > 0) retryForwardPageAtEnd()
                 return
             }
             // One trigger per gesture: a trackpad swipe is a burst of wheel
@@ -1796,6 +1809,9 @@ export function HappyThread(props: {
             cancelSearchRecentering()
             keyboardResumeActive = false
             updatePullToLoadState('idle')
+            forwardSwipeStartY = event.touches.length === 1 && isAtForwardPageTrigger(viewport)
+                ? event.touches[0]!.clientY
+                : null
             pullStartY = (
                 viewport.scrollTop <= 0
                 && hasMoreMessagesRef.current
@@ -1809,6 +1825,12 @@ export function HappyThread(props: {
 
         const handleTouchMove = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
+            const touchY = event.touches[0]?.clientY
+            if (forwardSwipeStartY !== null && touchY !== undefined && forwardSwipeStartY - touchY >= FORWARD_SWIPE_PX) {
+                // One request per swipe.
+                forwardSwipeStartY = null
+                retryForwardPageAtEnd()
+            }
             if (pullStartY === null) {
                 return
             }
@@ -1817,9 +1839,8 @@ export function HappyThread(props: {
                 updatePullToLoadState('idle')
                 return
             }
-            const currentY = event.touches[0]?.clientY
-            if (currentY !== undefined) {
-                updatePullToLoadState(getPullToLoadState(currentY - pullStartY))
+            if (touchY !== undefined) {
+                updatePullToLoadState(getPullToLoadState(touchY - pullStartY))
             }
         }
 

@@ -367,7 +367,14 @@ describe('forward paging bookkeeping', () => {
         expect(thread.topRow()).toBe('m16')
     })
 
-    it('asks again on a downward wheel once the automatic retries are used up', async () => {
+    // At the end of the loaded rows none of these moves the viewport, so no
+    // scroll event follows and the gesture itself has to ask.
+    const swipe = (viewport: HTMLElement, from: number, to: number) => {
+        fireEvent.touchStart(viewport, { touches: [{ clientX: 10, clientY: from }] })
+        for (const y of [(from + to) / 2, to]) fireEvent.touchMove(viewport, { touches: [{ clientX: 10, clientY: y }] })
+        fireEvent.touchEnd(viewport, { touches: [] })
+    }
+    const refusedAtTheEnd = async () => {
         const thread = renderThread()
         thread.onLoadNewer.mockResolvedValue(false)
         thread.scrollTo(700)
@@ -378,8 +385,43 @@ describe('forward paging bookkeeping', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
         expect(thread.onLoadNewer).toHaveBeenCalledTimes(automatic)
 
-        fireEvent.wheel(thread.viewport, { deltaY: 50 })
-        expect(thread.onLoadNewer).toHaveBeenCalledTimes(automatic + 1)
+        return { ...thread, automatic }
+    }
+
+    it.each<[string, (viewport: HTMLElement) => void]>([
+        ['a downward wheel', (viewport) => fireEvent.wheel(viewport, { deltaY: 50 })],
+        ['Page Down', (viewport) => fireEvent.keyDown(viewport, { key: 'PageDown' })],
+        ['Arrow Down', (viewport) => fireEvent.keyDown(viewport, { key: 'ArrowDown' })],
+        ['End', (viewport) => fireEvent.keyDown(viewport, { key: 'End' })],
+        ['Space', (viewport) => fireEvent.keyDown(viewport, { key: ' ' })],
+        ['a swipe towards newer messages', (viewport) => swipe(viewport, 400, 300)]
+    ])('asks again on %s once the automatic retries are used up', async (_, gesture) => {
+        const thread = await refusedAtTheEnd()
+        gesture(thread.viewport)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(thread.automatic + 1)
+    })
+
+    it.each<[string, (thread: { viewport: HTMLElement, scrollTo: (top: number) => void }) => void]>([
+        ['Page Up', ({ viewport }) => fireEvent.keyDown(viewport, { key: 'PageUp' })],
+        ['Shift and Space', ({ viewport }) => fireEvent.keyDown(viewport, { key: ' ', shiftKey: true })],
+        ['Space on a button', ({ viewport }) => {
+            const button = viewport.appendChild(document.createElement('button'))
+            fireEvent.keyDown(button, { key: ' ' })
+        }],
+        ['a tap', ({ viewport }) => swipe(viewport, 400, 398)],
+        ['a swipe towards older messages', ({ viewport }) => swipe(viewport, 300, 400)],
+        ['Page Down away from the end', ({ viewport, scrollTo }) => {
+            scrollTo(700)
+            fireEvent.keyDown(viewport, { key: 'PageDown' })
+        }],
+        ['a swipe away from the end', ({ viewport, scrollTo }) => {
+            scrollTo(700)
+            swipe(viewport, 400, 300)
+        }]
+    ])('does not ask for a newer page on %s', async (_, gesture) => {
+        const thread = await refusedAtTheEnd()
+        gesture(thread)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(thread.automatic)
     })
 })
 
