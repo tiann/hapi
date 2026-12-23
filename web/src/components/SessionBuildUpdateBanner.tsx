@@ -57,7 +57,10 @@ export function SessionBuildUpdateBanner({ update, onRestart }: {
                 isOpen={confirming}
                 onClose={() => setConfirming(false)}
                 title={t('session.buildUpdate.confirmTitle')}
-                description={t('session.buildUpdate.confirmDescription')}
+                description={[
+                    t('session.buildUpdate.confirmDescription'),
+                    ...(update.waitingFor.includes('older-version') ? [t('session.buildUpdate.confirmOlderVersion')] : [])
+                ].join('\n\n')}
                 confirmLabel={t('session.buildUpdate.restartNow')}
                 confirmingLabel={t('session.buildUpdate.restarting')}
                 onConfirm={async () => {

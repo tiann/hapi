@@ -442,6 +442,7 @@ export default {
   'session.buildUpdate.restartNow': 'Restart now',
   'session.buildUpdate.confirmTitle': 'Restart this session now?',
   'session.buildUpdate.confirmDescription': 'The current turn, background tasks, open terminals and anything else running inside this session will be stopped. The conversation and queued messages are kept.',
+  'session.buildUpdate.confirmOlderVersion': 'This older version also deletes uploaded files that were not used yet. Attach them again afterwards.',
   'session.buildUpdate.wait.thinking': 'the current turn',
   'session.buildUpdate.wait.background-tasks': 'background tasks',
   'session.buildUpdate.wait.older-version': 'a manual restart (this older version cannot say what a restart would interrupt)',

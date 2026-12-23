@@ -386,6 +386,7 @@ export default {
   'session.buildUpdate.restartNow': '今すぐ再起動',
   'session.buildUpdate.confirmTitle': 'このセッションを今すぐ再起動しますか？',
   'session.buildUpdate.confirmDescription': '現在のターン、バックグラウンドタスク、開いているターミナルなど、セッション内で実行中の作業は停止します。会話とキュー内のメッセージは保持されます。',
+  'session.buildUpdate.confirmOlderVersion': 'この旧バージョンは、まだ使われていないアップロード済みファイルも削除します。再起動後に添付し直してください。',
   'session.buildUpdate.wait.thinking': '現在のターン',
   'session.buildUpdate.wait.background-tasks': 'バックグラウンドタスク',
   'session.buildUpdate.wait.older-version': '手動での再起動（この旧バージョンは再起動で何が中断されるかを報告できません）',

@@ -438,6 +438,7 @@ export default {
   'session.buildUpdate.restartNow': 'Перезапустить сейчас',
   'session.buildUpdate.confirmTitle': 'Перезапустить сессию сейчас?',
   'session.buildUpdate.confirmDescription': 'Текущий ход, фоновые задачи, открытые терминалы и всё, что выполняется в сессии, будут остановлены. Переписка и сообщения в очереди сохранятся.',
+  'session.buildUpdate.confirmOlderVersion': 'Эта старая версия также удалит загруженные, но ещё не использованные файлы. Прикрепите их заново после перезапуска.',
   'session.buildUpdate.wait.thinking': 'текущий ход',
   'session.buildUpdate.wait.background-tasks': 'фоновые задачи',
   'session.buildUpdate.wait.older-version': 'ручного перезапуска (эта старая версия не сообщает, что будет прервано)',

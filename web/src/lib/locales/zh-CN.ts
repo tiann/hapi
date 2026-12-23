@@ -442,6 +442,7 @@ export default {
   'session.buildUpdate.restartNow': '立即重启',
   'session.buildUpdate.confirmTitle': '立即重启此会话？',
   'session.buildUpdate.confirmDescription': '当前回合、后台任务、打开的终端以及会话内正在运行的其他工作都会停止。对话和排队中的消息会保留。',
+  'session.buildUpdate.confirmOlderVersion': '此旧版本还会删除已上传但尚未使用的文件，重启后请重新附加。',
   'session.buildUpdate.wait.thinking': '当前回合',
   'session.buildUpdate.wait.background-tasks': '后台任务',
   'session.buildUpdate.wait.older-version': '手动重启（此旧版本无法告知重启会中断什么）',

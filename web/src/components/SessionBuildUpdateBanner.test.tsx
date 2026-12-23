@@ -28,16 +28,17 @@ describe('SessionBuildUpdateBanner', () => {
         expect(screen.queryByText('Restart this session now?')).toBeNull()
     })
 
-    it('shows why the hub refused', async () => {
+    it('warns about the files an older version deletes, and shows why the hub refused', async () => {
         const onRestart = async () => {
             throw new ApiError('HTTP 409 Conflict: {"error":"Machine is offline"}', 409, undefined, '{"error":"Machine is offline"}')
         }
         render(
             <I18nProvider>
-                <SessionBuildUpdateBanner update={{ state: 'pending', waitingFor: ['job'] }} onRestart={onRestart} />
+                <SessionBuildUpdateBanner update={{ state: 'pending', waitingFor: ['older-version'] }} onRestart={onRestart} />
             </I18nProvider>
         )
         fireEvent.click(screen.getByText('Restart now'))
+        expect(screen.getByText(/deletes uploaded files/)).toBeTruthy()
         fireEvent.click(screen.getAllByText('Restart now').at(-1)!)
         expect(await screen.findByText('Machine is offline')).toBeTruthy()
     })
