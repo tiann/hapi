@@ -27,6 +27,7 @@ type MarkdownNode = {
     value?: string
     url?: string
     title?: string | null
+    identifier?: string
     children?: MarkdownNode[]
 }
 
@@ -124,16 +125,14 @@ function extractLocalFileUriPath(rawUrl: string): string | null {
     // Strip literal :line / :line:col suffixes before decoding so encoded
     // colons (e.g. notes.md%3A12) remain part of POSIX filenames.
     const strippedRaw = stripLineSuffix(match[1])
-    let decoded: string
     try {
-        decoded = decodeURIComponent(strippedRaw)
+        // Keep any leading slash before drive-like prefixes (e.g. /D:/...) so
+        // POSIX workspaces can match literal paths; Windows normalization runs
+        // once workspacePath is known.
+        return decodeURIComponent(strippedRaw)
     } catch {
         return null
     }
-    if (/^\/[A-Za-z]:[\\/]/.test(decoded)) {
-        return decoded.slice(1)
-    }
-    return decoded
 }
 
 function shouldLinkPath(value: string, allowBareFilename = false): boolean {
@@ -233,7 +232,7 @@ function linkInlineCodeNode(node: MarkdownNode): MarkdownNode | null {
 // Still rejects: POSIX/Windows abs / `~/` (need session cwd — handled fail-closed in <A>),
 // `../`, scheme-bearing URLs, and non-file targets (`/settings`, `#section`).
 function rewriteFileLinkNode(node: MarkdownNode): void {
-    if (node.type !== 'link') return
+    if (node.type !== 'link' && node.type !== 'definition') return
     const url = node.url
     if (!url) return
     if (url.startsWith(FILE_PATH_HREF_PREFIX)) return
@@ -248,16 +247,9 @@ function rewriteFileLinkNode(node: MarkdownNode): void {
     const withoutMeta = cut >= 0 ? url.slice(0, cut) : url
 
     const target = stripLineSuffix(withoutMeta)
-    const driveTarget = /^\/[A-Za-z]:[\\/]/.test(target) ? target.slice(1) : target
 
     const fileUriPath = extractLocalFileUriPath(withoutMeta)
     if (fileUriPath) {
-        if (isWindowsAbsolutePath(fileUriPath)) {
-            if (hasKnownFileExtension(fileUriPath)) {
-                node.url = createFileCandidateHref(fileUriPath)
-            }
-            return
-        }
         if (fileUriPath.startsWith('/') && !fileUriPath.startsWith('//') && hasKnownFileExtension(fileUriPath)) {
             node.url = createFileCandidateHref(fileUriPath)
         }
@@ -265,12 +257,13 @@ function rewriteFileLinkNode(node: MarkdownNode): void {
     }
 
     // Absolute paths (POSIX or Windows) need chat workspace metadata for
-    // containment — leave POSIX for <A>; encode Windows as candidate so
-    // backslashes survive mdast→hast URI normalization.
-    if (isWindowsAbsolutePath(driveTarget)) {
+    // containment — leave POSIX (including drive-like `/D:/...`) for <A>;
+    // encode Windows drive paths as candidate so backslashes survive mdast→hast
+    // URI normalization.
+    if (isWindowsAbsolutePath(target)) {
         let decodedTarget: string
         try {
-            decodedTarget = stripLineSuffix(decodeURIComponent(driveTarget))
+            decodedTarget = stripLineSuffix(decodeURIComponent(target))
         } catch {
             return
         }
@@ -296,10 +289,21 @@ export type RemarkFilePathLinksOptions = {
     rewriteExplicitLinks?: boolean
 }
 
+function collectImageRefIdentifiers(node: MarkdownNode, out: Set<string>): void {
+    if (node.type === 'imageReference' && typeof node.identifier === 'string') {
+        out.add(node.identifier.toLowerCase())
+    }
+    if (!node.children) return
+    for (const child of node.children) {
+        collectImageRefIdentifiers(child, out)
+    }
+}
+
 function visit(
     node: MarkdownNode,
     parentType: string | null,
-    rewriteExplicitLinks: boolean
+    rewriteExplicitLinks: boolean,
+    imageRefIdentifiers: ReadonlySet<string>
 ): void {
     if (!node.children) return
     if (parentType === 'link' || parentType === 'linkReference') return
@@ -319,7 +323,15 @@ function visit(
             nextChildren.push(child)
             continue
         }
-        visit(child, child.type ?? null, rewriteExplicitLinks)
+        if (child.type === 'definition') {
+            const id = typeof child.identifier === 'string' ? child.identifier.toLowerCase() : null
+            if (rewriteExplicitLinks && !(id && imageRefIdentifiers.has(id))) {
+                rewriteFileLinkNode(child)
+            }
+            nextChildren.push(child)
+            continue
+        }
+        visit(child, child.type ?? null, rewriteExplicitLinks, imageRefIdentifiers)
         nextChildren.push(child)
     }
     node.children = nextChildren
@@ -327,5 +339,11 @@ function visit(
 
 export function remarkFilePathLinks(options: RemarkFilePathLinksOptions = {}) {
     const rewriteExplicitLinks = options.rewriteExplicitLinks !== false
-    return (tree: MarkdownNode) => visit(tree, null, rewriteExplicitLinks)
+    return (tree: MarkdownNode) => {
+        const imageRefIdentifiers = new Set<string>()
+        if (rewriteExplicitLinks) {
+            collectImageRefIdentifiers(tree, imageRefIdentifiers)
+        }
+        visit(tree, null, rewriteExplicitLinks, imageRefIdentifiers)
+    }
 }

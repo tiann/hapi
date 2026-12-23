@@ -222,15 +222,23 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
     })
 
     it.each([
-        ['file:///D:/3d/result.json', 'D:/3d/result.json'],
-        ['file:///D:/3d/foo%20bar/preview.png#L10', 'D:/3d/foo bar/preview.png'],
-        ['file://localhost/C:/Users/dev/docs/handoff.md:12:4', 'C:/Users/dev/docs/handoff.md'],
-        ['file:///D:/3d/report%2520draft.md', 'D:/3d/report%20draft.md'],
-    ])('rewrites local Windows file URI %s to hapi-file-candidate', (url, expectedPath) => {
+        ['file:///D:/3d/result.json', '/D:/3d/result.json'],
+        ['file:///D:/3d/foo%20bar/preview.png#L10', '/D:/3d/foo bar/preview.png'],
+        ['file://localhost/C:/Users/dev/docs/handoff.md:12:4', '/C:/Users/dev/docs/handoff.md'],
+        ['file:///D:/3d/report%2520draft.md', '/D:/3d/report%20draft.md'],
+    ])('rewrites local drive-like file URI %s to hapi-file-candidate preserving leading slash', (url, expectedPath) => {
         const nodes = transformNodes([linkNode(url)])
         const link = nodes.find((node) => node.type === 'link')!
         expect(decodeFilePathHref(link.url as string)).toBeNull()
         expect(link.url).toBe('hapi-file-candidate:' + encodeURIComponent(expectedPath))
+    })
+
+    it('leaves slash-prefixed drive-like path links untouched for workspace-aware handling in <A>', () => {
+        const nodes = transformNodes([linkNode('/D:/reports/report.md')])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(decodeFilePathCandidateHref(link.url as string)).toBeNull()
+        expect(link.url).toBe('/D:/reports/report.md')
     })
 
     it('decodes hapi-file-candidate payloads exactly once while normalizing scheme bypasses', () => {
@@ -318,6 +326,19 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         expect(decodeFilePathHref(link.url as string)).toBeNull()
     })
 
+    it('leaves link definition nodes untouched', () => {
+        const tree: TestNode = {
+            type: 'root',
+            children: [
+                { type: 'definition', identifier: 'r', url: 'file:///workspace/report.md' } as TestNode,
+                { type: 'definition', identifier: 'rel', url: 'docs/foo.md' } as TestNode,
+            ],
+        }
+        remarkFilePathLinks({ rewriteExplicitLinks: false })(tree)
+        expect(tree.children?.[0]?.url).toBe('file:///workspace/report.md')
+        expect(tree.children?.[1]?.url).toBe('docs/foo.md')
+    })
+
     it('still autolinks directory paths in text and inlineCode', () => {
         const nodes = transformStandalone([
             { type: 'text', value: 'see docs/flow.mmd and ' },
@@ -325,5 +346,46 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         ])
         const links = nodes.filter((node) => node.type === 'link')
         expect(links.map(linkedPath)).toEqual(['docs/flow.mmd', 'web/src/router.tsx'])
+    })
+})
+
+describe('remarkFilePathLinks — reference definitions', () => {
+    function runOnTree(children: TestNode[]): TestNode[] {
+        const tree: TestNode = { type: 'root', children }
+        remarkFilePathLinks()(tree)
+        return tree.children ?? []
+    }
+
+    it('rewrites POSIX and Windows file URI definitions to hapi-file-candidate preserving leading slash', () => {
+        const nodes = runOnTree([
+            { type: 'definition', identifier: 'posix', url: 'file:///workspace/report.md' } as TestNode,
+            { type: 'definition', identifier: 'win', url: 'file:///D:/3d/result.json' } as TestNode,
+            { type: 'definition', identifier: 'rel', url: 'docs/foo.md#sec' } as TestNode,
+        ])
+        expect(decodeFilePathCandidateHref(nodes[0].url as string)).toBe('/workspace/report.md')
+        expect(decodeFilePathCandidateHref(nodes[1].url as string)).toBe('/D:/3d/result.json')
+        expect(decodeFilePathHref(nodes[2].url as string)).toBe('docs/foo.md')
+    })
+
+    it.each([
+        'https://example.com/report.md',
+        'mailto:dev@example.com',
+        'obsidian://open?file=a.md',
+        '/D:/reports/report.md',
+        '/settings',
+        '../escape.md',
+    ])('does not rewrite non-file or unsafe definition url %s', (url) => {
+        const nodes = runOnTree([
+            { type: 'definition', identifier: 'r', url } as TestNode,
+        ])
+        expect(nodes[0].url).toBe(url)
+    })
+
+    it('does not rewrite definitions referenced by imageReference nodes', () => {
+        const nodes = runOnTree([
+            { type: 'paragraph', children: [{ type: 'imageReference', identifier: 'img' } as TestNode] },
+            { type: 'definition', identifier: 'img', url: 'docs/preview.png' } as TestNode,
+        ])
+        expect(nodes[1].url).toBe('docs/preview.png')
     })
 })

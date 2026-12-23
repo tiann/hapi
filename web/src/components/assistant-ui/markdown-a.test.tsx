@@ -411,6 +411,90 @@ describe('MarkdownRenderer end-to-end local file:/// links', () => {
         expect(boldHref.searchParams.get('path')).toBe(encodeBase64('/workspace/notes.md:12'))
         expect(boldLink.closest('strong')).not.toBeNull()
     })
+
+    it('routes reference-style POSIX file:/// links to FilePathAnchor and keeps out-of-workspace links inert', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/workspace', host: 'linux' } })}>
+                    <MarkdownRenderer
+                        content={
+                            '[Report][r] and [Outside][o] and [Docs][d]\n\n'
+                            + '[r]: file:///workspace/report.md\n'
+                            + '[o]: file:///etc/passwd.sh\n'
+                            + '[d]: https://example.com/docs'
+                        }
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const reportLink = screen.getByRole('link', { name: 'Report' })
+        const reportHref = new URL(reportLink.getAttribute('href')!, 'https://hapi.example')
+        expect(reportHref.pathname).toBe('/sessions/session-1/file')
+        expect(reportHref.searchParams.get('path')).toBe(encodeBase64('/workspace/report.md'))
+
+        expect(screen.queryByRole('link', { name: 'Outside' })).toBeNull()
+        expect(screen.getByText('Outside')).toBeTruthy()
+
+        const docsLink = screen.getByRole('link', { name: 'Docs' })
+        expect(docsLink.getAttribute('href')).toBe('https://example.com/docs')
+    })
+
+    it('routes reference-style Windows file:/// links to FilePathAnchor and keeps out-of-workspace links inert', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: 'D:\\3d', host: 'win' } })}>
+                    <MarkdownRenderer
+                        content={
+                            '[Result][r] and [Outside][o]\n\n'
+                            + '[r]: file:///D:/3d/result.json\n'
+                            + '[o]: file:///C:/Windows/win.ini'
+                        }
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const resultLink = screen.getByRole('link', { name: 'Result' })
+        const resultHref = new URL(resultLink.getAttribute('href')!, 'https://hapi.example')
+        expect(resultHref.pathname).toBe('/sessions/session-1/file')
+        expect(resultHref.searchParams.get('path')).toBe(encodeBase64('D:/3d/result.json'))
+
+        expect(screen.queryByRole('link', { name: 'Outside' })).toBeNull()
+        expect(screen.getByText('Outside')).toBeTruthy()
+    })
+
+    it('preserves leading slash for drive-like paths in POSIX workspaces such as /D:/reports', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/D:/reports', host: 'linux' } })}>
+                    <MarkdownRenderer
+                        content={
+                            '[Report](/D:/reports/report.md) '
+                            + '[Uri](file:///D:/reports/report.md) '
+                            + '[Ref][r] '
+                            + '[Outside](/D:/other/report.md)\n\n'
+                            + '[r]: file:///D:/reports/summary.md'
+                        }
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        for (const [name, expectedPath] of [
+            ['Report', '/D:/reports/report.md'],
+            ['Uri', '/D:/reports/report.md'],
+            ['Ref', '/D:/reports/summary.md'],
+        ] as const) {
+            const link = screen.getByRole('link', { name })
+            const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+            expect(href.pathname).toBe('/sessions/session-1/file')
+            expect(href.searchParams.get('path')).toBe(encodeBase64(expectedPath))
+        }
+
+        expect(screen.queryByRole('link', { name: 'Outside' })).toBeNull()
+        expect(screen.getByText('Outside')).toBeTruthy()
+    })
 })
 
 // ── relative / no-scheme hrefs — fail-closed (#1452) ─────────────────────────

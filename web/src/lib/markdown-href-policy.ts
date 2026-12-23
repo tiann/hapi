@@ -195,6 +195,12 @@ export function classifyNoSchemeHref(
         path = stripLineSuffix(decodedPath)
     }
     const workspacePath = options.workspacePath ?? null
+    // Only strip the leading slash from `/D:/...` when the session workspace
+    // itself is a Windows drive path; POSIX workspaces like `/D:/reports` keep
+    // the literal leading slash.
+    if (workspacePath && isWindowsAbsolutePath(workspacePath) && /^\/[A-Za-z]:[\\/]/.test(path)) {
+        path = path.slice(1)
+    }
 
     if (isRepoRelativeCandidate(path)) {
         return { action: 'file', path }
