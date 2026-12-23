@@ -1,0 +1,385 @@
+import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol'
+import { Store } from '../store'
+import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcTargetMissingError } from './rpcGateway'
+import { SyncEngine } from './syncEngine'
+
+const NS = 'default'
+const OLD = 1_000
+const NEW = 2_000
+
+/**
+ * The real engine, cache and store around a fake machine: `processes` is what
+ * runs there, and time only moves when the restarter sleeps or a test says so.
+ */
+class World {
+    engine!: SyncEngine
+    /** Session id → the build its live process runs. */
+    readonly processes = new Map<string, number | undefined>()
+    readonly calls: string[] = []
+    /** Prompts that reached a process, as `localId@build`. */
+    readonly delivered: string[] = []
+    /** How many times a stop is answered "still alive" first. */
+    exitDelay = 0
+    spawnError: string | null = null
+    onStep: (() => void) | null = null
+    private pid = 100
+
+    constructor(readonly store: Store) { this.boot() }
+
+    /** A hub process over the same database. */
+    boot(): void {
+        const io = {
+            of: () => ({
+                to: (room: string) => ({
+                    emit: (_event: string, update: { body?: { t: string; message?: { localId?: string } } }) => {
+                        const id = room.replace('session:', '')
+                        if (update.body?.t !== 'new-message' || !this.processes.has(id)) return
+                        const entry = `${update.body.message?.localId}@${this.processes.get(id)}`
+                        // The CLI drops what it already has.
+                        if (!this.delivered.includes(entry)) this.delivered.push(entry)
+                    }
+                }),
+                adapter: { rooms: new Map() }
+            })
+        }
+        this.engine = new SyncEngine(this.store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const internals = this.engine as unknown as {
+            inactivityTimer: ReturnType<typeof setInterval>
+            rpcGateway: Record<string, unknown>
+            buildRestarts: { deps: { sleep: (ms: number) => Promise<void>; log?: unknown } }
+        }
+        clearInterval(internals.inactivityTimer)
+        internals.buildRestarts.deps.log = undefined
+        internals.buildRestarts.deps.sleep = async (ms) => {
+            this.advance(ms)
+            this.onStep?.()
+            await new Promise((resolve) => setImmediate(resolve))
+        }
+        Object.assign(internals.rpcGateway, {
+            killSession: async (id: string) => {
+                this.calls.push(`kill:${id}`)
+                if (!this.processes.has(id)) throw new RpcTargetMissingError('KillSession', 'handler-not-registered')
+                this.processes.delete(id)
+                // What the CLI does on its way out.
+                this.engine.sweepImmediateQueuedOnSessionEnd(id, Date.now())
+                this.engine.handleSessionEnd({ sid: id, time: Date.now(), reason: 'terminated' })
+                return {}
+            },
+            stopRunnerSession: async (_machine: string, id: string) => {
+                if (this.exitDelay > 0) { this.exitDelay -= 1; return 'still_alive' }
+                return this.processes.has(id) ? 'stopped' : 'already_gone'
+            },
+            spawnSession: async (machineId: string, ...args: unknown[]) => {
+                const id = args.find((arg) => typeof arg === 'string' && this.store.sessions.getSession(arg)) as string
+                this.calls.push(`spawn:${id}:${machineId}`)
+                if (this.spawnError) return { type: 'error', message: this.spawnError }
+                this.run(id, machineId, this.build(machineId))
+                return { type: 'success', sessionId: id }
+            }
+        })
+    }
+
+    private build(machineId: string): number {
+        return this.engine.getMachine(machineId)!.metadata!.startedCliMtimeMs!
+    }
+
+    machine(id: string, build: number, extra: Record<string, unknown> = {}): void {
+        this.engine.getOrCreateMachine(id, {
+            host: 'shared-host', platform: 'linux', happyCliVersion: '1', capabilities: [MACHINE_CAPABILITIES.SessionBuildReport],
+            startedCliMtimeMs: build, installedCliMtimeMs: build, ...extra
+        }, { status: 'running' }, NS)
+        this.engine.handleMachineAlive({ machineId: id, time: Date.now() })
+    }
+
+    session(id: string, machineId = 'm1', metadata: Record<string, unknown> = {}): void {
+        this.engine.getOrCreateSession(id, {
+            path: '/work', host: 'shared-host', flavor: 'claude', claudeSessionId: `native-${id}`, startedBy: 'runner', machineId, ...metadata
+        }, null, NS, undefined, undefined, undefined, id)
+        this.run(id, machineId, OLD)
+    }
+
+    /** A process comes up for the session and reports itself. */
+    run(id: string, machineId: string, build: number | undefined): void {
+        this.processes.set(id, build)
+        const row = this.store.sessions.getSession(id)!
+        this.store.sessions.updateSessionMetadata(id, {
+            ...row.metadata as object, machineId, hostPid: this.pid++, lifecycleState: 'running', startedCliMtimeMs: build
+        }, row.metadataVersion, NS, { touchUpdatedAt: false, allowUnarchive: true })
+        this.engine.getSessions()
+        ;(this.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(id)
+        this.heartbeat(id)
+    }
+
+    heartbeat(id: string, thinking = false): void {
+        this.engine.handleSessionAlive({ sid: id, time: Date.now(), thinking, permissionMode: 'acceptEdits' })
+    }
+
+    advance(ms: number): void {
+        setSystemTime(new Date(Date.now() + ms))
+        for (const id of this.processes.keys()) this.heartbeat(id, this.engine.getSession(id)?.thinking)
+        for (const machine of this.engine.getMachines()) this.engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+    }
+
+    /** Ticks until nothing is being restarted. */
+    async settle(ticks = 4): Promise<void> {
+        for (let i = 0; i < ticks; i += 1) {
+            this.advance(5_000)
+            const restarts = (this.engine as unknown as { buildRestarts: { tick(): void; running: Map<string, { done: Promise<unknown> }> } }).buildRestarts
+            restarts.tick()
+            while (restarts.running.size > 0) await Promise.all([...restarts.running.values()].map((entry) => entry.done))
+        }
+    }
+
+    state(id: string) { return this.engine.getSession(id)?.buildUpdate ?? null }
+    record(id: string) { return this.engine.getSession(id)?.metadata?.buildRestart }
+}
+
+describe('restarting sessions on their runner\'s build (tiann/hapi#2057)', () => {
+    let store: Store
+    let world: World
+
+    beforeEach(() => {
+        setSystemTime(new Date('2026-01-01T00:00:00Z'))
+        store = new Store(':memory:')
+        world = new World(store)
+        world.machine('m1', NEW)
+    })
+
+    afterEach(() => {
+        world.engine.stop()
+        store.close()
+        setSystemTime()
+    })
+
+    const pastBoot = () => world.advance(61_000)
+
+    it('restarts an idle session under the same id and settings, and leaves a current one alone', async () => {
+        world.session('a')
+        world.session('b')
+        world.run('b', 'm1', NEW)
+        pastBoot()
+        await world.settle()
+
+        expect(world.calls).toEqual(['kill:a', 'spawn:a:m1'])
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.engine.getSession('a')).toMatchObject({ active: true, permissionMode: 'acceptEdits' })
+        expect(world.record('a')).toBeUndefined()
+        expect(world.state('a')).toBeNull()
+    })
+
+    it('does nothing while the runner itself is out of date or says nothing about builds', async () => {
+        world.machine('m1', NEW, { installedCliMtimeMs: 3_000 })
+        world.machine('m2', NEW, { capabilities: [] })
+        world.session('a')
+        world.session('b', 'm2')
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.state('a')).toBeNull()
+        expect(world.state('b')).toBeNull()
+    })
+
+    it.each([
+        ['thinking', () => world.heartbeat('a', true)],
+        ['background-tasks', () => world.engine.handleBackgroundTasks('a', [{ id: 't', type: 'local_bash', description: 'build' }])],
+        ['waiting', () => world.session('a', 'm1', { waiting: { since: 1 } })],
+        ['peer-reply', () => world.session('a', 'm1', { peerReplyWaits: 1 })],
+        ['job', () => store.sessionJobs.upsert('a', 'import', { label: 'Import', status: 'running' } as never)],
+        ['terminal', () => world.engine.setOpenTerminalCounter(() => 1)]
+    ] as const)('waits while a session is in use: %s', async (reason, occupy) => {
+        if (reason !== 'waiting' && reason !== 'peer-reply') world.session('a')
+        occupy()
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.state('a')).toMatchObject({ state: 'pending', waitingFor: expect.arrayContaining([reason]) })
+    })
+
+    it('leaves a runner that just took over alone until the old one is gone', async () => {
+        world.machine('m1', OLD)
+        world.session('a')
+        pastBoot()
+        await world.settle()
+        world.engine.getMachine('m1')!.metadata!.startedCliMtimeMs = NEW
+        world.engine.getMachine('m1')!.metadata!.installedCliMtimeMs = NEW
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('busy')
+        await world.settle(1)
+        expect(world.calls).toEqual([])
+        expect(world.state('a')).toEqual({ state: 'pending', waitingFor: ['settling'] })
+        await world.settle(3)
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('does not trust an older Claude process whose background tasks a new hub never heard of', async () => {
+        world.session('a')
+        world.run('a', 'm1', undefined)
+        pastBoot()
+        await world.settle()
+        expect(world.state('a')?.waitingFor).toEqual(['background-unknown'])
+
+        world.engine.handleBackgroundTasks('a', [])
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('retries an unconfirmed stop instead of leaving the session down', async () => {
+        world.session('a')
+        world.exitDelay = 3
+        pastBoot()
+        await world.settle()
+        expect(world.calls.filter((call) => call.startsWith('spawn'))).toEqual(['spawn:a:m1'])
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
+    it('stops at a session that does not come back, until the operator retries it', async () => {
+        world.session('a')
+        world.session('b')
+        world.spawnError = 'spawn failed'
+        pastBoot()
+        await world.settle()
+
+        expect(world.calls.filter((call) => call.startsWith('spawn'))).toHaveLength(1)
+        const down = world.processes.has('a') ? 'b' : 'a'
+        const other = down === 'a' ? 'b' : 'a'
+        expect(world.state(down)).toEqual({ state: 'failed', waitingFor: [], error: 'spawn failed' })
+        expect(world.state(other)).toEqual({ state: 'pending', waitingFor: ['other-failed'] })
+        world.machine('gone', NEW)
+        world.engine.getMachine('gone')!.active = false
+        world.session('c', 'gone')
+        expect(world.engine.restartSessionOnRunnerBuild('c')).toBe('machine-offline')
+        world.processes.delete('c')
+
+        world.spawnError = null
+        expect(world.engine.restartSessionOnRunnerBuild(down)).toBe('started')
+        await world.settle()
+        expect([...world.processes.values()]).toEqual([NEW, NEW])
+    })
+
+    it('holds prompts sent during the restart and hands them over once, to the new process', async () => {
+        world.session('a')
+        pastBoot()
+        world.exitDelay = 2
+        let sent = false
+        let steer: unknown
+        world.onStep = () => {
+            // The old process is stopped but not yet confirmed gone.
+            if (sent || world.processes.has('a')) return
+            sent = true
+            void world.engine.sendMessage('a', { text: 'hello', localId: 'l1' }).then(async () => {
+                steer = await world.engine.steerQueuedMessage('a', store.messages.getUninvokedLocalMessages('a')[0]!.id)
+            })
+        }
+        await world.settle()
+        world.heartbeat('a')
+        expect(sent).toBe(true)
+        expect(steer).toMatchObject({ status: 'failed', error: 'Session is restarting; the message is delivered when it is back' })
+        expect(world.delivered).toEqual(['l1@2000'])
+        expect(store.messages.lookupQueuedMessage('a', 'l1').status).toBe('queued')
+    })
+
+    it('lets the old process go on when a turn starts just after the hold', async () => {
+        world.session('a')
+        pastBoot()
+        let once = true
+        world.onStep = () => {
+            if (once) world.heartbeat('a', true)
+            once = false
+        }
+        await world.settle(1)
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+        expect(world.state('a')).toMatchObject({ state: 'pending', waitingFor: ['thinking'] })
+    })
+
+    it('brings a stopped session back after the hub restarts halfway', async () => {
+        world.session('a')
+        pastBoot()
+        world.exitDelay = 1_000
+        const restarts = (world.engine as unknown as { buildRestarts: { tick(): void } }).buildRestarts
+        world.onStep = () => { if (!world.processes.has('a')) world.engine.stop() }
+        world.advance(5_000)
+        restarts.tick()
+        for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve))
+        expect(world.processes.has('a')).toBe(false)
+
+        world.onStep = null
+        world.exitDelay = 0
+        world.boot()
+        expect(world.record('a')?.state).toBe('stopping')
+        world.machine('m1', NEW)
+        pastBoot()
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.record('a')).toBeUndefined()
+
+        // The hub went down after the return and before it removed the record.
+        const row = store.sessions.getSession('a')!
+        store.sessions.updateSessionMetadata('a', { ...row.metadata as object, buildRestart: { state: 'starting', startedAt: 1 } }, row.metadataVersion, NS)
+        world.engine.stop()
+        world.boot()
+        world.machine('m1', NEW)
+        world.calls.length = 0
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.record('a')).toBeUndefined()
+    })
+
+    it('uses the session\'s own runner when two share a host', async () => {
+        world.machine('m2', OLD)
+        world.session('a', 'm1')
+        world.session('b', 'm2')
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual(['kill:a', 'spawn:a:m1'])
+        expect(world.processes.get('b')).toBe(OLD)
+    })
+
+    it('never starts a session the operator archived, before or during a restart', async () => {
+        world.session('before')
+        await world.engine.archiveSession('before')
+        world.session('during')
+        pastBoot()
+        world.exitDelay = 5
+        let archived: Promise<void> | null = null
+        world.onStep = () => {
+            if (world.processes.has('during') || archived) return
+            world.exitDelay = 0
+            archived = world.engine.archiveSession('during')
+        }
+        await world.settle()
+        await archived
+        await world.settle()
+        expect(archived).not.toBeNull()
+        expect(world.calls.some((call) => call.startsWith('spawn'))).toBe(false)
+        expect(world.processes.size).toBe(0)
+        expect(world.record('during')).toBeUndefined()
+        expect(world.engine.getSession('during')?.metadata?.lifecycleState).toBe('archived')
+    })
+
+    it('keeps a reply another session waits for', async () => {
+        world.session('parent')
+        world.run('parent', 'm1', NEW)
+        world.session('a')
+        await world.engine.sendMessage('a', { text: 'later', localId: 'task', scheduledAt: Date.now() + 3_600_000 })
+        const receipt = world.engine.sessionReceipts.register('a', { parentSessionId: 'parent', taskLocalId: 'task', kind: 'turn_end' } as never)
+        pastBoot()
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(store.sessionReceipts.get((receipt as { id: string }).id)?.state).toBe('pending')
+    })
+
+    it('stops running work only when the operator asks', async () => {
+        world.session('a')
+        world.heartbeat('a', true)
+        pastBoot()
+        await world.settle()
+        expect(world.calls).toEqual([])
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('started')
+        await world.settle()
+        expect(world.processes.get('a')).toBe(NEW)
+        expect(world.engine.restartSessionOnRunnerBuild('a')).toBe('not-outdated')
+    })
+})

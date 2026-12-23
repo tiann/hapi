@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isBuildRestartInProgress, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionBuildWaitReason, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -19,7 +19,7 @@ import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
-import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
+import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SessionBuildRestart, SyncEvent } from '@hapi/protocol/types'
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
@@ -93,6 +93,8 @@ import {
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
+import { BUILD_RESTART_SETTLE_MS, SessionBuildRestarter, type RequestRestartResult } from './sessionBuildRestart'
+import { liveWorkReasons } from './sessionIdle'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
 import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage } from './workGraphNotifyIngest'
@@ -356,6 +358,9 @@ function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boole
     return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
+/** An upload that is still not sent after this long was given up. */
+const UNSENT_UPLOAD_HOLD_MS = 30 * 60_000
+
 export class SyncEngine {
     private readonly archiveRequests = new Map<string, Promise<void>>()
     // KillSession's beforeKill drain completes before the CLI's async cleanup
@@ -373,6 +378,12 @@ export class SyncEngine {
     /** Completed turns whose final chat message may still be in transit. */
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
+    private readonly buildRestarts: SessionBuildRestarter
+    /** Sessions with a file uploaded and not sent yet; it is deleted with their process. */
+    private readonly unsentUploadAt = new Map<string, number>()
+    /** Sessions whose background tasks this hub was told about. */
+    private readonly backgroundTasksKnown = new Set<string>()
+    private countOpenTerminals: (sessionId: string) => number = () => 0
     private inactivityTimer: NodeJS.Timeout | null = null
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
@@ -525,7 +536,9 @@ export class SyncEngine {
                 if (!dataDir) return false
                 const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir))
                 return settings.translateInputByDefault === true
-            }
+            },
+            // Until the old process is confirmed gone, a prompt handed to it could be lost.
+            (sessionId) => this.sessionCache.getSession(sessionId)?.metadata?.buildRestart?.state === 'stopping'
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
         this.automaticTitleSuggestionService = new AutomaticTitleSuggestionService(
@@ -533,6 +546,7 @@ export class SyncEngine {
             this.titleSuggestionService
         )
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.buildRestarts = this.createBuildRestarter()
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
@@ -549,6 +563,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.buildRestarts.dispose()
         this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
@@ -565,6 +580,91 @@ export class SyncEngine {
         }
         this.jobTerminalWakeRetryTimers.clear()
         this.jobTerminalWakeRetryAttempts.clear()
+    }
+
+    // ---- Restarting sessions on their runner's build (tiann/hapi#2057) ------
+    private createBuildRestarter(): SessionBuildRestarter {
+        return new SessionBuildRestarter({
+            getSessions: () => this.sessionCache.getSessions(),
+            getSession: (sessionId) => this.sessionCache.getSession(sessionId),
+            getMachine: (machineId) => this.machineCache.getMachine(machineId),
+            writeRecord: (session, record) => this.writeBuildRestart(session, record),
+            publish: (sessionId, update) => this.sessionCache.noteBuildUpdate(sessionId, update),
+            waitReasons: (session) => this.buildRestartWaitReasons(session),
+            exclusive: (sessionId, run) => {
+                if (this.historyActionsInFlight.has(sessionId) || this.archiveRequests.has(sessionId)
+                    || this.archivedForkPending(sessionId) || this.openCodeRewindPending(sessionId)) return null
+                this.historyActionsInFlight.add(sessionId)
+                const done = run().finally(() => {
+                    this.historyActionsInFlight.delete(sessionId)
+                    this.archiveDrainedGenerations.delete(sessionId)
+                    this.resumeTails.delete(sessionId)
+                })
+                // Whoever wants the session up meanwhile (a client, a job wake, a reply) waits for this start.
+                const resumed = done.then((outcome): ResumeSessionResult => outcome.type === 'restarted'
+                    ? { type: 'success', sessionId: outcome.sessionId }
+                    : this.sessionCache.getSession(sessionId)?.active
+                        ? { type: 'success', sessionId }
+                        : { type: 'error', message: outcome.type === 'failed' ? outcome.error : 'Session is not running', code: 'resume_failed' },
+                (error): ResumeSessionResult => ({ type: 'error', message: error instanceof Error ? error.message : String(error), code: 'resume_failed' }))
+                this.resumeTails.set(sessionId, resumed)
+                return done
+            },
+            stop: (sessionId) => this.archiveSessionUnlocked(sessionId, { restarting: true }),
+            // Another runner on this host may be a different user or build (tiann/hapi#2064).
+            start: (session) => this.resumeSessionUnlocked(session.id, session.namespace, { strictMachineId: true }),
+            automatic: process.env.HAPI_AUTO_RESTART_SESSIONS !== '0',
+            log: (message, detail) => console.log(message, detail)
+        })
+    }
+
+    private writeBuildRestart(session: Session, record: SessionBuildRestart | null): void {
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+            const current = this.sessionCache.refreshSession(session.id)
+            if (!current?.metadata) return
+            const result = this.store.sessions.updateSessionMetadata(session.id, { ...current.metadata, buildRestart: record },
+                current.metadataVersion, current.namespace, { touchUpdatedAt: false })
+            if (result.result === 'success') {
+                this.sessionCache.refreshSession(session.id)
+                return
+            }
+            if (result.result === 'error') break
+        }
+        throw new Error('Failed to persist the session restart')
+    }
+
+    private buildRestartWaitReasons(session: Session): SessionBuildWaitReason[] {
+        const { id, metadata, namespace } = session
+        const reasons: SessionBuildWaitReason[] = [...liveWorkReasons(session)]
+        const now = Date.now()
+        if (this.store.sessionJobs.getPrimaryRunning(id)) reasons.push('job')
+        if (session.derivedToolWork) reasons.push('tool-work')
+        if ((metadata?.peerReplyWaits ?? 0) > 0) reasons.push('peer-reply')
+        if (this.countOpenTerminals(id) > 0) reasons.push('terminal')
+        if (now - (this.unsentUploadAt.get(id) ?? 0) < UNSENT_UPLOAD_HOLD_MS) reasons.push('upload')
+        // Already handed to the process, which has not said it took it.
+        if (this.store.messages.getUninvokedLocalMessages(id).some((message) =>
+            unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user'
+            && message.deliveryState !== 'indeterminate'
+            && (message.scheduledAt == null || message.scheduledAt <= now))) reasons.push('queued-message')
+        // A CLI that reports its build also repeats its background tasks after a reconnect; older ones do not.
+        if (metadata?.startedCliMtimeMs === undefined && (metadata?.flavor === 'claude' || metadata?.flavor === 'agy')
+            && !this.backgroundTasksKnown.has(id)) reasons.push('background-unknown')
+        if (metadata?.hostPid !== undefined && this.sessionCache.getSessions().some((other) => other.id !== id && other.active
+            && other.metadata?.machineId === metadata.machineId && other.metadata?.hostPid === metadata.hostPid)) reasons.push('shared-process')
+        if (this.isOpenCodeClearSource(session) || (this.resolveLocalResumeTarget(id, namespace).type === 'error'
+            && !this.canFreshSpawnNeverStartedSession(session, id, namespace))) reasons.push('not-resumable')
+        if (reasons.length === 0 && now - this.sessionCache.getAgentProgressAt(session) < BUILD_RESTART_SETTLE_MS) reasons.push('settling')
+        return reasons
+    }
+
+    /** Move a session to its runner's build now, stopping what it is doing. */
+    restartSessionOnRunnerBuild(sessionId: string): RequestRestartResult {
+        return this.buildRestarts.request(sessionId)
+    }
+
+    setOpenTerminalCounter(count: (sessionId: string) => number): void {
+        this.countOpenTerminals = count
     }
 
     // ---- Receipts ------------------------------------------------------------
@@ -1803,7 +1903,8 @@ export class SyncEngine {
     }
 
     getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number }): DecryptedMessage[] {
-        if (this.openCodeRewindPending(sessionId)) return []
+        if (this.openCodeRewindPending(sessionId)
+            || this.sessionCache.getSession(sessionId)?.metadata?.buildRestart?.state === 'stopping') return []
         return this.messageService.getDeliverableMessagesAfter(sessionId, options)
     }
 
@@ -1980,6 +2081,7 @@ export class SyncEngine {
             this.automaticTitleSuggestionService.onTurnStarted(payload.sid)
         }
         this.sessionCache.handleSessionAlive(payload)
+        this.buildRestarts.noteHeartbeat(payload.sid)
         // Every heartbeat is the session reporting itself; receipts may only conclude from these. The thinking
         // flag is the one the session sent: the cache keeps its own true for 15 s after a message is queued, for
         // the spinner, and a turn end read from that would come 15 s after every ping.
@@ -2194,7 +2296,11 @@ export class SyncEngine {
 
         this.sessionCache.handleSessionEnd(payload)
         // Ending the session is the last turn boundary: settle what waits on this one.
-        this.receiptService?.onSessionEnded(payload.sid)
+        // One that is only being restarted comes back and may still answer.
+        if (!isBuildRestartInProgress(before?.metadata)) this.receiptService?.onSessionEnded(payload.sid)
+        this.backgroundTasksKnown.delete(payload.sid)
+        this.unsentUploadAt.delete(payload.sid)
+        this.buildRestarts.forgetSession(payload.sid)
         this.markSteerDispatchesUncertain(this.sessionCache.getSession(payload.sid))
         // ACP flavors (dsh, kimi, cursor, copilot, agy) emit no claude-style
         // ready event, so a turn whose thinking transition was never observed
@@ -2283,6 +2389,7 @@ export class SyncEngine {
 
     handleBackgroundTasks(sessionId: string, tasks: BackgroundTask[]): void {
         this.sessionCache.setBackgroundTasks(sessionId, tasks)
+        this.backgroundTasksKnown.add(sessionId)
     }
 
     updateReadState(sessionId: string, namespace: string, request: SessionReadStateRequest) {
@@ -3033,6 +3140,9 @@ export class SyncEngine {
         // expiry does not pass through handleRealtimeEvent, so say it here.
         for (const id of expired) {
             this.receiptService?.onExpired(id)
+            this.backgroundTasksKnown.delete(id)
+            this.unsentUploadAt.delete(id)
+            this.buildRestarts.forgetSession(id)
         }
         // Sort by most recent first so dedup keeps the newest session when multiple
         // duplicates for the same agent thread expire in the same sweep.
@@ -3056,6 +3166,7 @@ export class SyncEngine {
         this.messageService.releaseMatureScheduledMessages(Date.now(), held)
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
+        this.buildRestarts.tick()
     }
 
     /**
@@ -3215,7 +3326,10 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode | 'default'
         }
     ): Promise<void> {
-        if (this.historyActionsInFlight.has(sessionId) || this.openCodeRewindPending(sessionId)) {
+        // During a restart the prompt is stored and waits for the new process. One with
+        // attachments cannot: its files are deleted together with the old one.
+        const heldForRestart = this.buildRestarts.isRunning(sessionId) && !payload.attachments?.length
+        if ((this.historyActionsInFlight.has(sessionId) && !heldForRestart) || this.openCodeRewindPending(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
         if (!this.sessionCache.getSession(sessionId)?.thinking) {
@@ -3226,6 +3340,7 @@ export class SyncEngine {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
         })
+        if (payload.attachments?.length) this.unsentUploadAt.delete(sessionId)
         // A replayed localId reuses its row, which an earlier steer may already have delivered.
         if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
@@ -3263,6 +3378,7 @@ export class SyncEngine {
         // Pi keeps its direct steer for an explicit request (attachments included).
         if (payload.deliveryMode === 'steer' && session?.metadata?.flavor === 'pi') return false
         if (!payload.localId || payload.scheduledAt != null || payload.attachments?.length) return false
+        if (this.buildRestarts.isRunning(sessionId)) return false
         // Slash commands run between turns.
         if (payload.text.trimStart().startsWith('/')) return false
         if (!this.canSteerFollowUp(sessionId)) return false
@@ -3341,6 +3457,10 @@ export class SyncEngine {
         if (!session) {
             return { status: 'failed', error: 'Session not found', localId: null }
         }
+        // The process that would take it is about to be stopped.
+        if (this.buildRestarts.isRunning(sessionId) || isBuildRestartInProgress(session.metadata)) {
+            return { status: 'failed', error: 'Session is restarting; the message is delivered when it is back', localId: null }
+        }
         if (!isSteeringSupportedForSession(session.metadata)) {
             // An agy session gets its ACP marker only once its CLI has picked
             // the transport, a few seconds after spawn.
@@ -3410,6 +3530,8 @@ export class SyncEngine {
     }
 
     sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number): void {
+        // Its process is being replaced, and the next one takes these.
+        if (isBuildRestartInProgress(this.sessionCache.getSession(sessionId)?.metadata)) return
         this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt)
     }
 
@@ -5072,7 +5194,10 @@ export class SyncEngine {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const existing = this.archiveRequests.get(sessionId)
         if (existing) return existing
-        const operation = this.archiveSessionOnce(sessionId)
+        // An operator's archive wins over a restart: the session must not come back.
+        const operation = this.sessionCache.getSession(sessionId)?.metadata?.buildRestart
+            ? this.buildRestarts.cancel(sessionId).then(() => this.archiveSessionOnce(sessionId))
+            : this.archiveSessionOnce(sessionId)
         this.archiveRequests.set(sessionId, operation)
         try { await operation } finally {
             if (this.archiveRequests.get(sessionId) === operation) this.archiveRequests.delete(sessionId)
@@ -5090,7 +5215,7 @@ export class SyncEngine {
         } finally { this.historyActionsInFlight.delete(sessionId) }
     }
 
-    private async archiveSessionUnlocked(sessionId: string): Promise<void> {
+    private async archiveSessionUnlocked(sessionId: string, options?: { restarting?: boolean }): Promise<void> {
         // Windows may need longer than the ordinary 30s RPC timeout to prove a
         // complete tree exited. All PID fallbacks share this bounded operation
         // budget; an acknowledgement timeout must never become archive success.
@@ -5210,7 +5335,7 @@ export class SyncEngine {
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
         // An archived session never runs again: for receipts this is the same as deleted.
-        this.receiptService?.forgetSession(sessionId)
+        if (!options?.restarting) this.receiptService?.forgetSession(sessionId)
         const archivedSession = this.sessionCache.getSession(sessionId)
         if (archivedSession?.metadata?.codexResumePending) this.writeCodexResumePending(sessionId, archivedSession.namespace, undefined)
     }
@@ -5557,8 +5682,12 @@ export class SyncEngine {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        if (this.buildRestarts.isRunning(sessionId)) await this.buildRestarts.cancel(sessionId)
         this.assertSessionDeletable(sessionId)
         await this.sessionCache.deleteSession(sessionId)
+        this.unsentUploadAt.delete(sessionId)
+        this.backgroundTasksKnown.delete(sessionId)
+        this.buildRestarts.forgetSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
@@ -6684,7 +6813,7 @@ export class SyncEngine {
         return await promise
     }
 
-    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+    private async resumeSessionUnlocked(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode; strictMachineId?: boolean }): Promise<ResumeSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {
@@ -6773,7 +6902,8 @@ export class SyncEngine {
             session,
             namespace,
             {
-                strictMachineId: flavor === 'cursor'
+                strictMachineId: opts?.strictMachineId === true
+                    || flavor === 'cursor'
                     || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
             }
         )
@@ -6916,7 +7046,7 @@ export class SyncEngine {
                 preferredPermissionMode,
                 session.serviceTier ?? undefined,
                 access.sessionId,
-                session.collaborationMode ?? undefined,
+                session.collaborationMode ?? metadata.buildRestart?.collaborationMode,
                 session.copilotAgentMode ?? undefined,
                 resumedStartingMode
             )
@@ -7989,11 +8119,22 @@ export class SyncEngine {
         }
     }
 
+    /** Uploaded files are deleted with the session's process: keep it until they are sent, take none while it is replaced. */
+    private holdForUpload(sessionId: string): { success: false; error: string } | null {
+        if (this.buildRestarts.isRunning(sessionId)) return { success: false, error: 'Session is restarting; upload again when it is back' }
+        this.unsentUploadAt.set(sessionId, Date.now())
+        return null
+    }
+
     async uploadFile(sessionId: string, filename: string, content: string, mimeType: string): Promise<RpcUploadFileResponse> {
+        const refused = this.holdForUpload(sessionId)
+        if (refused) return refused
         return await this.rpcGateway.uploadFile(sessionId, filename, content, mimeType)
     }
 
     async initChunkedUpload(sessionId: string, request: InitChunkedUploadRequest): Promise<InitChunkedUploadResponse> {
+        const refused = this.holdForUpload(sessionId)
+        if (refused) return refused
         return await this.rpcGateway.initChunkedUpload(sessionId, request)
     }
 
@@ -8002,6 +8143,8 @@ export class SyncEngine {
     }
 
     async finalizeChunkedUpload(sessionId: string, uploadId: string): Promise<RpcUploadFileResponse> {
+        const refused = this.holdForUpload(sessionId)
+        if (refused) return refused
         return await this.rpcGateway.finalizeChunkedUpload(sessionId, uploadId)
     }
 

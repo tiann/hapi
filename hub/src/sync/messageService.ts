@@ -231,8 +231,14 @@ export class MessageService {
         private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
         private readonly inputTranslation?: InputTranslationService,
         /** Hub-wide `translateInputByDefault`, used when a session has no explicit choice. */
-        private readonly readTranslateInputDefault?: () => Promise<boolean>
+        private readonly readTranslateInputDefault?: () => Promise<boolean>,
+        /** Prompts for this session are stored but not handed to its process, which is about to be replaced. */
+        private readonly isDeliveryHeld?: (sessionId: string) => boolean
     ) {
+    }
+
+    private isDeliveryGated(sessionId: string): boolean {
+        return this.isDeliveryHeld?.(sessionId) === true || this.store.isOpenCodeClearDeliveryGated(sessionId)
     }
 
     private forgetScheduledMatureNotified(localIds: Iterable<string>): void {
@@ -821,7 +827,7 @@ export class MessageService {
         try {
         const roomName = `session:${sessionId}`
         const cliCount = this.io.of('/cli').adapter.rooms.get(roomName)?.size ?? 0
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId) || cliCount !== 1) {
+        if (this.isDeliveryGated(sessionId) || cliCount !== 1) {
             return { status: 'retry-unavailable', localId: lookup.localId }
         }
 
@@ -1103,7 +1109,7 @@ export class MessageService {
         // the pre-insert `now` capture could misclassify a borderline scheduledAt
         // as future when it has already become past by the time we check.
         const isFutureScheduled = msg.scheduledAt !== null && msg.scheduledAt > Date.now()
-        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)) {
+        if (shouldEmitToCli && !isFutureScheduled && !this.isDeliveryGated(actualSessionId)) {
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1200,7 +1206,7 @@ export class MessageService {
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
-        if (queued.length === 0 || this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        if (queued.length === 0 || this.isDeliveryGated(sessionId)) return 0
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1225,7 +1231,7 @@ export class MessageService {
 
     /** Release a completed clear handoff in finalized seq order. */
     releaseDeliverableQueuedMessages(sessionId: string, now: number = Date.now()): number {
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        if (this.isDeliveryGated(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
             .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
         for (const msg of queued) {
@@ -1270,7 +1276,7 @@ export class MessageService {
         for (const msg of mature) {
             let deliveryGated = deliveryGateBySession.get(msg.sessionId)
             if (deliveryGated === undefined) {
-                deliveryGated = this.store.isOpenCodeClearDeliveryGated(msg.sessionId)
+                deliveryGated = this.isDeliveryGated(msg.sessionId)
                 deliveryGateBySession.set(msg.sessionId, deliveryGated)
             }
             if (skipSessionIds?.has(msg.sessionId) || deliveryGated) {

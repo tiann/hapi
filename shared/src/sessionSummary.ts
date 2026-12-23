@@ -1,4 +1,4 @@
-import type { AgentState, AttachedJob, ExternalRef, Metadata, Session, TodoItem, WorktreeMetadata } from './schemas'
+import type { AgentState, AttachedJob, ExternalRef, Metadata, Session, SessionBuildUpdate, TodoItem, WorktreeMetadata } from './schemas'
 import type { SessionReadState } from './sessionReadState'
 import type { ConversationHistoryCapabilities } from './conversationHistory'
 import { getLegacyNativeIdFieldsInDisplayOrder, getNativeSessionId, isKnownFlavor, resolveNativeIdDedupIdentity, type NativeIdDedupIdentity } from './flavors'
@@ -238,6 +238,8 @@ export type SessionSummary = {
      * Optional because older hubs never send it.
      */
     derivedToolWork?: boolean
+    /** This session runs another build than its runner and will be restarted when idle. */
+    buildUpdate?: SessionBuildUpdate | null
     /** Last `AGENT_NOTIFY_SUMMARY` footer. Orthogonal to `pendingRequestKinds`:
      *  pending requests mean "live, waiting on a click", this means "the turn
      *  ended and the agent said it is stuck". See `./notifyAttention`. */
@@ -537,6 +539,7 @@ export function toSessionSummary(
         ),
         backgroundTaskCount: session.backgroundTaskCount ?? 0,
         derivedToolWork: session.derivedToolWork === true,
+        buildUpdate: session.buildUpdate ?? null,
         lastNotify: session.lastNotify ?? null,
         blockedAck: session.blockedAck ?? null,
         notifyUpdatedAt: session.notifyUpdatedAt ?? 0,

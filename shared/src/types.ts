@@ -22,6 +22,8 @@ export type {
     MachineUpdatedData,
     RunnerState,
     Session,
+    SessionBuildRestart,
+    SessionBuildUpdate,
     SessionPatch,
     SessionUpdatedData,
     SyncEvent,

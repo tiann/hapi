@@ -1,5 +1,5 @@
 import type { Context } from 'hono'
-import { FOLLOW_SESSION_REDIRECTS_HEADER } from '@hapi/protocol'
+import { FOLLOW_SESSION_REDIRECTS_HEADER, isBuildRestartInProgress } from '@hapi/protocol'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 
@@ -18,7 +18,7 @@ export function requireSession(
     c: Context<WebAppEnv>,
     engine: SyncEngine,
     sessionId: string,
-    options?: { requireActive?: boolean }
+    options?: { requireActive?: boolean; allowRestarting?: boolean }
 ): { sessionId: string; session: Session } | Response {
     const namespace = c.get('namespace')
     // Only clients that rebind to the returned id opt into merged-id redirects.
@@ -29,7 +29,9 @@ export function requireSession(
         const error = access.reason === 'access-denied' ? 'Session access denied' : 'Session not found'
         return c.json({ error }, status)
     }
-    if (options?.requireActive && !access.session.active) {
+    // A session the hub is restarting comes back by itself.
+    const restarting = options?.allowRestarting === true && isBuildRestartInProgress(access.session.metadata)
+    if (options?.requireActive && !access.session.active && !restarting) {
         // `code` lets the web client discriminate the inactive-session 409 from
         // other 4xx without string-matching the human message (which is i18n'd
         // by the consumer and may change).  See web onError handler in
@@ -42,11 +44,11 @@ export function requireSession(
 export function requireSessionFromParam(
     c: Context<WebAppEnv>,
     engine: SyncEngine,
-    options?: { paramName?: string; requireActive?: boolean }
+    options?: { paramName?: string; requireActive?: boolean; allowRestarting?: boolean }
 ): { sessionId: string; session: Session } | Response {
     const paramName = options?.paramName ?? 'id'
     const sessionId = c.req.param(paramName) ?? ''
-    const result = requireSession(c, engine, sessionId, { requireActive: options?.requireActive })
+    const result = requireSession(c, engine, sessionId, { requireActive: options?.requireActive, allowRestarting: options?.allowRestarting })
     if (result instanceof Response) {
         return result
     }

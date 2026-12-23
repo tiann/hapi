@@ -3,7 +3,7 @@ import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBin
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
-import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type { BackgroundTask, CodexCollaborationMode, CopilotAgentMode, ExternalRef, PermissionMode, Session, SessionBuildUpdate, SessionPatch } from '@hapi/protocol/types'
 import type { SessionTurnEndReason, SessionTurnTrigger, Store, StoredMessage, StoredSession } from '../store'
 import type { TransferSessionJobsResult } from '../store/sessionJobs'
 import { clampAliveTime } from './aliveTime'
@@ -575,6 +575,7 @@ export class SessionCache {
             backgroundTasks: existing?.backgroundTasks ?? [],
             // Transient derived flag: survive a cache refresh, never persist.
             derivedToolWork: existing?.derivedToolWork ?? false,
+            buildUpdate: existing?.buildUpdate ?? null,
             todos,
             teamState,
             todosUpdatedAt: stored.todosUpdatedAt ?? 0,
@@ -1564,6 +1565,18 @@ export class SessionCache {
         })
     }
 
+    /** Record whether this session waits to move to its runner's build. Transient, like the flag above. */
+    noteBuildUpdate(sessionId: string, update: SessionBuildUpdate | null): void {
+        const session = this.sessions.get(sessionId)
+        if (!session || JSON.stringify(session.buildUpdate ?? null) === JSON.stringify(update)) return
+        session.buildUpdate = update
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { buildUpdate: update } satisfies SessionPatch
+        })
+    }
+
     refreshLastUserMessageAt(sessionId: string): void {
         const stored = this.store.sessions.getSession(sessionId)
         if (stored?.lastUserMessageAt === undefined) return
@@ -1660,7 +1673,7 @@ export class SessionCache {
      * / agentState writes bump it without routing through
      * `recordAgentProgress`.
      */
-    private getAgentProgressAt(session: Session): number {
+    getAgentProgressAt(session: Session): number {
         let observed = this.agentProgressAtBySessionId.get(session.id)
         if (observed === undefined) {
             observed = this.store.messages.getNewestMessagePosition(session.id)?.at ?? 0
