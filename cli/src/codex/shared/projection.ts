@@ -256,7 +256,11 @@ export class SharedCodexProjection {
                 const aliases = await this.committed(id, item.content);
                 const currentMetadata = this.session.getMetadata();
                 let needsPublish = false;
-                for (const member of aliases ?? [{ id, input: item.content }]) {
+                const members = aliases ?? [{ id, input: item.content }];
+                // One item can carry several queued messages; together they are the prompt or a steer.
+                const prompt = turnId ? this.firstUserByTurn.get(turnId) : undefined;
+                const steer = !fromHistory && prompt !== undefined && !members.some((member) => member.id === prompt);
+                for (const member of members) {
                     if (turnId) {
                         if (!this.firstUserByTurn.has(turnId)) this.firstUserByTurn.set(turnId, member.id);
                         const isHistoryPoint = this.firstUserByTurn.get(turnId) === member.id;
@@ -266,6 +270,7 @@ export class SharedCodexProjection {
                             || (isHistoryPoint && currentMetadata?.conversationHistoryPoints?.[member.id] !== true)) {
                             needsPublish = true;
                         }
+                        if (steer) this.generation.noteSteer(turnId, member.id, receivedAt);
                     }
                     const text = inputText(member.input);
                     const replies = asyncQuestionReplies(text);

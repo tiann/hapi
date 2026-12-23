@@ -474,6 +474,70 @@ describe('shared history projection', () => {
         })]);
     });
 
+    it('splits the turn at a steered message but not at its own prompt', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const message = (id: string) => ({ item: { id: `native-${id}`, type: 'userMessage', clientId: id, content: [{ type: 'text', text: id }] } });
+        projection.seedFreshUsage();
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', message('prompt'), 1_100);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 40 } } }, 3_000);
+        await notify('item/started', message('steer'), 4_000);
+        await notify('item/completed', message('steer'), 4_100);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 100 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration.segments).toEqual([
+            expect.objectContaining({ duration_ms: 3_000, output_tokens: 40 }),
+            expect.objectContaining({ steer_local_id: 'steer', duration_ms: 2_000, output_tokens: 60 })
+        ]);
+    });
+
+    it('does not split a turn at the queued messages its prompt was joined from', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const input = (text: string) => [{ type: 'text', text }];
+        const projection = new SharedCodexProjection(session, 'thread', async () => [
+            { id: 'first', input: input('first') }, { id: 'second', input: input('second') }
+        ]);
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const batch = { item: { id: 'native-batch', type: 'userMessage', clientId: 'batch', content: [...input('first'), ...input('second')] } };
+        projection.seedFreshUsage();
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', batch, 1_100);
+        await notify('item/completed', batch, 1_200);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 100 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration).toMatchObject({ generationOutputTokens: 100 });
+        expect(duration).not.toHaveProperty('segments');
+    });
+
+    it('does not split a running turn at a steer it only finds in replayed history', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const item = (id: string) => ({ id: `native-${id}`, type: 'userMessage', clientId: id, content: [{ type: 'text', text: id }] });
+        projection.seedFreshUsage();
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', { item: item('prompt') }, 1_100);
+        await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [item('prompt'), item('steer')] }] });
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 100 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration).toMatchObject({ generationOutputTokens: 100 });
+        expect(duration).not.toHaveProperty('segments');
+    });
+
     it('omits the generation pair without a pre-turn usage baseline', async () => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
