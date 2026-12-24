@@ -94,6 +94,34 @@ describe('remarkFilePathLinks', () => {
         ])
     })
 
+    it('links paths with more than one dot as a whole', () => {
+        const nodes = transform(
+            'See web/src/App.test.tsx:42, web/vite.config.ts, docs/v1.2/intro.md and types/api.d.ts.'
+        )
+        const links = nodes.filter((node) => node.type === 'link')
+
+        expect(links.map(linkedPath)).toEqual([
+            'web/src/App.test.tsx',
+            'web/vite.config.ts',
+            'docs/v1.2/intro.md',
+            'types/api.d.ts'
+        ])
+        expect(links[0]?.children?.[0]?.value).toBe('web/src/App.test.tsx:42')
+        expect(nodes.at(-1)).toEqual({ type: 'text', value: '.' })
+    })
+
+    it('does not link the start of a longer file name', () => {
+        const value = 'Copy config/.env.example and dist/chart.js.map'
+
+        expect(transform(value)).toEqual([{ type: 'text', value }])
+    })
+
+    it('still links two paths joined by a comma', () => {
+        const links = transform('src/a.ts,src/b.test.ts').filter((node) => node.type === 'link')
+
+        expect(links.map(linkedPath)).toEqual(['src/a.ts', 'src/b.test.ts'])
+    })
+
     it('does not link TLD-lookalike extensions in domains', () => {
         const nodes = transform('Reach example.org or foo.com for details')
 
@@ -125,6 +153,21 @@ describe('remarkFilePathLinks — inlineCode', () => {
     it('links a .mmd inlineCode path', () => {
         const nodes = transformNodes([{ type: 'inlineCode', value: 'docs/flow.mmd' }])
         expect(linkedPath(nodes.find((n) => n.type === 'link')!)).toBe('docs/flow.mmd')
+    })
+
+    it.each([
+        'web/src/App.test.tsx',
+        'web/vite.config.ts:10',
+        'src/card.module.css',
+        'src/.hidden/a.ts',
+        'app/[...slug]/page.tsx',
+        'app/routes/blog.posts.$slug.tsx'
+    ])('links inlineCode path %s with more than one dot', (value) => {
+        const nodes = transformNodes([{ type: 'inlineCode', value }])
+        const link = nodes.find((node) => node.type === 'link')
+
+        expect(linkedPath(link!)).toBe(value.replace(/:\d+$/, ''))
+        expect(link?.children).toEqual([{ type: 'inlineCode', value }])
     })
 
     it.each([

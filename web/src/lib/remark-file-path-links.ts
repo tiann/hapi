@@ -3,7 +3,8 @@ const FILE_PATH_HREF_PREFIX = 'hapi-file:'
 // which breaks drive detection. Candidate scheme preserves the path through hast.
 const FILE_PATH_CANDIDATE_HREF_PREFIX = 'hapi-file-candidate:'
 
-const PATH_PATTERN = /(?:[A-Za-z]:[\\/]|\.\/|[A-Za-z0-9_.-]+\/)[^\s`"\'<>]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?/g
+// The lookahead keeps an inner dot (`a/b.test.ts`, `a/[...slug]/b.ts`) from ending the path early.
+const PATH_PATTERN = /(?:[A-Za-z]:[\\/]|\.\/|[A-Za-z0-9_.-]+\/)[^\s`"\'<>]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?!\]*[.-]?[A-Za-z0-9_$/\\])(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?/g
 
 const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?'])
 // Extensions that autolink to the session file viewer. Kept intentionally
