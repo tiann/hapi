@@ -8,9 +8,6 @@ package app.hapi.protocol.git
  * — including its quirks, which the Kotlin port reproduces on purpose so both
  * clients render identical lists:
  *
- * - Rename/copy (`2`) records assign the first tab-separated path to [GitFileEntryV2.from]
- *   and the second to [GitFileEntryV2.path] (the web parser's reading of the
- *   `<path><sep><origPath>` payload).
  * - Unmerged (`u`) records surface in both staged and unstaged lists when both
  *   XY letters are set (e.g. `UU`).
  * - Untracked entries ending in `/` are kept in [GitStatusSummary.notAdded] but
@@ -97,7 +94,7 @@ object GitStatusParser {
         val ignored = mutableListOf<String>()
         var branch = GitBranchInfo()
 
-        for (line in statusOutput.trim().split("\n").filter { it.isNotEmpty() }) {
+        for (line in statusOutput.split("\n").filter { it.isNotEmpty() }) {
             when {
                 line.startsWith("# branch.oid ") ->
                     BRANCH_OID.find(line)?.let { branch = branch.copy(oid = it.groupValues[1]) }
@@ -125,8 +122,8 @@ object GitStatusParser {
                         files += GitFileEntryV2(
                             index = match.groupValues[1],
                             workingDir = match.groupValues[2],
-                            from = match.groupValues[11],
-                            path = match.groupValues[12],
+                            path = match.groupValues[11],
+                            from = match.groupValues[12],
                         )
                     }
                 line.startsWith("u ") ->
@@ -168,7 +165,6 @@ object GitStatusParser {
 
         val unstagedStats = NumstatParser.statsMap(NumstatParser.parse(unstagedDiffOutput))
         val stagedStats = NumstatParser.statsMap(NumstatParser.parse(stagedDiffOutput))
-        val noStats = DiffLineStats(added = 0, removed = 0, binary = false)
 
         val stagedFiles = mutableListOf<GitFileStatus>()
         val unstagedFiles = mutableListOf<GitFileStatus>()
@@ -179,7 +175,7 @@ object GitStatusParser {
             val filePath = parts.dropLast(1).joinToString("/")
 
             if (file.index != " " && file.index != "." && file.index != "?") {
-                val stats = stagedStats[file.path] ?: noStats
+                val stats = findStats(stagedStats, file, file.index)
                 stagedFiles += GitFileStatus(
                     fileName = fileName,
                     filePath = filePath,
@@ -193,7 +189,7 @@ object GitStatusParser {
             }
 
             if (file.workingDir != " " && file.workingDir != ".") {
-                val stats = unstagedStats[file.path] ?: noStats
+                val stats = findStats(unstagedStats, file, file.workingDir)
                 unstagedFiles += GitFileStatus(
                     fileName = fileName,
                     filePath = filePath,
@@ -228,6 +224,17 @@ object GitStatusParser {
             totalStaged = stagedFiles.size,
             totalUnstaged = unstagedFiles.size,
         )
+    }
+
+    private fun findStats(
+        stats: Map<String, DiffLineStats>,
+        file: GitFileEntryV2,
+        statusChar: String,
+    ): DiffLineStats {
+        val renamed = file.from
+            ?.takeIf { fileStatus(statusChar) == GitFileChange.RENAMED }
+            ?.let { stats[NumstatParser.renamePath(it, file.path)] }
+        return renamed ?: stats[file.path] ?: DiffLineStats(added = 0, removed = 0, binary = false)
     }
 
     private fun fileStatus(statusChar: String): GitFileChange = when (statusChar) {

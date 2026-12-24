@@ -23,7 +23,7 @@ class GitStatusParserTest {
         "1 MM N... 100644 100644 100644 eeeeeeee ffffffff both.txt",
         "1 A. N... 000000 100644 100644 00000000 11111111 new file.txt",
         "1 .D N... 100644 100644 000000 22222222 33333333 gone.txt",
-        "2 R. N... 100644 100644 100644 44444444 55555555 R100 old/name.ts\tnew/name.ts",
+        "2 R. N... 100644 100644 100644 44444444 55555555 R100 new/name.ts\told/name.ts",
         "u UU N... 100644 100644 100644 100644 66666666 77777777 88888888 conflict.txt",
         "? untracked.txt",
         "? build/",
@@ -52,8 +52,7 @@ class GitStatusParserTest {
         // Paths with spaces survive (the path group is greedy).
         assertEquals(GitFileEntryV2(path = "new file.txt", index = "A", workingDir = "."), summary.files[3])
         assertEquals(GitFileEntryV2(path = "gone.txt", index = ".", workingDir = "D"), summary.files[4])
-        // Rename record: first tab-separated path -> from, second -> path
-        // (exactly how the web parser reads the payload).
+        // Rename record: `<path><tab><origPath>`.
         assertEquals(
             GitFileEntryV2(path = "new/name.ts", index = "R", workingDir = ".", from = "old/name.ts"),
             summary.files[5],
@@ -99,7 +98,7 @@ class GitStatusParserTest {
 
     private val unstagedNumstat = "3\t1\tsrc/app.ts\n5\t2\tboth.txt\n-\t-\timage.png"
     private val stagedNumstat =
-        "4\t0\tdocs/readme.md\n1\t1\tboth.txt\n10\t0\tnew file.txt\n0\t0\t{old => new}/name.ts"
+        "4\t0\tdocs/readme.md\n1\t1\tboth.txt\n10\t0\tnew file.txt\n6\t2\t{old => new}/name.ts"
 
     @Test
     fun `merges status with numstat into staged and unstaged sections`() {
@@ -114,8 +113,8 @@ class GitStatusParserTest {
                 GitFileStatus("readme.md", "docs", "docs/readme.md", GitFileChange.MODIFIED, true, 4, 0),
                 GitFileStatus("both.txt", "", "both.txt", GitFileChange.MODIFIED, true, 1, 1),
                 GitFileStatus("new file.txt", "", "new file.txt", GitFileChange.ADDED, true, 10, 0),
-                // Rename counts resolve through the normalized brace path.
-                GitFileStatus("name.ts", "new", "new/name.ts", GitFileChange.RENAMED, true, 0, 0, "old/name.ts"),
+                // Rename counts come from the matching brace record.
+                GitFileStatus("name.ts", "new", "new/name.ts", GitFileChange.RENAMED, true, 6, 2, "old/name.ts"),
                 GitFileStatus("conflict.txt", "", "conflict.txt", GitFileChange.CONFLICTED, true, 0, 0),
             ),
             built.stagedFiles,
@@ -132,6 +131,64 @@ class GitStatusParserTest {
                 GitFileStatus("untracked.txt", "", "untracked.txt", GitFileChange.UNTRACKED, false, 0, 0),
             ),
             built.unstagedFiles,
+        )
+    }
+
+    // Output of git 2.56 with diff.renames=copies, object names shortened.
+    @Test
+    fun `matches staged renames and copies to their numstat record`() {
+        val status = listOf(
+            "2 R. N... 100644 100644 100644 03d03bcf ccd95644 R99 a => b\told arrow",
+            "2 R. N... 100644 100644 100644 43bd30b7 f8e1ee39 R98 a/arrow => xx/e\ta/old/e",
+            "2 R. N... 100644 100644 100644 59803db8 b33ceddc R96 qx\t\"q\\\"x\"",
+            "1 M. N... 100644 100644 100644 a0c8f757 b60e4497 src/orig.ts",
+            "2 R. N... 100644 100644 100644 4535c713 551fae07 R97 src/up.ts\tsrc/sub/up.ts",
+            "2 C. N... 100644 100644 100644 a0c8f757 f0232141 C95 src/z-copy.ts\tsrc/orig.ts",
+        ).joinToString("\n")
+        val numstat = listOf(
+            "1\t0\told arrow => a => b",
+            "2\t0\ta/{old => arrow => xx}/e",
+            "4\t0\t\"q\\\"x\" => qx",
+            "5\t0\tsrc/orig.ts",
+            "3\t0\tsrc/{sub => }/up.ts",
+            "6\t0\tsrc/{orig.ts => z-copy.ts}",
+        ).joinToString("\n")
+
+        val built = GitStatusParser.buildGitStatusFiles(status, "", numstat)
+
+        assertEquals(
+            listOf(
+                Triple("a => b", "old arrow", 1),
+                Triple("a/arrow => xx/e", "a/old/e", 2),
+                Triple("qx", "\"q\\\"x\"", 4),
+                Triple("src/orig.ts", null, 5),
+                Triple("src/up.ts", "src/sub/up.ts", 3),
+                Triple("src/z-copy.ts", "src/orig.ts", 6),
+            ),
+            built.stagedFiles.map { Triple(it.fullPath, it.oldPath, it.linesAdded) },
+        )
+    }
+
+    @Test
+    fun `keeps counts of ordinary files whose names look like renames or end in a space`() {
+        val status = listOf(
+            "1 .M N... 100644 100644 100644 573541ac 573541ac a => x.txt",
+            "1 .M N... 100644 100644 100644 573541ac 573541ac x.txt",
+            "1 .M N... 100644 100644 100644 573541ac 573541ac y => x.txt",
+            "1 .M N... 100644 100644 100644 573541ac 573541ac z ",
+        ).joinToString("\n", postfix = "\n")
+        val numstat = listOf(
+            "1\t0\ta => x.txt",
+            "2\t0\tx.txt",
+            "3\t0\ty => x.txt",
+            "4\t0\tz ",
+        ).joinToString("\n", postfix = "\n")
+
+        val built = GitStatusParser.buildGitStatusFiles(status, numstat, "")
+
+        assertEquals(
+            listOf("a => x.txt" to 1, "x.txt" to 2, "y => x.txt" to 3, "z " to 4),
+            built.unstagedFiles.map { it.fullPath to it.linesAdded },
         )
     }
 
