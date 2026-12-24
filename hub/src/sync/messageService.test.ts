@@ -719,6 +719,23 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
     })
 
     describe('Race-A: CLI ack removed:true → DELETE + status=cancelled', () => {
+        it('does not report cancellation if consumption was recorded while waiting for the CLI', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'consumed-during-cancel')
+            const msg = store.messages.addMessage(session.id, {
+                role: 'user', content: { type: 'text', text: 'synthetic' }
+            }, 'local-consumed')
+            const publisher = makePublisher()
+            const invokedAt = Date.now()
+            const io = makeIo(callback => {
+                store.messages.markMessagesInvoked(session.id, ['local-consumed'], invokedAt)
+                callback(null, [{ removed: true }])
+            })
+            const service = new MessageService(store, io, publisher as any)
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toMatchObject({ status: 'invoked', message: { id: msg.id, invokedAt } })
+            expect(publisher.events.some(event => event.type === 'message-cancelled')).toBe(false)
+        })
         it('returns cancelled and emits message-cancelled SSE after CLI confirms removal', async () => {
             const store = makeStore()
             const session = makeSession(store, 'race-a')

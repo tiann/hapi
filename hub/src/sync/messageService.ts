@@ -785,7 +785,15 @@ export class MessageService {
         }
 
         // Phase 3: CLI confirmed removal.  Now DELETE the DB row and broadcast SSE.
-        this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+        const deleted = this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+        if (!deleted) {
+            // A consumption ACK can win while the cancel RPC is outstanding.
+            // Never broadcast a cancellation over an already-invoked row.
+            const settled = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
+            if (settled.status === 'invoked') return settled
+            if (settled.status === 'absent') return { status: 'cancelled', localId: null }
+            return { status: 'busy', localId }
+        }
         this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({
             type: 'message-cancelled',
