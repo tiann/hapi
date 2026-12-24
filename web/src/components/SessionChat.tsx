@@ -741,7 +741,7 @@ type SessionChatProps = {
     searchRequestId?: number
     initialPendingRequestId?: string
     onInitialPendingRequestConsumed?: () => void
-    onLoadMessageContext?: (messageId: string) => Promise<boolean>
+    onLoadMessageContext?: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
     // Called when an `abort-restore` event arrives and the composer is not empty,

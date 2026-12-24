@@ -492,7 +492,7 @@ function SessionPage() {
         resolvePreserveMessageId?: () => string | null
     ): Promise<boolean> => {
         const outcome = await loadNewerMessages(resolvePreserveMessageId)
-        return outcome.kind === 'caught-up'
+        return outcome.kind !== 'stopped'
     }, [loadNewerMessages])
 
     // Tracks the most recent send the hub rejected (4xx/5xx/network), keyed

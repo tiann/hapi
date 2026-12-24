@@ -119,6 +119,8 @@ window.__probe = {
 // - ?codeWrap=reasoning-tail — a reasoning panel near the tail can become scrollable on wrap.
 // - ?codeWrap=reasoning-tail-paused — wrap from a scrolled-up reasoning pane at the tail.
 // - ?codeWrap=search-tail or search-forward — open a search result at the bottom of a bounded history window.
+// - ?splitReply=1 — one reply spans the first page boundary: its reasoning
+//   continues into the older page and its answer text starts on the newest one.
 // - ?sessionSwitch=1 — render session-switch buttons between a preload-margin
 //   overflow session and a short-tail collapsed-tools session while honoring
 //   the production 20-row latest page size.
@@ -127,6 +129,7 @@ const navigationShell = fixtureParams.has('navigationShell')
 const navigationMedia = fixtureParams.has('navigationMedia')
 const codeWrap = fixtureParams.get('codeWrap')
 const wrapSearchWindow = codeWrap === 'search-tail' || codeWrap === 'search-forward' || codeWrap === 'search-single'
+const splitReply = fixtureParams.has('splitReply')
 const sessionSwitch = fixtureParams.has('sessionSwitch')
 const shortPages = fixtureParams.has('shortPages')
 const failBeforeCount = Number(fixtureParams.get('failBefore') ?? '0')
@@ -270,6 +273,17 @@ function codeWrapLines(count: number): string[] {
 
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (splitReply && seq >= 991 && seq <= 1006) {
+        return createFixtureMessage(seq, {
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: seq === 1006
+                    ? { type: 'message', message: Array.from({ length: 40 }, (_, line) => `Answer paragraph ${line + 1}\n`).join('\n') }
+                    : { type: 'reasoning', message: Array.from({ length: 6 }, (_, line) => `Reasoning ${seq} line ${line + 1}\n`).join('\n') },
+            },
+        })
+    }
     if (codeWrap === 'reasoning-tail-paused' && seq === TOTAL_MESSAGES - 3) {
         return createFixtureMessage(seq, {
             role: 'agent',

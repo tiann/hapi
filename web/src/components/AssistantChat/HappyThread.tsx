@@ -9,8 +9,7 @@ import type { Session, SessionContentMatch, SessionMetadataSummary } from '@/typ
 import type { ConversationOutlineItem } from '@/chat/outline'
 import {
     findConversationMessageAnchor,
-    findConversationMessageTextRange,
-    getConversationMessageAnchorId
+    findConversationMessageTextRange
 } from '@/chat/outline'
 import { formatMessageTimestampTitle, formatOutlineTimestamp } from '@/chat/presentation'
 import {
@@ -49,6 +48,12 @@ import { matchesSearchQuery } from '@hapi/protocol'
 type ScrollAnchor = {
     id: string
     topOffset: number
+    /** Other messages on screen, for when the row itself is renamed. */
+    fallbacks?: ScrollAnchor[]
+    /** Last message that starts at or above the top edge of the viewport. */
+    messageId?: string | null
+    /** Offset of a reasoning part inside its nested scroller. */
+    nestedTopOffset?: number
 }
 
 type PrependAnchorMetrics = {
@@ -166,6 +171,11 @@ export function prependMissingUserSnapshot(
 }
 
 const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id]'
+const PAGING_ANCHOR_SELECTOR = [
+    MESSAGE_ANCHOR_SELECTOR,
+    '.happy-thread-messages [data-hapi-source-message-id]',
+    '.happy-thread-messages [data-hapi-reasoning-source-id]'
+].join(', ')
 const SEARCH_TARGET_HIGHLIGHT_CLASS = 'hapi-message-search-target'
 const PENDING_REQUEST_TARGET_HIGHLIGHT_CLASS = 'hapi-message-pending-target'
 const SEARCH_TARGET_MATCH_ATTRIBUTE = 'data-hapi-source-search-match'
@@ -173,6 +183,10 @@ const SEARCH_TARGET_QUERY_RETRY_DELAY_MS = 75
 const MAX_SEARCH_TARGET_QUERY_RETRIES = 80
 const MAX_SEARCH_TARGET_CONTEXT_RETRIES = 3
 const MAX_SEARCH_TARGET_RENDER_RETRIES = 120
+// Longest wait for applied rows or a loaded context to render.
+const OUTLINE_JUMP_WAIT_MS = MAX_SEARCH_TARGET_RENDER_RETRIES * SEARCH_TARGET_QUERY_RETRY_DELAY_MS
+// Late layout (markdown, images) moves the target after the first scroll.
+const OUTLINE_JUMP_REALIGN_DELAYS_MS = [250, 600, 1_200] as const
 const SEARCH_TARGET_SCROLL_DELAYS_MS = [
     0, 16, 50, 120, 250, 500, 900, 1400, 2200, 3500, 5000, 7000,
     10_000, 15_000, 22_000, 30_000, 45_000
@@ -185,10 +199,19 @@ const MANUAL_SCROLL_EPSILON_PX = 1
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
 const HISTORY_PRELOAD_MARGIN_PX = 200
+// Scrolling can stop a few pixels short of the exact bottom, so a window with
+// newer rows asks for its next page this close to the end.
+const FORWARD_PAGE_TRIGGER_PX = 4
+// A viewport that lands on the end of a trimmed window is parked this far off
+// the bottom. It must stay above the trigger: restoring the position after
+// "Load earlier" would otherwise page forward again on its own.
+const TRIMMED_WINDOW_BOTTOM_GAP_PX = 8
 // Bounded backoff for the same logical history load. A failed page leaves the
 // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
 const COVERAGE_FAILURE_RETRY_DELAY_MS = 1000
 const MAX_COVERAGE_LOAD_RETRIES = 3
+const FORWARD_PAGE_RETRY_DELAY_MS = 250
+const MAX_FORWARD_PAGE_RETRIES = 3
 // Show feedback early, but require a deliberate pull before release loads.
 const TOP_PULL_FEEDBACK_PX = 16
 const TOP_PULL_TRIGGER_PX = 64
@@ -198,6 +221,9 @@ const TOP_PULL_TRIGGER_PX = 64
 const WHEEL_GESTURE_GAP_MS = 250
 const POINTER_CANCEL_INTENT_WINDOW_MS = 750
 const UPWARD_SCROLL_KEYS = new Set(['ArrowUp', 'PageUp', 'Home'])
+const DOWNWARD_SCROLL_KEYS = new Set(['ArrowDown', 'PageDown', 'End', ' '])
+// Finger travel that tells a swipe from a tap.
+const FORWARD_SWIPE_PX = 16
 
 export function getPullToLoadState(distancePx: number): PullToLoadState {
     if (distancePx >= TOP_PULL_TRIGGER_PX) {
@@ -214,13 +240,6 @@ type ScrollIntent = {
     isNearBottom: boolean
     isScrollingUp: boolean
     isScrollingDown: boolean
-}
-
-type LocateOutlineTargetOptions = {
-    targetMessageId: string
-    findTarget: (anchorId: string) => HTMLElement | null
-    hasMoreMessages: () => boolean
-    loadOlderPreservingScroll: () => Promise<boolean>
 }
 
 export function getScrollIntent(params: {
@@ -278,6 +297,8 @@ export function shouldCancelInitialScrollSettling(
  */
 export function anchorMessageIdFromAnchor(anchor: ScrollAnchor | null): string | null {
     if (!anchor) return null
+    // A row names a whole reply, whose first part can be far above the reader.
+    if (anchor.messageId) return anchor.messageId
 
     const element = document.getElementById(anchor.id)
     if (element) {
@@ -322,6 +343,113 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
     return null
 }
 
+/** Search marks carry a source id but follow the search, not paging. */
+function isSearchMarkElement(element: HTMLElement): boolean {
+    return element.hasAttribute(SEARCH_TARGET_MATCH_ATTRIBUTE)
+}
+
+/**
+ * One element a paging anchor can attach to, in document order: a row, keyed
+ * by its DOM id, or a rendered part of a stored message. One stored message
+ * can render several parts with the same source id, so a part's key is built
+ * from its kind (reasoning or not), its source id and its occurrence among
+ * the parts with the same kind and id — capture and restore both derive it
+ * from this one list, and a key is never a DOM id. Search marks are left out:
+ * they come and go with the search, not with paging.
+ */
+function listPagingAnchors(
+    viewport: HTMLElement
+): Array<{ element: HTMLElement; key: string; sourceId: string | null }> {
+    const occurrences = new Map<string, number>()
+    const anchors: Array<{ element: HTMLElement; key: string; sourceId: string | null }> = []
+    for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
+        if (isSearchMarkElement(element)) continue
+        const sourceId = element.getAttribute('data-hapi-source-message-id')
+            ?? element.getAttribute('data-hapi-reasoning-source-id')
+            ?? null
+        if (sourceId === null) {
+            if (element.id) anchors.push({ element, key: element.id, sourceId: null })
+            continue
+        }
+        const kind = element.hasAttribute('data-hapi-reasoning-source-id') ? 'reasoning' : 'text'
+        const counted = `${kind}\u0000${sourceId}`
+        const occurrence = occurrences.get(counted) ?? 0
+        occurrences.set(counted, occurrence + 1)
+        anchors.push({ element, key: `${counted}\u0000${occurrence}`, sourceId })
+    }
+    return anchors
+}
+
+/**
+ * A collapsed reasoning wrapper hides its parts with `max-h-0 overflow-hidden`
+ * and an open one can scroll them out of view, while `getBoundingClientRect`
+ * still reports their full unclipped size. Only parts inside both visible
+ * containers can say where the reader is, and a part scrolled above its panel
+ * must be clipped to the panel's top so it cannot displace the visible text as
+ * the trim boundary.
+ */
+function reasoningPartClipping(
+    element: HTMLElement,
+    rect: DOMRect
+): { visible: boolean; clippedTop: number } {
+    let clippedTop = rect.top
+    let visible = true
+    for (const selector of ['.aui-reasoning-group', '[data-hapi-nested-scroll]']) {
+        const containerRect = element.closest(selector)?.getBoundingClientRect()
+        if (!containerRect) continue
+        clippedTop = Math.max(clippedTop, containerRect.top)
+        if (visible && !(
+            rect.top < containerRect.bottom
+            && rect.bottom > containerRect.top
+            && rect.left < containerRect.right
+            && rect.right > containerRect.left
+        )) visible = false
+    }
+    return { visible, clippedTop }
+}
+
+/**
+ * A reply is one row named after its first loaded part, so a page that trims or
+ * prepends parts of that reply renames the row. Keep every visible part and row
+ * on screen too: they still say where the reader is. Reasoning parts go last
+ * among the fallbacks because their panel can scroll independently of the chat.
+ */
+function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
+    const anchor = captureScrollAnchor(viewport)
+    if (!anchor) return null
+    const viewportRect = viewport.getBoundingClientRect()
+    const fallbacks: ScrollAnchor[] = []
+    const reasoningFallbacks: ScrollAnchor[] = []
+    let messageId: string | null = null
+    for (const { element, key, sourceId } of listPagingAnchors(viewport)) {
+        if (sourceId === null && key === anchor.id) continue
+        const rect = element.getBoundingClientRect()
+        const isReasoning = element.hasAttribute('data-hapi-reasoning-source-id')
+        const { visible, clippedTop } = isReasoning
+            ? reasoningPartClipping(element, rect)
+            : { visible: true, clippedTop: rect.top }
+        if (visible && rect.top >= viewportRect.bottom) break
+        // Rows and tool cards are not named after a stored message. A hidden
+        // part still bounds how much a page may trim, but a reasoning part is
+        // clipped by its panel so parts scrolled out of sight inside a panel
+        // below the viewport cannot replace the text being read.
+        if (clippedTop <= viewportRect.top && sourceId !== null && !sourceId.startsWith('tool-call:')) {
+            messageId = sourceId
+        }
+        if (visible && rect.bottom > viewportRect.top) {
+            const fallback: ScrollAnchor = { id: key, topOffset: rect.top - viewportRect.top }
+            if (isReasoning) {
+                const scroller = element.closest<HTMLElement>('[data-hapi-nested-scroll]')
+                if (scroller) {
+                    fallback.nestedTopOffset = rect.top - scroller.getBoundingClientRect().top
+                }
+            }
+            (isReasoning ? reasoningFallbacks : fallbacks).push(fallback)
+        }
+    }
+    return { ...anchor, fallbacks: [...fallbacks, ...reasoningFallbacks], messageId }
+}
+
 function capturePrependFirstCardMetrics(
     viewport: HTMLElement,
     anchor: ScrollAnchor | null
@@ -338,10 +466,35 @@ function capturePrependFirstCardMetrics(
     }
 }
 
-export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id)
+/** Move the position an older page restores to where the reader is now. */
+function rebasePendingScroll(pending: PendingScrollRestore, viewport: HTMLElement): void {
+    const anchor = capturePagingAnchor(viewport)
+    pending.anchor = anchor
+    pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
+    pending.scrollTop = viewport.scrollTop
+    pending.scrollHeight = viewport.scrollHeight
+}
+
+function restoreAnchorWith(
+    viewport: HTMLElement,
+    anchor: ScrollAnchor,
+    resolve: (id: string) => HTMLElement | null
+): boolean {
+    const target = resolve(anchor.id)
     if (!target || !viewport.contains(target)) {
-        return false
+        // Restore each scrolled panel before the outer viewport: a
+        // non-reasoning fallback can still restore the outer viewport while
+        // the reader has a scrolled panel and answer text on screen together.
+        for (const fallback of anchor.fallbacks ?? []) {
+            if (fallback.nestedTopOffset === undefined) continue
+            const part = resolve(fallback.id)
+            if (!part || !viewport.contains(part)) continue
+            const scroller = part.closest<HTMLElement>('[data-hapi-nested-scroll]')
+            if (!scroller) continue
+            scroller.scrollTop += (part.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
+                - fallback.nestedTopOffset
+        }
+        return anchor.fallbacks?.some((fallback) => restoreAnchorWith(viewport, fallback, resolve)) ?? false
     }
     const viewportRect = viewport.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
@@ -349,17 +502,18 @@ export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor)
     return true
 }
 
-export async function locateOutlineTargetMessage(options: LocateOutlineTargetOptions): Promise<HTMLElement | null> {
-    const anchorId = getConversationMessageAnchorId(options.targetMessageId)
-    let target = options.findTarget(anchorId)
-    while (!target && options.hasMoreMessages()) {
-        const loaded = await options.loadOlderPreservingScroll()
-        if (!loaded) {
-            break
-        }
-        target = options.findTarget(anchorId)
+export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
+    // The row happy path keeps its direct DOM id lookup; the key map is built
+    // from the same list the capture reads, at most once per restore, so a
+    // fallback walk does not scan the document again per anchor.
+    let byKey: Map<string, HTMLElement> | null = null
+    const resolve = (id: string): HTMLElement | null => {
+        const byDomId = document.getElementById(id)
+        if (byDomId) return byDomId
+        byKey ??= new Map(listPagingAnchors(viewport).map(({ key, element }) => [key, element]))
+        return byKey.get(id) ?? null
     }
-    return target
+    return restoreAnchorWith(viewport, anchor, resolve)
 }
 
 function createSearchMatchMarkerElement(sourceMessageId: string | null): HTMLElement {
@@ -425,6 +579,10 @@ function createSearchMatchMarker(range: Range, sourceMessageId: string | null): 
         fallback?.classList.add(SEARCH_TARGET_HIGHLIGHT_CLASS)
         return fallback
     }
+}
+
+function isAtForwardPageTrigger(viewport: HTMLElement): boolean {
+    return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= FORWARD_PAGE_TRIGGER_PX
 }
 
 function findScrollableAncestor(element: HTMLElement): HTMLElement | null {
@@ -771,7 +929,7 @@ export function HappyThread(props: {
     hasMoreNewerMessages?: boolean
     isLoadingMoreMessages: boolean
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
-    /** Walk a context window one page forward; resolves true once caught up. */
+    /** Walk a context window one page forward; resolves to whether a page was applied. */
     onLoadNewer?: (resolvePreserveMessageId?: () => string | null) => Promise<boolean>
     onCancelLoadMore: () => void
     unseenCount: number
@@ -788,7 +946,7 @@ export function HappyThread(props: {
     initialTargetMessageQuery?: string
     targetHighlightKind?: 'search' | 'pending-request'
     searchRequestId?: number
-    onLoadMessageContext?: (messageId: string) => Promise<boolean>
+    onLoadMessageContext?: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
 }) {
@@ -1002,6 +1160,9 @@ export function HappyThread(props: {
     const searchTargetScrollTimersRef = useRef<number[]>([])
     const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
     const preserveSearchTargetScrollOnReleaseRef = useRef(false)
+    // Each outline click takes the next run id; an older run that wakes up from
+    // a request or timer sees a different id and drops its result.
+    const outlineJumpRef = useRef({ runId: 0, active: false })
     const pendingRequestTargetCleanupTimerRef = useRef<number | null>(null)
 
     // Smart scroll state: enabled only while the user is intentionally at the bottom.
@@ -1034,8 +1195,14 @@ export function HappyThread(props: {
         isLoadingMoreRef.current = props.isLoadingMoreMessages
     }, [props.isLoadingMoreMessages])
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         hasMoreNewerRef.current = props.hasMoreNewerMessages === true
+        if (props.hasMoreNewerMessages !== true) return
+        // The loaded rows end before the latest message, so their bottom is not
+        // the tail: following it would pull the reader through every page.
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
+        setShowScrollToBottom(true)
     }, [props.hasMoreNewerMessages])
 
     useEffect(() => {
@@ -1043,19 +1210,41 @@ export function HappyThread(props: {
     }, [props.onLoadNewer])
 
     useEffect(() => {
-        requestForwardPageRef.current = () => {
+        const requestForwardPage = (attempt: number) => {
             if (!hasMoreNewerRef.current || loadingNewerRef.current) return
             const load = onLoadNewerRef.current
             if (!load) return
             loadingNewerRef.current = true
             const viewport = viewportRef.current
-            pendingForwardAnchorRef.current = viewport ? captureScrollAnchor(viewport) : null
+            pendingForwardAnchorRef.current = viewport ? capturePagingAnchor(viewport) : null
             // Resolved when the page is applied, so a reader who scrolled
             // during the request keeps the row they are on rather than the
             // one they started from.
-            void load(() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current))
-                .finally(() => { loadingNewerRef.current = false })
+            void load(() => {
+                const current = viewportRef.current
+                if (pendingForwardAnchorRef.current && current) {
+                    pendingForwardAnchorRef.current = capturePagingAnchor(current)
+                }
+                return anchorMessageIdFromAnchor(pendingForwardAnchorRef.current)
+            })
+                .then((applied) => {
+                    // Nothing will consume the anchor of a refused page, and a
+                    // later older page must not mistake it for its own.
+                    if (!applied) pendingForwardAnchorRef.current = null
+                })
+                .finally(() => {
+                    loadingNewerRef.current = false
+                    // A refused page (a sync was running, a live merge moved
+                    // the cursor) changes nothing on screen, so a reader who is
+                    // already at the end gets no scroll event to ask again.
+                    if (attempt >= MAX_FORWARD_PAGE_RETRIES) return
+                    window.setTimeout(() => {
+                        const current = viewportRef.current
+                        if (current && isAtForwardPageTrigger(current)) requestForwardPage(attempt + 1)
+                    }, FORWARD_PAGE_RETRY_DELAY_MS)
+                })
         }
+        requestForwardPageRef.current = () => requestForwardPage(0)
     }, [])
 
     // A coalesced context (streamed cards, collapsed tool groups) can render
@@ -1222,6 +1411,16 @@ export function HappyThread(props: {
             fallback.classList.remove(SEARCH_TARGET_HIGHLIGHT_CLASS)
         }
     }, [])
+    /** For a viewport already at the bottom, where no scroll event will resume following. */
+    const resumeTailAtBottom = useCallback(() => {
+        const viewport = viewportRef.current
+        if (!viewport || hasMoreNewerRef.current || searchTargetHistoryLockRef.current) return
+        if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > AUTO_SCROLL_RESUME_THRESHOLD_PX) return
+        setShowScrollToBottom(false)
+        autoScrollEnabledRef.current = true
+        atBottomRef.current = true
+        onViewModeChangeRef.current('tail')
+    }, [])
     const releaseSearchTargetHistoryLock = useCallback((options?: { preserveScrollTimers?: boolean }) => {
         clearSearchTargetRetryTimer()
         clearSearchTargetMarker()
@@ -1235,6 +1434,8 @@ export function HappyThread(props: {
                 searchTargetHistoryLockRef.current = false
                 clearSearchTargetScrollTimers()
                 searchTargetScrollCleanupTimerRef.current = null
+                // Reaching the bottom while the lock was held did not count.
+                resumeTailAtBottom()
             }, 1_600)
             return
         }
@@ -1244,7 +1445,12 @@ export function HappyThread(props: {
             searchTargetScrollCleanupTimerRef.current = null
         }
         clearSearchTargetScrollTimers()
-    }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers])
+    }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers, resumeTailAtBottom])
+    const cancelOutlineJump = useCallback(() => {
+        const wasActive = outlineJumpRef.current.active
+        outlineJumpRef.current = { runId: outlineJumpRef.current.runId + 1, active: false }
+        if (wasActive) setIsLocatingSearchTarget(false)
+    }, [])
     const dismissSearchTarget = useCallback(() => {
         releaseSearchTargetHistoryLock()
         setActiveSearchMatchId(null)
@@ -1305,13 +1511,14 @@ export function HappyThread(props: {
         resolve?.(result)
     }, [])
 
-    const cancelActiveHistoryLoad = useCallback(() => {
+    const cancelActiveHistoryLoad = useCallback((options: { includeConsumer?: boolean } = {}) => {
         const state = historyLoaderRef.current
         // `awaiting-render` is pre-armed by onBeforeApply and published with an
         // immediate store notification, so browser input cannot observe the
-        // old DOM after trimming. Only network/backoff work is cancellable.
+        // old DOM after trimming. Only loading and backoff work is cancellable,
+        // and consumer-started loads are skipped unless the caller opts in.
         if (
-            state.source === 'consumer'
+            (state.source === 'consumer' && !options.includeConsumer)
             || (state.phase !== 'loading' && state.phase !== 'backoff')
         ) {
             return
@@ -1355,11 +1562,6 @@ export function HappyThread(props: {
                 // reached while the historical search window is being mounted.
                 // Do not let that transient event re-enter tail mode.
                 atBottomRef.current = false
-                // The window stops short of the head, so this bottom is the
-                // end of the loaded context rather than the end of the
-                // conversation. Pull the next page forward instead of
-                // stranding the reader (tiann/hapi#1598 review).
-                requestForwardPageRef.current()
                 return
             }
             atBottomRef.current = atBottom
@@ -1432,24 +1634,20 @@ export function HappyThread(props: {
             // the eventual prepend will preserve that row instead.
             const pending = pendingScrollRef.current
             if (pending && historyLoaderRef.current.runId === pending.runId) {
-                const anchor = captureScrollAnchor(viewport)
-                pending.anchor = anchor
-                pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
-                pending.scrollTop = viewport.scrollTop
-                pending.scrollHeight = viewport.scrollHeight
+                rebasePendingScroll(pending, viewport)
             }
 
             // Same hazard for a pending forward page: restoring the anchor
             // captured when the request started would drag the user back to
             // where they were before they scrolled away.
             if (pendingForwardAnchorRef.current) {
-                pendingForwardAnchorRef.current = captureScrollAnchor(viewport)
+                pendingForwardAnchorRef.current = capturePagingAnchor(viewport)
             }
 
             // A wrap anchor can reach the end of the viewport without the
             // reader choosing to resume following the latest messages.
             if (consumeCodeWrapScroll(viewport)) {
-                if (intent.isNearBottom && searchTargetHistoryLockRef.current) {
+                if (intent.isNearBottom) {
                     requestForwardPageRef.current()
                 }
                 return
@@ -1543,6 +1741,17 @@ export function HappyThread(props: {
                 return
             }
 
+            if (hasMoreNewerRef.current && isAtForwardPageTrigger(viewport)) {
+                // End of the loaded rows, not of the conversation: read on by
+                // position instead of replacing the window with the latest page.
+                tailScrollInProgressRef.current = false
+                setShowScrollToBottom(true)
+                setAutoScrollMode(false)
+                setAtBottomMode(false)
+                requestForwardPageRef.current()
+                return
+            }
+
             if (intent.isNearBottom) {
                 tailScrollInProgressRef.current = false
                 setShowScrollToBottom(false)
@@ -1569,6 +1778,13 @@ export function HappyThread(props: {
         // touch users progressive feedback, then load only when they release
         // after crossing the threshold.
         let pullStartY: number | null = null
+        let forwardSwipeStartY: number | null = null
+
+        // At the end of the loaded rows a downward gesture moves nothing, so no
+        // scroll event follows it. Ask here for a page that was refused earlier.
+        const retryForwardPageAtEnd = () => {
+            if (isAtForwardPageTrigger(viewport)) requestForwardPageRef.current()
+        }
 
         const updatePullToLoadState = (state: PullToLoadState) => {
             if (pullToLoadStateRef.current === state) {
@@ -1590,13 +1806,28 @@ export function HappyThread(props: {
                 || event.altKey
                 || event.ctrlKey
                 || event.metaKey
-                || !UPWARD_SCROLL_KEYS.has(event.key)
                 || target instanceof HTMLInputElement
                 || target instanceof HTMLTextAreaElement
                 || (target instanceof HTMLElement && target.isContentEditable)
             ) {
                 return
             }
+            if (DOWNWARD_SCROLL_KEYS.has(event.key)) {
+                // Space also activates the focused control, and scrolls up with Shift.
+                const isSpace = event.key === ' '
+                const onFocusedControl = isSpace
+                    && target instanceof Element
+                    && target.closest('button, a, summary, select, [role="button"]') !== null
+                const scrollsDown = !isSpace || (!event.shiftKey && !onFocusedControl)
+                if (scrollsDown) {
+                    cancelSearchRecentering()
+                    retryForwardPageAtEnd()
+                } else if (isSpace && event.shiftKey && !onFocusedControl) {
+                    cancelSearchRecentering()
+                }
+                return
+            }
+            if (!UPWARD_SCROLL_KEYS.has(event.key)) return
             cancelSearchRecentering()
             // Native keyboard scrolling can outlive a fixed intent timeout.
             // Keep this gesture armed until consumed, completed, or cancelled.
@@ -1676,6 +1907,7 @@ export function HappyThread(props: {
             keyboardResumeActive = false
             if (event.deltaY >= 0) {
                 wheelIntentUntil = 0
+                if (event.deltaY > 0) retryForwardPageAtEnd()
                 return
             }
             // One trigger per gesture: a trackpad swipe is a burst of wheel
@@ -1700,6 +1932,9 @@ export function HappyThread(props: {
             cancelSearchRecentering()
             keyboardResumeActive = false
             updatePullToLoadState('idle')
+            forwardSwipeStartY = event.touches.length === 1 && isAtForwardPageTrigger(viewport)
+                ? event.touches[0]!.clientY
+                : null
             pullStartY = (
                 viewport.scrollTop <= 0
                 && hasMoreMessagesRef.current
@@ -1713,6 +1948,12 @@ export function HappyThread(props: {
 
         const handleTouchMove = (event: TouchEvent) => {
             if (isNestedScrollEvent(event)) return
+            const touchY = event.touches[0]?.clientY
+            if (forwardSwipeStartY !== null && touchY !== undefined && forwardSwipeStartY - touchY >= FORWARD_SWIPE_PX) {
+                // One request per swipe.
+                forwardSwipeStartY = null
+                retryForwardPageAtEnd()
+            }
             if (pullStartY === null) {
                 return
             }
@@ -1721,9 +1962,8 @@ export function HappyThread(props: {
                 updatePullToLoadState('idle')
                 return
             }
-            const currentY = event.touches[0]?.clientY
-            if (currentY !== undefined) {
-                updatePullToLoadState(getPullToLoadState(currentY - pullStartY))
+            if (touchY !== undefined) {
+                updatePullToLoadState(getPullToLoadState(touchY - pullStartY))
             }
         }
 
@@ -1845,6 +2085,7 @@ export function HappyThread(props: {
     // Scroll to bottom handler for the indicator button
     const scrollToBottom = useCallback(() => {
         userCancelledInitialTailRef.current = false
+        cancelOutlineJump()
         if (activeSearchTargetId) {
             dismissSearchTarget()
         } else {
@@ -1864,6 +2105,7 @@ export function HappyThread(props: {
         }
         autoScrollEnabledRef.current = true
         atBottomRef.current = true
+        hasMoreNewerRef.current = false
         if (props.onJumpToTail) {
             // A historical search window can look like it is already at the
             // bottom after a clamped/programmatic scroll. Always use the
@@ -1873,7 +2115,7 @@ export function HappyThread(props: {
         } else {
             onViewModeChangeRef.current('tail')
         }
-    }, [activeSearchTargetId, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
+    }, [activeSearchTargetId, cancelOutlineJump, dismissSearchTarget, props.onJumpToTail, releaseSearchTargetHistoryLock, scrollToBottomSmooth])
 
     // Reset state when session changes
     useLayoutEffect(() => {
@@ -1988,6 +2230,8 @@ export function HappyThread(props: {
     useLayoutEffect(() => {
         const targetMessageId = activeSearchTargetId
         if (!targetMessageId) {
+            // An outline jump holds the same lock while its context loads.
+            if (outlineJumpRef.current.active) return
             const preserveScrollTimers = preserveSearchTargetScrollOnReleaseRef.current
                 || searchTargetScrollCleanupTimerRef.current !== null
             preserveSearchTargetScrollOnReleaseRef.current = false
@@ -2006,32 +2250,28 @@ export function HappyThread(props: {
             }
             return
         }
-        const searchRequestKey = `${props.sessionId}\u0000${props.searchRequestId ?? 0}\u0000${targetSearchQuery}`
-        searchTargetHistoryLockRef.current = true
-        autoScrollEnabledRef.current = false
-        atBottomRef.current = false
         const previous = searchTargetJumpRef.current
         if (
             previous
             && previous.messageId === targetMessageId
             && previous.messageQuery === targetSearchQuery
             && previous.requestId === props.searchRequestId
-            && previous.phase === 'complete'
+            && (previous.phase === 'complete' || previous.phase === 'failed')
         ) {
-            setIsLocatingSearchTarget(false)
+            // This jump is over. An outline landing may own the viewport now,
+            // so leave the hold, its release timer and tail following alone.
+            if (!outlineJumpRef.current.active) setIsLocatingSearchTarget(false)
             return
         }
-        if (
-            previous
-            && previous.messageId === targetMessageId
-            && previous.messageQuery === targetSearchQuery
-            && previous.requestId === props.searchRequestId
-            && previous.phase === 'failed'
-        ) {
-            searchTargetHistoryLockRef.current = false
-            setIsLocatingSearchTarget(false)
-            return
+        const searchRequestKey = `${props.sessionId}\u0000${props.searchRequestId ?? 0}\u0000${targetSearchQuery}`
+        searchTargetHistoryLockRef.current = true
+        // The hold left by an earlier landing must not end this one.
+        if (searchTargetScrollCleanupTimerRef.current !== null) {
+            window.clearTimeout(searchTargetScrollCleanupTimerRef.current)
+            searchTargetScrollCleanupTimerRef.current = null
         }
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
         if (
             props.isSyncingTail
             || props.isLoadingMoreMessages
@@ -2047,10 +2287,15 @@ export function HappyThread(props: {
             || previous.messageQuery !== targetSearchQuery
             || previous.requestId !== props.searchRequestId
         ) {
+            cancelOutlineJump()
             clearSearchTargetRetryTimer()
             clearSearchTargetMarker()
             clearSearchTargetScrollTimers()
             preserveSearchTargetScrollOnReleaseRef.current = false
+            // Own the viewport like an outline jump: a forward page that was
+            // in flight must not restore its pre-jump anchor into the window
+            // this jump is about to load.
+            pendingForwardAnchorRef.current = null
             searchTargetQueryRetryCountRef.current = 0
             searchTargetContextRetryCountRef.current = 0
             searchTargetRenderRetryCountRef.current = 0
@@ -2067,7 +2312,7 @@ export function HappyThread(props: {
             return
         }
         if (jump.phase === 'complete' || jump.phase === 'failed') {
-            setIsLocatingSearchTarget(false)
+            if (!outlineJumpRef.current.active) setIsLocatingSearchTarget(false)
             return
         }
         setIsLocatingSearchTarget(true)
@@ -2134,6 +2379,9 @@ export function HappyThread(props: {
             autoScrollEnabledRef.current = false
             atBottomRef.current = false
             onViewModeChangeRef.current('history')
+            // A forward page asked for while the context was loading must not
+            // drag the viewport away from the target once it settles.
+            pendingForwardAnchorRef.current = null
             const matchMarker = targetRange
                 ? createSearchMatchMarker(
                     targetRange,
@@ -2198,9 +2446,14 @@ export function HappyThread(props: {
         jump.phase = 'loading'
         setIsLocatingSearchTarget(true)
         const searchRequestId = props.searchRequestId
-        void props.onLoadMessageContext(targetMessageId).then((loaded) => {
+        void props.onLoadMessageContext(targetMessageId, {
+            isCurrent: () => searchTargetJumpRef.current === jump && jump.phase === 'loading'
+        }).then((loaded) => {
             const current = searchTargetJumpRef.current
             if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
+            // An outline selection ends this jump by marking it complete; its
+            // late false result must not restart the search context load.
+            if (current.phase !== 'loading') return
             if (!loaded) {
                 // A false result can be a transient busy/invalidated window.
                 // Retry a few times while preserving the route target instead
@@ -2222,6 +2475,7 @@ export function HappyThread(props: {
         }).catch(() => {
             const current = searchTargetJumpRef.current
             if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
+            if (current.phase !== 'loading') return
             if (searchTargetContextRetryCountRef.current < MAX_SEARCH_TARGET_CONTEXT_RETRIES) {
                 searchTargetContextRetryCountRef.current += 1
                 current.phase = 'idle'
@@ -2233,6 +2487,7 @@ export function HappyThread(props: {
         })
     }, [
         activeSearchTargetId,
+        cancelOutlineJump,
         clearInitialScrollTimers,
         clearSearchTargetMarker,
         clearSearchTargetRetryTimer,
@@ -2258,6 +2513,7 @@ export function HappyThread(props: {
     useEffect(() => {
         return () => {
             historyLoaderRef.current.runId += 1
+            outlineJumpRef.current.runId += 1
             clearInitialScrollTimers()
             clearSearchTargetMarker()
             clearSearchTargetScrollTimers()
@@ -2388,7 +2644,7 @@ export function HappyThread(props: {
             && atBottomRef.current
             && !searchTargetHistoryLockRef.current
             && distanceFromBottom <= AUTO_SCROLL_RESUME_THRESHOLD_PX
-        const anchor = captureScrollAnchor(viewport)
+        const anchor = capturePagingAnchor(viewport)
         pendingScrollRef.current = {
             runId,
             anchor,
@@ -2423,6 +2679,10 @@ export function HappyThread(props: {
                     ) {
                         return false
                     }
+                    // The rows on screen are still the old ones. Scrolling inside a
+                    // reasoning panel does not reach the viewport's scroll handler,
+                    // so read the position once more before they are replaced.
+                    rebasePendingScroll(pending, viewport)
                     pending.targetHistoryVersion = historyVersion
                     historyLoaderRef.current = { ...current, phase: 'awaiting-render' }
                     return true
@@ -2596,24 +2856,145 @@ export function HappyThread(props: {
         return requestOlder('consumer')
     }, [requestOlder])
 
-    const loadOlderForOutline = useCallback(async (): Promise<boolean> => {
-        return await loadOlderFromConsumer() === 'loaded'
-    }, [loadOlderFromConsumer])
-
     const handleOutlineSelect = useCallback(async (item: ConversationOutlineItem) => {
-        const target = await locateOutlineTargetMessage({
-            targetMessageId: item.targetMessageId,
-            findTarget: (anchorId) => document.getElementById(anchorId),
-            hasMoreMessages: () => hasMoreMessagesRef.current,
-            loadOlderPreservingScroll: loadOlderForOutline
-        })
-        if (target) {
-            target.scrollIntoView({ block: 'start', behavior: 'smooth' })
-            autoScrollEnabledRef.current = false
+        const runId = outlineJumpRef.current.runId + 1
+        const isCurrent = () => outlineJumpRef.current.runId === runId
+        const waitUntil = async (ready: () => boolean): Promise<boolean> => {
+            const deadline = Date.now() + OUTLINE_JUMP_WAIT_MS
+            while (isCurrent()) {
+                if (ready()) return true
+                if (Date.now() >= deadline) return false
+                await new Promise((resolve) => window.setTimeout(resolve, SEARCH_TARGET_QUERY_RETRY_DELAY_MS))
+            }
+            return false
         }
+        const messageId = item.targetMessageId.replace(/^user-text:/, '')
+        const findTarget = () => findConversationMessageAnchor(messageId)
+        // A load is over once already-applied rows are rendered.
+        const isPageLoading = () => isLoadingMoreRef.current
+            || pendingLoadPromiseRef.current !== null
+            || appliedMessagesVersionRef.current !== messagesVersionRef.current
+        const isIdle = () => !isSyncingTailRef.current && !isPageLoading()
+
+        // Own the viewport like a search target: no tail pinning, automatic
+        // coverage or anchor restore may move it while the jump is under way.
+        // A running search ends the way a finished one does: the route keeps
+        // its target, so the match bar stays and no tail sync replaces this
+        // window. Dismissing the target would start one.
+        const wasFollowingTail = isFollowingTail()
+        const searchJump = searchTargetJumpRef.current
+        const isSearchFinished = searchJump !== null
+            && searchJump.messageId === activeSearchTargetId
+            && searchJump.requestId === props.searchRequestId
+            && (searchJump.phase === 'complete' || searchJump.phase === 'failed')
+        if (activeSearchTargetId && !isSearchFinished) {
+            searchTargetJumpRef.current = {
+                messageId: activeSearchTargetId,
+                messageQuery: targetSearchQuery,
+                requestId: props.searchRequestId,
+                phase: 'complete'
+            }
+            props.onInitialTargetConsumed?.()
+        }
+        releaseSearchTargetHistoryLock()
+        cancelActiveHistoryLoad({ includeConsumer: true })
+        // A context request flags `isLoadingMore` in the store without going
+        // through historyLoaderRef, so cancelling the loader leaves it running.
+        // Invalidate it unless a forward page owns the flag; that page's anchor
+        // already protects where this jump lands.
+        if (isLoadingMoreRef.current && !loadingNewerRef.current) {
+            onCancelLoadMoreRef.current()
+            isLoadingMoreRef.current = false
+        }
+        clearInitialScrollTimers()
+        initialScrollDeadlineRef.current = 0
+        userCancelledInitialTailRef.current = true
+        outlineJumpRef.current = { runId, active: true }
+        searchTargetHistoryLockRef.current = true
+        tailScrollInProgressRef.current = false
+        autoScrollEnabledRef.current = false
+        atBottomRef.current = false
         props.onOutlineItemClick?.(item)
         props.onOutlineOpenChange(false)
-    }, [loadOlderForOutline, props.onOutlineItemClick, props.onOutlineOpenChange])
+
+        let wasRendered = findTarget() !== null
+        if (!wasRendered || appliedMessagesVersionRef.current !== messagesVersionRef.current) {
+            setIsLocatingSearchTarget(true)
+        }
+        if (wasRendered) {
+            // Only rows already applied to the store can still move the
+            // entry: running pages were cancelled above, and a forward page
+            // still in flight must not hold the jump. A sync is not waited
+            // for: offline it may not settle, and one that replaces the
+            // window moves the reader wherever they are.
+            await waitUntil(() => appliedMessagesVersionRef.current === messagesVersionRef.current)
+            wasRendered = findTarget() !== null
+        }
+        for (
+            let attempt = 0;
+            !findTarget() && props.onLoadMessageContext && attempt <= MAX_SEARCH_TARGET_CONTEXT_RETRIES;
+            attempt += 1
+        ) {
+            if (!await waitUntil(isIdle)) break
+            // The applied page may already have brought the target in.
+            if (findTarget()) break
+            onViewModeChangeRef.current('history')
+            const loaded = await props.onLoadMessageContext(messageId, { isCurrent }).catch(() => false)
+            if (!isCurrent()) return
+            if (loaded) {
+                await waitUntil(() => findTarget() !== null)
+                break
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, SEARCH_TARGET_QUERY_RETRY_DELAY_MS))
+        }
+        if (!isCurrent()) return
+        outlineJumpRef.current.active = false
+        setIsLocatingSearchTarget(false)
+
+        if (!findTarget()) {
+            releaseSearchTargetHistoryLock()
+            if (wasFollowingTail) {
+                autoScrollEnabledRef.current = true
+                atBottomRef.current = true
+                onViewModeChangeRef.current('tail')
+                scrollToBottomInstant()
+            }
+            return
+        }
+        onViewModeChangeRef.current('history')
+        // A smooth scroll has not moved yet while a forward page is still
+        // loading, so the anchor captured right after aligning would hold the
+        // place the reader left; land instantly instead.
+        const align = () => findTarget()?.scrollIntoView({
+            block: 'start',
+            behavior: wasRendered && !loadingNewerRef.current ? 'smooth' : 'auto'
+        })
+        // Realignment timers left by a dismissed search jump would pull the
+        // reader back to the search hit.
+        clearSearchTargetScrollTimers()
+        align()
+        // A forward page still in flight must hold the place the jump landed
+        // on, not the one it left.
+        const viewport = viewportRef.current
+        pendingForwardAnchorRef.current = loadingNewerRef.current && viewport ? capturePagingAnchor(viewport) : null
+        // Reader input cancels these, exactly like search-target recentering.
+        searchTargetScrollTimersRef.current = OUTLINE_JUMP_REALIGN_DELAYS_MS.map((delay) => window.setTimeout(align, delay))
+        releaseSearchTargetHistoryLock({ preserveScrollTimers: true })
+    }, [
+        activeSearchTargetId,
+        cancelActiveHistoryLoad,
+        clearInitialScrollTimers,
+        clearSearchTargetScrollTimers,
+        isFollowingTail,
+        props.onInitialTargetConsumed,
+        props.onLoadMessageContext,
+        props.onOutlineItemClick,
+        props.onOutlineOpenChange,
+        props.searchRequestId,
+        releaseSearchTargetHistoryLock,
+        scrollToBottomInstant,
+        targetSearchQuery
+    ])
 
     useEffect(() => {
         if (searchTargetHistoryLockRef.current) {
@@ -2775,8 +3156,11 @@ export function HappyThread(props: {
                 lastScrollTopRef.current = forwardViewport.scrollTop
             }
             pendingForwardAnchorRef.current = null
+            // The last page can add nothing below the reader. They already sit
+            // at the bottom, so no scroll event would resume tail-following.
+            resumeTailAtBottom()
         }
-    }, [appliedHistoryVersion])
+    }, [appliedHistoryVersion, resumeTailAtBottom])
 
     useLayoutEffect(() => {
         const pending = pendingScrollRef.current
@@ -2811,14 +3195,23 @@ export function HappyThread(props: {
                                 restoredByAnchor = true
                             }
                         }
-                        if (!restoredByAnchor) {
-                            restoredByAnchor = restoreScrollAnchor(viewport, pending.anchor)
-                        }
+                    }
+                    if (!restoredByAnchor) {
+                        restoredByAnchor = restoreScrollAnchor(viewport, pending.anchor)
                     }
                 }
                 if (!restoredByAnchor) {
                     const delta = viewport.scrollHeight - pending.scrollHeight
                     viewport.scrollTop = pending.scrollTop + delta
+                }
+                if (hasMoreNewerRef.current) {
+                    // The rows below the reader (or the anchor itself) were
+                    // trimmed. Landing exactly on the bottom would page forward
+                    // at once and undo the page that was just asked for.
+                    viewport.scrollTop = Math.min(
+                        viewport.scrollTop,
+                        viewport.scrollHeight - viewport.clientHeight - TRIMMED_WINDOW_BOTTOM_GAP_PX
+                    )
                 }
             }
             const loaderState = historyLoaderRef.current

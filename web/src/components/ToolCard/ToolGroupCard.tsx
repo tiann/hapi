@@ -299,7 +299,8 @@ export function ToolGroupCard(props: {
     const fileCount = props.block.summary.fileTargets.length
 
     return (
-        <Card className="overflow-hidden rounded-[20px] bg-[var(--app-tool-group-bg)] shadow-none">
+        // Older pages join a group at its start, so its last tool names it.
+        <Card data-hapi-source-message-id={`tool-call:${props.block.lastToolId}`} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-group-bg)] shadow-none">
             <CardHeader
                 className={cn('space-y-0 px-3 pt-2', subtitle ? 'pb-2' : 'pb-3')}
                 data-testid="tool-group-card-header"
