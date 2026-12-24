@@ -1097,19 +1097,24 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[museai-acp] operating mode apply failed', { message })
                 if (!resumed) {
-                    // The switch never took effect, so the adapter is still
-                    // on its guaranteed default for THIS launch — which is
-                    // `mode` itself, not universally cloud_muse: an explicit
-                    // non-cloud_muse request already set MUSEAI_MODE on the
-                    // spawned child's own env before this RPC ever ran (see
-                    // museaiAcpBackend.ts), so the child's actual starting
-                    // mode is `mode`. (By elimination `mode` is always
-                    // 'local_coding' here — the only other value, cloud_muse,
-                    // is handled by the no-RPC branch above and never reaches
-                    // this catch.) Do not show a mode that was never applied
-                    // AND never the adapter's own starting state either.
-                    this.currentOperatingMode = mode
-                    this.session.setOperatingMode(mode)
+                    // The switch never took effect. Without a session/new
+                    // report that disagrees, the adapter is still on its
+                    // guaranteed default for THIS launch — `mode` itself,
+                    // not universally cloud_muse: an explicit non-cloud_muse
+                    // request already set MUSEAI_MODE on the spawned child's
+                    // own env before this RPC ever ran (see
+                    // museaiAcpBackend.ts). But freshModeConfirmed is why
+                    // this branch was even reached with mode === 'cloud_muse'
+                    // (the mismatch this corrective setMode just failed to
+                    // fix) — publishing `mode` there would show a value the
+                    // adapter never actually applied NOR started in. Prefer
+                    // the adapter's own session/new report whenever it's a
+                    // recognized mode; it's unaffected by this failed RPC.
+                    const startingMode = (freshModeConfirmed === 'cloud_muse' || freshModeConfirmed === 'local_coding')
+                        ? freshModeConfirmed
+                        : mode
+                    this.currentOperatingMode = startingMode
+                    this.session.setOperatingMode(startingMode)
                 } else {
                     // Prefer the adapter's own report of its current mode —
                     // but only when it differs from the mode that was just

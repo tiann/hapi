@@ -144,6 +144,22 @@ describe('MuseaiRemoteLauncher', () => {
         expect(session.setOperatingMode).toHaveBeenCalledWith('cloud_muse')
     })
 
+    it('publishes the mode session/new actually reported, not the requested one, when the corrective switch is rejected', async () => {
+        // Regression: when the previous test's corrective setMode fails,
+        // the mismatch that triggered it is still the truth — the adapter
+        // never left local_coding. Publishing the requested cloud_muse
+        // anyway would show a mode the adapter neither started in nor
+        // ever applied.
+        harness.modeState = { availableModeIds: ['cloud_muse', 'local_coding'], currentModeId: 'local_coding' }
+        harness.setModeError = new Error('adapter rejected the switch')
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        await launcher.launch()
+        expect(harness.setModeCalls).toEqual([{ sessionId: 'museai-session-1', mode: 'cloud_muse' }])
+        expect(session.setOperatingMode).toHaveBeenCalledWith('local_coding')
+        expect(session.setOperatingMode).not.toHaveBeenCalledWith('cloud_muse')
+    })
+
     it('preserves the mode observed through the modes block on reopen, not the stale stored preference', async () => {
         // Regression: museai-acp v0.2.1 reports its current mode exclusively
         // through the ACP-standard top-level `modes` block
