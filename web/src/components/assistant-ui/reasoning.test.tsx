@@ -20,8 +20,12 @@ vi.mock('@assistant-ui/react', () => ({
 }))
 
 vi.mock('@assistant-ui/react-markdown', () => ({
-    MarkdownTextPrimitive: ({ smooth }: { smooth?: boolean }) => (
-        <div data-testid="reasoning-markdown" data-smooth={String(smooth)}>
+    MarkdownTextPrimitive: ({ smooth }: { smooth?: boolean | { minCommitMs?: number } }) => (
+        <div
+            data-testid="reasoning-markdown"
+            data-smooth={String(Boolean(smooth))}
+            data-min-commit-ms={typeof smooth === 'object' ? smooth.minCommitMs : undefined}
+        >
             reasoning text
         </div>
     )
@@ -32,6 +36,7 @@ vi.mock('@/components/assistant-ui/markdown-text', () => ({
     MARKDOWN_COMPONENTS_BY_LANGUAGE: {},
     MARKDOWN_PLUGINS: [],
     MARKDOWN_REHYPE_PLUGINS: [],
+    STREAMING_SMOOTH: { minCommitMs: 100 },
     defaultComponents: {},
     denyOnlyTransform: vi.fn(),
     UriConfirmProvider: ({ children }: React.PropsWithChildren) => <>{children}</>
@@ -328,6 +333,8 @@ describe('Reasoning', () => {
         const view = renderReasoning('Already thought.', 'running')
 
         expect(screen.getByTestId('reasoning-markdown')).toHaveAttribute('data-smooth', 'true')
+        // Without a commit limit it parses the whole part on every frame.
+        expect(screen.getByTestId('reasoning-markdown')).toHaveAttribute('data-min-commit-ms', '100')
 
         view.rerender(<Reasoning type="reasoning" text="Already thought with more." status={{ type: 'running' }} />)
 
