@@ -940,6 +940,7 @@ function createHapiMcpServer(
                 const result = await pingPeer({
                     sessionIdPrefix: args.sessionIdPrefix,
                     message: args.message,
+                    callerSessionId: client.sessionId,
                     deliveryMode: args.deliveryMode,
                     wake: args.wake === true,
                 });

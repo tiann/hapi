@@ -173,7 +173,7 @@ describe('CLI entrypoint', () => {
         expect(runMock).toHaveBeenCalledOnce()
     })
 
-    it.each(['mcp', 'display-links'] as const)(
+    it.each(['mcp', 'display-links', 'ping-peer'] as const)(
         'does not clear Cursor origin for %s (stamp consumers inherit it)',
         async (commandName) => {
             getCliArgsMock.mockReturnValue([commandName])
