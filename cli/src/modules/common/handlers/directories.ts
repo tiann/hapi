@@ -4,6 +4,8 @@ import { basename, join, resolve } from 'path'
 import type { DirectoryEntry, FileMetadataEntry, ListDirectoryResponse, StatFilesResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
+import { GENERATED_MEDIA_CACHE_ERROR, isPathWithinGeneratedMediaCache } from '../generatedImages'
+import { omitGeneratedMediaCacheEntries } from '../generatedMediaCacheExclusion'
 import { resolveRealPathWithinWorkingDirectory, validatePath } from '../pathSecurity'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
@@ -53,7 +55,13 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
 
         try {
             const resolvedPath = resolve(workingDirectory, targetPath)
-            const entries = await readdir(resolvedPath, { withFileTypes: true })
+            if (await isPathWithinGeneratedMediaCache(resolvedPath)) {
+                return rpcError(GENERATED_MEDIA_CACHE_ERROR)
+            }
+            const entries = await omitGeneratedMediaCacheEntries(
+                resolvedPath,
+                await readdir(resolvedPath, { withFileTypes: true })
+            )
 
             const directoryEntries: DirectoryEntry[] = await Promise.all(
                 entries.map(async (entry) => {
@@ -134,7 +142,7 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
                         workingDirectory,
                         resolvedWorkingDirectory
                     )
-                    if (!resolvedPath) {
+                    if (!resolvedPath || await isPathWithinGeneratedMediaCache(resolvedPath)) {
                         return { path }
                     }
                     const stats = await stat(resolvedPath)
@@ -185,7 +193,10 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
                 }
 
                 if (stats.isDirectory() && currentDepth < data.maxDepth) {
-                    const entries = await readdir(path, { withFileTypes: true })
+                    const entries = await omitGeneratedMediaCacheEntries(
+                        path,
+                        await readdir(path, { withFileTypes: true })
+                    )
                     const children: TreeNode[] = []
 
                     await Promise.all(
@@ -222,6 +233,10 @@ export function registerDirectoryHandlers(rpcHandlerManager: RpcHandlerManager, 
         try {
             if (data.maxDepth < 0) {
                 return rpcError('maxDepth must be non-negative')
+            }
+
+            if (await isPathWithinGeneratedMediaCache(resolvedRoot)) {
+                return rpcError(GENERATED_MEDIA_CACHE_ERROR)
             }
 
             const baseName = resolvedRoot === '/' ? '/' : basename(resolvedRoot) || resolvedRoot

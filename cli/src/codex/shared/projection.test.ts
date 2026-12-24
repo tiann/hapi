@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
@@ -330,6 +330,112 @@ describe('shared history projection', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+
+    it('restores an evicted published snapshot only from bytes that still produce its ID', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-evicted-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-evicted-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('evicted-session');
+            const originalBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+            const path = join(directory, 'shot.png');
+            await writeFile(path, originalBytes);
+            const send = vi.fn();
+            const session = { sessionId: 'evicted-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const history = { turns: [{ id: 'turn-1', status: 'completed', items: [{ type: 'imageView', id: 'view-1', path }] }] };
+            const cacheDir = join(directory, 'generated-media');
+            const snapshots = async () => (await readdir(cacheDir)).filter(name => name.endsWith('.bin'));
+
+            await new SharedCodexProjection(session, 'thread', async () => {}).history(history);
+            const imageId = send.mock.calls[0]?.[0]?.imageId;
+            const published = await snapshots();
+            expect(published).toHaveLength(1);
+
+            // Disk pruning evicts the snapshot but leaves its small ref; the CLI then restarts.
+            const evict = async () => {
+                for (const name of await readdir(cacheDir)) {
+                    if (/\.(?:bin|json)$/.test(name)) await rm(join(cacheDir, name));
+                }
+                resetGeneratedImageMemoryCacheForTesting();
+            };
+            await evict();
+            await writeFile(path, Buffer.concat([originalBytes, Buffer.from([2])]));
+            send.mockClear();
+            const restarted = new SharedCodexProjection(session, 'thread', async () => {});
+            await restarted.history(history);
+            await flushGeneratedImageDiskWritesForTesting();
+            expect(await snapshots()).toEqual([]);
+            expect(send).not.toHaveBeenCalled();
+
+            await writeFile(path, originalBytes);
+            await restarted.history(history);
+            await flushGeneratedImageDiskWritesForTesting();
+            expect(await snapshots()).toEqual(published);
+            expect(send).toHaveBeenCalledOnce();
+            expect(send.mock.calls[0]?.[0]).toMatchObject({ imageId });
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('retries a failed legacy migration on an ordinary refresh without a reset', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-retry-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            configuration._setCliApiToken('shared-projection-retry-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('retry-session');
+            const path = join(directory, 'shot.png');
+            const blocked = join(directory, 'blocked');
+            await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
+            await writeFile(blocked, 'not-a-directory');
+            const send = vi.fn();
+            const session = { sessionId: 'retry-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const projection = new SharedCodexProjection(session, 'thread', async () => {});
+            const history = { turns: [{ id: 'turn-1', status: 'completed', items: [{ type: 'imageView', id: 'view-1', path }] }] };
+
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = blocked;
+            await projection.history(history);
+            await projection.history(history);
+            expect(send).toHaveBeenCalledOnce();
+            expect(send.mock.calls[0]?.[2]).toBeUndefined();
+
+            // The retry uses the published bytes even though the source is gone.
+            await rm(path);
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = join(directory, 'working');
+            await projection.history(history);
+            expect(send).toHaveBeenCalledTimes(2);
+            expect(send.mock.calls[1]?.[0]).toEqual(send.mock.calls[0]?.[0]);
+            expect(send.mock.calls[1]?.[1]).toBe(send.mock.calls[0]?.[1]);
+            expect(send.mock.calls[1]?.[2]).toEqual({
+                legacyGeneratedImageId: createHash('sha256').update('thread:turn-1:view-1:viewed_image').digest('hex')
+            });
+            resetGeneratedImageMemoryCacheForTesting();
+            expect(await resolveGeneratedImage(send.mock.calls[1]?.[0]?.imageId, 'retry-session')).not.toBeNull();
+
+            await projection.history(history);
+            expect(send).toHaveBeenCalledTimes(2);
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('replays nothing for a legacy row until its turns are captured (#2086)', async () => {
         let metadata: Record<string, unknown> = { codexLegacyTurns: {} };
         const user = vi.fn();

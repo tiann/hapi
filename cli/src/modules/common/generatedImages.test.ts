@@ -30,10 +30,10 @@ import {
     resetGeneratedImageMemoryCacheForTesting,
     resetGeneratedMediaSessionForTesting,
     resolveGeneratedImage,
-    resolvePublishedGeneratedImage,
+    readPublishedGeneratedImageId,
     safeAcpFileName,
     setGeneratedMediaSession,
-    waitForGeneratedImagePersistence
+    ensureGeneratedImagePersisted
 } from './generatedImages'
 
 const execFileAsync = promisify(execFile)
@@ -752,12 +752,13 @@ describe('generatedImages', () => {
                 mimeType: 'image/png',
                 bytes,
             })
-            expect(await waitForGeneratedImagePersistence('persisted-ok')).toBe(true)
+            expect(await ensureGeneratedImagePersisted('persisted-ok')).toBe(true)
 
             // Publish ref resolves back to the immutable snapshot after memory reset.
             expect(await recordPublishedGeneratedImageRef('legacy-ok', 'persisted-ok')).toBe(true)
             resetGeneratedImageMemoryCacheForTesting()
-            expect((await resolvePublishedGeneratedImage('legacy-ok'))?.id).toBe('persisted-ok')
+            expect(await readPublishedGeneratedImageId('legacy-ok')).toBe('persisted-ok')
+            expect((await resolveGeneratedImage('persisted-ok'))?.content).toEqual(bytes)
 
             // Queue-full skip must report persisted === false.
             const large = Buffer.alloc(16 * 1024 * 1024)
@@ -766,7 +767,7 @@ describe('generatedImages', () => {
                 registerGeneratedImage({ id: `fill-${i}`, path: `fill-${i}.png`, mimeType: 'image/png', bytes: large })
             }
             registerGeneratedImage({ id: 'skipped-by-queue', path: 'skipped.png', mimeType: 'image/png', bytes: large })
-            expect(await waitForGeneratedImagePersistence('skipped-by-queue')).toBe(false)
+            expect(await ensureGeneratedImagePersisted('skipped-by-queue')).toBe(false)
             await flushGeneratedImageDiskWritesForTesting()
 
             // Disk write failure (cache path blocked by a regular file) must report persisted === false.
@@ -780,7 +781,7 @@ describe('generatedImages', () => {
                 mimeType: 'image/png',
                 bytes,
             })
-            expect(await waitForGeneratedImagePersistence('write-fail')).toBe(false)
+            expect(await ensureGeneratedImagePersisted('write-fail')).toBe(false)
         } finally {
             clearGeneratedImages()
             await flushGeneratedImageDiskWritesForTesting()
