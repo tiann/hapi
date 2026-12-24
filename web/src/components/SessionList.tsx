@@ -5954,6 +5954,39 @@ export function SessionList(props: {
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
+            {/* Always shown while AI search can submit, including over earlier
+                results, so it names what the next submit is bound to. Outside the
+                scroller, so it stays in view beside the submit button. */}
+            {props.sessions.length > 0 && aiSearchActive ? (
+                <div className="space-y-1 px-4 py-1.5 text-xs leading-relaxed">
+                    {aiSearchRankerChanged ? (
+                        <p role="alert" className="font-medium text-[var(--app-fg)]">
+                            {t('sessions.search.ai.rankerChanged')}
+                        </p>
+                    ) : null}
+                    {aiSearchTooLong ? (
+                        <p role="alert" className="font-medium text-[var(--app-fg)]">
+                            {t('sessions.search.ai.tooLong', {
+                                count: aiSearchQuery.length,
+                                max: AI_SEARCH_MAX_QUERY_CHARACTERS
+                            })}
+                        </p>
+                    ) : null}
+                    <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
+                        {aiSearchDisclosure}
+                        {props.isHubOwner && aiSearchDiscovery ? (
+                            <>
+                                {' '}
+                                <AiSearchSettingsLink className="whitespace-nowrap">
+                                    {t(aiSearchRanker
+                                        ? 'sessions.search.ai.changeLink'
+                                        : 'sessions.search.ai.setUpLink')}
+                                </AiSearchSettingsLink>
+                            </>
+                        ) : null}
+                    </p>
+                </div>
+            ) : null}
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -6018,39 +6051,6 @@ export function SessionList(props: {
                 {props.sessions.length > 0 && contentSearchError ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {t('sessions.search.content.error')}
-                    </div>
-                ) : null}
-
-                {/* Always shown while AI search can submit, including over earlier
-                    results, so it names what the next submit is bound to. */}
-                {props.sessions.length > 0 && aiSearchActive ? (
-                    <div className="space-y-1 px-4 py-1.5 text-xs leading-relaxed">
-                        {aiSearchRankerChanged ? (
-                            <p role="alert" className="font-medium text-[var(--app-fg)]">
-                                {t('sessions.search.ai.rankerChanged')}
-                            </p>
-                        ) : null}
-                        {aiSearchTooLong ? (
-                            <p role="alert" className="font-medium text-[var(--app-fg)]">
-                                {t('sessions.search.ai.tooLong', {
-                                    count: aiSearchQuery.length,
-                                    max: AI_SEARCH_MAX_QUERY_CHARACTERS
-                                })}
-                            </p>
-                        ) : null}
-                        <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
-                            {aiSearchDisclosure}
-                            {props.isHubOwner && aiSearchDiscovery ? (
-                                <>
-                                    {' '}
-                                    <AiSearchSettingsLink className="whitespace-nowrap">
-                                        {t(aiSearchRanker
-                                            ? 'sessions.search.ai.changeLink'
-                                            : 'sessions.search.ai.setUpLink')}
-                                    </AiSearchSettingsLink>
-                                </>
-                            ) : null}
-                        </p>
                     </div>
                 ) : null}
 
