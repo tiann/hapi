@@ -308,6 +308,31 @@ describe('cli OpenCode clear route', () => {
             code: 'clear_unavailable'
         })
     })
+
+    it('returns a non-retryable conflict, not a 5xx, when the replacement workspace is gone', async () => {
+        // The OpenCode wrapper retries any 5xx with no attempt limit - a
+        // missing workspace is a conflict the caller must resolve, not a
+        // transient failure, or the wrapper would loop forever.
+        const app = createApp({
+            clearOpenCodeSession: async () => ({
+                type: 'error' as const,
+                code: 'spawn_failed' as const,
+                message: 'workspace missing Restore the workspace, then retry.',
+                workspaceMissing: true
+            })
+        } as never)
+
+        const response = await app.request('/cli/sessions/source-session/clear-opencode', {
+            method: 'POST',
+            headers: authHeaders()
+        })
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toEqual({
+            error: 'workspace missing Restore the workspace, then retry.',
+            code: 'spawn_failed'
+        })
+    })
 })
 
 describe('cli lazy session creation', () => {

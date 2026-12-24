@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { buildCliArgs } from '@/runner/run';
 import { parseRemoteAgentCommandOptions } from '@/commands/agentCommandOptions';
 import { Flavors } from '@hapi/protocol/modes';
@@ -896,6 +897,27 @@ describe('runOpencode set-session-config handler', () => {
 
         expect(lifecycleMock.cleanupConfirmed).toHaveBeenCalled();
         expect(exit).not.toHaveBeenCalled();
+    });
+
+    it('logs the hub\'s restoration message, not Axios\'s generic status text, for a non-retryable workspace conflict', async () => {
+        // A 409 (workspaceMissing) is not retryable (httpStatus < 500), so
+        // this reaches the final catch on the first attempt rather than the
+        // onRetry callback - exactly the shape the real hub response takes.
+        harness.triggerClear = true;
+        const hubMessage = 'workspace missing Restore the workspace, then retry.';
+        const axiosLikeError = Object.assign(new Error('Request failed with status code 409'), {
+            response: { status: 409, data: { error: hubMessage, code: 'spawn_failed' } }
+        });
+        harness.clearOpenCodeSession.mockRejectedValueOnce(axiosLikeError);
+        const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+
+        try {
+            await expect(runOpencode({ startedBy: 'runner' })).rejects.toThrow('Request failed with status code 409');
+        } finally {
+            exit.mockRestore();
+        }
+
+        expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining(hubMessage), axiosLikeError);
     });
 
     it('retries a transient abort notification before releasing cleanup-failure ownership', async () => {

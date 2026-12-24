@@ -193,6 +193,10 @@ export type ClearOpencodeSessionResult =
         type: 'error'
         message: string
         code: 'session_not_found' | 'access_denied' | 'clear_unavailable' | 'spawn_failed' | 'replacement_link_failed'
+        /** The replacement's workspace no longer exists - a non-retryable
+         * conflict, not a transient spawn failure the caller should keep
+         * retrying forever. */
+        workspaceMissing?: boolean
     }
 
 export type CursorChatStoreStatusResult =
@@ -6080,8 +6084,12 @@ export class SyncEngine {
             source.collaborationMode
         )
         if (spawned.type === 'error') {
-            this.persistClearOperationState(sessionId, namespace, operation, spawned.message)
-            return { type: 'error', message: spawned.message, code: 'spawn_failed' }
+            const message = spawned.workspaceMissing ? `${spawned.message} Restore the workspace, then retry.` : spawned.message
+            this.persistClearOperationState(sessionId, namespace, operation, message)
+            return {
+                type: 'error', message, code: 'spawn_failed',
+                ...(spawned.workspaceMissing ? { workspaceMissing: true } : {}),
+            }
         }
         if (spawned.sessionId !== operation.replacementSessionId) {
             const message = 'Runner returned an unexpected OpenCode clear replacement id'
