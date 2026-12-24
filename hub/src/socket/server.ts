@@ -51,7 +51,7 @@ export type SocketServerDeps = {
     onAgentProgress?: (sessionId: string, at: number) => void
     onSweepImmediateQueued?: (sessionId: string, now: number) => void
     onMessagesConsumed?: (sessionId: string) => void
-    onPromptDelivered?: (sessionId: string, deliveredAt: number) => void
+    onPromptDelivered?: (sessionId: string, deliveredAt: number, steered: boolean) => void
     onMaintenanceTurn?: (sessionId: string) => void
 }
 

@@ -1,5 +1,5 @@
 import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
@@ -169,7 +169,9 @@ import { useMinuteTick } from '@/hooks/useMinuteTick'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
 import {
     DEFAULT_PR_CHIP_DISPLAY,
+    getArchivedFork,
     getPrimaryGithubPrRef,
+    getSessionListFork,
     isMachineScopedNativeIdField,
     resolveGithubPrChipDisplay
 } from '@hapi/protocol'
@@ -1437,6 +1439,127 @@ export function shouldShowPinnedDivider(sessions: SessionSummary[], index: numbe
     return Boolean(sessions[index - 1]?.pinned) && !sessions[index]?.pinned
 }
 
+/** Upper bound on how often the open-session tick re-measures during list churn. */
+const TICK_RECOMPUTE_THROTTLE_MS = 100
+
+/**
+ * Browsers clamp how small a scrollbar thumb can shrink to (commonly ~20px)
+ * so it stays grabbable on very long lists. We can't read the real native
+ * value from JS, so this is an approximation of that floor, used only to
+ * project the mark onto a plausible thumb geometry — not a claim that it
+ * matches any particular browser's thumb exactly.
+ */
+const ASSUMED_MIN_THUMB_PX = 20
+
+/**
+ * Map the open session row's centered scroll position onto a 0..1 position on
+ * the session-list scrollbar rail, projected through an assumed thumb size so
+ * the mark lines up with where a thumb's CENTER would sit, not the full rail.
+ *
+ * `scrollRatio` is where the row's centered scroll offset falls across the
+ * thumb's travel range (`scrollTop = 0` to `scrollTop = scrollHeight -
+ * clientHeight`) — not the full `scrollHeight`, which conflates "where the
+ * row sits in the document" with "where the thumb sits on the rail".
+ *
+ * That ratio alone still isn't a rail position: a thumb has height, so its
+ * center only travels `clientHeight - thumbHeight`, inset by `thumbHeight / 2`
+ * from each end. Skipping that inset places the mark where a thumb with zero
+ * height would center — off from the real thumb by up to half its height.
+ *
+ * Returns null when a mark would lie: nothing overflows (no scrollbar), or
+ * the row has no laid-out height yet.
+ */
+export function computeOpenSessionTickRatio(input: {
+    scrollHeight: number
+    clientHeight: number
+    contentOffsetTop: number
+    targetHeight: number
+}): number | null {
+    const { scrollHeight, clientHeight, contentOffsetTop, targetHeight } = input
+    if (!(scrollHeight > 0) || !(clientHeight > 0)) return null
+    const scrollRange = scrollHeight - clientHeight
+    if (scrollRange <= 0) return null
+    if (!(targetHeight > 0)) return null
+    const centeredScrollTop = contentOffsetTop + targetHeight / 2 - clientHeight / 2
+    const scrollRatio = Math.min(1, Math.max(0, centeredScrollTop / scrollRange))
+    if (!Number.isFinite(scrollRatio)) return null
+
+    const proportionalThumbHeight = (clientHeight * clientHeight) / scrollHeight
+    const thumbHeight = Math.min(clientHeight, Math.max(ASSUMED_MIN_THUMB_PX, proportionalThumbHeight))
+    const thumbTravel = clientHeight - thumbHeight
+    if (thumbTravel <= 0) return 0.5
+    const thumbCenterPx = thumbHeight / 2 + scrollRatio * thumbTravel
+    const railRatio = thumbCenterPx / clientHeight
+    if (!Number.isFinite(railRatio)) return null
+    return Math.min(1, Math.max(0, railRatio))
+}
+
+export function shouldShowOpenSessionTick(input: {
+    selectedSessionId: string | null | undefined
+    rowFound: boolean
+    insideCollapsedPanel: boolean
+    rowFullyVisible: boolean
+    tickRatio: number | null
+}): boolean {
+    if (!input.selectedSessionId) return false
+    if (!input.rowFound) return false
+    if (input.insideCollapsedPanel) return false
+    // The row's own highlight already marks it as current while it's on
+    // screen; the mark exists for the case the highlight can't cover, which
+    // is the row being OFF screen. Showing both risks the exact ambiguity
+    // #2639 reported (the mark can sit a few rows off from an already-visible
+    // selection) for no benefit, since the highlight is already unambiguous.
+    if (input.rowFullyVisible) return false
+    return input.tickRatio != null
+}
+
+/** True when the row's full height sits within the scroll container's visible viewport. */
+export function isSessionRowFullyVisible(
+    containerRect: { top: number; bottom: number },
+    rowRect: { top: number; bottom: number }
+): boolean {
+    return rowRect.top >= containerRect.top && rowRect.bottom <= containerRect.bottom
+}
+
+/**
+ * Project group headers are `sticky top-0`: once scrolled to, they pin at the
+ * container's own top edge and visually cover whatever scrolls underneath,
+ * even though that content's `getBoundingClientRect()` still reports it as
+ * sitting inside the container's geometric bounds. A header only occludes
+ * while it is actually pinned there (`rect.top <= containerTop`) — one still
+ * in normal flow further down the list doesn't count. Returns the lowest
+ * point still covered, so the effective visible area starts below it.
+ */
+export function computeEffectiveViewportTop(
+    containerTop: number,
+    stickyHeaderRects: Array<{ top: number; bottom: number }>
+): number {
+    let effectiveTop = containerTop
+    for (const rect of stickyHeaderRects) {
+        if (rect.top <= containerTop && rect.bottom > effectiveTop) {
+            effectiveTop = rect.bottom
+        }
+    }
+    return effectiveTop
+}
+
+/** True when the row sits inside any closed `.collapsible-panel` ancestor (group collapsed). */
+export function isSessionRowInsideCollapsedPanel(row: Element): boolean {
+    return row.closest('.collapsible-panel:not([data-open])') != null
+}
+
+export function measureOpenSessionTickContentOffset(
+    container: HTMLElement,
+    row: HTMLElement
+): { contentOffsetTop: number; targetHeight: number } {
+    const containerRect = container.getBoundingClientRect()
+    const rowRect = row.getBoundingClientRect()
+    return {
+        contentOffsetTop: rowRect.top - containerRect.top + container.scrollTop,
+        targetHeight: rowRect.height,
+    }
+}
+
 export function SessionListSearch(props: {
     searchRef?: (node: HTMLDivElement | null) => void
     value: string
@@ -2339,9 +2462,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const supportsCurrentFork = s.active && s.metadata?.flavor === 'codex'
+    const supportsCurrentFork = s.active && getSessionListFork(s.metadata?.flavor) === 'current'
         && s.metadata?.conversationHistory?.forkCurrent === true
-    const supportsArchivedFork = !s.active && s.metadata?.flavor === 'codex'
+    const supportsArchivedFork = !s.active && getArchivedFork(s.metadata?.flavor) === 'codex-runner'
         && s.metadata?.lifecycleState === 'archived'
         && Boolean(s.metadata.agentSessionId && s.metadata.machineId)
     const supportsCompletedFork = s.metadata?.conversationHistory?.forkLatestCompleted === true
@@ -3739,12 +3862,14 @@ export function SessionList(props: {
     // group headers. Persistent section collapse must not move underneath a
     // click that isFiltering currently forces open.
     const [filterRunningSectionCollapsed, setFilterRunningSectionCollapsed] = useState(false)
-    const [filterPinnedSectionCollapsed, setFilterPinnedSectionCollapsed] = useState(false)
+    const pinnedFilterAfterJump = showBlockedOnly || listView.unreadOnly || timeRange !== null
+        || activeMachineFilter !== null || listView.status !== 'all'
+    const pinnedFiltering = ephemeralFilter || pinnedFilterAfterJump
+    const [foldedPinnedIds, setFoldedPinnedIds] = useState<ReadonlySet<string> | null>(null)
     const [filterBlockedSectionCollapsed, setFilterBlockedSectionCollapsed] = useState(false)
     useEffect(() => {
         if (isFiltering) return
         setFilterRunningSectionCollapsed(false)
-        setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
     }, [isFiltering])
     useEffect(() => {
@@ -3755,7 +3880,6 @@ export function SessionList(props: {
         // inputs have their own reset below; this covers the combined menu
         // and the machine scope that AND-composes with it.
         setFilterRunningSectionCollapsed(false)
-        setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
     }, [
         isFiltering,
@@ -3768,6 +3892,21 @@ export function SessionList(props: {
         activeMachineFilter,
     ])
     useEffect(() => {
+        setFoldedPinnedIds(null)
+    }, [pinnedFiltering, listView.unreadOnly, listView.status, showScratchlistOnly, showActiveOnly,
+        showWorkingOnly, showBlockedOnly, activeMachineFilter])
+    useEffect(() => {
+        // Applying or editing a date range starts a new search even without text.
+        if (timeRange?.start !== undefined) setFoldedPinnedIds(null)
+    }, [timeRange?.start, timeRange?.end])
+    const resetPinnedForSearch = useEffectEvent(() => {
+        // Clearing search under another filter can leave exactly the same pins.
+        // Keep their explicit fold unless the wider results reveal another pin.
+        if (normalizedQuery.length > 0 || globalPinnedSessions.some(session => !foldedPinnedIds?.has(session.id))) {
+            setFoldedPinnedIds(null)
+        }
+    })
+    useEffect(() => {
         // A fold made under another filter must not hide the new search matches.
         // `isSearchFiltering` alone is not enough: a text query starting (or
         // changing) while a date range is already active — or vice versa —
@@ -3779,14 +3918,21 @@ export function SessionList(props: {
         // reveal whatever newly matches. Clearing the last search constraint
         // makes isSearchFiltering false while another filter can keep the
         // list narrowed, so that wider match set needs the same reveal.
+        resetPinnedForSearch()
         if (!isSearchFiltering && !isFiltering) return
         setFilterRunningSectionCollapsed(false)
-        setFilterPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
     }, [isSearchFiltering, isFiltering, normalizedQuery, customStart, customEnd, searchMode, searchMatchMode])
     const runningSectionCollapsedNow = isFiltering ? filterRunningSectionCollapsed : runningSectionCollapsed
-    const pinnedSectionCollapsedNow = isFiltering ? filterPinnedSectionCollapsed : pinnedSectionCollapsed
     const blockedSectionCollapsedNow = isFiltering ? filterBlockedSectionCollapsed : blockedSectionCollapsed
+    const pinnedSectionOpen = pinnedFiltering ? foldedPinnedIds === null : !pinnedSectionCollapsed
+    const togglePinnedSection = () => {
+        if (pinnedFiltering) {
+            setFoldedPinnedIds(ids => ids ? null : new Set(globalPinnedSessions.map(session => session.id)))
+        } else {
+            setPinnedSectionCollapsed(value => !value)
+        }
+    }
     const autoExpandedSelectedSessionKeyRef = useRef<string | null>(null)
     const previousSelection = useRef(selectedSessionId)
     const groupOverrides = ephemeralFilter ? filterCollapseOverrides : collapseOverrides
@@ -4689,6 +4835,133 @@ export function SessionList(props: {
         refetchScratchlistSessionIdsRef.current = refetchScratchlistSessionIds
     }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
 
+    // Visual-only tick on the session-list scroll rail showing where the open
+    // session sits in the whole list. `pointer-events: none` so it never
+    // intercepts a click or drag meant for the native scrollbar beneath it —
+    // deliberately non-interactive, with no hover explanation, after an
+    // explanatory hover target kept surfacing new edge cases (scrollbar
+    // click-through, overlay scrollbars, font-scale sizing, wheel-scroll
+    // propagation) disproportionate to its value; the mark's position and
+    // the existing row highlight carry the feature on their own. Hidden when
+    // the row is filtered out or collapsed away so it never points somewhere
+    // wrong.
+    const [openSessionTickRatio, setOpenSessionTickRatio] = useState<number | null>(null)
+    useEffect(() => {
+        const container = scrollContainerRef.current
+        if (!container || !selectedSessionId) {
+            setOpenSessionTickRatio(null)
+            return
+        }
+
+        let frame = 0
+        let throttle: ReturnType<typeof setTimeout> | undefined
+        let measuredAt = 0
+
+        const measureTick = () => {
+            cancelAnimationFrame(frame)
+            frame = requestAnimationFrame(() => {
+                measuredAt = Date.now()
+                // `aria-current="page"` marks the open row; measure the whole
+                // list item it belongs to, not just whichever node carries it.
+                const marked = container.querySelector<HTMLElement>('[aria-current="page"]')
+                const row = marked?.closest<HTMLElement>('.session-list-item') ?? marked
+                const insideCollapsedPanel = row ? isSessionRowInsideCollapsedPanel(row) : false
+                const rowFullyVisible = row
+                    ? (() => {
+                        const containerRect = container.getBoundingClientRect()
+                        // `.sticky` only matches the pinned project-group headers in
+                        // this container (see computeEffectiveViewportTop).
+                        const stickyHeaderRects = Array.from(
+                            container.querySelectorAll<HTMLElement>('.sticky')
+                        ).map((el) => el.getBoundingClientRect())
+                        const effectiveTop = computeEffectiveViewportTop(containerRect.top, stickyHeaderRects)
+                        // The row element includes its own padding; a clipped
+                        // pixel of padding at the viewport edge is invisible
+                        // to the user but would still fail a whole-row check.
+                        // The title is what the user actually reads, so that's
+                        // what decides readability — the row's own bounds are
+                        // still used below for the rail position.
+                        const title = row.querySelector<HTMLElement>('[data-testid="session-row-title"]') ?? row
+                        return isSessionRowFullyVisible(
+                            { top: effectiveTop, bottom: containerRect.bottom },
+                            title.getBoundingClientRect()
+                        )
+                    })()
+                    : false
+                const tickRatio = row && !insideCollapsedPanel
+                    ? computeOpenSessionTickRatio({
+                        scrollHeight: container.scrollHeight,
+                        clientHeight: container.clientHeight,
+                        ...measureOpenSessionTickContentOffset(container, row),
+                    })
+                    : null
+                const visible = shouldShowOpenSessionTick({
+                    selectedSessionId,
+                    rowFound: Boolean(row),
+                    insideCollapsedPanel,
+                    rowFullyVisible,
+                    tickRatio,
+                })
+                setOpenSessionTickRatio(visible ? tickRatio : null)
+            })
+        }
+
+        // Sidebar churn is chatty — rows reorder as sessions update, badges and
+        // spinners mount — and each measurement reads layout. The mark only has
+        // to look right, not be frame-exact, so coalesce bursts to ~10/s. The
+        // first measurement and the transition handler still run promptly.
+        const updateTick = () => {
+            if (throttle !== undefined) return
+            throttle = setTimeout(() => {
+                throttle = undefined
+                measureTick()
+            }, Math.max(0, TICK_RECOMPUTE_THROTTLE_MS - (Date.now() - measuredAt)))
+        }
+
+        measureTick()
+
+        // Sections animate `grid-template-rows` for 250ms (see `.collapsible-panel`),
+        // so the scroll container's own box never changes while a group above the
+        // open row collapses — only the scrolled content grows or shrinks. Observe
+        // the content element as well, and recompute once the transition lands, so
+        // the tick settles on the final layout instead of an intermediate frame.
+        // Observing the container also covers viewport resizes: the sidebar is
+        // flex-sized, so a window resize changes its box (or rewraps the content).
+        const content = container.firstElementChild
+        const resizeObserver = typeof ResizeObserver !== 'undefined'
+            ? new ResizeObserver(updateTick)
+            : null
+        resizeObserver?.observe(container)
+        if (content instanceof HTMLElement) {
+            resizeObserver?.observe(content)
+        }
+        const mutationObserver = typeof MutationObserver !== 'undefined'
+            ? new MutationObserver(updateTick)
+            : null
+        mutationObserver?.observe(container, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-open'],
+        })
+        const handleTransitionEnd = (event: TransitionEvent) => {
+            if (event.propertyName === 'grid-template-rows') measureTick()
+        }
+        container.addEventListener('transitionend', handleTransitionEnd)
+        // Content-relative position doesn't change on scroll, but visibility
+        // does — scrolling the open row into or out of view must re-run the
+        // fully-visible check even when nothing else about the layout moved.
+        container.addEventListener('scroll', updateTick, { passive: true })
+        return () => {
+            cancelAnimationFrame(frame)
+            clearTimeout(throttle)
+            resizeObserver?.disconnect()
+            mutationObserver?.disconnect()
+            container.removeEventListener('transitionend', handleTransitionEnd)
+            container.removeEventListener('scroll', updateTick)
+        }
+    }, [selectedSessionId])
+
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container) return
@@ -4829,13 +5102,20 @@ export function SessionList(props: {
             setShowScratchlistOnly(false)
             setRevealBlockedSessionId(target.id)
         }
-        // A globally pinned blocked row lives in the Pinned section, not the
-        // Blocked one — expand both or the jump lands on a zero-height row
-        // inside a collapsed panel and appears to do nothing.
+        // Only a globally pinned target needs Pinned open. Expand the fold
+        // that will apply after any transient filters above have cleared.
         setBlockedSectionCollapsed(false)
-        setPinnedSectionCollapsed(false)
         setFilterBlockedSectionCollapsed(false)
-        setFilterPinnedSectionCollapsed(false)
+        if (target.globalPinned) {
+            const keepsPinnedFilter = renderedIds.has(target.id)
+                ? pinnedFiltering
+                : pinnedFilterAfterJump
+            if (keepsPinnedFilter) {
+                setFoldedPinnedIds(null)
+            } else {
+                setPinnedSectionCollapsed(false)
+            }
+        }
         setPendingBlockedScrollId(target.id)
     }
 
@@ -4990,12 +5270,12 @@ export function SessionList(props: {
                     headerRect: headerRect('blocked-section')
                 },
                 {
-                    ids: pinnedSectionCollapsedNow ? pinnedBlockedIds : [],
+                    ids: pinnedSectionOpen ? [] : pinnedBlockedIds,
                     headerRect: headerRect('pinned-section')
                 }
             ]
         })
-    }, [blockedSectionCollapsedNow, blockedSectionSessions, pinnedSectionCollapsedNow, pinnedBlockedIds])
+    }, [blockedSectionCollapsedNow, blockedSectionSessions, pinnedSectionOpen, pinnedBlockedIds])
     useEffect(() => {
         const container = scrollContainerRef.current
         if (!container || blockedCount === 0) {
@@ -5452,21 +5732,17 @@ export function SessionList(props: {
                             className="group/pinned flex min-w-0 w-full select-none cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--app-secondary-bg)]"
                             role="button"
                             tabIndex={0}
-                            aria-expanded={!pinnedSectionCollapsedNow}
-                            onClick={() => {
-                                if (isFiltering) setFilterPinnedSectionCollapsed((value) => !value)
-                                else setPinnedSectionCollapsed((value) => !value)
-                            }}
+                            aria-expanded={pinnedSectionOpen}
+                            onClick={togglePinnedSection}
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter' || event.key === ' ') {
                                     event.preventDefault()
-                                    if (isFiltering) setFilterPinnedSectionCollapsed((value) => !value)
-                                    else setPinnedSectionCollapsed((value) => !value)
+                                    togglePinnedSection()
                                 }
                             }}
                             title={t('sessions.pinnedSection')}
                         >
-                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={pinnedSectionCollapsedNow} />
+                            <ChevronIcon className="h-3 w-3 shrink-0 text-[var(--app-hint)]/70" collapsed={!pinnedSectionOpen} />
                             <PinnedSectionIcon className="h-3.5 w-3.5 shrink-0 text-[var(--app-hint)]" />
                             <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--app-fg)]">
                                 {t('sessions.pinnedSection')}
@@ -5475,8 +5751,8 @@ export function SessionList(props: {
                                 {globalPinnedSessions.length}
                             </span>
                         </div>
-                        <CollapsiblePanel open={!pinnedSectionCollapsedNow}>
-                                <div className="flex flex-col gap-0.5 py-1">
+                        <CollapsiblePanel open={pinnedSectionOpen}>
+                                <div className="flex flex-col gap-0.5 py-1" inert={!pinnedSectionOpen}>
                                     {globalPinnedSessions.map((s) => (
                                         <Fragment key={s.id}>
                                         <SessionItem
@@ -5621,6 +5897,13 @@ export function SessionList(props: {
             </BlockedDialogHoldContext.Provider>
             </QuickUnpinFocusContext.Provider>
             </div>
+            {openSessionTickRatio != null ? (
+                <span
+                    className="session-list-open-tick"
+                    style={{ top: `${openSessionTickRatio * 100}%` }}
+                    aria-hidden="true"
+                />
+            ) : null}
             </div>
             <ConfirmDialog
                 isOpen={markAllReadOpen}

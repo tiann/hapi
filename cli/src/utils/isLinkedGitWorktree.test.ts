@@ -2,13 +2,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gitEnv } from './git';
 import { isLinkedGitWorktree } from './isLinkedGitWorktree';
 
 describe('isLinkedGitWorktree', () => {
     const temps: string[] = [];
 
     afterEach(() => {
+        vi.unstubAllEnvs();
         for (const dir of temps.splice(0)) {
             try {
                 rmSync(dir, { recursive: true, force: true });
@@ -29,7 +31,7 @@ describe('isLinkedGitWorktree', () => {
             cwd,
             stdio: ['ignore', 'ignore', 'pipe'],
             env: {
-                ...process.env,
+                ...gitEnv(),
                 GIT_AUTHOR_NAME: 'test',
                 GIT_AUTHOR_EMAIL: 'test@example.com',
                 GIT_COMMITTER_NAME: 'test',
@@ -59,6 +61,23 @@ describe('isLinkedGitWorktree', () => {
         git(repo, ['worktree', 'add', '-b', 'feature', linked]);
 
         expect(isLinkedGitWorktree(linked)).toBe(true);
+        expect(isLinkedGitWorktree(repo)).toBe(false);
+    });
+
+    it('ignores GIT_DIR and GIT_COMMON_DIR pointing at another repository', () => {
+        const repo = tempDir('hapi-ambient-main-');
+        git(repo, ['init']);
+        git(repo, ['commit', '--allow-empty', '-m', 'init']);
+        const linked = join(tempDir('hapi-ambient-wt-'), 'feature');
+        git(repo, ['worktree', 'add', '-b', 'feature', linked]);
+        const other = tempDir('hapi-ambient-other-');
+        git(other, ['init']);
+
+        vi.stubEnv('GIT_DIR', join(other, '.git'));
+        expect(isLinkedGitWorktree(linked)).toBe(true);
+
+        vi.unstubAllEnvs();
+        vi.stubEnv('GIT_COMMON_DIR', join(other, '.git'));
         expect(isLinkedGitWorktree(repo)).toBe(false);
     });
 
