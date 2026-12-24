@@ -772,11 +772,13 @@ describe('jumping to an outline entry', () => {
         expect(thread.topRow()).toBe('m14')
     })
 
-    it('dismisses a pending search jump when a rendered entry is selected', async () => {
+    it('consumes a pending search jump without dismissing it when a rendered entry is selected', async () => {
+        const onInitialTargetConsumed = vi.fn()
         const onSearchTargetDismissed = vi.fn()
         const thread = renderThread({
             outlineOpen: true,
             outlineItems: [item('m14')],
+            onInitialTargetConsumed,
             onSearchTargetDismissed
         })
         let searchContextLoaded!: (loaded: boolean) => void
@@ -787,8 +789,10 @@ describe('jumping to an outline entry', () => {
         thread.update({ isLoadingMoreMessages: true })
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
-        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
-        thread.update({ initialTargetMessageId: undefined })
+        // The route retains the target after consuming it, so
+        // `skipInitialTailSync` stays on and no tail sync replaces the window.
+        expect(onInitialTargetConsumed).toHaveBeenCalledTimes(1)
+        expect(onSearchTargetDismissed).not.toHaveBeenCalled()
         await settle(200)
 
         expect(thread.topRow()).toBe('m14')
@@ -800,6 +804,41 @@ describe('jumping to an outline entry', () => {
         await settle(3_000)
         expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
         expect(thread.topRow()).toBe('m14')
+    })
+
+    it('keeps the locating status until an unloaded entry renders during a pending search', async () => {
+        const onInitialTargetConsumed = vi.fn()
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m-600')],
+            onInitialTargetConsumed,
+            onSearchTargetDismissed
+        })
+        const finish: Array<(loaded: boolean) => void> = []
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
+        thread.update({ initialTargetMessageId: 'm-500' })
+        await flush()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-600/ }))
+        expect(onInitialTargetConsumed).toHaveBeenCalledTimes(1)
+        expect(onSearchTargetDismissed).not.toHaveBeenCalled()
+        expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+
+        thread.update({ isLoadingMoreMessages: true })
+        await settle(200)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(2)
+        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-600')
+        expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+
+        // Once the entry's context is rendered, the locating status clears.
+        thread.update({ isLoadingMoreMessages: false }, rows(-620, -580))
+        await act(async () => { finish[1]!(true) })
+        await settle(2_000)
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+        expect(thread.topRow()).toBe('m-600')
     })
 
     it('keeps a finished search target when selecting a rendered outline entry', async () => {
@@ -887,10 +926,12 @@ describe('jumping to an outline entry', () => {
     })
 
     it('lands on a rendered entry after a search jump replaced the messages', async () => {
+        const onInitialTargetConsumed = vi.fn()
         const onSearchTargetDismissed = vi.fn()
         const thread = renderThread({
             outlineOpen: true,
             outlineItems: [item('m14')],
+            onInitialTargetConsumed,
             onSearchTargetDismissed
         })
         const finish: Array<(loaded: boolean) => void> = []
@@ -904,8 +945,8 @@ describe('jumping to an outline entry', () => {
         expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
-        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
-        thread.update({ initialTargetMessageId: undefined })
+        expect(onInitialTargetConsumed).toHaveBeenCalledTimes(1)
+        expect(onSearchTargetDismissed).not.toHaveBeenCalled()
         await settle(200)
 
         thread.update({}, rows(-520, -480))
@@ -952,10 +993,12 @@ describe('jumping to an outline entry', () => {
     })
 
     it('is not pulled back by a search jump that lands while the click waits', async () => {
+        const onInitialTargetConsumed = vi.fn()
         const onSearchTargetDismissed = vi.fn()
         const thread = renderThread({
             outlineOpen: true,
             outlineItems: [item('m-5')],
+            onInitialTargetConsumed,
             onSearchTargetDismissed
         })
         const finish: Array<(loaded: boolean) => void> = []
@@ -967,8 +1010,8 @@ describe('jumping to an outline entry', () => {
         await act(async () => { finish[0]!(true) })
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m-5/ }))
-        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
-        thread.update({ initialTargetMessageId: undefined })
+        expect(onInitialTargetConsumed).toHaveBeenCalledTimes(1)
+        expect(onSearchTargetDismissed).not.toHaveBeenCalled()
 
         thread.update({}, rows(-3, 20))
         await settle(200)

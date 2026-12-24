@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage } from '@/types/api'
 import { clearMessageWindow, syncTailMessages } from '@/lib/message-window-store'
+import { useConsumedMessageTarget } from '@/lib/useConsumedMessageTarget'
 import { useMessages } from './useMessages'
 
 const sessionId = 'use-messages-search-target-cache'
@@ -167,5 +168,111 @@ describe('useMessages cachedTailFirstFrame composition', () => {
         const requests = vi.mocked(api.getMessages).mock.calls.length
         await syncTailMessages(api, tailSessionId)
         expect(api.getMessages).toHaveBeenCalledTimes(requests + 1)
+    })
+})
+
+describe('useMessages search target retained by an outline click', () => {
+    const outlineSessionId = 'use-messages-outline-search-target'
+
+    afterEach(() => {
+        clearMessageWindow(outlineSessionId)
+        sessionStorage.clear()
+        vi.restoreAllMocks()
+    })
+
+    const row = (id: string, seq: number) => ({
+        id, seq, localId: null, createdAt: seq * 1_000, invokedAt: seq * 1_000,
+        content: { role: 'agent', content: { type: 'text', text: id } },
+    }) as unknown as DecryptedMessage
+
+    type TargetProps = { messageId?: string; messageQuery?: string }
+
+    function mountPendingContext() {
+        const contextRows = [row('context-35', 35), row('target', 40), row('context-45', 45)]
+        // A context window ending well before the latest message.
+        sessionStorage.setItem(`hapi:message-window:v2:${outlineSessionId}`, JSON.stringify({
+            messages: contextRows,
+            hasMore: true,
+            oldestPositionAt: 35_000,
+            oldestPositionSeq: 35,
+            newestPositionAt: 100_000,
+            newestPositionSeq: 100,
+            contextNewestAt: 45_000,
+            contextNewestSeq: 45,
+            epoch: 1,
+            requiresLatestReset: true,
+        }))
+        const target = row('target', 40)
+        let respondContext!: () => void
+        const page = (messages: DecryptedMessage[]) => ({
+            direction: 'latest', limit: 20, epoch: 1, reset: false, hasMore: true,
+            nextBeforeAt: messages[0]!.createdAt, nextBeforeSeq: messages[0]!.seq,
+            nextAfterAt: null, nextAfterSeq: null, snapshotHeadAt: 100_000, snapshotHeadSeq: 100,
+        })
+        const api = {
+            getMessages: vi.fn(async () => ({ messages: [row('latest', 100)], page: page([row('latest', 100)]) })),
+            getMessageContext: vi.fn(() => new Promise((resolve) => {
+                respondContext = () => resolve({
+                    messages: [target],
+                    targetMessageId: 'target',
+                    page: { ...page([target]), hasMore: true },
+                })
+            })),
+        } as unknown as ApiClient
+        const { result, rerender } = renderHook((props: TargetProps) => {
+            const {
+                effectiveMessageId,
+                effectiveMessageQuery,
+                consume,
+                clear,
+            } = useConsumedMessageTarget(outlineSessionId, props.messageId, props.messageQuery)
+            const messages = useMessages(api, outlineSessionId, {
+                skipInitialTailSync: Boolean(effectiveMessageId?.trim() && effectiveMessageQuery?.trim()),
+            })
+            return { ...messages, consume, clear }
+        }, { initialProps: { messageId: 'target', messageQuery: 'needle' } as TargetProps })
+
+        return { api, contextRows, result, rerender, respondContext: () => respondContext() }
+    }
+
+    it('keeps the context window when an outline click consumes a pending search target', async () => {
+        const { api, contextRows, result, rerender, respondContext } = mountPendingContext()
+        await waitFor(() => expect(result.current.isSyncingTail).toBe(false))
+        const loading = result.current.loadMessageContext('target')
+        await waitFor(() => expect(api.getMessageContext).toHaveBeenCalled())
+
+        await act(async () => {
+            result.current.cancelLoadMore()
+            result.current.consume()
+        })
+        // The route removes the URL message id once the target is consumed.
+        rerender({ messageId: undefined, messageQuery: undefined })
+
+        expect(result.current.messages.map((message) => message.id)).toEqual(contextRows.map((m) => m.id))
+        expect(result.current.isSyncingTail).toBe(false)
+        expect(api.getMessages).not.toHaveBeenCalled()
+
+        await act(async () => { respondContext() })
+        expect(await loading).toBe(false)
+        expect(result.current.messages.map((message) => message.id)).toEqual(contextRows.map((m) => m.id))
+        expect(api.getMessages).not.toHaveBeenCalled()
+    })
+
+    it('replaces the window with the latest page when a dismissed search target is cleared', async () => {
+        const { api, result, rerender, respondContext } = mountPendingContext()
+        await waitFor(() => expect(result.current.isSyncingTail).toBe(false))
+        const loading = result.current.loadMessageContext('target')
+        await waitFor(() => expect(api.getMessageContext).toHaveBeenCalled())
+
+        await act(async () => {
+            result.current.cancelLoadMore()
+            result.current.clear()
+        })
+        rerender({ messageId: undefined, messageQuery: undefined })
+
+        await waitFor(() => expect(result.current.messages.map((message) => message.id)).toEqual(['latest']))
+        await act(async () => { respondContext() })
+        expect(await loading).toBe(false)
+        expect(result.current.messages.map((message) => message.id)).toEqual(['latest'])
     })
 })

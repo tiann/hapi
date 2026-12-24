@@ -2182,7 +2182,7 @@ export function HappyThread(props: {
             && previous.requestId === props.searchRequestId
             && previous.phase === 'complete'
         ) {
-            setIsLocatingSearchTarget(false)
+            if (!outlineJumpRef.current.active) setIsLocatingSearchTarget(false)
             return
         }
         if (
@@ -2236,7 +2236,7 @@ export function HappyThread(props: {
             return
         }
         if (jump.phase === 'complete' || jump.phase === 'failed') {
-            setIsLocatingSearchTarget(false)
+            if (!outlineJumpRef.current.active) setIsLocatingSearchTarget(false)
             return
         }
         setIsLocatingSearchTarget(true)
@@ -2373,6 +2373,9 @@ export function HappyThread(props: {
         void props.onLoadMessageContext(targetMessageId).then((loaded) => {
             const current = searchTargetJumpRef.current
             if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
+            // An outline selection ends this jump by marking it complete; its
+            // late false result must not restart the search context load.
+            if (current.phase !== 'loading') return
             if (!loaded) {
                 // A false result can be a transient busy/invalidated window.
                 // Retry a few times while preserving the route target instead
@@ -2394,6 +2397,7 @@ export function HappyThread(props: {
         }).catch(() => {
             const current = searchTargetJumpRef.current
             if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
+            if (current.phase !== 'loading') return
             if (searchTargetContextRetryCountRef.current < MAX_SEARCH_TARGET_CONTEXT_RETRIES) {
                 searchTargetContextRetryCountRef.current += 1
                 current.phase = 'idle'
@@ -2792,8 +2796,9 @@ export function HappyThread(props: {
 
         // Own the viewport like a search target: no tail pinning, automatic
         // coverage or anchor restore may move it while the jump is under way.
-        // Keep a finished search target for the match bar; dismiss only a jump
-        // that can still replace the window after this selection lands.
+        // A running search ends the way a finished one does: the route keeps
+        // its target, so the match bar stays and no tail sync replaces this
+        // window. Dismissing the target would start one.
         const wasFollowingTail = isFollowingTail()
         const searchJump = searchTargetJumpRef.current
         const isSearchFinished = searchJump !== null
@@ -2801,11 +2806,15 @@ export function HappyThread(props: {
             && searchJump.requestId === props.searchRequestId
             && (searchJump.phase === 'complete' || searchJump.phase === 'failed')
         if (activeSearchTargetId && !isSearchFinished) {
-            dismissSearchTarget()
-            searchTargetJumpRef.current = null
-        } else {
-            releaseSearchTargetHistoryLock()
+            searchTargetJumpRef.current = {
+                messageId: activeSearchTargetId,
+                messageQuery: targetSearchQuery,
+                requestId: props.searchRequestId,
+                phase: 'complete'
+            }
+            props.onInitialTargetConsumed?.()
         }
+        releaseSearchTargetHistoryLock()
         cancelActiveHistoryLoad({ includeConsumer: true })
         // A context request flags `isLoadingMore` in the store without going
         // through historyLoaderRef, so cancelling the loader leaves it running.
@@ -2885,14 +2894,15 @@ export function HappyThread(props: {
         cancelActiveHistoryLoad,
         clearInitialScrollTimers,
         clearSearchTargetScrollTimers,
-        dismissSearchTarget,
         isFollowingTail,
+        props.onInitialTargetConsumed,
         props.onLoadMessageContext,
         props.onOutlineItemClick,
         props.onOutlineOpenChange,
         props.searchRequestId,
         releaseSearchTargetHistoryLock,
-        scrollToBottomInstant
+        scrollToBottomInstant,
+        targetSearchQuery
     ])
 
     useEffect(() => {
