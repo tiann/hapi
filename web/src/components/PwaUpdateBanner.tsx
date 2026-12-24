@@ -50,14 +50,17 @@ export function PwaUpdateBanner({ topClassName, inStatusStack = false }: { topCl
                 </button>
             </div>
 
-            <details className="mt-3 border-t border-[var(--app-border)] pt-2">
-                <summary className="cursor-pointer text-xs text-[var(--app-link)] active:opacity-60 list-none [&::-webkit-details-marker]:hidden">
-                    {t('pwa.update.whyToggle')}
-                </summary>
-                <p className="mt-2 text-xs text-[var(--app-hint)] leading-relaxed">
-                    {t('pwa.update.whyBody')}
-                </p>
-            </details>
+            {/* The rationale talks about a new version, so only show it when one is waiting. */}
+            {needRefresh && (
+                <details className="mt-3 border-t border-[var(--app-border)] pt-2">
+                    <summary className="cursor-pointer text-xs text-[var(--app-link)] active:opacity-60 list-none [&::-webkit-details-marker]:hidden">
+                        {t('pwa.update.whyToggle')}
+                    </summary>
+                    <p className="mt-2 text-xs text-[var(--app-hint)] leading-relaxed">
+                        {t('pwa.update.whyBody')}
+                    </p>
+                </details>
+            )}
         </div>
     )
 }

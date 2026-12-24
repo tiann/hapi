@@ -44,7 +44,9 @@ export async function requestPwaUpdateReload(
     const setTimeoutFn = options.setTimeoutFn ?? setTimeout
     const clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout
 
-    if (!updateSW) {
+    // Without the service worker API (e.g. plain HTTP on a LAN address) there
+    // is no worker to wait for, so reload directly.
+    if (!updateSW || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
         reloadPage()
         return
     }

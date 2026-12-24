@@ -120,6 +120,17 @@ describe('requestPwaUpdateReload', () => {
         expect(reloadPage).toHaveBeenCalledTimes(1)
     })
 
+    it('reloads directly when the service worker API is unavailable', async () => {
+        delete (navigator as { serviceWorker?: ServiceWorkerContainer }).serviceWorker
+        const updateSW = vi.fn()
+        const reloadPage = vi.fn()
+
+        await requestPwaUpdateReload(updateSW, { reloadPage })
+
+        expect(updateSW).not.toHaveBeenCalled()
+        expect(reloadPage).toHaveBeenCalledTimes(1)
+    })
+
     it('calls updateSW and reloads on controllerchange', async () => {
         const updateSW = vi.fn().mockImplementation(async () => {
             for (const listener of serviceWorkerListeners.get('controllerchange') ?? []) {

@@ -101,6 +101,7 @@ describe('PwaUpdateBanner', () => {
         expect(screen.getByText("Part of HAPI couldn't load")).toBeInTheDocument()
         expect(screen.getByText('This tab may be out of date. Reload to try again.')).toBeInTheDocument()
         expect(screen.queryByText('New version available')).not.toBeInTheDocument()
+        expect(screen.queryByText("Why can't I dismiss this?")).not.toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
         expect(reload).toHaveBeenCalledTimes(1)
