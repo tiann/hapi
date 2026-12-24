@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { RunAiSearchPromptRequestSchema } from '@hapi/protocol'
 import { isProcessAlive } from '@/utils/process'
 import {
@@ -44,6 +47,26 @@ function makeFakeChild(behavior: {
 }
 
 describe('runAiSearchPrompt', () => {
+    // Stand-in executables, so the isolation tests run on machines without the CLIs.
+    let binDir = ''
+    let claudePath = ''
+    let piPath = ''
+    let fixtureEnv: NodeJS.ProcessEnv = {}
+
+    beforeAll(async () => {
+        const extension = process.platform === 'win32' ? '.exe' : ''
+        binDir = await mkdtemp(join(tmpdir(), 'hapi-test-ai-search-bin-'))
+        claudePath = join(binDir, `claude${extension}`)
+        piPath = join(binDir, `pi${extension}`)
+        await writeFile(claudePath, '', { mode: 0o755 })
+        await writeFile(piPath, '', { mode: 0o755 })
+        fixtureEnv = { PATH: binDir, PATHEXT: '.exe', HAPI_CLAUDE_PATH: claudePath }
+    })
+
+    afterAll(async () => {
+        await rm(binDir, { recursive: true, force: true })
+    })
+
     it('rejects CLI agents without an enforced zero-tool boundary', async () => {
         for (const agent of ['codex', 'agy', 'opencode', 'cursor', 'provider']) {
             expect(RunAiSearchPromptRequestSchema.safeParse({ agent, prompt: 'hello' }).success).toBe(false)
@@ -66,9 +89,9 @@ describe('runAiSearchPrompt', () => {
     })
 
     it('enforces tool disabling and isolated cwd for claude', async () => {
-        const invocation = await buildAiSearchInvocation('claude', 'find my pr', 10_000, process.env, 'sonnet').catch(() => null)
-        if (!invocation) return
+        const invocation = await buildAiSearchInvocation('claude', 'find my pr', 10_000, fixtureEnv, 'sonnet')
         try {
+            expect(invocation.command).toBe(claudePath)
             expect(invocation.args).toContain('--print')
             expect(invocation.args).toContain('--no-session-persistence')
             expect(invocation.args).toContain('--strict-mcp-config')
@@ -88,9 +111,9 @@ describe('runAiSearchPrompt', () => {
     })
 
     it('enforces --no-tools and isolated cwd for pi', async () => {
-        const invocation = await buildAiSearchInvocation('pi', 'find my pr', 10_000, process.env, 'openai/gpt-5-mini').catch(() => null)
-        if (!invocation) return
+        const invocation = await buildAiSearchInvocation('pi', 'find my pr', 10_000, fixtureEnv, 'openai/gpt-5-mini')
         try {
+            expect(invocation.command).toBe(piPath)
             expect(invocation.args).toContain('--print')
             expect(invocation.args).toContain('--no-session')
             expect(invocation.args).toContain('--no-tools')
