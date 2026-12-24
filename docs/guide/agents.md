@@ -385,13 +385,10 @@ Override the binary with `HAPI_MUSEAI_ACP_PATH`. Spawn always pins
 vars are already set.
 
 New sessions start in `cloud_muse` unless `MUSEAI_MODE` or `--museai-mode`
-chooses `local_coding`. The new-session form and the composer settings sheet
-switch between the two and keep HAPI's displayed mode and saved preference in
-sync. In-session `/mode local_coding|cloud_muse` still works and changes the
-adapter's actual mode, but HAPI has no way to detect that change — the
-composer and saved preference keep showing the previous value until the
-session is reopened. Use the composer settings sheet, not the slash command,
-when the displayed mode needs to stay accurate.
+chooses `local_coding`. The new-session form, the composer settings sheet, and
+in-session `/mode local_coding|cloud_muse` all switch between the two — the
+adapter reports the change back, and the composer and saved preference update
+live without needing a reopen.
 
 Permission modes are `default`, `read-only`, `safe-yolo`, and `yolo`; a
 mid-session change applies to the running session. Tool calls still go through
