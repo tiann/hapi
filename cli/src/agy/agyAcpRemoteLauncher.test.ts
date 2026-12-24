@@ -1777,7 +1777,6 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             }, { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'command done' });
             reply('command done');
             await vi.waitFor(() => expect(first.disconnected).toBe(true));
-            queue.push('after', REVIEW, 'c');
             await vi.waitFor(() => expect(client.sendAgentMessage.mock.calls.map(([message]) => message)).toContainEqual(
                 expect.objectContaining({ type: 'tool-call-result', callId: 'bg', output: expect.objectContaining({ exit_code: 0 }) })
             ));

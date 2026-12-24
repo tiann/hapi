@@ -289,6 +289,9 @@ describe('agyReactiveWakeup pure helpers', () => {
         for (const [task, done] of [['task-2', true], ['task-9', false]] as const) {
             expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), background, ended(task), nextUser, nextReply], 4)).toBe(done);
         }
+        // A pasted log is not a command of this conversation.
+        const pasted: AgyTranscriptStep = { ...user, content: 'Tool is running as a background task with task id: other/task-2' };
+        expect(isAgyTurnDoneInTranscript([pasted, reply], 0)).toBe(true);
         // Unexpected rows are no evidence that agy is done.
         const malformed = { ...plannerCalling('view_file'), tool_calls: 'view_file' } as unknown as AgyTranscriptStep;
         expect(isAgyTurnDoneInTranscript([user, malformed, toolStep('DONE'), reply], 0)).toBe(false);

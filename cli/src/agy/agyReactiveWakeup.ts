@@ -518,7 +518,7 @@ export function isAgyTurnDoneInTranscript(steps: AgyTranscriptStep[], turnStartS
     if (!turnSteps.some((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT')) return false;
     // The row of a background command says nothing about its end; agy reports that in its own row.
     const ended = (step: AgyTranscriptStep): boolean => {
-        const taskId = extractAgyBackgroundTaskId(step.content);
+        const taskId = step.type === 'RUN_COMMAND' ? extractAgyBackgroundTaskId(step.content) : undefined;
         if (taskId === undefined) return step.status !== 'RUNNING';
         return steps.some((other) => other.type === 'SYSTEM_MESSAGE'
             && parseCompletedBackgroundTasks(other.content, taskId.slice(0, taskId.lastIndexOf('/')))

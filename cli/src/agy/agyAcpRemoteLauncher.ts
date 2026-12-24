@@ -1755,7 +1755,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.closeBackgroundCommands(turn, commandWindowAfterStepIndex, false, internalWakeup);
             if (finished) {
                 this.reconcileRetainedAmbiguousCompletions(turn, true);
-                this.settleTranscriptBackgroundCommands(this.lastTranscriptStepIndex);
+                // No idle watcher runs after a stalled turn, so also settle what ended after its first reply.
+                this.settleTranscriptBackgroundCommands(turn.stalled ? undefined : this.lastTranscriptStepIndex, turn.stalled);
                 if (this.retainedAmbiguousCompletions.length === 0) {
                     this.settledSyntheticCommands.length = 0;
                 }
@@ -1839,7 +1840,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // so its commands can bind unambiguously to task ids for later transcript-only
         // kills or completions. A prompt turn's own commands bind only to rows after
         // its USER_INPUT (not yet flushed: left unmatched).
-        const live = this.usesLiveWakeupRendering();
+        // A stalled turn's backend is already gone; its commands start at its own USER_INPUT too.
+        const live = turn.stalled || this.usesLiveWakeupRendering();
         let bindFrom: number | null;
         let turnSteps: AgyTranscriptStep[];
         if (idle) {
