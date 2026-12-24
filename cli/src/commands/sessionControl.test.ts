@@ -20,6 +20,14 @@ describe('sessionControlCommand', () => {
         expect(controlSession).toHaveBeenCalledWith('abc', { type: 'rename', name: '- follow --help' })
     })
 
+    it('accepts a request id that starts with a dash', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {})
+
+        await run('deny', 'abc', '-r1')
+
+        expect(controlSession).toHaveBeenCalledWith('abc', { type: 'deny', requestId: '-r1' })
+    })
+
     it('shows help without contacting the hub', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {})
         controlSession.mockClear()

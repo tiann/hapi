@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { initializeToken } from '@/ui/tokenInit'
-import { PingPeerError, exitCodeForPingPeerError } from '@/modules/pingPeer/pingPeer'
+import { PingPeerError, assertPeerToolsEnabled, exitCodeForPingPeerError } from '@/modules/pingPeer/pingPeer'
 import { controlSession, type SessionAction } from '@/modules/sessionControl/sessionControl'
 import type { CommandDefinition } from './types'
 
@@ -69,8 +69,9 @@ const SPECS: Record<SessionAction['type'], Spec> = {
 async function runSessionControl(type: SessionAction['type'], args: string[]): Promise<void> {
     const spec = SPECS[type]
     const usage = `hapi ${type} <session>${spec.args}`
-    // Everything after the session id is title text for rename.
-    const flags = type === 'rename' ? args.slice(0, 1) : args
+    // Titles and request ids may start with a dash.
+    const literal = type === 'rename' || ((type === 'approve' || type === 'deny') && args[1] !== '--help' && args[1] !== '-h')
+    const flags = literal ? args.slice(0, 1) : args
     if (flags.includes('--help') || flags.includes('-h')) {
         console.log(`
 ${chalk.bold(`hapi ${type}`)} - ${spec.summary}
@@ -89,6 +90,8 @@ ${['<session> is an id or a unique id prefix.', ...spec.notes].map((note) => `  
     const action = session ? spec.parse(rest) : null
     if (!action) throw new PingPeerError('bad_args', `usage: ${usage}`)
 
+    // Before the token prompt, as in search-peers.
+    assertPeerToolsEnabled()
     await initializeToken()
     const { sessionId, name } = await controlSession(session!, action)
     console.log(chalk.green(`hapi ${type}: OK - ${sessionId} (${name})`))

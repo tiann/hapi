@@ -16,8 +16,8 @@ import {
     resolveSessionByPrefix
 } from '@/modules/pingPeer/pingPeer'
 
-// Archive waits for the agent process to stop.
-const REQUEST_TIMEOUT_MS = 90_000
+// The hub gives an archive up to 90 s to stop the agent process.
+const REQUEST_TIMEOUT_MS = 120_000
 
 export type SessionAction =
     | { type: 'archive' }
