@@ -179,9 +179,28 @@ describe('AcpToolCallLifetimes', () => {
         const lifetime = lifetimes.resolve('edit:1', 'request');
         expect(lifetime).toBe(call);
         const second = lifetimes.allocateRequestId(lifetime);
-        expect(first).toBe(call);
+        expect(first).toBe('edit:1_L1');
         // URL-safe suffix: the request id travels in permission routes.
-        expect(second).toMatch(/^edit:1#L1~[0-9a-f-]{36}$/);
+        expect(second).toMatch(/^edit:1_L1~[0-9a-f-]{36}$/);
+    });
+
+    it('mints request ids that survive an unencoded URL path segment', () => {
+        const lifetimes = new AcpToolCallLifetimes();
+        lifetimes.beginGeneration();
+        const call = lifetimes.resolve('call-1e7823ff0a5a', 'start');
+        const first = lifetimes.allocateRequestId(call);
+        lifetimes.settleRequest(call);
+        const second = lifetimes.allocateRequestId(call);
+        for (const id of [first, second]) {
+            const url = new URL(`http://hub/api/sessions/s/permissions/${id}/approve`);
+            expect(url.hash).toBe('');
+            expect(url.pathname).toBe(`/api/sessions/s/permissions/${id}/approve`);
+        }
+        expect(first).toMatch(/^call-1e7823ff0a5a_[0-9a-f-]{36}$/);
+        expect(second).toMatch(/^call-1e7823ff0a5a_[0-9a-f-]{36}~[0-9a-f-]{36}$/);
+        // Other unsafe characters in an agent id are neutralised too.
+        const odd = lifetimes.resolve('a/b?c%d', 'start');
+        expect(lifetimes.allocateRequestId(odd)).toMatch(/^a_b_c_d_[0-9a-f-]{36}$/);
     });
 
     it('rebuilds stored open lifetimes: their events and requests keep the stored id, a fresh start does not', () => {
@@ -194,7 +213,7 @@ describe('AcpToolCallLifetimes', () => {
         expect(lifetimes.resolve('question:0', 'update')).toBe(stored);
         expect(lifetimes.resolve('question:0', 'request')).toBe(stored);
         // The earlier request died with the old process: the re-ask gets its own id.
-        expect(lifetimes.allocateRequestId(stored)).toMatch(new RegExp(`^${stored}~`));
+        expect(lifetimes.allocateRequestId(stored)).toMatch(/^question:0_3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b~/);
         expect(lifetimes.resolve('shell:0', 'terminal', childToolCallScope('ses_child'))).toBe('shell:0#S');
         // A fresh start comes from the new process: never the stored lifetime.
         expect(lifetimes.resolve('question:0', 'start')).toBe('question:0#L1');

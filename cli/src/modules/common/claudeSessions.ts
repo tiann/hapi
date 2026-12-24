@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { RawJSONLinesSchema, type RawJSONLines } from '@/claude/types'
@@ -218,49 +219,145 @@ function toImportedMessages(rawEntries: RawJSONLines[]): ClaudeLocalSessionWithM
         .filter((message): message is NonNullable<typeof message> => message !== null)
 }
 
-function toSummary(
-    sessionFile: ClaudeSessionFile,
-    rawEntries: RawJSONLines[],
-    messages: ClaudeLocalSessionWithMessages['messages']
-): ClaudeLocalSessionSummary {
-    const userTexts: string[] = []
-    let cwd: string | undefined
-    for (const entry of rawEntries) {
-        if (!cwd && typeof entry.cwd === 'string' && entry.cwd.trim()) cwd = entry.cwd
-        if (isExternalUserMessage(entry)) {
-            userTexts.push(extractRawUserTextContent(entry.message.content) ?? '')
-        }
+/** The fields a list summary needs, accumulated one entry at a time. */
+type SummaryScan = {
+    aiTitle?: string
+    summaryTitle?: string
+    cwd?: string
+    firstUserText?: string
+    lastUserText?: string
+    messageCount: number
+}
+
+function createSummaryScan(): SummaryScan {
+    return { messageCount: 0 }
+}
+
+/** True for the rows `toImportedMessages` turns into stored messages. */
+function isImportedMessageEntry(entry: RawJSONLines): boolean {
+    if (entry.type !== 'assistant' && entry.type !== 'user' && entry.type !== 'system') return false
+    if (typeof entry.uuid !== 'string' || entry.uuid.trim().length === 0) return false
+    return isImportableEntry(entry)
+}
+
+function scanSummaryEntry(scan: SummaryScan, entry: RawJSONLines): void {
+    if (!scan.cwd && typeof entry.cwd === 'string' && entry.cwd.trim()) scan.cwd = entry.cwd
+    if (entry.type === 'ai-title') {
+        scan.aiTitle ??= entry.aiTitle
+    } else if (entry.type === 'summary') {
+        scan.summaryTitle ??= entry.summary
+    } else if (isExternalUserMessage(entry)) {
+        const text = extractRawUserTextContent(entry.message.content) ?? ''
+        scan.firstUserText ??= text
+        scan.lastUserText = text
     }
+    if (isImportedMessageEntry(entry)) scan.messageCount += 1
+}
+
+function toSummary(sessionFile: ClaudeSessionFile, scan: SummaryScan, messageCount: number): ClaudeLocalSessionSummary {
     // The native interactive-CLI title beats the compaction summary line
     // (summaries narrate a continuation, they do not name the conversation).
-    const aiTitle = rawEntries.find((entry): entry is Extract<RawJSONLines, { type: 'ai-title' }> => entry.type === 'ai-title')?.aiTitle
-    const summaryTitle = rawEntries.find((entry): entry is Extract<RawJSONLines, { type: 'summary' }> => entry.type === 'summary')?.summary
-    const title = aiTitle ?? summaryTitle ?? ''
+    const title = scan.aiTitle ?? scan.summaryTitle ?? ''
     return {
         id: sessionFile.sessionId,
-        title: title || userTexts[0]?.trim().slice(0, 80) || `Claude session ${sessionFile.sessionId.slice(0, 8)}`,
-        lastUserMessage: userTexts.at(-1) ?? null,
-        cwd: cwd ?? null,
+        title: title || scan.firstUserText?.trim().slice(0, 80) || `Claude session ${sessionFile.sessionId.slice(0, 8)}`,
+        lastUserMessage: scan.lastUserText ?? null,
+        cwd: scan.cwd ?? null,
         file: sessionFile.filePath,
         modifiedAt: sessionFile.modifiedAt,
-        messageCount: messages.length
+        messageCount
     }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Cheap stand-in for `parseLine` on the list path: JSON.parse plus the
+ * shallow checks `RawJSONLinesSchema` makes on the fields a summary reads,
+ * without Zod walking every message body. Full validation stays on the
+ * import path, which reads the transcripts of the selected sessions only.
+ */
+function parseSummaryLine(line: string): RawJSONLines | null {
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(line)
+    } catch {
+        return null
+    }
+    if (!isRecord(parsed)) return null
+    switch (parsed.type) {
+        case 'user':
+            return typeof parsed.uuid === 'string' && isRecord(parsed.message) ? parsed as RawJSONLines : null
+        case 'assistant':
+        case 'system':
+            return typeof parsed.uuid === 'string' ? parsed as RawJSONLines : null
+        case 'summary':
+            return typeof parsed.summary === 'string' && typeof parsed.leafUuid === 'string' ? parsed as RawJSONLines : null
+        case 'ai-title':
+            return typeof parsed.aiTitle === 'string' ? parsed as RawJSONLines : null
+        default:
+            return null
+    }
+}
+
+/**
+ * Stream one transcript into `scan` line by line. Reading chunk by chunk hands
+ * the event loop back between chunks, so the runner keeps answering socket
+ * heartbeats while a multi-hundred-MB history is scanned; only one line is
+ * held in memory at a time.
+ */
+async function scanTranscriptFile(filePath: string, scan: SummaryScan): Promise<void> {
+    let pending: string[] = []
+    const visit = (line: string): void => {
+        if (!line.trim()) return
+        const entry = parseSummaryLine(line)
+        if (entry) scanSummaryEntry(scan, entry)
+    }
+    try {
+        for await (const chunk of createReadStream(filePath, { encoding: 'utf-8' })) {
+            const text = chunk as string
+            let start = 0
+            for (let end = text.indexOf('\n'); end !== -1; end = text.indexOf('\n', start)) {
+                pending.push(text.slice(start, end))
+                visit(pending.join(''))
+                pending = []
+                start = end + 1
+            }
+            if (start < text.length) pending.push(text.slice(start))
+        }
+    } catch {
+        // An unreadable transcript counts as empty, like the import path.
+    }
+    visit(pending.join(''))
+}
+
+/** Scan a session's main transcript and its subagent transcripts, no assembly. */
+async function scanSessionFile(sessionFile: ClaudeSessionFile): Promise<SummaryScan> {
+    const scan = createSummaryScan()
+    await scanTranscriptFile(sessionFile.filePath, scan)
+    for (const subagentFile of await listClaudeSubagentFiles(sessionFile.filePath)) {
+        await scanTranscriptFile(subagentFile, scan)
+    }
+    return scan
 }
 
 /**
  * Summaries of the most recent local Claude conversations, newest first.
  * Bounded like the Pi, OpenCode and Codex lists: a "Select all" over the
  * list must stay within the hub's per-request import limit (200).
+ * Each file is streamed once instead of parsed and assembled whole: on a large
+ * history that full read blocked the runner past its heartbeat window.
  */
 export async function listLocalClaudeSessionSummaries(limit = DEFAULT_CLAUDE_SESSION_SCAN_LIMIT): Promise<ClaudeLocalSessionSummary[]> {
     if (limit <= 0) return []
     const files = await listSessionFiles()
     const summaries: ClaudeLocalSessionSummary[] = []
     for (const sessionFile of files) {
-        const rawEntries = await readAssembledEntries(sessionFile.filePath)
-        const messages = toImportedMessages(rawEntries)
-        if (messages.length === 0) continue
-        summaries.push(toSummary(sessionFile, rawEntries, messages))
+        const scan = await scanSessionFile(sessionFile)
+        if (scan.messageCount === 0) continue
+        summaries.push(toSummary(sessionFile, scan, scan.messageCount))
         if (summaries.length >= limit) break
     }
     return summaries
@@ -274,8 +371,10 @@ export async function listLocalClaudeSessionsWithMessagesByIds(sessionIds: Set<s
         const rawEntries = await readAssembledEntries(sessionFile.filePath)
         const messages = toImportedMessages(rawEntries)
         if (messages.length === 0) continue
+        const scan = createSummaryScan()
+        for (const entry of rawEntries) scanSummaryEntry(scan, entry)
         sessions.push({
-            ...toSummary(sessionFile, rawEntries, messages),
+            ...toSummary(sessionFile, scan, messages.length),
             messages
         })
     }

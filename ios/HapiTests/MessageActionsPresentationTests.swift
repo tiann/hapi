@@ -113,7 +113,7 @@ final class MessageActionsPresentationTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let collection = view as? UICollectionView { return collection }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func capture(_ window: UIWindow, name: String) throws {

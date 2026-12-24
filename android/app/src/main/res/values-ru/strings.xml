@@ -4,6 +4,7 @@
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">Копировать</string>
+    <string name="display_links_heading">Ссылки</string>
     <string name="code_copied">Скопировано</string>
     <string name="code_plain_fallback">текст</string>
     <string name="mermaid_render_error">Не удалось отобразить диаграмму.</string>

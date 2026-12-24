@@ -1,3 +1,4 @@
+import { withNativeSessionId } from '@hapi/protocol'
 import { ApiClient, ApiSessionClient } from '@/lib'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
@@ -42,7 +43,7 @@ export class DshSession extends AgentSessionBase<DshMode> {
             // Current DSH ACP profiles persist sessions and resume them through
             // `session/resume`. Keep the native id separate from the HAPI row id.
             applySessionIdToMetadata: (metadata, sessionId) => {
-                const next: Metadata = { ...metadata, dshSessionId: sessionId }
+                const next: Metadata = withNativeSessionId(metadata, 'dsh', sessionId)
                 // Only an ACP-confirmed id bound to this launch and machine may
                 // enter hub dedup; a fallback to another id must leave the row
                 // resumable but ineligible.

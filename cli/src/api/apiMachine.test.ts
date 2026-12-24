@@ -863,17 +863,36 @@ describe('ApiMachineClient SpawnHappySession handler', () => {
         }
     })
 
-    it('forwards childStarted:false from a runner launch error', async () => {
-        const machine = makeMachine('machine-spawn-refused')
+    it.each([
+        ['a runner rejection before exec', { childStarted: false }, { childStarted: false }],
+        ['an ambiguous runner failure', {}, {}],
+    ])('forwards childStarted for %s', async (_name, runnerExtra, expectedExtra) => {
+        const machine = makeMachine('machine-spawn-runner-error')
         const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        const spawnSession = vi.fn(async () => ({
+            type: 'error' as const,
+            errorMessage: 'Path is not a Git repository',
+            ...runnerExtra,
+        }))
+
         client.setRPCHandlers({
-            spawnSession: vi.fn(async () => ({ type: 'error' as const, errorMessage: 'refused', childStarted: false })),
+            spawnSession,
             stopSession: vi.fn(async () => 'stopped' as const),
             requestShutdown: vi.fn()
         })
+
         try {
-            expect(await callSpawnHappySession(client, machine.id, { directory: workspaceRoot, agent: 'cursor' }))
-                .toMatchObject({ type: 'error', errorMessage: 'refused', childStarted: false })
+            const result = await callSpawnHappySession(client, machine.id, {
+                directory: workspaceRoot,
+                agent: 'claude',
+                sessionType: 'worktree',
+            })
+
+            expect(result).toEqual({
+                type: 'error',
+                errorMessage: 'Path is not a Git repository',
+                ...expectedExtra,
+            })
         } finally {
             client.shutdown()
         }

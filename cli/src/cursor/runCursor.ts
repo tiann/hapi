@@ -18,6 +18,7 @@ import { cursorNativeWorktreeMetadata } from './utils/cursorAcpBackend';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 
 const formatFailureReason = (message: string): string => {
     const maxLength = 200;
@@ -75,6 +76,9 @@ export async function runCursor(opts: {
     if (worktree) {
         session.updateMetadata((metadata) => ({ ...metadata, worktree }));
     }
+
+    // Session-scoped shell endpoint (survives local↔remote handoffs). MCP stays on HappyServer.
+    const displayLinksLoopback = await startDisplayLinksLoopback(session);
 
     const messageQueue = new MessageQueue2<EnhancedMode>((mode) =>
         hashObject({
@@ -228,6 +232,7 @@ export async function runCursor(opts: {
         lifecycle.markCrash(error);
         logger.debug('[cursor] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1);

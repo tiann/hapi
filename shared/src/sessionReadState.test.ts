@@ -5,10 +5,23 @@ import { mergeReadState, SessionReadStateRequestSchema } from './sessionReadStat
 describe('read activity contract', () => {
     it('accepts visible answers, media and errors while excluding agent bookkeeping', () => {
         const agent = (data: unknown) => ({ role: 'agent', content: { type: 'codex', data } })
-        for (const data of [{ type: 'message', message: 'Answer' }, { type: 'generated-image', imageId: 'image' }, { type: 'error', message: 'Failed' }]) {
+        for (const data of [
+            { type: 'message', message: 'Answer' },
+            { type: 'generated-image', imageId: 'image' },
+            { type: 'display-links', urls: [{ href: 'https://example.com' }] },
+            { type: 'error', message: 'Failed' },
+        ]) {
             expect(hasUnreadMessageContent(agent(data))).toBe(true)
         }
-        for (const data of [{ type: 'reasoning', message: 'Thinking' }, { type: 'tool-call', callId: '1' }, { type: 'token_count' }, { type: 'message', message: ' ' }]) {
+        for (const data of [
+            { type: 'reasoning', message: 'Thinking' },
+            { type: 'tool-call', callId: '1' },
+            { type: 'token_count' },
+            { type: 'message', message: ' ' },
+            { type: 'display-links', urls: [] },
+            { type: 'display-links', urls: [{ href: 'javascript:alert(1)' }] },
+            { type: 'display-links', urls: [{ href: 'https://example.com/path\u0085' }] },
+        ]) {
             expect(hasUnreadMessageContent(agent(data))).toBe(false)
         }
         expect(hasUnreadMessageContent({ role: 'user', content: { type: 'text', text: 'Prompt' } })).toBe(false)

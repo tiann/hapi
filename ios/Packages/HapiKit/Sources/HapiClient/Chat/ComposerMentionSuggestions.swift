@@ -88,10 +88,11 @@ public enum ComposerMentionSuggestions {
         limit: Int = 20
     ) -> [ComposerMentionSuggestion] {
         // Same native-session deduplication as web prepareSidebarSessions:
-        // active → selected → global/project pin → updatedAt. Dedup BEFORE
-        // content filtering so an empty live replacement hides its stale twin.
-        var keys: [String: Int] = [:]
+        // active → selected → global/project pin → updatedAt. An excluded
+        // current row or inactive empty stub falls back to a mentionable member.
+        var keys: [NativeIdDedupIdentity: Int] = [:]
         var candidates: [SessionSummary] = []
+        var groups: [[SessionSummary]] = []
         func preferred(_ a: SessionSummary, to b: SessionSummary) -> Bool {
             if a.active != b.active { return a.active }
             if (a.id == sessionId) != (b.id == sessionId) { return a.id == sessionId }
@@ -100,14 +101,31 @@ public enum ComposerMentionSuggestions {
             return a.updatedAt > b.updatedAt
         }
         for session in sessions {
-            let agentId = session.metadata?.agentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if agentId.isEmpty { candidates.append(session); continue }
-            let key = "\(session.metadata?.flavor ?? "unknown"):\(agentId)"
+            // Keyed by the hub-resolved identity, compared as the hub compares it.
+            guard let key = NativeIdDedup.key(session.metadata?.nativeIdDedup) else {
+                candidates.append(session)
+                groups.append([session])
+                continue
+            }
             if let index = keys[key] {
+                groups[index].append(session)
                 if preferred(session, to: candidates[index]) { candidates[index] = session }
             } else {
                 keys[key] = candidates.count
                 candidates.append(session)
+                groups.append([session])
+            }
+        }
+        for index in candidates.indices {
+            let candidate = candidates[index]
+            let needsFallback = candidate.id == sessionId
+                || (!candidate.active && candidate.hasConversationContent != true)
+            guard needsFallback else { continue }
+            let eligible = groups[index]
+                .filter({ $0.id != sessionId && $0.hasConversationContent == true })
+                .sorted(by: { preferred($0, to: $1) })
+            if let fallback = eligible.first {
+                candidates[index] = fallback
             }
         }
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

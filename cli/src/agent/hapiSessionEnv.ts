@@ -1,11 +1,16 @@
 import { configuration } from '@/configuration';
+import {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
+    HAPI_SESSION_ID_ENV,
+    clearInheritedCursorOrigin,
+} from '@/agent/cursorOriginEnv';
 
-/**
- * Canonical env var name exported into the wrapped agent / CLI child process so
- * it can self-target its own hub session (REST, shell helpers) without listing
- * `/api/sessions`. See tiann/hapi#1119.
- */
-export const HAPI_SESSION_ID_ENV = 'HAPI_SESSION_ID';
+// Re-export leaf symbols so existing `@/agent/hapiSessionEnv` callers stay put.
+export {
+    HAPI_CURSOR_ORIGIN_SESSION_ID_ENV,
+    HAPI_SESSION_ID_ENV,
+    clearInheritedCursorOrigin,
+};
 
 /**
  * Publish the hub session id into `process.env` so every downstream agent spawn
@@ -15,7 +20,7 @@ export const HAPI_SESSION_ID_ENV = 'HAPI_SESSION_ID';
  * here covers claude / codex / copilot / cursor / gemini / opencode / kimi / grok / pi at
  * once, including future flavors, without touching each launcher.
  *
- * Prefer the MCP `display_image` tool for inline media when it is available;
+ * Prefer the MCP `display_image` tool when available; Cursor sessions also get `display_links`.
  * `HAPI_SESSION_ID` is the deterministic fallback for hub REST and shell tooling.
  * To discover / read / message another session, prefer MCP `list_peers` /
  * `inspect_peer` / `ping_peer` (or `hapi ping-peer --list` / `inspect-peer` /
@@ -25,12 +30,49 @@ export const HAPI_SESSION_ID_ENV = 'HAPI_SESSION_ID';
  * For lazy Codex sessions the id must only be exported after the hub row is
  * materialized — exporting the provisional id early makes GET /api/sessions/:id
  * fail until materialize completes.
+ *
+ * Does **not** touch {@link HAPI_CURSOR_ORIGIN_SESSION_ID_ENV}. Clearing
+ * inherited origin belongs in {@link clearInheritedCursorOrigin} at wrapped-
+ * session CLI entry — a function that also runs after Cursor stamps origin
+ * cannot tell "parent shell leak" from "this process just stamped".
  */
 export function exportHapiSessionEnv(sessionId: string): void {
     if (!sessionId) {
         return;
     }
     process.env[HAPI_SESSION_ID_ENV] = sessionId;
+}
+
+/**
+ * Stamp Cursor ACP's originating chat id (`client.sessionId`) for display_links
+ * overlay binding **and** shell self-target (`resolveDisplayLinksOwningSessionId`).
+ * Call only from Cursor ACP launch paths — never from shared session bootstrap
+ * (wrapper-parity captures Claude/Codex/Gemini child env snapshots).
+ */
+export function exportCursorOriginSessionEnv(sessionId: string): void {
+    if (!sessionId) {
+        return;
+    }
+    process.env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV] = sessionId;
+}
+
+/**
+ * Hub session row that owns the operator chat for display-links shell paint.
+ *
+ * Remote Cursor can export a worker-row {@link HAPI_SESSION_ID_ENV} while the
+ * operator watches a different chat UUID (docs/guide/session-jobs.md). The
+ * Cursor ACP launcher stamps {@link HAPI_CURSOR_ORIGIN_SESSION_ID_ENV} with
+ * `client.sessionId` — that is the explicit owning-chat source. When it is
+ * set, use it and **do not** fall through to `HAPI_SESSION_ID` (a true id of
+ * the wrong row). When unset (non-Cursor / one-row-per-chat), `HAPI_SESSION_ID`
+ * is the chat. Prefer refusing over painting to a silent wrong session.
+ */
+export function resolveDisplayLinksOwningSessionId(
+    env: NodeJS.ProcessEnv = process.env,
+): string {
+    const origin = env[HAPI_CURSOR_ORIGIN_SESSION_ID_ENV]?.trim() ?? '';
+    if (origin) return origin;
+    return env[HAPI_SESSION_ID_ENV]?.trim() ?? '';
 }
 
 /**
