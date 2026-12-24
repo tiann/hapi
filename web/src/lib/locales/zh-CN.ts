@@ -1159,6 +1159,7 @@ export default {
   // Settings page
   'common.back': '返回',
   'settings.title': '设置',
+  'settings.ownerOnly': '只有 Hub 所有者可以查看此页面。',
   'settings.hub.description': '选择一个分类，按你的工作方式调整 HAPI。',
   'settings.hub.voice.summary': '声音、语言和行为',
   'settings.general.title': '通用',
