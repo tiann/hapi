@@ -18,9 +18,6 @@ import { resolveHapiHomeDir } from '@/configuration'
 
 export const DISPLAY_LINKS_TOKEN_HEADER = 'x-hapi-display-links-token'
 
-/** Hands the session credential to agents whose MCP client connects over HTTP directly. */
-export const HAPI_MCP_TOKEN_ENV = 'HAPI_MCP_TOKEN'
-
 /** Private MCP tool arg injected by the HAPI stdio bridge - never agent-authored. */
 export const DISPLAY_LINKS_MCP_AUTH_ARG = 'hapiAuthToken'
 
@@ -32,8 +29,7 @@ export function displayLinksTokenPath(sessionId: string, homeDir = resolveHapiHo
 }
 
 /**
- * Session-scoped secret for the session's loopback server: POST /display-links
- * and the MCP endpoint. Stored under happy home with
+ * Session-scoped secret for POST /display-links. Stored under happy home with
  * mode 0600 - never published in hub metadata or launch argv.
  *
  * Exclusive link makes this first-writer-wins so the listener's cached token

@@ -707,13 +707,13 @@ setInterval(() => {}, 1000)
         }
     })
 
-    it('sends the --token-file credential, and only to a loopback server', async () => {
+    it('sends the --credential-file credential, and only to the server it belongs to', async () => {
         const home = mkdtempSync(join(tmpdir(), 'hapi-bridge-token-'))
-        const tokenFile = join(home, 'token')
-        writeFileSync(tokenFile, 'session-token\n')
+        const credentialFile = join(home, 'mcp-server.json')
+        writeFileSync(credentialFile, JSON.stringify({ url: 'http://127.0.0.1:43006/', token: 'session-token' }))
         const call = async (url: string) => {
             harness.transportOptions = undefined
-            await runHappyMcpStdioBridge(['--url', url, '--token-file', tokenFile, '--tools', 'change_title'])
+            await runHappyMcpStdioBridge(['--url', url, '--credential-file', credentialFile, '--tools', 'change_title'])
             return harness.tools.get('change_title')?.({ title: 'x' })
         }
         try {
@@ -721,7 +721,7 @@ setInterval(() => {}, 1000)
             expect(harness.transportOptions).toEqual({
                 requestInit: { redirect: 'error', headers: { Authorization: 'Bearer session-token' } },
             })
-            await expect(call('http://example.com/')).resolves.toMatchObject({ isError: true })
+            await expect(call('http://127.0.0.1:43007')).resolves.toMatchObject({ isError: true })
             expect(harness.transportOptions).toBeUndefined()
         } finally {
             rmSync(home, { recursive: true, force: true })

@@ -18,7 +18,7 @@ import { parsePiSpecialCommand, parseLeadingSlashName, type PiSpecialCommand } f
 import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promptQueue';
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializePiExtension } from './hapiExtension';
-import { HAPI_MCP_TOKEN_ENV } from '@/claude/utils/displayLinksAuth';
+import { HAPI_MCP_TOKEN_ENV } from '@/claude/utils/mcpServerCredential';
 import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
@@ -267,7 +267,7 @@ export async function runPi(opts: {
     const transportEnv = { ...process.env };
     if (peerMcpServer) {
         transportEnv.HAPI_PI_MCP_URL = peerMcpServer.url;
-        transportEnv[HAPI_MCP_TOKEN_ENV] = peerMcpServer.token ?? '';
+        transportEnv[HAPI_MCP_TOKEN_ENV] = peerMcpServer.token;
     } else {
         delete transportEnv.HAPI_PI_MCP_URL;
         delete transportEnv[HAPI_MCP_TOKEN_ENV];

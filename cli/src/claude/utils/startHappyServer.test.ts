@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { execFile } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { promisify } from 'node:util'
@@ -32,7 +32,7 @@ vi.mock('@/api/fetchGithubPrAwareness', () => ({
 const mockUpsertSessionExternalRef = vi.mocked(upsertSessionExternalRef)
 const mockFetchGithubPrAwarenessEnabled = vi.mocked(fetchGithubPrAwarenessEnabled)
 
-function mcpTransport(server: { url: string; token: string | null }): StreamableHTTPClientTransport {
+function mcpTransport(server: { url: string; token: string }): StreamableHTTPClientTransport {
     return new StreamableHTTPClientTransport(new URL(server.url), {
         requestInit: { headers: { Authorization: `Bearer ${server.token}` } },
     })
@@ -1443,6 +1443,7 @@ describe('startHappyServer display_links', () => {
 
     it('rejects MCP requests without the session credential before dispatch (#3091)', async () => {
         const { readDisplayLinksToken } = await import('./displayLinksAuth')
+        const { mcpServerFilePath } = await import('./mcpServerCredential')
         const sessionClient = {
             sessionId: TEST_SESSION_ID,
             getMetadata: () => ({ name: 'Auth', path: '/tmp', flavor: 'claude' }),
@@ -1470,7 +1471,14 @@ describe('startHappyServer display_links', () => {
         expect((await request({})).status).toBe(401)
         expect((await request({ Authorization: 'Bearer wrong' })).status).toBe(401)
 
-        const Authorization = `Bearer ${readDisplayLinksToken(TEST_SESSION_ID)}`
+        // The long-lived display-links token must not open the MCP tools.
+        expect((await request({ Authorization: `Bearer ${readDisplayLinksToken(TEST_SESSION_ID)}` })).status).toBe(401)
+
+        const serverFile = mcpServerFilePath(TEST_SESSION_ID)
+        expect(JSON.parse(readFileSync(serverFile, 'utf8'))).toEqual({ url: server.url, token: server.token })
+        if (process.platform !== 'win32') expect(statSync(serverFile).mode & 0o777).toBe(0o600)
+
+        const Authorization = `Bearer ${server.token}`
         const accepted = await request({ Authorization })
         expect(accepted.status).toBe(200)
 
@@ -1489,11 +1497,20 @@ describe('startHappyServer display_links', () => {
             sendAgentMessage,
         } as unknown as ApiSessionClient, { enableLinkPr: false })
         stopServer = server.stop
+        // Hub metadata can name a port that another process has since taken.
+        const staleHits: string[] = []
+        const stale = createServer((req, res) => {
+            staleHits.push(req.url ?? '')
+            res.statusCode = 500
+            res.end()
+        })
+        await new Promise<void>((resolve) => stale.listen(0, '127.0.0.1', resolve))
+        const staleUrl = `http://127.0.0.1:${(stale.address() as AddressInfo).port}/`
         const hub = createServer((req, res) => {
             res.setHeader('Content-Type', 'application/json')
             res.end(JSON.stringify(req.url === '/api/auth'
                 ? { token: 'jwt' }
-                : { session: { id: TEST_SESSION_ID, metadata: { hapiMcpUrl: server.url } } }))
+                : { session: { id: TEST_SESSION_ID, metadata: { hapiMcpUrl: staleUrl } } }))
         })
         await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve))
         const root = await mkdtemp(join(tmpdir(), 'hapi-display-image-'))
@@ -1516,8 +1533,10 @@ describe('startHappyServer display_links', () => {
             })
             expect(JSON.parse(stdout).isError).not.toBe(true)
             expect(sendAgentMessage).toHaveBeenCalledTimes(1)
+            expect(staleHits).toEqual([])
         } finally {
             await new Promise((resolve) => hub.close(resolve))
+            await new Promise((resolve) => stale.close(resolve))
             await rm(root, { recursive: true, force: true })
         }
     }, 20_000)

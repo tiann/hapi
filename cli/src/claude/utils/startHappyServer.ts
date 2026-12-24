@@ -11,7 +11,7 @@ import { z } from "zod";
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode';
 import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
     detectDisplayMediaMimeType,
     detectImageMimeType,
@@ -38,9 +38,11 @@ import { isPeerToolsDisabled } from "@/modules/common/peerTools";
 import {
     DISPLAY_LINKS_MCP_AUTH_ARG,
     DisplayLinksUnauthorizedError,
+    assertDisplayLinksAuthorized,
     createDisplayLinksCredentialSource,
     readDisplayLinksRequestToken,
 } from '@/claude/utils/displayLinksAuth';
+import { publishMcpServer } from '@/claude/utils/mcpServerCredential';
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
@@ -1281,6 +1283,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const transports = new Map<string, StreamableHTTPServerTransport>();
     const mcps = new Map<string, McpServer>();
     const linkPrVisibilitySyncers = new Set<(enabled: boolean) => void>();
+    const token = randomBytes(32).toString('hex');
     const displayLinksCredentials = createDisplayLinksCredentialSource(client.sessionId)
     const startupCredential = displayLinksCredentials.peekStartup()
     if (!startupCredential.ok) {
@@ -1369,12 +1372,12 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             }
 
             // Loopback is reachable by every local user, so the MCP endpoint needs
-            // the session credential before any transport or tool work (#3091).
+            // its credential before any transport or tool work (#3091).
             try {
-                displayLinksCredentials.authorizeRequest(req);
-            } catch (error) {
-                logger.debug('[hapiMCP] Rejected MCP request:', error instanceof Error ? error.message : String(error));
-                res.writeHead(error instanceof DisplayLinksUnauthorizedError ? 401 : 503).end();
+                assertDisplayLinksAuthorized(req, token);
+            } catch {
+                logger.debug('[hapiMCP] Rejected unauthenticated MCP request');
+                res.writeHead(401).end();
                 return;
             }
 
@@ -1413,6 +1416,11 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     });
 
     const mcpUrl = baseUrl.toString();
+    try {
+        publishMcpServer(client.sessionId, { url: mcpUrl, token });
+    } catch (error) {
+        logger.debug('[hapiMCP] Could not publish the MCP server file; the stdio bridge cannot connect:', error);
+    }
     client.updateMetadata((metadata) => ({
         ...metadata,
         hapiMcpUrl: mcpUrl,
@@ -1431,8 +1439,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     return {
         url: mcpUrl,
-        /** Bearer credential for `url`. Never put it in argv or logs. Null when storage is unavailable. */
-        token: startupCredential.ok ? startupCredential.token : null,
+        /** Bearer credential for `url`. Never put it in argv or logs. */
+        token,
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');

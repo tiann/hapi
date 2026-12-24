@@ -2,7 +2,7 @@
 /**
  * Post a local file to a HAPI session via display_image / display_video / display_media MCP.
  *
- * Uses session.metadata.hapiMcpUrl (published at MCP server start) so we hit the MCP
+ * Uses the session's mcp-server.json (published at MCP server start) so we hit the MCP
  * endpoint, not the session hook server on another loopback port in the same process.
  *
  * Usage:
@@ -197,30 +197,21 @@ if (wantsSelf) {
             process.exit(4)
         }
         const listed = matches[0]
-        // List summaries may omit hapiMcpUrl; detail fetch always has it when present.
         session = await fetchSessionDetail(listed.id) ?? listed
     }
 }
 
-const mcpUrl = session.metadata?.hapiMcpUrl
-if (!mcpUrl) {
-    console.error('session has no hapiMcpUrl metadata (restart session CLI after MCP server start)')
-    process.exit(5)
-}
-
-// The MCP endpoint requires the session credential. It may only go to loopback.
-const mcpTarget = new URL(mcpUrl)
-if (!['localhost', '127.0.0.1', '[::1]'].includes(mcpTarget.hostname)) {
-    console.error('session hapiMcpUrl is not a loopback URL')
-    process.exit(5)
-}
+// The session's live MCP server publishes its URL and credential here (0600).
+// Never pair the credential with metadata.hapiMcpUrl: that can name a stale port
+// which another local user has taken over.
 const hapiHome = process.env.HAPI_HOME?.replace(/^~(?=[\\/]|$)/, homedir()) || join(homedir(), '.hapi')
-const mcpTokenPath = join(hapiHome, 'sessions', session.id, 'display-links.token')
+const serverFile = join(hapiHome, 'sessions', session.id, 'mcp-server.json')
+let mcpUrl
 let mcpToken
 try {
-    mcpToken = readFileSync(mcpTokenPath, 'utf8').trim()
+    ;({ url: mcpUrl, token: mcpToken } = JSON.parse(readFileSync(serverFile, 'utf8')))
 } catch {
-    console.error(`cannot read the session credential ${mcpTokenPath} (run on the session's machine with the same HAPI_HOME)`)
+    console.error(`cannot read ${serverFile} (run on the session's machine with the same HAPI_HOME, or restart the session)`)
     process.exit(5)
 }
 
@@ -228,7 +219,7 @@ console.error(`hapi-display-image: session=${session.id} mcp=${mcpUrl}`)
 
 const mediaTool = detectMediaTool(imagePath)
 const client = new Client({ name: 'hapi-display-image', version: '1.0.0' }, { capabilities: {} })
-const transport = new StreamableHTTPClientTransport(mcpTarget, {
+const transport = new StreamableHTTPClientTransport(new URL(mcpUrl), {
     requestInit: { headers: { Authorization: `Bearer ${mcpToken}` } },
     // proxy: false - Bun otherwise honors HTTP_PROXY for loopback and would leak
     // the credential to the proxy.

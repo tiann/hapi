@@ -7,8 +7,8 @@
  * using the StreamableHTTPClientTransport.
  *
  * Configure the target HTTP MCP URL via env var `HAPI_HTTP_MCP_URL` or
- * via CLI flag `--url <http://127.0.0.1:PORT>`. `--token-file <path>` names the
- * file that holds the session credential the server requires.
+ * via CLI flag `--url <http://127.0.0.1:PORT>`. `--credential-file <path>` names
+ * the session's mcp-server.json, which holds the credential for that URL.
  *
  * Note: This process must not print to stdout as it would break MCP STDIO.
  */
@@ -17,7 +17,6 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { PeerDeliveryModeSchema } from '@/modules/pingPeer/deliveryMode';
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
@@ -53,6 +52,7 @@ import {
   ensureDisplayLinksToken,
   readDisplayLinksToken,
 } from '@/claude/utils/displayLinksAuth';
+import { readMcpServerToken } from '@/claude/utils/mcpServerCredential';
 import {
   SESSION_JOB_TOOL_DESCRIPTION,
   SESSION_JOB_TOOL_NAME,
@@ -82,7 +82,7 @@ const DEFAULT_TOOL_NAMES = [
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 /**
- * The bridge sends the session credential with its MCP requests. Only a
+ * display_links injects the session credential into the MCP request. Only a
  * literal loopback HappyServer may receive it — never a configurable remote
  * --url / HAPI_HTTP_MCP_URL.
  */
@@ -91,23 +91,23 @@ export function assertDisplayLinksBridgeLoopback(baseUrl: string): URL {
   try {
     parsed = new URL(baseUrl);
   } catch {
-    throw new Error('HAPI MCP URL is invalid');
+    throw new Error('display-links MCP URL is invalid');
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('HAPI MCP URL must be http(s) on loopback');
+    throw new Error('display-links MCP URL must be http(s) on loopback');
   }
   if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error('HAPI MCP URL must be loopback (localhost / 127.0.0.1 / ::1)');
+    throw new Error('display-links MCP URL must be loopback (localhost / 127.0.0.1 / ::1)');
   }
   if (parsed.username || parsed.password) {
-    throw new Error('HAPI MCP URL must not contain embedded credentials');
+    throw new Error('display-links MCP URL must not contain embedded credentials');
   }
   return parsed;
 }
 
-function parseArgs(argv: string[]): { url: string | null; tokenFile: string | null; toolNames: Set<string>; sessionId: string | null } {
+function parseArgs(argv: string[]): { url: string | null; credentialFile: string | null; toolNames: Set<string>; sessionId: string | null } {
   let url: string | null = null;
-  let tokenFile: string | null = null;
+  let credentialFile: string | null = null;
   let sessionId: string | null = null;
   let toolNames = new Set(DEFAULT_TOOL_NAMES);
   for (let i = 0; i < argv.length; i++) {
@@ -115,8 +115,8 @@ function parseArgs(argv: string[]): { url: string | null; tokenFile: string | nu
     if (a === '--url' && i + 1 < argv.length) {
       url = argv[i + 1];
       i++;
-    } else if (a === '--token-file' && i + 1 < argv.length) {
-      tokenFile = argv[i + 1];
+    } else if (a === '--credential-file' && i + 1 < argv.length) {
+      credentialFile = argv[i + 1];
       i++;
     } else if (a === '--tools' && i + 1 < argv.length) {
       toolNames = new Set(argv[i + 1].split(',').map((name) => name.trim()).filter(Boolean));
@@ -129,13 +129,13 @@ function parseArgs(argv: string[]): { url: string | null; tokenFile: string | nu
       sessionId = a.slice('--hapi-session-id='.length) || null;
     }
   }
-  return { url, tokenFile, toolNames, sessionId };
+  return { url, credentialFile, toolNames, sessionId };
 }
 
 export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
   try {
     // Resolve target HTTP MCP URL
-    const { url: urlFromArgs, tokenFile, toolNames, sessionId: sessionIdFromArgs } = parseArgs(argv);
+    const { url: urlFromArgs, credentialFile, toolNames, sessionId: sessionIdFromArgs } = parseArgs(argv);
     // Overlay target comes from launcher args (mcp.json). Do not fall back to
     // HAPI_SESSION_ID here — that env is the *originating* Cursor chat and may
     // differ when a sibling overlay is selected.
@@ -188,10 +188,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
 
       // Read on connect, not at boot, so an unreadable file fails the tool call
       // instead of the whole bridge.
-      if (tokenFile) assertDisplayLinksBridgeLoopback(baseUrl);
-      const token = tokenFile ? readFileSync(tokenFile, 'utf8').trim() : null;
+      const token = credentialFile ? readMcpServerToken(credentialFile, baseUrl) : null;
 
-      // Only when this bridge carries the session credential: never
+      // Only when this bridge carries a credential: never
       // follow redirects (a body-preserving 307/308 would ship the token
       // off-box). Other bridges keep default transport redirect behavior so a
       // documented --url 307 to its canonical path still works for change_title.

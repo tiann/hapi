@@ -9,7 +9,7 @@ import type { ApiSessionClient } from '@/api/apiSession'
 import * as persistence from '@/persistence'
 import * as peerMessages from '@/modules/pingPeer/pingPeer'
 import { createAcpSessionTitleSync } from '@/agent/acpSessionTitle'
-import { readDisplayLinksToken } from '@/claude/utils/displayLinksAuth'
+import { mcpServerFilePath, readMcpServerToken } from '@/claude/utils/mcpServerCredential'
 import { buildHapiMcpBridge } from './buildHapiMcpBridge'
 
 describe('buildHapiMcpBridge title and spawn cwd integration', () => {
@@ -71,7 +71,7 @@ describe('buildHapiMcpBridge title and spawn cwd integration', () => {
         const mcp = new Client({ name: 'bridge-integration-test', version: '1.0.0' })
         try {
             await mcp.connect(new StreamableHTTPClientTransport(new URL(bridge.server.url), {
-                requestInit: { headers: { Authorization: `Bearer ${readDisplayLinksToken(session.sessionId)}` } }
+                requestInit: { headers: { Authorization: `Bearer ${readMcpServerToken(mcpServerFilePath(session.sessionId), bridge.server.url)}` } }
             }))
             const renamed = await mcp.callTool({ name: 'change_title', arguments: { title: '  Manual\n Bridge Title  ' } })
             expect(renamed.isError).toBe(false)
