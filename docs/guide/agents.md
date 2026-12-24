@@ -394,8 +394,9 @@ Permission modes are `default`, `read-only`, `safe-yolo`, and `yolo`; a
 mid-session change applies to the running session. Tool calls still go through
 HAPI's standard `session/request_permission` UI unless the permission mode
 auto-approves them. One adapter-level exception HAPI cannot override: museai-acp
-always auto-approves terminating a background shell it started, including in
-Read Only, without ever raising a permission request — there is no ACP signal
+always auto-approves its `kill_shell` tool (terminating a background shell it
+started) in every approval mode, including Read Only, without ever raising a
+permission request — there is no ACP signal
 for HAPI to intercept.
 
 Muse.ai is remote-only and offers no model or reasoning-effort switcher. Archive
