@@ -142,6 +142,23 @@ Active sessions switch immediately; inactive sessions use it on next resume.
 `<session>` may be an id prefix (8 characters is usually enough). An invalid
 mode prints the allowed list.
 
+### Session actions
+
+The same actions as in the web session menu. `<session>` may be an id prefix.
+
+| Command | Effect |
+|---------|--------|
+| `hapi set-model <session> <model> [effort]` | Changes the model of a running session. Pi models are written `provider/model`. Claude and Antigravity can change the effort in the same step. |
+| `hapi set-effort <session> <effort>` | Changes the reasoning effort of a running session. |
+| `hapi rename <session> <title>` | Changes the title. |
+| `hapi archive <session>` | Stops the session and keeps its history. |
+| `hapi delete <session>` | Permanently deletes an inactive session and its history. |
+| `hapi approve <session> <request-id>` | Approves a pending permission request. |
+| `hapi deny <session> <request-id>` | Denies a pending permission request. |
+
+`default` as model or effort goes back to the agent's own default.
+`hapi inspect-peer <session>` lists the pending requests and their ids.
+
 ### `hapi usage`
 
 Shows when agents were working across every machine on the hub.
