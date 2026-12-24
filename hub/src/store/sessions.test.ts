@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { getNativeIdFields } from '@hapi/protocol'
 import { Store } from './index'
 import { randomUUID } from 'node:crypto'
 import { mergeSessionMetadata, SessionIdentityConflictError } from './sessions'
@@ -838,52 +839,8 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         expect(metadata?.archivedBy).toBe('cli')
     })
 
-    it('preserves codexSessionId when archive payload omits it (Codex generic flavor)', () => {
-        const store = makeStore()
-        const session = store.sessions.getOrCreateSession(
-            'codex-archive',
-            {
-                path: '/tmp/project',
-                host: 'example',
-                flavor: 'codex',
-                codexSessionId: 'codex-thread-1',
-                lifecycleState: 'running'
-            },
-            null,
-            'default'
-        )
-
-        const result = store.sessions.updateSessionMetadata(
-            session.id,
-            {
-                path: '/tmp/project',
-                host: 'example',
-                flavor: 'codex',
-                lifecycleState: 'archived',
-                archivedBy: 'cli',
-                archiveReason: 'User terminated'
-            },
-            session.metadataVersion,
-            'default'
-        )
-        expect(result.result).toBe('success')
-
-        const metadata = getMetadata(store, session.id)
-        expect(metadata?.codexSessionId).toBe('codex-thread-1')
-    })
-
-    it.each([
-        ['claudeSessionId', 'claude-thread-x'],
-        ['codexSessionId', 'codex-thread-x'],
-        ['geminiSessionId', 'gemini-thread-x'],
-        ['opencodeSessionId', 'opencode-thread-x'],
-        ['grokSessionId', 'grok-thread-x'],
-        ['cursorSessionId', 'cursor-thread-x'],
-        ['kimiSessionId', 'kimi-thread-x'],
-        ['copilotSessionId', 'copilot-thread-x'],
-        ['piSessionId', 'pi-thread-x'],
-        ['dshSessionId', 'dsh-thread-x']
-    ])('preserves %s across an archive metadata replacement', (field, value) => {
+    it.each([...getNativeIdFields()])('preserves %s across an archive metadata replacement', (field) => {
+        const value = `${field}-thread-x`
         const store = makeStore()
         const session = store.sessions.getOrCreateSession(
             `archive-${field}`,
@@ -911,6 +868,35 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
 
         const metadata = getMetadata(store, session.id)
         expect(metadata?.[field]).toBe(value)
+    })
+
+    it('carries forward native ids but not other omitted id-like fields', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'resume-token-lookalikes',
+            {
+                path: '/tmp/project',
+                host: 'example',
+                codexSessionId: 'codex-thread-x',
+                codexSourceSessionId: 'codex-source-x',
+                claudeSessionIdHistory: ['claude-old']
+            },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', lifecycleState: 'archived' },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id) as Record<string, unknown> | null
+        expect('codexSourceSessionId' in (metadata ?? {})).toBe(false)
+        expect('claudeSessionIdHistory' in (metadata ?? {})).toBe(false)
+        store.close()
     })
 
     it('preserves agySessionId across a sparse metadata write and clears it on explicit null', () => {
@@ -1499,6 +1485,33 @@ describe('updateSessionMetadata: protocol resume token preservation', () => {
         const metadata = getMetadata(store, session.id) as Record<string, unknown> | null
         expect(metadata?.cursorSessionId).toBe('new-id')
         expect(metadata?.cursorSessionProtocol).toBeUndefined()
+    })
+
+    it('drops cursorSessionProtocol along with an explicitly nulled cursorSessionId', () => {
+        const store = makeStore()
+        const session = store.sessions.getOrCreateSession(
+            'cursor-protocol-pair-null-id',
+            {
+                path: '/tmp/project',
+                host: 'example',
+                cursorSessionId: 'old-id',
+                cursorSessionProtocol: 'acp'
+            },
+            null,
+            'default'
+        )
+
+        const result = store.sessions.updateSessionMetadata(
+            session.id,
+            { path: '/tmp/project', host: 'example', cursorSessionId: null },
+            session.metadataVersion,
+            'default'
+        )
+        expect(result.result).toBe('success')
+
+        const metadata = getMetadata(store, session.id) as Record<string, unknown> | null
+        expect('cursorSessionId' in (metadata ?? {})).toBe(false)
+        expect('cursorSessionProtocol' in (metadata ?? {})).toBe(false)
     })
 
     it('preserves cursorSessionProtocol when neither id nor protocol is in the next write', () => {
@@ -2190,5 +2203,242 @@ describe('DSH metadata carry-forward', () => {
         const merged = mergeSessionMetadata(prior, next) as Record<string, unknown>
         expect(merged.dshSessionId).toBe('d1')
         expect('dshConfirmedNativeId' in merged).toBe(false)
+    })
+})
+
+function claudeToolUseMessage(toolUseId: string, input: unknown, name = 'AskUserQuestion') {
+    return {
+        role: 'agent',
+        content: {
+            type: 'output',
+            data: {
+                type: 'assistant',
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'tool_use', id: toolUseId, name, input }]
+                }
+            }
+        }
+    }
+}
+
+describe('answered request input compaction', () => {
+    it('keeps marked answered inputs until their tool call is stored, then compacts on the next write', () => {
+        const store = makeStore()
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const initial = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const expected = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('unconfirmed-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
+        expect(created.agentState).toEqual(initial)
+
+        const updated = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: initial })
+
+        const mismatch = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({ result: 'version-mismatch', version: created.agentStateVersion + 1, value: initial })
+
+        store.messages.addMessage(created.id, claudeToolUseMessage('answered', question))
+        const afterStored = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion + 1, 'default')
+        expect(afterStored).toEqual({ result: 'success', version: created.agentStateVersion + 2, value: expected })
+        store.close()
+    })
+
+    it('scans only messages newer than the session mark and finds a late tool call on the next write', () => {
+        const store = makeStore()
+        const db = (store as unknown as { db: Database }).db
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const initial = {
+            completedRequests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const expected = {
+            completedRequests: {
+                pending: { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('bounded-scan', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
+        const unrelated = (n: number) => ({ role: 'user', content: { type: 'text', text: `unrelated ${n}` } })
+        for (let i = 0; i < 4; i++) store.messages.addMessage(created.id, unrelated(i))
+
+        const originalPrepare = db.prepare.bind(db)
+        const scannedRows: number[] = []
+        db.prepare = ((sql: string) => {
+            const statement = originalPrepare(sql)
+            if (!sql.includes('FROM messages') || !sql.includes('seq > ?')) return statement
+            const iterate = statement.iterate.bind(statement) as (...args: unknown[]) => Iterable<unknown>
+            statement.iterate = ((...args: unknown[]) => {
+                const rows = iterate(...args)
+                const index = scannedRows.push(0) - 1
+                return (function* () {
+                    for (const row of rows) {
+                        scannedRows[index] = (scannedRows[index] ?? 0) + 1
+                        yield row
+                    }
+                })()
+            }) as unknown as typeof statement.iterate
+            return statement
+        }) as Database['prepare']
+
+        let version = created.agentStateVersion
+        const update = (state: unknown) => {
+            const result = store.sessions.updateSessionAgentState(created.id, state, version, 'default')
+            expect(result.result).toBe('success')
+            if (result.result === 'success') version = result.version
+            return result
+        }
+
+        expect(update(initial)).toEqual({ result: 'success', version, value: initial })
+        expect(scannedRows).toEqual([4])
+        for (let i = 4; i < 6; i++) store.messages.addMessage(created.id, unrelated(i))
+        expect(update(initial)).toEqual({ result: 'success', version, value: initial })
+        expect(scannedRows).toEqual([4, 2])
+        expect(update(initial)).toEqual({ result: 'success', version, value: initial })
+        expect(scannedRows).toEqual([4, 2, 0])
+
+        store.messages.addMessage(created.id, claudeToolUseMessage('pending', question))
+        expect(update(initial)).toEqual({ result: 'success', version, value: expected })
+        expect(scannedRows).toEqual([4, 2, 0, 1])
+        store.close()
+    })
+
+    it('compacts marked transcript-backed requests on update, adopt, and version-mismatch once the call message is stored', () => {
+        const store = makeStore()
+        const question = { questions: [{ question: 'Pick one', options: [{ label: 'A' }] }] }
+        const initial = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const expected = {
+            requests: {
+                pending: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true }
+            },
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: null, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('create-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
+        expect(created.agentState).toEqual(initial)
+        store.messages.addMessage(created.id, claudeToolUseMessage('answered', question))
+        const updated = store.sessions.updateSessionAgentState(created.id, initial, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: expected })
+
+        const stubId = randomUUID()
+        store.sessions.getOrCreateSession(`machine-spawn:${stubId}`, { path: '/tmp/p', host: 'h' }, null, 'default', undefined, undefined, undefined, stubId)
+        store.messages.addMessage(stubId, claudeToolUseMessage('answered', question))
+        const adopted = store.sessions.adoptPreallocatedSession(stubId, 'adopt-compact', { path: '/tmp/p', host: 'h', flavor: 'claude' }, initial, 'default')
+        expect(adopted.agentState).toEqual(expected)
+
+        ;(store as unknown as { db: Database }).db.prepare('UPDATE sessions SET agent_state = ? WHERE id = ?').run(JSON.stringify(initial), created.id)
+        const mismatch = store.sessions.updateSessionAgentState(created.id, { requests: {}, completedRequests: {} }, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({
+            result: 'version-mismatch',
+            version: created.agentStateVersion + 1,
+            value: expected
+        })
+        store.close()
+    })
+
+    it('keeps marked Write approval inputs when their tool call is stored', () => {
+        const store = makeStore()
+        const writeInput = { file_path: '/repo/file.ts', content: 'console.log(1)\n' }
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                write: { tool: 'Write', arguments: writeInput, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('write-approval', { path: '/tmp/p', host: 'h', flavor: 'claude' }, agentState, 'default')
+        store.messages.addMessage(created.id, claudeToolUseMessage('write', writeInput, 'Write'))
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+        store.close()
+    })
+
+    it('keeps marked AskUserQuestion inputs when the stored call was truncated', () => {
+        const store = makeStore()
+        const question = { questions: [{ question: 'x'.repeat(70_000), options: [{ label: 'A' }] }] }
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                answered: { tool: 'AskUserQuestion', arguments: question, inputInTranscript: true, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('truncated-question', { path: '/tmp/p', host: 'h', flavor: 'claude' }, agentState, 'default')
+        store.messages.addMessage(created.id, claudeToolUseMessage('answered', question))
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+        store.close()
+    })
+
+    it('keeps an unmarked ACP Edit approval under Claude metadata', () => {
+        const store = makeStore()
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                edit: {
+                    tool: 'Edit',
+                    arguments: { file_path: '/repo/file.ts', old_string: 'before', new_string: 'after' },
+                    status: 'approved'
+                }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('acp-edit', { path: '/tmp/p', host: 'h', flavor: 'claude' }, agentState, 'default')
+        expect(created.agentState).toEqual(agentState)
+
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+
+        const mismatch = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({ result: 'version-mismatch', version: created.agentStateVersion + 1, value: agentState })
+        store.close()
+    })
+
+    it('keeps Codex MCP and other non-Claude approval arguments', () => {
+        const store = makeStore()
+        const agentState = {
+            requests: {},
+            completedRequests: {
+                patch: { tool: 'CodexPatch', arguments: { message: 'needs write access', grantRoot: '/repo' }, status: 'approved' },
+                bash: { tool: 'CodexBash', arguments: { message: 'network', command: ['curl', 'x'], cwd: '/repo' }, status: 'approved' },
+                perm: { tool: 'CodexPermission', arguments: { message: 'why', cwd: '/repo', permissions: { network: true } }, status: 'approved' },
+                mcp: { tool: 'search_issues', arguments: {
+                    message: 'Allow GitHub search?',
+                    serverName: 'github',
+                    toolTitle: 'Search issues',
+                    toolDescription: 'Search GitHub issues',
+                    toolParams: { query: 'is:open bug' },
+                    toolParamsDisplay: { query: 'is:open bug' }
+                }, status: 'approved' },
+                other: { tool: 'Bash', arguments: { command: 'ls' }, status: 'approved' }
+            }
+        }
+        const created = store.sessions.getOrCreateSession('codex-approvals', { path: '/tmp/p', host: 'h', flavor: 'codex' }, agentState, 'default')
+        expect(created.agentState).toEqual(agentState)
+
+        const updated = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion, 'default')
+        expect(updated).toEqual({ result: 'success', version: created.agentStateVersion + 1, value: agentState })
+
+        const mismatch = store.sessions.updateSessionAgentState(created.id, agentState, created.agentStateVersion + 99, 'default')
+        expect(mismatch).toEqual({ result: 'version-mismatch', version: created.agentStateVersion + 1, value: agentState })
+        store.close()
     })
 })

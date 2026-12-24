@@ -18,7 +18,7 @@ import { parsePiSpecialCommand, parseLeadingSlashName, type PiSpecialCommand } f
 import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promptQueue';
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializePiExtension } from './hapiExtension';
-import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { ListPiModelsResponse, PiCommandSummary, PiModelSummary, SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -245,11 +245,15 @@ export async function runPi(opts: {
     });
 
     const extensionPath = await materializePiExtension();
+    // Always refresh the dedicated shell listener so an earlier URL cannot
+    // strand shell callers after reopen.
+    const displayLinksLoopback = await startDisplayLinksLoopback(apiSession);
     // change_title, display_image and skill_lookup are covered natively or by
     // the bundled extension. startHappyServer drops peer tools on its own when
     // HAPI_DISABLE_PEER_TOOLS is set.
     const hapiMcpServer = await startHappyServer(apiSession, {
         enableChangeTitle: false,
+        enableDisplayLinks: false,
         enabledTools: [
             'display_media',
             'display_video',
@@ -257,6 +261,7 @@ export async function runPi(opts: {
             'session_waiting',
             'link_pr',
             'list_peers',
+            'search_peers',
             'ping_peer',
             'inspect_peer',
             'spawn_peer',
@@ -334,6 +339,7 @@ export async function runPi(opts: {
         cleanupInitiated = true;
         steerDispatcher?.stop();
         piSession.cancelReadyGate();
+        displayLinksLoopback?.stop();
         hapiMcpServer.stop();
         await lifecycle.cleanupAndExit();
     };

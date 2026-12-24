@@ -11,6 +11,7 @@
 
     <!-- Markdown / code / diff rendering (B-M2d1) -->
     <string name="code_copy">コピー</string>
+    <string name="display_links_heading">リンク</string>
     <string name="code_copied">コピーしました</string>
     <string name="code_plain_fallback">テキスト</string>
     <string name="mermaid_render_error">図を表示できませんでした。</string>

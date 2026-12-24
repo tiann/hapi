@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -7,6 +7,7 @@ import {
     listLocalClaudeSessionsWithMessagesByIds,
     readClaudeSessionEntries
 } from './claudeSessions'
+import { RawJSONLinesSchema } from '@/claude/types'
 
 const SESSION_ID = '06992c9a-1234-5678-9abc-def012345678'
 
@@ -299,5 +300,72 @@ describe('local Claude session reader', () => {
 
         const entries = await readClaudeSessionEntries(join(projectDir, `${SESSION_ID}.jsonl`))
         expect(entries.map((entry) => ('uuid' in entry ? entry.uuid : '<no-uuid>'))).toEqual(['u1', 'early-1', 'late-1'])
+    })
+
+    it('summarizes a large transcript by streaming it, without the full parser and without starving the event loop', async () => {
+        const projectDir = makeProject()
+        const lines: string[] = [JSON.stringify(userEntry('first', 'Refactor the importer'))]
+        for (let index = 0; index < 40_000; index += 1) {
+            lines.push(JSON.stringify(assistantEntry(`a-${index}`, `step ${index} ${'x'.repeat(120)}`)))
+        }
+        // One row far larger than a read chunk, with multi-byte text.
+        lines.push(JSON.stringify(userEntry('big', `大きな出力 ${'é'.repeat(300_000)}`)))
+        lines.push(JSON.stringify(userEntry('last', 'final question')))
+        lines.push(JSON.stringify({ type: 'ai-title', aiTitle: 'Large history' }))
+        writeFileSync(join(projectDir, `${SESSION_ID}.jsonl`), lines.join('\n'))
+
+        const safeParse = vi.spyOn(RawJSONLinesSchema, 'safeParse')
+        let ticks = 0
+        let scanning = true
+        const tick = (): void => {
+            ticks += 1
+            if (scanning) setImmediate(tick)
+        }
+        setImmediate(tick)
+        let summaries: Awaited<ReturnType<typeof listLocalClaudeSessionSummaries>>
+        try {
+            summaries = await listLocalClaudeSessionSummaries()
+            scanning = false
+            // Listing never runs the per-line Zod schema (it dominated the scan).
+            expect(safeParse).not.toHaveBeenCalled()
+            // Importing the selected session still validates every line.
+            const sessions = await listLocalClaudeSessionsWithMessagesByIds(new Set([SESSION_ID]))
+            expect(safeParse).toHaveBeenCalled()
+            expect(sessions[0]!.messageCount).toBe(summaries[0]!.messageCount)
+        } finally {
+            scanning = false
+            safeParse.mockRestore()
+        }
+
+        expect(summaries).toHaveLength(1)
+        expect(summaries[0]!.title).toBe('Large history')
+        expect(summaries[0]!.cwd).toBe('/tmp/project')
+        expect(summaries[0]!.lastUserMessage).toBe('final question')
+        expect(summaries[0]!.messageCount).toBe(40_003)
+        // The scan hands the event loop back between read chunks (the file is
+        // several MB, i.e. dozens of chunks) so socket heartbeats keep flowing.
+        expect(ticks).toBeGreaterThan(20)
+    })
+
+    it('skips unparseable and invalid lines when summarizing, including a truncated last line', async () => {
+        const projectDir = makeProject()
+        writeFileSync(join(projectDir, `${SESSION_ID}.jsonl`), [
+            'not json at all',
+            '',
+            JSON.stringify(['an', 'array']),
+            JSON.stringify({ type: 'user', message: { role: 'user', content: 'no uuid' } }),
+            JSON.stringify({ type: 'user', uuid: 'no-message' }),
+            JSON.stringify({ type: 'file-history-snapshot', uuid: 'ignored' }),
+            JSON.stringify({ type: 'system', uuid: 'hidden', subtype: 'init' }),
+            JSON.stringify(userEntry('u1', 'kept question')),
+            JSON.stringify(assistantEntry('u2', 'kept answer')),
+            '{"type":"assistant","uuid":"cut-off","mess'
+        ].join('\n'))
+
+        const summaries = await listLocalClaudeSessionSummaries()
+        expect(summaries).toHaveLength(1)
+        expect(summaries[0]!.messageCount).toBe(2)
+        expect(summaries[0]!.title).toBe('kept question')
+        expect(summaries[0]!.lastUserMessage).toBe('kept question')
     })
 })

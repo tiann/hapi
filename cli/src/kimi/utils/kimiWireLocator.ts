@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { logger } from '@/ui/logger';
+import { collectProcessTreePids } from '@/utils/process';
 import { getKimiCodeHome } from './config';
 
 export type LocatedKimiWire = {
@@ -11,7 +13,9 @@ export type LocatedKimiWire = {
 };
 
 export type KimiWireLocator = {
-    ready: Promise<void>;
+    prepare: () => Promise<void>;
+    start: (childPid?: number) => void;
+    stop: () => void;
     cleanup: () => Promise<void>;
 };
 
@@ -77,15 +81,11 @@ export function getKimiStatePath(sessionDir: string): string {
  */
 export function createKimiWireLocator(options: KimiWireLocatorOptions): KimiWireLocator {
     const locator = new KimiWireLocatorImpl(options);
-    const ready = locator.start().catch((error) => {
-        logger.debug('[kimi-wire-locator] Failed to initialize', error);
-    });
     return {
-        ready,
-        cleanup: async () => {
-            await locator.cleanup();
-            await ready;
-        }
+        prepare: () => locator.prepare(),
+        start: (childPid?: number) => locator.start(childPid),
+        stop: () => locator.stop(),
+        cleanup: () => locator.cleanup()
     };
 }
 
@@ -98,6 +98,8 @@ class KimiWireLocatorImpl {
     private readonly onLocated: KimiWireLocatorOptions['onLocated'];
     private readonly onAmbiguous?: KimiWireLocatorOptions['onAmbiguous'];
     private readonly initialSessionIds = new Set<string>();
+    private childPid: number | null = null;
+    private prepared = false;
     private interval: ReturnType<typeof setInterval> | null = null;
     private scanPromise: Promise<void> | null = null;
     private stopped = false;
@@ -112,13 +114,10 @@ class KimiWireLocatorImpl {
         this.onAmbiguous = options.onAmbiguous;
     }
 
-    async start(): Promise<void> {
+    async prepare(): Promise<void> {
+        if (this.stopped || this.prepared) return;
+        this.prepared = true;
         if (!this.resumeSessionId) {
-            // Snapshot pre-existing sessions: only directories that appear
-            // AFTER this locator starts may belong to the process hapi just
-            // spawned. Without this, an immediate retry could bind to the
-            // previous launch's session (created inside the birth-time grace
-            // window) before the new process has written anything.
             try {
                 const entries = await readdir(this.workspaceDir, { withFileTypes: true });
                 for (const entry of entries) {
@@ -130,28 +129,29 @@ class KimiWireLocatorImpl {
                 // Workspace dir does not exist yet — nothing to exclude.
             }
         }
-        if (this.stopped) return;
+    }
 
-        void this.scan();
+    start(childPid?: number): void {
+        if (this.stopped || this.interval) return;
+        if (typeof childPid !== 'number' || !Number.isSafeInteger(childPid) || childPid <= 0) {
+            return;
+        }
+        this.childPid = childPid;
         this.interval = setInterval(() => void this.scan(), this.intervalMs);
         this.interval.unref?.();
     }
 
-    async cleanup(): Promise<void> {
+    stop(): void {
         this.stopped = true;
         if (this.interval) {
             clearInterval(this.interval);
             this.interval = null;
         }
-        await this.scanPromise?.catch(() => {});
     }
 
-    private stopPolling(): void {
-        this.stopped = true;
-        if (this.interval) {
-            clearInterval(this.interval);
-            this.interval = null;
-        }
+    async cleanup(): Promise<void> {
+        this.stop();
+        await this.scanPromise?.catch(() => {});
     }
 
     private async scan(): Promise<void> {
@@ -177,24 +177,38 @@ class KimiWireLocatorImpl {
                 `[kimi-wire-locator] Ambiguous kimi sessions (${candidates.length} fresh candidates); refusing attachment`,
                 candidates.map((candidate) => candidate.sessionId)
             );
-            this.stopPolling();
+            this.stop();
             this.onAmbiguous?.(candidates.map((candidate) => candidate.sessionId));
             return;
         }
 
         const [located] = candidates;
         logger.debug(`[kimi-wire-locator] Located ${located.sessionId} at ${located.wirePath}`);
-        this.stopPolling();
+        this.stop();
         this.onLocated(located);
     }
 
     private async listCandidates(): Promise<LocatedKimiWire[]> {
+        const childPid = this.childPid;
+        if (!childPid) {
+            return [];
+        }
         let entries;
         try {
             entries = await readdir(this.workspaceDir, { withFileTypes: true });
         } catch {
             return [];
         }
+
+        let subtreePids: Set<number> | null | undefined;
+        const isChildPid = (pid: number): boolean => {
+            if (pid === childPid) return true;
+            if (subtreePids === undefined) {
+                const tree = collectProcessTreePids(childPid);
+                subtreePids = tree === 'scan_failed' ? null : new Set(tree);
+            }
+            return subtreePids?.has(pid) ?? false;
+        };
 
         const candidates: LocatedKimiWire[] = [];
         for (const entry of entries) {
@@ -229,9 +243,65 @@ class KimiWireLocatorImpl {
                 }
             }
 
+            if (!(await this.isOwnedByChild(entry.name, sessionDir, isChildPid))) {
+                continue;
+            }
+
             candidates.push({ sessionId: entry.name, wirePath, statePath });
         }
         return candidates;
+    }
+
+    /** Requires a local presence marker (kimi-code 2.8+) or session lock (2.3.0+) owned by our child tree. */
+    private async isOwnedByChild(
+        sessionId: string,
+        sessionDir: string,
+        isChildPid: (pid: number) => boolean
+    ): Promise<boolean> {
+        const presenceDir = join(sessionDir, 'presence');
+        const presenceFiles = await readdir(presenceDir).catch(() => null);
+        if (presenceFiles) {
+            for (const name of presenceFiles) {
+                if (name.endsWith('.json') && await this.matchesOwnerMarker(join(presenceDir, name), isChildPid)) {
+                    return true;
+                }
+            }
+        }
+        const lockPath = join(getKimiCodeHome(), 'locks', 'sessions', `${sessionId}.lock`);
+        return this.matchesOwnerMarker(lockPath, isChildPid);
+    }
+
+    private async matchesOwnerMarker(
+        filePath: string,
+        isChildPid: (pid: number) => boolean
+    ): Promise<boolean> {
+        let raw: string;
+        try {
+            raw = await readFile(filePath, 'utf8');
+        } catch {
+            return false;
+        }
+        try {
+            const parsed = JSON.parse(raw) as { pid?: unknown; startedAt?: unknown; hostname?: unknown };
+            if (typeof parsed.pid !== 'number' || !Number.isSafeInteger(parsed.pid) || parsed.pid <= 0) {
+                return false;
+            }
+            if (typeof parsed.startedAt !== 'number' || !Number.isFinite(parsed.startedAt)) {
+                return false;
+            }
+            if (parsed.startedAt < this.startupTimestampMs - STARTUP_GRACE_MS) {
+                return false;
+            }
+            if (
+                parsed.hostname !== undefined
+                && (typeof parsed.hostname !== 'string' || (parsed.hostname.length > 0 && parsed.hostname !== hostname()))
+            ) {
+                return false;
+            }
+            return isChildPid(parsed.pid);
+        } catch {
+            return false;
+        }
     }
 
     private async matchesWorkDir(sessionDir: string): Promise<boolean> {

@@ -144,6 +144,19 @@ export class Store {
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
+        // Only in-flight usage scans need to distinguish display-order changes
+        // from transcript rewrites. Valid persisted cursors move with append epochs.
+        this.db.exec(`
+            CREATE TEMP TABLE usage_append_epochs (
+                session_id TEXT PRIMARY KEY,
+                first_epoch INTEGER NOT NULL,
+                last_epoch INTEGER NOT NULL
+            );
+            CREATE TEMP TRIGGER clear_usage_append_epochs AFTER DELETE ON main.sessions
+            BEGIN
+                DELETE FROM usage_append_epochs WHERE session_id = OLD.id;
+            END;
+        `)
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
             for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
@@ -175,14 +188,17 @@ export class Store {
      * the persisted session activity timestamp. A duplicate or sibling-stamped
      * acknowledgement leaves the session untouched while returning its existing
      * timestamp for replay-safe in-memory cache synchronization.
+     * `activityAt` defaults to `invokedAt`; it advances session activity at
+     * the acknowledgement time, whatever the row's transcript position.
      */
     recordMessagesConsumed(
         sessionId: string,
         localIds: string[],
         invokedAt: number,
         namespace: string,
-        options?: { agentDelivered?: boolean }
+        options?: { agentDelivered?: boolean; activityAt?: number }
     ): { updatedAt: number; consumed: number } {
+        const activityAt = options?.activityAt ?? invokedAt
         return this.db.transaction(() => {
             // Which of these rows are actually the operator's prompts? Agent
             // OUTPUT also carries local ids and emits `messages-consumed`
@@ -201,14 +217,14 @@ export class Store {
             ).length
             const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt, options)
             if (changes > 0) {
-                this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+                this.sessions.touchSessionUpdatedAt(sessionId, activityAt, namespace)
             }
 
             const session = this.sessions.getSessionByNamespace(sessionId, namespace)
             if (!session) {
                 throw new Error('session not found after messages-consumed transition')
             }
-            if (changes > 0 && session.updatedAt < invokedAt) {
+            if (changes > 0 && session.updatedAt < activityAt) {
                 throw new Error('session activity was not persisted after messages-consumed transition')
             }
 
@@ -397,6 +413,7 @@ export class Store {
         if (currentVersion === SCHEMA_VERSION) {
             this.assertRequiredTablesPresent()
             this.ensureUsageScanParserVersion()
+            this.ensureUninvokedLocalMessageIndex()
             return
         }
 
@@ -528,6 +545,7 @@ export class Store {
     private finishSchemaUpgrade(): void {
         this.assertRequiredTablesPresent()
         this.ensureUsageScanParserVersion()
+        this.ensureUninvokedLocalMessageIndex()
         this.setUserVersion(SCHEMA_VERSION)
     }
 
@@ -1612,6 +1630,19 @@ export class Store {
             this.db.exec('ALTER TABLE usage_scan_state ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 2')
             this.db.exec('DELETE FROM usage_scan_state')
         }
+    }
+
+    /**
+     * Unversioned so databases already at the current schema version pick it
+     * up without consuming a schema version that upstream may claim.
+     */
+    private ensureUninvokedLocalMessageIndex(): void {
+        if (this.getMessageColumnNames().size === 0) return
+        this.db.exec(`
+            CREATE INDEX IF NOT EXISTS idx_messages_uninvoked_local
+                ON messages(session_id, seq)
+                WHERE invoked_at IS NULL AND local_id IS NOT NULL
+        `)
     }
 
     private getUserVersion(): number {

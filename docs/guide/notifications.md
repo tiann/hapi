@@ -57,7 +57,7 @@ Related environment variables:
 
 Server酱 pushes notifications to WeChat and other channels. The hub sends ServerChan messages when a session is ready for input, requests a permission, or a session completes.
 
-1. Get a SendKey from [sct.ftqq.com](https://sct.ftqq.com/)
+1. Get a SendKey from [ServerChan Turbo](https://sct.ftqq.com/), [ServerChan³](https://sc3.ft07.com/), or [ServerChan Max](https://doc.max.ft07.com/) (`SCT...`, `sctp...`, and `scx-...` SendKeys are routed automatically)
 2. Set the SendKey and start the hub:
 
 ```bash

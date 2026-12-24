@@ -1,8 +1,9 @@
+import { withNativeSessionId } from '@hapi/protocol';
 import { logger } from '@/ui/logger';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle';
 import { PiTransport } from './piTransport';
-import { convertPiEvent, convertPiTurnUsage } from './piEventConverter';
+import { convertPiCustomMessage, convertPiEvent, convertPiTurnUsage } from './piEventConverter';
 import { PiMessageAccumulator } from './piMessageAccumulator';
 import { PiExtensionUiHandler } from './extensionUiHandler';
 import { parsePiModels, parsePiCommands, parsePiContextUsage, PiAgentEndEventSchema, PiAgentSettledEventSchema, PiExtensionUiRequestSchema, PiLifecycleEventSchema, PiResponseEventSchema, PiSessionInfoChangedEventSchema, PiStateDataSchema, PiSetModelDataSchema } from './schemas';
@@ -152,7 +153,8 @@ function applyGetState(
     }
 
     if (data.sessionId) {
-        session.updateMetadata((meta) => ({ ...meta, piSessionId: data.sessionId }));
+        const nativeSessionId = data.sessionId;
+        session.updateMetadata((meta) => withNativeSessionId(meta, 'pi', nativeSessionId));
         logger.debug(`[pi] Session ID persisted to metadata: ${data.sessionId}`);
     }
 
@@ -843,6 +845,9 @@ export function wireTransportEvents(
         }
         lifecycleTimeline.emit(event, session);
         sendMessages(assistantMessageAccumulator.handleEvent(event));
+
+        const customMessage = convertPiCustomMessage(event);
+        if (customMessage) session.sendSessionEvent({ type: 'message', ...customMessage });
 
         if (event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') {
             const messages = convertPiEvent(event);

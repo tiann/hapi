@@ -9,8 +9,9 @@ import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpStallStderrError } from '@/agent/backends/acp/acpStderrErrors';
+import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers';
 import { convertAgentMessage } from '@/agent/messageConverter';
-import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
+import type { AgentMessage, PromptContent } from '@/agent/types';
 import { RemoteLauncherBase, type RemoteLauncherDisplayContext, type RemoteLauncherExitReason } from '@/modules/common/remote/RemoteLauncherBase';
 import type { OpencodeSession } from './session';
 import type { OpencodeMode, PermissionMode } from './types';
@@ -1601,7 +1602,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 // injected into a turn the agent is not running.
                 this.lastAcpRetryAttempt = 0;
                 this.promptInFlight = true;
-                this.permissionHandler?.beginTurn();
                 this.activePromptModeHash = session.queue.modeHasher({ ...batch.mode, model: steeringModel });
                 this.activePromptText = messageText;
                 this.steerTurnEpoch += 1;
@@ -1735,7 +1735,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                     }
                     try {
                         session.onThinkingChange(false);
-                        await this.permissionHandler?.cancelAll('Prompt finished');
+                        await this.permissionHandler?.cancelAll('Prompt finished', { preserveQuestions: true });
                         if (session.queue.size() === 0 && !this.shouldExit) {
                             sendReady();
                         }
@@ -3177,6 +3177,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         if (
             !leavingRemote
             && this.roundSummaryPhase === 'settle'
+            && !this.permissionHandler?.hasPendingQuestions()
             && this.pendingSteerOperations.size === 0
             && this.v2Steers.size === 0
             && !Array.from(this.backendSoftSteerOwnership).some(entry =>
@@ -3398,15 +3399,6 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         await this.requestExit('switch', () => this.handleAbort(true));
         } finally { release(); }
     }
-}
-
-function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
-    return Object.entries(config).map(([name, entry]) => ({
-        name,
-        command: entry.command,
-        args: entry.args,
-        env: []
-    }));
 }
 
 export async function opencodeRemoteLauncher(

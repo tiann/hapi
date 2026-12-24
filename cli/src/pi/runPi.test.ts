@@ -73,12 +73,16 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
         harness.happyServerOptions = options;
         return {
             url: 'http://127.0.0.1:45678/',
-            toolNames: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            toolNames: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
             stop: () => {
                 harness.happyServerStopCount += 1;
             },
         };
     }),
+    startDisplayLinksLoopback: vi.fn(async () => ({
+        url: 'http://127.0.0.1:9/',
+        stop: vi.fn(),
+    })),
 }));
 
 vi.mock('./piTransport', () => ({
@@ -116,7 +120,7 @@ import { buildPiCommandInventory, failPiHistoryOnRestoreError, formatPiUserMessa
 import { bootstrapExistingSession } from '@/agent/sessionFactory';
 import { PiSession } from './session';
 import { PiHistoryRestoreError } from './conversationHistory';
-import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
@@ -130,6 +134,7 @@ beforeEach(() => {
     harness.happyServerStopCount = 0;
     harness.happyServerOptions = null;
     vi.mocked(startHappyServer).mockClear();
+    vi.mocked(startDisplayLinksLoopback).mockClear();
 });
 
 afterAll(() => {
@@ -253,6 +258,7 @@ describe('runPi startup', () => {
 
         expect(startHappyServer).toHaveBeenCalledWith(harness.session, {
             enableChangeTitle: false,
+            enableDisplayLinks: false,
             enabledTools: [
                 'display_media',
                 'display_video',
@@ -260,6 +266,7 @@ describe('runPi startup', () => {
                 'session_waiting',
                 'link_pr',
                 'list_peers',
+                'search_peers',
                 'ping_peer',
                 'inspect_peer',
                 'spawn_peer',
@@ -278,6 +285,7 @@ describe('runPi startup', () => {
         await runPi({ workingDirectory: '/work' });
 
         expect(startHappyServer).toHaveBeenCalledTimes(1);
+        expect(startDisplayLinksLoopback).toHaveBeenCalledWith(harness.session);
         expect(harness.transportOptions?.env?.HAPI_PI_MCP_URL).toBe('http://127.0.0.1:45678/');
         expect(harness.happyServerStopCount).toBe(1);
     });

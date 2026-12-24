@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, matchesClaudeSessionId, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -44,6 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
+import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
@@ -350,6 +351,11 @@ function sessionWork(session: Session): { blocked: boolean; background: boolean 
     }
 }
 
+/** One CLI worker confirms these steers. Codex and Cursor keep a separate delivery owner. */
+function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boolean {
+    return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
+}
+
 export class SyncEngine {
     private readonly archiveRequests = new Map<string, Promise<void>>()
     // KillSession's beforeKill drain completes before the CLI's async cleanup
@@ -382,6 +388,13 @@ export class SyncEngine {
     private readonly piUnexpectedTempOriginalIds = new Map<string, string>()
     /** Serialize scratchlist uploads per session so disk-byte caps cannot race. */
     private readonly scratchlistUploadTails = new Map<string, Promise<unknown>>()
+    private readonly recoverNativeIdFromMessages: Record<
+        NativeIdRecoverySource,
+        (sessionId: string, namespace: string, field: NativeSessionIdField) => string | null
+    > = {
+        [NativeIdRecovery.Claude]: (sessionId, namespace, field) => this.recoverClaudeSessionIdFromMessages(sessionId, namespace, field),
+        [NativeIdRecovery.Codex]: (sessionId, namespace, field) => this.recoverCodexSessionIdFromMessages(sessionId, namespace, field),
+    }
     /** Coalesce duplicate clear requests so retries cannot spawn two fresh sessions. */
     private readonly opencodeClearTails = new Map<string, Promise<ClearOpencodeSessionResult>>()
     /** Coalesce concurrent resume/reopen requests so parallel callers share in-flight startup. */
@@ -1582,7 +1595,8 @@ export class SyncEngine {
         }
 
         const metadata = access.session.metadata
-        if (metadata?.flavor !== 'cursor' || !metadata.path || !metadata.cursorSessionId) {
+        const nativeSessionId = getNativeSessionId(metadata, metadata?.flavor)
+        if (getNativeChatStore(metadata?.flavor) !== 'cursor' || !metadata?.path || !nativeSessionId) {
             return {
                 type: 'error',
                 message: 'Cursor resume metadata is unavailable',
@@ -1603,7 +1617,7 @@ export class SyncEngine {
             const status = await this.rpcGateway.getCursorChatStoreStatus(
                 targetMachine.id,
                 metadata.path,
-                metadata.cursorSessionId,
+                nativeSessionId,
                 metadata.homeDir
             )
             return { type: 'success', status }
@@ -2137,8 +2151,8 @@ export class SyncEngine {
 
     private reconcileSteerDeliveryOwner(before: Session['metadata'], after: Session | undefined): void {
         const current = after?.metadata
-        if ((before?.flavor !== 'opencode' && before?.flavor !== 'claude')
-            || current?.flavor !== before.flavor) return
+        if (!before || !current || !ownsSingleWorkerSteerDelivery(before.flavor)
+            || current.flavor !== before.flavor) return
         // Steer admission closes before an existing request finishes draining.
         // Only replacement of the owning worker ends its confirmation lease.
         if (before.machineId !== current.machineId || before.hostPid !== current.hostPid
@@ -2150,7 +2164,7 @@ export class SyncEngine {
     private markSteerDispatchesUncertain(session: Session | undefined): void {
         // These launchers own confirmation through a single worker. Shared-client
         // runtimes have separate delivery ownership and are not fenced here.
-        if (session?.metadata?.flavor !== 'opencode' && session?.metadata?.flavor !== 'claude') return
+        if (!session || !ownsSingleWorkerSteerDelivery(session.metadata?.flavor)) return
         const localIds = this.store.messages.markDispatchingMessagesIndeterminate(session.id)
         if (localIds.length > 0) {
             this.eventPublisher.emit({ type: 'messages-indeterminate', sessionId: session.id, localIds })
@@ -2158,6 +2172,8 @@ export class SyncEngine {
     }
 
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+        // A session's unanswered steers die with it; nothing can confirm them.
+        forgetSessionSteerSentAt(payload.sid)
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -3373,6 +3389,13 @@ export class SyncEngine {
             const settled = this.store.messages.lookupQueuedMessage(sessionId, messageId)
             if (settled.status === 'invoked') return { status: 'invoked', message: settled.message }
             if (result.steered) {
+                // The CLI answered after writing the steer request: the earliest
+                // hub-observable send moment. agy never echoes steers, so its
+                // confirmation only arrives at turn end; remembering the send
+                // moment stamps `invoked_at` above the reply it caused.
+                if (session.metadata?.flavor === 'agy') {
+                    rememberSteerSentAt(sessionId, localId)
+                }
                 return { status: 'steered', localId }
             }
             failure = result.error ?? 'Steer failed'
@@ -3516,7 +3539,7 @@ export class SyncEngine {
     private async waitForExactNativeForkBound(
         childId: string,
         expectedNativeSessionId: string,
-        metadataKey: 'grokSessionId' | 'piSessionId' | 'opencodeSessionId' | 'codexSessionId',
+        metadataKey: NativeSessionIdField,
         requireSessionReady: boolean,
         timeoutMs: number = 60_000
     ): Promise<boolean> {
@@ -4381,18 +4404,19 @@ export class SyncEngine {
                     .filter(([localId]) => copiedLocalIds.has(localId))
             )
         }
+        const nativeIdField = getNativeSessionIdField(flavor)
         if (flavor === 'codex') {
-            childMetadata.codexSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'opencode') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true
         } else if (flavor === 'grok') {
-            childMetadata.grokSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'pi') {
-            childMetadata.piSessionId = rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.nativeSessionId
         } else if (flavor === 'claude') {
             // Child will bind the forked Claude id after --fork-session starts.
-            childMetadata.claudeSessionId = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
+            childMetadata[nativeIdField] = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
         }
 
         // A Pi native fork already carries the branch's authoritative model and
@@ -4485,7 +4509,7 @@ export class SyncEngine {
             // bound to the exact forked native id.
             if (flavor === 'grok') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'grokSessionId', false
+                    childId, rpcResult.nativeSessionId, nativeIdField, false
                 )
                 if (!bound) {
                     throw new Error('Grok fork could not load the forked native session')
@@ -4494,7 +4518,7 @@ export class SyncEngine {
 
             if (flavor === 'pi') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'piSessionId', true
+                    childId, rpcResult.nativeSessionId, nativeIdField, true
                 )
                 if (!bound) {
                     throw new Error('Pi fork could not load the exact native session before ready')
@@ -4506,7 +4530,7 @@ export class SyncEngine {
                 // initialize, so only the validated session-ready fence proves
                 // the forked native session actually loaded.
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, 'opencodeSessionId', true
+                    childId, rpcResult.nativeSessionId, nativeIdField, true
                 )
                 if (!bound) {
                     throw new Error('OpenCode fork could not load the forked native session')
@@ -4641,8 +4665,8 @@ export class SyncEngine {
         const hasUninvokedMessages = discardedThroughSeq === undefined
             ? uninvokedMessages.length > 0
             : uninvokedMessages.some((message) => message.seq <= discardedThroughSeq)
-        const isClaudeSession = session.metadata?.flavor === undefined || session.metadata.flavor === 'claude'
-        if (!isClaudeSession || targetState?.invokedAt == null || hasUninvokedMessages) {
+        const canRestoreRewindHistory = getRewindHistoryRestore(session.metadata?.flavor) === 'pending-intent'
+        if (!canRestoreRewindHistory || targetState?.invokedAt == null || hasUninvokedMessages) {
             this.markConversationHistoryDiverged(session.id, session.namespace)
             return
         }
@@ -4800,7 +4824,7 @@ export class SyncEngine {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
 
-        if (session.metadata?.flavor === 'opencode') return await this.rewindOpenCode(session, namespace, messageLocalId)
+        if (getRewindProtocol(session.metadata?.flavor) === 'opencode-reconciled') return await this.rewindOpenCode(session, namespace, messageLocalId)
 
         this.claudeRewindRpcsInFlight.set(sessionId, messageLocalId)
         // The CLI persists this bound with its intent, so recovery after a
@@ -5016,7 +5040,7 @@ export class SyncEngine {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         const metadata = this.sessionCache.getSession(sessionId)?.metadata
         if (metadata?.machineId !== machineId) throw new Error('Session machine does not match runner')
-        if (metadata?.flavor !== 'opencode') return 'not_required'
+        if (getRewindStopPreparation(metadata?.flavor) !== 'prepare-lease') return 'not_required'
         // Only request the session RPC here. Calling archiveSession would
         // recurse into the runner's StopSession handler that is awaiting us.
         const requestPreparation = async () => this.rpcGateway.killSession(sessionId, {
@@ -6178,23 +6202,15 @@ export class SyncEngine {
             return null
         }
 
+        // Only the resolved flavor's declared id is honored; a stale id from
+        // another flavor cannot become this session's resume target.
         const flavor = this.resolveFlavor(session)
-        if (flavor === 'codex') {
-            return metadata.codexSessionId ?? this.recoverCodexSessionIdFromMessages(session.id, namespace)
-        }
-        if (flavor === 'gemini') return metadata.geminiSessionId ?? null
-        if (flavor === 'opencode') return metadata.opencodeSessionId ?? null
-        if (flavor === 'grok') return metadata.grokSessionId ?? null
-        if (flavor === 'agy') return metadata.agySessionId ?? null
-        if (flavor === 'cursor') return metadata.cursorSessionId ?? null
-        if (flavor === 'kimi') return metadata.kimiSessionId ?? null
-        if (flavor === 'copilot') return metadata.copilotSessionId ?? null
-        if (flavor === 'pi') return metadata.piSessionId ?? null
-        // Current DSH ACP profiles resume persisted sessions through their
-        // `session/resume` method. Never fall through to a stale cross-flavor id.
-        if (flavor === 'dsh') return metadata.dshSessionId ?? null
+        const nativeId = getNativeSessionId(metadata, flavor)
+        if (nativeId !== undefined) return nativeId
 
-        return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
+        const recovery = getNativeIdRecoverySource(flavor)
+        if (recovery === null) return null
+        return this.recoverNativeIdFromMessages[recovery](session.id, namespace, getNativeSessionIdField(flavor))
     }
 
     resolveLocalResumeTarget(sessionId: string, namespace: string): LocalResumeTargetResult {
@@ -6794,7 +6810,7 @@ export class SyncEngine {
             }
         }
 
-        if (flavor === 'cursor' && resumeToken) {
+        if (getNativeChatStore(flavor) === 'cursor' && resumeToken) {
             try {
                 const chatStatus = await this.rpcGateway.getCursorChatStoreStatus(
                     targetMachine.id,
@@ -7374,18 +7390,18 @@ export class SyncEngine {
         return { type: 'success' }
     }
 
-    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string): string | null {
+    private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const found = this.extractClaudeSessionId(messages[i].content)
             if (!found) continue
 
-            return this.persistRecoveredAgentSessionId(sessionId, namespace, 'claudeSessionId', found)
+            return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
     }
 
-    private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string): string | null {
+    private recoverCodexSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {
         const messages = this.messageService.getMessages(sessionId, 200)
         for (let i = messages.length - 1; i >= 0; i -= 1) {
             const content = messages[i].content
@@ -7394,7 +7410,7 @@ export class SyncEngine {
             const found = this.extractCodexParentThreadId(content)
             if (!found) continue
 
-            return this.persistRecoveredAgentSessionId(sessionId, namespace, 'codexSessionId', found)
+            return this.persistRecoveredAgentSessionId(sessionId, namespace, field, found)
         }
         return null
     }
@@ -7475,7 +7491,7 @@ export class SyncEngine {
     private persistRecoveredAgentSessionId(
         sessionId: string,
         namespace: string,
-        field: 'claudeSessionId' | 'codexSessionId',
+        field: NativeSessionIdField,
         agentSessionId: string
     ): string {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -7517,20 +7533,14 @@ export class SyncEngine {
         prev: Session['metadata'] | null,
         next: NonNullable<Session['metadata']>
     ): boolean {
+        // Compare the identity dedup would match on, not raw fields: a patch
+        // that only records the missing machine of a machine-scoped row, or
+        // changes its runtime binding, makes it match different rows.
         const prevDsh = prev ? resolveConfirmedDshIdentity(prev) : null
         const nextDsh = resolveConfirmedDshIdentity(next)
         return prevDsh?.machineId === nextDsh?.machineId
             && prevDsh?.sessionId === nextDsh?.sessionId
-            && (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
-            && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
-            && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
-            && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
-            && (prev?.grokSessionId ?? null) === (next.grokSessionId ?? null)
-            && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)
-            && (prev?.piSessionId ?? null) === (next.piSessionId ?? null)
-            && (prev?.kimiSessionId ?? null) === (next.kimiSessionId ?? null)
-            && (prev?.agySessionId ?? null) === (next.agySessionId ?? null)
-            && (prev?.copilotSessionId ?? null) === (next.copilotSessionId ?? null)
+            && isSameNativeIdDedupIdentity(resolveNativeIdDedupIdentity(prev), resolveNativeIdDedupIdentity(next))
     }
 
     private canRunCursorDedup(session: Session): boolean {
@@ -7814,7 +7824,7 @@ export class SyncEngine {
             // DSH dedup starts only from the confirmed publish in
             // session-updated. Keepalive, end and expiry must not collapse a
             // row before ACP has confirmed its native id.
-            if (session.metadata.flavor === 'dsh') return
+            if (getNativeIdDedupPolicy(session.metadata.flavor) === 'confirmed-dsh') return
             if (!this.canRunCursorDedup(session)) {
                 return
             }
@@ -7969,12 +7979,12 @@ export class SyncEngine {
         }
     }
 
-    async statFiles(sessionId: string, paths: string[]): Promise<RpcStatFilesResponse> {
+    async statFiles(sessionId: string, paths: string[], signal?: AbortSignal): Promise<RpcStatFilesResponse> {
         try {
-            return await this.rpcGateway.statFiles(sessionId, paths)
+            return await this.rpcGateway.statFiles(sessionId, paths, signal)
         } catch (error) {
             return await this.withInactiveWorkspaceFallback(sessionId, error, ({ machineId, cwd }) =>
-                this.rpcGateway.statWorkspaceFiles(machineId, { cwd, paths })
+                this.rpcGateway.statWorkspaceFiles(machineId, { cwd, paths }, signal)
             )
         }
     }
@@ -8003,12 +8013,12 @@ export class SyncEngine {
         return await this.rpcGateway.deleteUploadFile(sessionId, path)
     }
 
-    async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions): Promise<RpcCommandResponse> {
+    async runRipgrep(sessionId: string, args: string[], cwd?: string, fileSearch?: FileSearchOptions, signal?: AbortSignal): Promise<RpcCommandResponse> {
         try {
-            return await this.rpcGateway.runRipgrep(sessionId, args, cwd, fileSearch)
+            return await this.rpcGateway.runRipgrep(sessionId, args, cwd, fileSearch, signal)
         } catch (error) {
             return await this.withInactiveWorkspaceFallback(sessionId, error, ({ machineId, cwd: fallbackCwd }) =>
-                this.rpcGateway.runWorkspaceRipgrep(machineId, { args, cwd: fallbackCwd, fileSearch })
+                this.rpcGateway.runWorkspaceRipgrep(machineId, { args, cwd: fallbackCwd, fileSearch }, signal)
             )
         }
     }

@@ -154,6 +154,22 @@ describe('remarkNonHttpsAutolink', () => {
 
     // ── Scheme-only / edge cases ─────────────────────────────────────────
 
+    it('records raw starts and ends for successive URIs containing a repeated scheme', () => {
+        const source = '**editor://open?label=AT&amp;T&amp;R&amp;D&amp;QA&amp;next=editor://copy**， **editor://open?file=Two**，'
+        const value = source.replaceAll('&amp;', '&')
+        const text = { ...makeText(value), position: { start: { offset: 0 }, end: { offset: source.length } } }
+        const tree = makeRoot([makeParagraph([text])])
+        transform(tree, { value: source })
+
+        const links = tree.children[0].children.filter((child: any) => child.type === 'link')
+        const firstEnd = source.indexOf(' ')
+        const secondStart = source.indexOf('editor://open?file=Two')
+        expect(links.map((link: any) => link.data?.sourceSpan)).toEqual([
+            { start: 2, end: firstEnd },
+            { start: secondStart, end: source.length },
+        ])
+    })
+
     it('does not linkify a bare scheme without "://"', () => {
         // mailto: without // is valid URI but our plugin targets scheme:// only
         const tree = makeRoot([makeParagraph([makeText('mailto:user@example.com')])])
