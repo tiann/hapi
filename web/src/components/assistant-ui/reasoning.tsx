@@ -16,6 +16,7 @@ import {
     MARKDOWN_REHYPE_PLUGINS,
     defaultComponents,
     denyOnlyTransform,
+    STREAMING_SMOOTH,
     UriConfirmProvider,
 } from '@/components/assistant-ui/markdown-text'
 
@@ -81,7 +82,7 @@ export const Reasoning: ReasoningMessagePartComponent = (props) => {
                 hit must resolve to the answer, not to collapsed reasoning. */}
             <div data-hapi-reasoning-source-id={sourceMessageId}>
                 <MarkdownTextPrimitive
-                    smooth={smooth}
+                    smooth={smooth && STREAMING_SMOOTH}
                     remarkPlugins={MARKDOWN_PLUGINS}
                     rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                     components={defaultComponents}
