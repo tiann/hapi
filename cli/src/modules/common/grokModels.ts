@@ -152,7 +152,7 @@ async function runGrokModelsCliProbe(cwd: string, command: string): Promise<List
 async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResponse> {
     assertSafeWindowsShellArg(cwd, 'cwd')
     // The New Session picker lists models for the CLI a new chat would use.
-    const command = resolveNewGrokCommand()?.executable ?? requireGrokExecutable()
+    const command = (await resolveNewGrokCommand())?.executable ?? requireGrokExecutable()
     const transport = await AcpStdioTransport.create({
         command,
         args: ['--cwd', cwd, 'agent', '--reasoning-effort', 'low', 'stdio'],

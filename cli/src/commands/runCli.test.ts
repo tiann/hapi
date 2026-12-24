@@ -64,6 +64,30 @@ describe('CLI entrypoint', () => {
         vi.restoreAllMocks()
     })
 
+    it('keeps the launch directory local to this CLI when a terminal changes directory', async () => {
+        const { getInvokedCwd } = await import('@/utils/invokedCwd')
+        const { buildFilteredEnv } = await import('@/terminal/TerminalManager')
+        const { execFileSync } = await import('node:child_process')
+        const { resolve } = await import('node:path')
+        const workspace = resolve('project A ')
+        vi.stubEnv('HAPI_INVOKED_CWD', workspace)
+        try {
+            getCliArgsMock.mockReturnValue(['codex'])
+            await runCli()
+
+            expect(getInvokedCwd()).toBe(workspace)
+            expect(process.env.HAPI_INVOKED_CWD).toBeUndefined()
+            const cwd = resolve('src')
+            const modulePath = resolve('src/utils/invokedCwd.ts')
+            const reported = execFileSync('bun', ['-e',
+                `import { getInvokedCwd } from ${JSON.stringify(modulePath)}; process.stdout.write(getInvokedCwd())`
+            ], { cwd, env: buildFilteredEnv(), encoding: 'utf8' })
+            expect(reported).toBe(cwd)
+        } finally {
+            vi.unstubAllEnvs()
+        }
+    })
+
     it.each(['--help', '-h', 'help', '--version', '-v'])('handles top-level %s without session initialization', async (arg) => {
         getCliArgsMock.mockReturnValue([arg])
         await runCli()
@@ -149,7 +173,7 @@ describe('CLI entrypoint', () => {
         expect(runMock).toHaveBeenCalledOnce()
     })
 
-    it.each(['mcp', 'display-links'] as const)(
+    it.each(['mcp', 'display-links', 'ping-peer'] as const)(
         'does not clear Cursor origin for %s (stamp consumers inherit it)',
         async (commandName) => {
             getCliArgsMock.mockReturnValue([commandName])

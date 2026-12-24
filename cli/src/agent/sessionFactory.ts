@@ -15,7 +15,7 @@ import { runtimePath } from '@/projectPath'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { getProcessStartMarker } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
-import { getNativeIdFields } from '@hapi/protocol'
+import { getArchivedFork, getNativeIdFields } from '@hapi/protocol'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
 import packageJson from '../../package.json'
@@ -446,7 +446,7 @@ export async function bootstrapExistingSession(options: {
     }
     // Shared Codex cold-resume calls bootstrap while holding native ownership.
     // The source reservation outlives the native fork through child startup.
-    if (options.flavor === 'codex' && sessionInfo.metadata?.codexArchivedFork) {
+    if (getArchivedFork(options.flavor) === 'codex-runner' && sessionInfo.metadata?.codexArchivedFork) {
         throw new Error(`HAPI session ${options.sessionId} has a pending archived fork; retry that fork before resuming the source`)
     }
     // Fail before the startup webhook, or the caller sees a successful reopen
