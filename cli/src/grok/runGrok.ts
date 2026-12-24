@@ -14,9 +14,10 @@ import {
     setControlledByUser
 } from '@/agent/runnerLifecycle'
 import { registerSessionConfigRpc } from '@/agent/sessionConfigRpc'
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer'
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter'
 import { getInvokedCwd } from '@/utils/invokedCwd'
-import { resolveNewGrokAlias } from '@/agent/grokCommand'
+import { requireGrokExecutable, resolveNewGrokCommand } from '@/agent/grokCommand'
 
 export async function runGrok(opts: {
     startedBy?: 'runner' | 'terminal'
@@ -37,6 +38,10 @@ export async function runGrok(opts: {
 
     logger.debug(`[grok] Starting with options: startedBy=${startedBy}, startingMode=${startingMode}`)
 
+    const newCommand = opts.existingSessionId || opts.resumeSessionId ? undefined : resolveNewGrokCommand()
+    // Without a HAPI row yet, a missing CLI fails here, before one is created.
+    const newExecutable = newCommand?.executable
+        ?? (opts.existingSessionId || opts.reservedSessionId ? undefined : requireGrokExecutable())
     const initialState: AgentState = { controlledByUser: false }
     const bootstrap = opts.existingSessionId
         ? await bootstrapExistingSession({
@@ -53,11 +58,14 @@ export async function runGrok(opts: {
             model: opts.model,
             effort: opts.effort,
             // A native chat resumed by id predates this HAPI row, so it stays on `grok`.
-            metadataOverrides: { grokCommand: opts.resumeSessionId ? undefined : await resolveNewGrokAlias() },
+            metadataOverrides: { grokCommand: newCommand?.alias },
             reservedSessionId: opts.reservedSessionId
         })
     const { api, session, sessionInfo } = bootstrap
     setControlledByUser(session, startingMode)
+
+    // Session-scoped shell endpoint (local Grok has no HappyServer bridge).
+    const displayLinksLoopback = await startDisplayLinksLoopback(session)
 
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'default'
     let currentModel = opts.model ?? null
@@ -122,7 +130,7 @@ export async function runGrok(opts: {
     try {
         await grokLoop({
             path: workingDirectory,
-            command: bootstrap.metadata.grokCommand,
+            command: newExecutable ?? requireGrokExecutable(bootstrap.metadata.grokCommand),
             hapiSessionId: sessionInfo.id,
             startingMode,
             startedBy,
@@ -158,6 +166,7 @@ export async function runGrok(opts: {
         lifecycle.markCrash(error)
         logger.debug('[grok] Loop error:', error)
     } finally {
+        displayLinksLoopback?.stop()
         const localFailure = sessionRef.current?.localLaunchFailure
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1)

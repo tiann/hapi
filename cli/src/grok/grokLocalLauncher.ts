@@ -5,7 +5,7 @@ import type { PermissionMode } from './types'
 
 export async function grokLocalLauncher(
     session: GrokSession,
-    opts: { command?: string; model?: string; effort?: string }
+    opts: { command: string; model?: string; effort?: string }
 ): Promise<'switch' | 'exit'> {
     const launcher = new BaseLocalLauncher({
         label: 'grok-local',

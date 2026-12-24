@@ -505,8 +505,11 @@ describe('CursorExtensionAdapter with the ACP backend', () => {
 
         const callId = promptMessages.find((message) => message.type === 'tool_call')?.id;
         expect(callId).toMatch(/^call-ask#/);
-        expect(Object.keys(agentState.requests ?? {})).toEqual([callId]);
-        expect(agentState.requests?.[callId!]).toMatchObject({ toolCallId: callId });
+        // The pending request has its own URL-safe key; toolCallId ties it to the card.
+        const requestKeys = Object.keys(agentState.requests ?? {});
+        expect(requestKeys).toHaveLength(1);
+        expect(requestKeys[0]).toMatch(/^call-ask_[0-9a-f-]{36}$/);
+        expect(agentState.requests?.[requestKeys[0]!]).toMatchObject({ toolCallId: callId });
 
         await handlers.get('cursor/task')!({ toolCallId: 'task-a', status: 'running' }, null);
         await handlers.get('cursor/task')!({ toolCallId: 'task-a', status: 'completed' }, null);

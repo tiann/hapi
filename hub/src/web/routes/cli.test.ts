@@ -359,6 +359,129 @@ describe('cli lazy session creation', () => {
         )
     })
 
+    it('strips lifecycleState=archived from POST /cli/sessions create (#2839)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'archive-smuggle',
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'smuggled',
+                    lifecycleStateSince: 1,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateSession).toHaveBeenCalledWith(
+            'archive-smuggle',
+            { path: '/tmp/project' },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            sessionId,
+        )
+    })
+
+    it('retains running lifecycle metadata on POST /cli/sessions create (#2839)', async () => {
+        const getOrCreateSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            getOrCreateSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'running-keep',
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'running',
+                    lifecycleStateSince: 1_700_000_000_000,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(getOrCreateSession).toHaveBeenCalledWith(
+            'running-keep',
+            {
+                path: '/tmp/project',
+                lifecycleState: 'running',
+                lifecycleStateSince: 1_700_000_000_000,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+            sessionId,
+        )
+    })
+
+    it('passes adopt lifecycle metadata through for store sanitiser (#2839)', async () => {
+        const adoptPreallocatedSession = mock(() => ({ id: sessionId }))
+        const app = createApp({
+            adoptPreallocatedSession,
+        } as never)
+
+        const response = await app.request('/cli/sessions', {
+            method: 'POST',
+            headers: {
+                ...authHeaders(),
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                id: sessionId,
+                tag: 'adopt-smuggle',
+                adopt: true,
+                metadata: {
+                    path: '/tmp/project',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli',
+                    archiveReason: 'smuggled',
+                    lifecycleStateSince: 1,
+                },
+            }),
+        })
+
+        expect(response.status).toBe(200)
+        expect(adoptPreallocatedSession).toHaveBeenCalledWith(
+            sessionId,
+            'adopt-smuggle',
+            {
+                path: '/tmp/project',
+                lifecycleState: 'archived',
+                archivedBy: 'cli',
+                archiveReason: 'smuggled',
+                lifecycleStateSince: 1,
+            },
+            null,
+            'default',
+            undefined,
+            undefined,
+            undefined,
+        )
+    })
+
     it('rejects session create with invalid metadata.externalRefs when awareness is enabled', async () => {
         const getOrCreateSession = mock(() => ({ id: sessionId }))
         const app = createApp({

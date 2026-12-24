@@ -6,11 +6,10 @@ import { grokLocalLauncher } from './grokLocalLauncher'
 import { grokRemoteLauncher } from './grokRemoteLauncher'
 import { ApiClient, ApiSessionClient } from '@/lib'
 import type { GrokMode, PermissionMode } from './types'
-import type { GrokCommandAlias } from '@/agent/grokCommand'
 
 interface GrokLoopOptions {
     path: string
-    command?: GrokCommandAlias
+    command: string
     hapiSessionId: string
     startingMode: 'local' | 'remote'
     startedBy: 'runner' | 'terminal'

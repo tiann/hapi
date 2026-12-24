@@ -1,5 +1,6 @@
 package app.hapi.companion.feature.sessions
 
+import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SessionSummaryMetadata
 
@@ -12,21 +13,19 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
 object SessionListFilters {
 
     /**
-     * Dedup identity: `flavor:agentSessionId`, or null when the session has no
-     * agent id. Scoped by flavor — `agentSessionId` is flattened from native
-     * ids and can retain a stale cross-flavor value
-     * (`codexSessionId ?? claudeSessionId ?? …`).
+     * Dedup key from the hub-resolved identity (`nativeIdDedup`), compared
+     * exactly as the hub compares it ([NativeIdDedup.key]). The flattened
+     * `agentSessionId` loses which field it came from, so it cannot tell
+     * whether a row is eligible; null when the row never collapses.
      */
-    fun getSessionDedupKey(session: SessionSummary): String? {
-        val agentId = session.metadata?.agentSessionId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val flavor = session.metadata?.flavor?.takeIf { it.isNotEmpty() } ?: "unknown"
-        return "$flavor:$agentId"
-    }
+    fun getSessionDedupKey(session: SessionSummary): String? =
+        NativeIdDedup.key(session.metadata?.nativeIdDedup)
 
     /**
      * Collapse rows that are multiple views of one agent session (resume
      * chains, reopen supersessions). The winner per dedup key: active session
-     * (it is the live connection) → selected one → explicit pin → recency.
+     * (it is the live connection) → selected one → explicit pin → recency,
+     * skipping members the sidebar would hide while a visible one remains.
      * Keyless sessions pass through untouched.
      */
     fun deduplicateSessionsByAgentId(
@@ -43,8 +42,24 @@ object SessionListFilters {
                 byAgentId.getOrPut(key) { mutableListOf() } += session
             }
         }
-        val winners = byAgentId.values.map { group -> group.sortedWith(winnerOrder(selectedSessionId)).first() }
-        return passthrough + winners
+        // A preferred inactive row the sidebar would hide as an empty stub must
+        // not hide a visible member of its group: the hub keeps both rows, and
+        // the list would otherwise show neither.
+        val result = mutableListOf<SessionSummary>()
+        for (group in byAgentId.values) {
+            val sorted = group.sortedWith(winnerOrder(selectedSessionId))
+            val winner = sorted.firstOrNull { shouldShowSessionInSidebar(it, selectedSessionId) } ?: sorted.first()
+            result += winner
+            // The hub does not merge two live sessions, so no active member
+            // may disappear behind its group's preferred row.
+            for (duplicate in sorted) {
+                if (duplicate === winner) continue
+                if (duplicate.active) {
+                    result += duplicate
+                }
+            }
+        }
+        return passthrough + result
     }
 
     private fun winnerOrder(selectedSessionId: String?): Comparator<SessionSummary> = compareBy(

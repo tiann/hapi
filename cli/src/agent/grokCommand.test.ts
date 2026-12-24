@@ -1,11 +1,17 @@
+import * as childProcess from 'node:child_process'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { getAgentAvailability, getAgentAvailabilityResponse, getSpawnAvailability } from './agentAvailability'
-import { refreshGrokCommandCache, resolveGrokLaunchCommand, resolveNewGrokAlias } from './grokCommand'
+import { join } from 'node:path'
+import spawn from 'cross-spawn'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getAgentAvailability, getAgentAvailabilityResponse } from './agentAvailability'
+import * as launchCommand from './agentLaunchCommand'
+import { resolveNewGrokCommand } from './grokCommand'
+
+vi.mock('node:child_process', { spy: true })
 
 const UNIFIED = 'grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]'
+const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
 let directory: string | undefined
 
 async function envWith(versions: Record<string, string>): Promise<NodeJS.ProcessEnv> {
@@ -19,6 +25,9 @@ async function envWith(versions: Record<string, string>): Promise<NodeJS.Process
 }
 
 afterEach(async () => {
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+    Object.defineProperty(process, 'platform', originalPlatform)
     if (directory) await rm(directory, { recursive: true, force: true })
     directory = undefined
 })
@@ -30,7 +39,7 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
         ['only a unified cursor-agent', { 'cursor-agent': UNIFIED }, 'cursor-agent'],
         ['legacy grok and legacy Cursor', { grok: 'grok 0.2.93', agent: '2026.03.20-abc' }, undefined]
     ])('%s', async (_name, versions, expected) => {
-        expect(await resolveNewGrokAlias(await envWith(versions))).toBe(expected)
+        expect(resolveNewGrokCommand(await envWith(versions))?.alias).toBe(expected)
     })
 
     it.each([
@@ -38,42 +47,37 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
         ['legacy Cursor', '2026.03.20-abc', true]
     ])('lists Cursor for new sessions only when agent is not unified (%s)', async (_name, version, listed) => {
         const env = await envWith({ agent: version })
-        await refreshGrokCommandCache(env)
-        const agents = getAgentAvailabilityResponse(env).agents.map(entry => entry.agent)
-        expect(agents.includes('cursor')).toBe(listed)
-        expect(agents).toContain('grok')
-        // Existing Cursor chats still pass the runner's launch preflight.
+        const probe = vi.spyOn(childProcess, 'spawnSync').mockClear()
+        const listsCursor = () => getAgentAvailabilityResponse(env).agents.some(entry => entry.agent === 'cursor')
+        expect(listsCursor()).toBe(listed)
+        const probes = probe.mock.calls.length
         expect(getAgentAvailability('cursor', env)).toEqual({ agent: 'cursor', available: true })
+        expect(listsCursor()).toBe(listed)
+        // Only alias-only Grok availability probes again; the Cursor answer is kept.
+        expect(probe.mock.calls.length).toBeLessThan(probes * 2)
     })
 
-    it('offers an alias-only Grok Build from the cache, without running it', async () => {
-        const env = await envWith({ agent: UNIFIED })
-        expect(getAgentAvailability('grok', env).available).toBe(false)
-        await refreshGrokCommandCache(env)
-        expect(getAgentAvailability('grok', env)).toEqual({ agent: 'grok', available: true })
+    it('finds the installed alias independently of relative PATH entries', async () => {
+        const { PATH } = await envWith({ agent: UNIFIED })
+        const resolve = vi.spyOn(launchCommand, 'resolveExecutable')
+        expect(getAgentAvailability('grok', { PATH: `./bin:${PATH}` })).toEqual({ agent: 'grok', available: true })
+        expect(resolve).toHaveBeenLastCalledWith('agent', { pathValue: PATH, pathExt: undefined })
+    })
+})
+
+it.each(['exe', 'cmd'])('probes and returns the resolved Windows agent.%s', (extension) => {
+    const executable = `C:\\Program Files\\Grok Build\\agent.${extension}`
+    const resolve = vi.spyOn(launchCommand, 'resolveExecutable').mockImplementation((name) => name === 'agent' ? executable : null)
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    vi.spyOn(process, 'cwd').mockReturnValue('D:\\workspace')
+    vi.stubEnv('comspec', 'C:\\Windows\\System32\\cmd.exe')
+    const probe = extension === 'exe' ? vi.spyOn(childProcess, 'spawnSync') : vi.spyOn(spawn, 'sync')
+    probe.mockClear().mockReturnValue({
+        pid: 1, output: [], stdout: UNIFIED, stderr: '', status: 0, signal: null
     })
 
-    it('forgets the classification when the executable changes', async () => {
-        const env = await envWith({ agent: UNIFIED })
-        await refreshGrokCommandCache(env)
-        await writeFile(join(env.PATH!, 'agent'), "#!/bin/sh\necho '2026.03.20-abc'\n")
-        expect(getAgentAvailability('grok', env).available).toBe(false)
-        expect(await resolveNewGrokAlias(env)).toBeUndefined()
-    })
-
-    it('launches the absolute path and ignores relative PATH entries', async () => {
-        const env = await envWith({ agent: UNIFIED })
-        expect(resolveGrokLaunchCommand('agent', env)).toBe(join(env.PATH!, 'agent'))
-        expect(resolveGrokLaunchCommand('agent', { PATH: relative(process.cwd(), env.PATH!) })).toBe('agent')
-    })
-
-    it.each([
-        ['a new chat may use the alias', {}, undefined, true],
-        ['a legacy row needs grok', { existingSessionId: 'row' }, undefined, false],
-        ['a saved alias is checked itself', { existingSessionId: 'row' }, 'agent' as const, true],
-        ['a native resume needs grok', { resumeSessionId: 'native' }, undefined, false]
-    ])('spawn preflight: %s', async (_name, spawn, saved, available) => {
-        const env = await envWith({ agent: UNIFIED })
-        expect((await getSpawnAvailability('grok', spawn, async () => saved, env)).available).toBe(available)
-    })
+    const pathValue = 'C:\\Program Files\\Grok Build;\\\\host\\share\\bin'
+    expect(resolveNewGrokCommand({ PATH: `\\Tools\\bin;${pathValue}` })).toEqual({ alias: 'agent', executable })
+    expect(resolve).toHaveBeenLastCalledWith('agent', { pathValue, pathExt: expect.any(String) })
+    expect(probe).toHaveBeenCalledExactlyOnceWith(executable, ['--version'], expect.not.objectContaining({ shell: true }))
 })

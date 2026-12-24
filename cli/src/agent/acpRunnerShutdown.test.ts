@@ -48,6 +48,7 @@ vi.mock('@/kimi/loop', () => ({ kimiLoop: harness.loop }))
 vi.mock('@/cursor/loop', () => ({ loop: harness.loop }))
 vi.mock('@/copilot/loop', () => ({ copilotLoop: harness.loop }))
 vi.mock('@/grok/loop', () => ({ grokLoop: harness.loop }))
+vi.mock('@/agent/grokCommand', () => ({ resolveNewGrokCommand: () => ({ executable: '/grok' }) }))
 
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler'
 import { runKimi } from '@/kimi/runKimi'

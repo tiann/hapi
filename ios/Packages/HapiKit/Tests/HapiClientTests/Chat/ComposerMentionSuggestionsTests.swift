@@ -15,8 +15,22 @@ struct ComposerMentionSuggestionsTests {
         SessionSummary(hasConversationContent: content, id: id, active: active, thinking: false,
             activeAt: 0, updatedAt: updated,
             metadata: .init(name: title, path: "/work/project", machineId: "machine-1", flavor: flavor,
-                agentSessionId: agentId, lifecycleState: archived ? "archived" : nil),
+                agentSessionId: agentId, nativeIdDedup: hubIdentity(flavor: flavor, nativeId: agentId),
+                lifecycleState: archived ? "archived" : nil),
             metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0)
+    }
+
+    /// The identity the hub resolves for a row holding `nativeId` in its flavor's field.
+    private func hubIdentity(flavor: String, nativeId: String?) -> NativeIdDedupIdentity? {
+        guard let nativeId else { return nil }
+        var metadata = SessionMetadata(path: "/work/project", host: "h", machineId: "machine-1", flavor: flavor)
+        switch flavor {
+        case "codex": metadata.codexSessionId = nativeId
+        case "kimi": metadata.kimiSessionId = nativeId
+        case "dsh": metadata.dshSessionId = nativeId
+        default: metadata.claudeSessionId = nativeId
+        }
+        return NativeIdDedup.resolve(metadata)
     }
 
     @Test func triggersAtCaretWithWebBoundariesAndMultiwordSearch() {
@@ -92,16 +106,74 @@ struct ComposerMentionSuggestionsTests {
         #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current", limit: 2).count == 2)
     }
 
+    private func piSession(_ id: String, updated: Int, content: Bool, flavor: String?) -> SessionSummary {
+        let metadata = SessionMetadata(path: "/work/project", host: "h", machineId: "machine-1", flavor: flavor, piSessionId: "pi-1")
+        return SessionSummary(hasConversationContent: content, id: id, active: false, thinking: false,
+            activeAt: 0, updatedAt: updated,
+            metadata: .init(name: "Pi history", path: "/work/project", machineId: "machine-1", flavor: flavor,
+                agentSessionId: flavor == "pi" ? "pi-1" : nil, nativeIdDedup: NativeIdDedup.resolve(metadata)),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0)
+    }
+
+    @Test func mentionPoolKeepsPiHistoryWhenFlavorlessEmptyStubWins() {
+        let pool = [piSession("pi-history", updated: 100, content: true, flavor: "pi"),
+                    piSession("flavorless-stub", updated: 200, content: false, flavor: nil)]
+        #expect(NativeIdDedup.key(pool[0].metadata?.nativeIdDedup) == NativeIdDedup.key(pool[1].metadata?.nativeIdDedup))
+        #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id)
+            == ["session:pi-history"])
+    }
+
     @Test func deduplicationPrefersLiveSessionAndScopesNativeIdsByFlavor() {
         let pool = [session("old", title: "Old", updated: 99, agentId: "native"),
                     session("live", title: "Live", active: true, agentId: "native"),
                     session("codex", title: "Codex", agentId: "native", flavor: "codex")]
         #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id)) == ["session:live", "session:codex"])
         #expect(ComposerMentionSuggestions.sessions(pool, query: "Old", excluding: "current").isEmpty)
-        #expect(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "live").map(\.id) == ["session:codex"])
+        #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "live").map(\.id))
+            == ["session:old", "session:codex"])
         let husks = [session("old", title: "Old", agentId: "native"),
                      session("live", active: true, content: false, agentId: "native")]
         #expect(ComposerMentionSuggestions.sessions(husks, query: "old", excluding: "current").isEmpty)
+    }
+
+    @Test func mentionPoolKeepsLiveFlavorlessPeerWhenCurrentCodexRowWinsGroup() {
+        let current = session("current", title: "Current Codex", active: true, updated: 100,
+                              agentId: "thread-1", flavor: "codex")
+        let full = SessionMetadata(path: "/work/project", host: "h", machineId: "machine-1",
+                                   flavor: nil, codexSessionId: "thread-1")
+        let peer = SessionSummary(hasConversationContent: true, id: "live-peer", active: true, thinking: false,
+            activeAt: 0, updatedAt: 200,
+            metadata: .init(name: "Live peer", path: "/work/project", machineId: "machine-1", flavor: nil,
+                agentSessionId: nil, nativeIdDedup: NativeIdDedup.resolve(full)),
+            metadataVersion: 1, agentStateVersion: 1, todosUpdatedAt: 0, pendingRequestsCount: 0)
+
+        #expect(NativeIdDedup.key(current.metadata?.nativeIdDedup) == NativeIdDedup.key(peer.metadata?.nativeIdDedup))
+        #expect(ComposerMentionSuggestions.sessions([current, peer], query: "Live peer", excluding: "current").map(\.id)
+            == ["session:live-peer"])
+    }
+
+    @Test func kimiAndDshRowsWithTheSameIdStayBecauseClientsNeverCollapseThem() {
+        for flavor in ["kimi", "dsh"] {
+            let pool = [session("newer", title: "Newer", updated: 99, agentId: "k", flavor: flavor),
+                        session("older", title: "Older", updated: 1, agentId: "k", flavor: flavor)]
+            #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id))
+                == ["session:newer", "session:older"])
+        }
+    }
+
+    @Test func idsThatDifferOnlyInUnicodeNormalizationStayApart() {
+        let pool = [session("composed", title: "Composed", updated: 99, agentId: "caf\u{E9}"),
+                    session("decomposed", title: "Decomposed", updated: 1, agentId: "cafe\u{301}")]
+        #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id))
+            == ["session:composed", "session:decomposed"])
+    }
+
+    @Test func rowsWithoutTheHubIdentityNeverCollapse() {
+        var stripped = session("stripped", title: "Stripped", updated: 99, agentId: "native")
+        stripped.metadata?.nativeIdDedup = nil
+        let pool = [stripped, session("kept", title: "Kept", agentId: "native")]
+        #expect(Set(ComposerMentionSuggestions.sessions(pool, query: "", excluding: "current").map(\.id))
+            == ["session:stripped", "session:kept"])
     }
 
     @Test func fileSerializationFollowsAgentSyntaxAndDeduplicates() {

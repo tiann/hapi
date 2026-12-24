@@ -670,3 +670,33 @@ it('aborts an abandoned recovery and ignores its late credential response', asyn
     expect(h.getAuthCount()).toBe(1)
     unmount()
 })
+
+describe('useAuth Cloudflare Access source', () => {
+    it('logs in silently', async () => {
+        h.setAuthenticateImpl(async () => ({ token: 'cf-token', user: { id: 'u1' } }))
+        const source = { type: 'cloudflareAccess' as const }
+        const { result } = renderHook(() => useAuth(source, 'https://hub.test'))
+        await waitFor(() => expect(result.current.token).toBe('cf-token'))
+        expect(result.current.error).toBeNull()
+    })
+
+    it('falls back to the login prompt state when Access is rejected', async () => {
+        h.setAuthenticateImpl(async () => { throw new h.MockApiError('Auth failed', 401) })
+        const source = { type: 'cloudflareAccess' as const }
+        const { result } = renderHook(() => useAuth(source, 'https://hub.test'))
+        await waitFor(() => expect(result.current.isLoading).toBe(false))
+        expect(result.current.token).toBeNull()
+        expect(result.current.connectionError).toBeNull()
+    })
+
+    it('ends at the login prompt state, without retries, on a network failure', async () => {
+        h.setAuthenticateImpl(async () => { throw new TypeError('Failed to fetch') })
+        const source = { type: 'cloudflareAccess' as const }
+        const { result } = renderHook(() => useAuth(source, 'https://hub.test'))
+        await waitFor(() => expect(result.current.isLoading).toBe(false))
+        expect(result.current.token).toBeNull()
+        expect(result.current.connectionError).toBeNull()
+        expect(result.current.error).toBe('Failed to fetch')
+        expect(h.getAuthCount()).toBe(1)
+    })
+})

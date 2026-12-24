@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
+import { chmod, mkdir, rm, stat, symlink, truncate, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
@@ -47,6 +47,26 @@ describe('file RPC handlers', () => {
         expect(parsed.modified).toBe(expectedStats.mtime.getTime())
     })
 
+    it('marks rejected traversal as outside-workspace', async () => {
+        const response = await rpc.handleRequest({
+            method: 'session-test:readFile',
+            params: JSON.stringify({ path: '../outside.png', maxBytes: 1024 })
+        })
+        const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+        expect(parsed.success).toBe(false)
+        expect(parsed.reason).toBe('outside-workspace')
+    })
+    it('returns a structured not-found reason for missing files', async () => {
+        const response = await rpc.handleRequest({
+            method: 'session-test:readFile',
+            params: JSON.stringify({ path: 'missing.png', maxBytes: 1024 })
+        })
+        const parsed = JSON.parse(response) as { success: boolean; error?: string; reason?: string }
+
+        expect(parsed.success).toBe(false)
+        expect(parsed.reason).toBe('not-found')
+    })
     it('rejects bounded reads before loading an oversized file', async () => {
         const filePath = join(rootDir, 'large.png')
         await writeFile(filePath, Buffer.alloc(32))
@@ -55,10 +75,12 @@ describe('file RPC handlers', () => {
             method: 'session-test:readFile',
             params: JSON.stringify({ path: 'large.png', maxBytes: 16 })
         })
-        const parsed = JSON.parse(response) as { success: boolean; error?: string }
+        const parsed = JSON.parse(response) as { success: boolean; error?: string; reason?: string; size?: number }
 
         expect(parsed.success).toBe(false)
         expect(parsed.error).toContain('too large')
+        expect(parsed.reason).toBe('too-large')
+        expect(parsed.size).toBe(32)
     })
 
     it('rejects bounded reads of non-regular files', async () => {
@@ -69,10 +91,11 @@ describe('file RPC handlers', () => {
             method: 'session-test:readFile',
             params: JSON.stringify({ path: 'directory.png', maxBytes: 1024 })
         })
-        const parsed = JSON.parse(response) as { success: boolean; error?: string }
+        const parsed = JSON.parse(response) as { success: boolean; error?: string; reason?: string; size?: number }
 
         expect(parsed.success).toBe(false)
         expect(parsed.error).toContain('regular file')
+        expect(parsed.reason).toBe('not-regular-file')
     })
 
     it('keeps bounded reads within the limit when the file is sparse and oversized', async () => {
@@ -84,10 +107,12 @@ describe('file RPC handlers', () => {
             method: 'session-test:readFile',
             params: JSON.stringify({ path: 'growth.png', maxBytes: 16 })
         })
-        const parsed = JSON.parse(response) as { success: boolean; error?: string }
+        const parsed = JSON.parse(response) as { success: boolean; error?: string; reason?: string; size?: number }
 
         expect(parsed.success).toBe(false)
         expect(parsed.error).toContain('too large')
+        expect(parsed.reason).toBe('too-large')
+        expect(parsed.size).toBe(32)
     })
 
     it('does not follow a symlink to a non-regular target for bounded reads', async () => {
@@ -104,10 +129,11 @@ describe('file RPC handlers', () => {
             method: 'session-test:readFile',
             params: JSON.stringify({ path: 'linked.png', maxBytes: 1024 })
         })
-        const parsed = JSON.parse(response) as { success: boolean; error?: string }
+        const parsed = JSON.parse(response) as { success: boolean; error?: string; reason?: string; size?: number }
 
         expect(parsed.success).toBe(false)
         expect(parsed.error).toContain('regular file')
+        expect(parsed.reason).toBe('not-regular-file')
     })
 
     it('rejects bounded reads through a symlink to an outside regular file', async () => {
@@ -132,10 +158,190 @@ describe('file RPC handlers', () => {
                 method: 'session-test:readFile',
                 params: JSON.stringify({ path: 'linked-secret.png', maxBytes: 1024 })
             })
-            const parsed = JSON.parse(response) as { success: boolean; error?: string }
+            const parsed = JSON.parse(response) as { success: boolean; error?: string; reason?: string; size?: number }
 
             expect(parsed.success).toBe(false)
             expect(parsed.error).toContain('outside')
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    it('blocks a missing file behind a symlink that leaves the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-outside-missing')
+        const link = join(rootDir, 'linked-dir')
+
+        try {
+            await symlink(outsideDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'linked-dir/missing.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The nearest existing ancestor resolves outside the workspace, so a file created there
+            // stays blocked; offering Retry for it would be misleading.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    it('blocks a dangling symlink to a missing file outside the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-dangling')
+        const link = join(rootDir, 'dangling.png')
+        const missingOutside = join(outsideDir, 'never-created.png')
+
+        try {
+            if (process.platform === 'win32') {
+                await symlink(missingOutside, link, 'file')
+            } else {
+                await symlink(missingOutside, link)
+            }
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'dangling.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The link's destination is outside the workspace, so creating it would stay blocked.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    // A prefix the account can see but not traverse fails the whole resolution with EACCES; the
+    // nearest resolvable ancestor still says the file would live outside the workspace.
+    const cannotProduceEacces = process.platform === 'win32'
+        || (typeof process.getuid === 'function' && process.getuid() === 0)
+    it.skipIf(cannotProduceEacces)('blocks a file behind a link target it cannot traverse', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-eacces')
+        const secretDir = join(outsideDir, 'secret')
+        const link = join(rootDir, 'denied')
+
+        try {
+            await mkdir(secretDir)
+            await writeFile(join(secretDir, 'chart.png'), 'secret')
+            await symlink(secretDir, link, 'dir')
+            await chmod(secretDir, 0o000)
+
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'denied/chart.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // Granting filesystem access would still leave the image outside the workspace.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await chmod(secretDir, 0o755).catch(() => undefined)
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    it.skipIf(cannotProduceEacces)('blocks an image link whose own destination cannot be traversed', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-eacces-link')
+        const secretDir = join(outsideDir, 'secret')
+        const link = join(rootDir, 'linked.png')
+
+        try {
+            await mkdir(secretDir)
+            await writeFile(join(secretDir, 'chart.png'), 'secret')
+            await symlink(join(secretDir, 'chart.png'), link)
+            await chmod(secretDir, 0o000)
+
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'linked.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The link itself resolves inside the workspace, but its destination does not.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await chmod(secretDir, 0o755).catch(() => undefined)
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    it('blocks a missing file behind a dangling directory symlink that leaves the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-dangling-dir')
+        const missingOutsideDir = join(outsideDir, 'never-created')
+        const link = join(rootDir, 'linkDir')
+
+        try {
+            // Create the link while its target exists, then remove the target: the directory link
+            // stays dangling and its destination remains outside the workspace.
+            await mkdir(missingOutsideDir)
+            await symlink(missingOutsideDir, link, process.platform === 'win32' ? 'junction' : 'dir')
+            await rm(missingOutsideDir, { recursive: true, force: true })
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'linkDir/missing.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The dangling directory link points outside, so the child would be created there;
+            // skipping the link and reporting not-found would offer a retry that cannot succeed.
+            expect(parsed.reason).toBe('outside-workspace')
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    it('blocks a child beneath a symlink to a file outside the workspace', async () => {
+        const outsideDir = await createTempDir('hapi-file-handler-enotdir')
+        const outsideFile = join(outsideDir, 'secret.txt')
+        const link = join(rootDir, 'filelink.png')
+
+        try {
+            await writeFile(outsideFile, 'secret')
+            if (process.platform === 'win32') {
+                await symlink(outsideFile, link, 'file')
+            } else {
+                await symlink(outsideFile, link)
+            }
+        } catch {
+            await rm(outsideDir, { recursive: true, force: true })
+            return
+        }
+
+        try {
+            const response = await rpc.handleRequest({
+                method: 'session-test:readFile',
+                params: JSON.stringify({ path: 'filelink.png/child.png', maxBytes: 1024 })
+            })
+            const parsed = JSON.parse(response) as { success: boolean; reason?: string }
+
+            expect(parsed.success).toBe(false)
+            // The link prefix already leaves the workspace, so the untraversable child is a blocked
+            // path rather than a file the reader could create by retrying.
+            expect(parsed.reason).toBe('outside-workspace')
         } finally {
             await rm(outsideDir, { recursive: true, force: true })
         }

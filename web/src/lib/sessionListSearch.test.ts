@@ -278,3 +278,40 @@ describe('sessionMatchesQuery multi-word inclusion (shared callers)', () => {
         expect(sessionMatchesQuery(session, 'home assistant', 'oos')).toBe(false)
     })
 })
+
+describe('attached PR search', () => {
+    const prRef = {
+        kind: 'github_pr' as const,
+        repo: 'tiann/hapi',
+        number: 2831,
+        url: 'https://github.com/tiann/hapi/pull/2831',
+        role: 'primary' as const,
+    }
+
+    it('matches the PR number, #number and owner/repo#number', () => {
+        const session = makeSession({
+            id: 'pr-session',
+            metadata: { path: '/work/x', name: 'Unrelated title', externalRefs: [prRef] },
+        })
+        expect(sessionMatchesQuery(session, '2831', 'oos')).toBe(true)
+        expect(sessionMatchesQuery(session, '#2831', 'oos')).toBe(true)
+        expect(sessionMatchesQuery(session, 'tiann/hapi#2831', 'oos')).toBe(true)
+        expect(sessionMatchesQuery(session, '2832', 'oos')).toBe(false)
+    })
+
+    it('ranks the PR hit above an incidental digit run in the id', () => {
+        const withPr = makeSession({
+            id: 'aaaa',
+            updatedAt: 1,
+            metadata: { path: '/work/a', name: 'a', externalRefs: [prRef] },
+        })
+        const idOnly = makeSession({
+            id: 'ab2831cd',
+            updatedAt: 9_000,
+            metadata: { path: '/work/b', name: 'b' },
+        })
+        const index = buildSessionSearchScoreIndex([idOnly, withPr], '2831', () => 'oos')
+        const ranked = sortSessionsBySearchRelevance([idOnly, withPr], index)
+        expect(ranked.map((s) => s.id)).toEqual(['aaaa', 'ab2831cd'])
+    })
+})

@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger'
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard'
-import { needsWindowsShell, resolveGrokLaunchCommand } from '@/agent/grokCommand'
+import { grokSubprocess } from '@/agent/grokCommand'
 import type { PermissionMode } from './types'
 import { assertSafeWindowsShellArg } from './utils/windowsShellArgs'
 
@@ -37,23 +37,21 @@ export function buildGrokLocalArgs(opts: GrokLocalOptions): string[] {
 }
 
 export async function grokLocal(opts: GrokLocalOptions & {
-    command?: string
+    command: string
     path: string
     abort: AbortSignal
 }): Promise<void> {
     const args = buildGrokLocalArgs(opts)
 
-    const command = resolveGrokLaunchCommand(opts.command)
-
     logger.debug(`[GrokLocal] Spawning grok with args: ${JSON.stringify(args)}`)
 
     await spawnWithTerminalGuard({
-        command,
+        command: opts.command,
         args,
         cwd: opts.path,
         env: process.env,
         signal: opts.abort,
-        shell: needsWindowsShell(command),
+        spawnProcess: grokSubprocess(opts.command).spawn,
         logLabel: 'GrokLocal',
         spawnName: 'grok',
         installHint: 'Grok Build CLI (https://docs.x.ai/build/overview)',

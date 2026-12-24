@@ -2,14 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentSelection } from '@/ui/selectAgent'
 import type { CommandContext } from './types'
 
-const { getCliArgsMock, resolveCommandMock, selectAgentMock, ensureLoopbackProxyBypassMock, isBunCompiledMock, ensureRuntimeAssetsMock, runMock } = vi.hoisted(() => ({
+const {
+    getCliArgsMock,
+    resolveCommandMock,
+    selectAgentMock,
+    ensureLoopbackProxyBypassMock,
+    isBunCompiledMock,
+    ensureRuntimeAssetsMock,
+    runMock,
+    clearInheritedCursorOriginMock,
+} = vi.hoisted(() => ({
     getCliArgsMock: vi.fn<() => string[]>(),
     resolveCommandMock: vi.fn(),
     selectAgentMock: vi.fn<() => Promise<AgentSelection>>(),
     ensureLoopbackProxyBypassMock: vi.fn(),
     isBunCompiledMock: vi.fn(() => false),
     ensureRuntimeAssetsMock: vi.fn(async () => {}),
-    runMock: vi.fn<(_: CommandContext) => Promise<void>>(async () => {})
+    runMock: vi.fn<(_: CommandContext) => Promise<void>>(async () => {}),
+    clearInheritedCursorOriginMock: vi.fn(),
 }))
 
 vi.mock('@/utils/cliArgs', () => ({ getCliArgs: getCliArgsMock }))
@@ -19,6 +29,9 @@ vi.mock('@/runtime/assets', () => ({ ensureRuntimeAssets: ensureRuntimeAssetsMoc
 vi.mock('@/projectPath', () => ({ isBunCompiled: isBunCompiledMock }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 vi.mock('@/utils/proxyEnv', () => ({ ensureLoopbackProxyBypass: ensureLoopbackProxyBypassMock }))
+vi.mock('@/agent/cursorOriginEnv', () => ({
+    clearInheritedCursorOrigin: clearInheritedCursorOriginMock,
+}))
 
 import { runCli } from './runCli'
 
@@ -62,6 +75,8 @@ describe('CLI entrypoint', () => {
         expect(selectAgentMock).not.toHaveBeenCalled()
         expect(ensureRuntimeAssetsMock).not.toHaveBeenCalled()
         expect(runMock).not.toHaveBeenCalled()
+        // Must not load hapiSessionEnv (Configuration mkdir) for help/version.
+        expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
     })
 
     it.each(['claude', 'codex', 'pi'] as const)('dispatches a selected %s exactly like an explicit command', async (agent) => {
@@ -105,6 +120,7 @@ describe('CLI entrypoint', () => {
             order.push('compiled')
             return true
         })
+        clearInheritedCursorOriginMock.mockImplementationOnce(() => { order.push('clear-origin') })
         ensureRuntimeAssetsMock.mockImplementationOnce(async () => {
             expect(process.env.DEV).toBe('false')
             order.push('assets')
@@ -113,7 +129,7 @@ describe('CLI entrypoint', () => {
 
         try {
             await runCli()
-            expect(order).toEqual(['command', 'proxy', 'compiled', 'assets', 'run'])
+            expect(order).toEqual(['command', 'proxy', 'compiled', 'clear-origin', 'assets', 'run'])
         } finally {
             if (originalDev === undefined) delete process.env.DEV
             else process.env.DEV = originalDev
@@ -122,7 +138,39 @@ describe('CLI entrypoint', () => {
             isBunCompiledMock.mockReset()
             ensureRuntimeAssetsMock.mockReset()
             runMock.mockReset()
+            clearInheritedCursorOriginMock.mockReset()
         }
+    })
+
+    it('clears inherited Cursor origin for wrapped-session commands', async () => {
+        getCliArgsMock.mockReturnValue(['claude'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).toHaveBeenCalledOnce()
+        expect(runMock).toHaveBeenCalledOnce()
+    })
+
+    it.each(['mcp', 'display-links'] as const)(
+        'does not clear Cursor origin for %s (stamp consumers inherit it)',
+        async (commandName) => {
+            getCliArgsMock.mockReturnValue([commandName])
+            await runCli()
+            expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
+            expect(runMock).toHaveBeenCalledOnce()
+        },
+    )
+
+    it('preserves Cursor origin for doctor inline-media so the visible chat stays selected', async () => {
+        getCliArgsMock.mockReturnValue(['doctor', 'inline-media'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).not.toHaveBeenCalled()
+        expect(runMock).toHaveBeenCalledOnce()
+    })
+
+    it('still clears inherited Cursor origin for other doctor commands', async () => {
+        getCliArgsMock.mockReturnValue(['doctor'])
+        await runCli()
+        expect(clearInheritedCursorOriginMock).toHaveBeenCalledOnce()
+        expect(runMock).toHaveBeenCalledOnce()
     })
 
     it.each(['unknown', '--yolo', '--resume', 'a prompt'])('rejects %s instead of starting Claude', async (arg) => {

@@ -1,13 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
-import crossSpawn from 'cross-spawn';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
 } from '@hapi/protocol/agentCliSpawnLease';
 import { resolveHapiHomeDir } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { ACP_REQUEST_ABORT_REASON } from '@/agent/types';
 import { killProcessByChildProcess } from '@/utils/process';
 import { GEMINI_MODEL_PRESETS } from '@hapi/protocol';
 import {
@@ -17,7 +15,7 @@ import {
     registerActiveAcpTransport,
     unregisterActiveAcpTransport
 } from './agentCliGuard';
-import { matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
+import { isNoiseStderrLine, matchesAcpHttp2Cancel, matchesAcpRetryBackoff } from './acpStderrErrors';
 
 /** Marks transport-level failures whose request outcome is unknown (unlike an
  * explicit JSON-RPC error response). */
@@ -57,7 +55,7 @@ interface JsonRpcResponse {
     };
 }
 
-type RequestHandler = (params: unknown, requestId: string | number | null) => Promise<unknown>;
+type RequestHandler = (params: unknown, requestId: string | number | null, signal?: AbortSignal) => Promise<unknown>;
 
 export type AcpStderrErrorType = 'rate_limit' | 'model_not_found' | 'authentication' | 'quota_exceeded' | 'unknown';
 
@@ -68,23 +66,14 @@ export type AcpStderrError = {
 };
 
 /** @internal Exported for regression tests. */
-export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string, command?: string): SpawnOptions {
+export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string): SpawnOptions {
     return {
         env,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        // An existing absolute executable needs no shell; one would split its
-        // path or arguments on spaces and metacharacters.
-        shell: process.platform === 'win32' && !(command && isAbsolute(command) && existsSync(command)),
+        shell: process.platform === 'win32',
         windowsHide: process.platform === 'win32'
     };
-}
-
-/** cross-spawn also runs `.cmd` shims without a shell, escaping their arguments. */
-function spawnAcp(command: string, args: string[], env?: Record<string, string>, cwd?: string): ChildProcessWithoutNullStreams {
-    const options = buildAcpStdioSpawnOptions(env, cwd, command);
-    const run = process.platform === 'win32' && !options.shell ? crossSpawn : spawn;
-    return run(command, args, options) as ChildProcessWithoutNullStreams;
 }
 
 export class AcpStdioTransport {
@@ -97,7 +86,8 @@ export class AcpStdioTransport {
         reject: (error: Error) => void;
         rejectDispatched: (error: Error) => void;
     }>();
-    private readonly requestHandlers = new Map<string, RequestHandler>();
+    private readonly requestHandlers = new Map<string, { handler: RequestHandler; cancellable: boolean }>();
+    private readonly inboundRequests = new Map<string | number, AbortController>();
     private notificationHandler: ((method: string, params: unknown) => void) | null = null;
     private stderrErrorHandler: ((error: AcpStderrError) => void) | null = null;
     private buffer = '';
@@ -126,6 +116,7 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        spawnProcess?: typeof spawn;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
         if (shouldGuardAgentCli) {
@@ -133,8 +124,12 @@ export class AcpStdioTransport {
             try {
                 registerActiveAcpTransport();
                 try {
-                    const child = spawnAcp(options.command, options.args ?? [], options.env, options.cwd);
-                    return new AcpStdioTransport(child, true, options.command);
+                    const process = spawn(
+                        options.command,
+                        options.args ?? [],
+                        buildAcpStdioSpawnOptions(options.env, options.cwd)
+                    ) as ChildProcessWithoutNullStreams;
+                    return new AcpStdioTransport(process, true, options.command);
                 } catch (error) {
                     unregisterActiveAcpTransport();
                     throw error;
@@ -144,8 +139,14 @@ export class AcpStdioTransport {
             }
         }
 
-        const child = spawnAcp(options.command, options.args ?? [], options.env, options.cwd);
-        return new AcpStdioTransport(child, false, options.command);
+        const spawnOptions = buildAcpStdioSpawnOptions(options.env, options.cwd);
+        if (options.spawnProcess) spawnOptions.shell = false;
+        const process = (options.spawnProcess ?? spawn)(
+            options.command,
+            options.args ?? [],
+            spawnOptions
+        ) as ChildProcessWithoutNullStreams;
+        return new AcpStdioTransport(process, false, options.command);
     }
 
     private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {
@@ -272,8 +273,8 @@ export class AcpStdioTransport {
         this.stderrErrorHandler = handler;
     }
 
-    registerRequestHandler(method: string, handler: RequestHandler): void {
-        this.requestHandlers.set(method, handler);
+    registerRequestHandler(method: string, handler: RequestHandler, { cancellable = false } = {}): void {
+        this.requestHandlers.set(method, { handler, cancellable });
     }
 
     /** Default timeout for requests in milliseconds (2 minutes) */
@@ -508,6 +509,25 @@ export class AcpStdioTransport {
                 });
                 return;
             }
+            if (message.method === '$/cancel_request') {
+                const params = message.params as { requestId?: unknown } | null | undefined;
+                const id = params?.requestId;
+                if (typeof id === 'number' || typeof id === 'string') {
+                    const request = this.inboundRequests.get(id);
+                    if (request && !request.signal.aborted) {
+                        request.abort(ACP_REQUEST_ABORT_REASON.agentCancelled);
+                        // ACP cancellation still requires a response to the original
+                        // request. The aborted handler cannot send a second reply.
+                        if (this.isAlive()) {
+                            this.writePayload({
+                                jsonrpc: '2.0',
+                                id,
+                                error: { code: -32800, message: 'Request cancelled' }
+                            } satisfies JsonRpcResponse);
+                        }
+                    }
+                }
+            }
             this.notificationHandler?.(message.method, message.params ?? null);
             return;
         }
@@ -518,8 +538,12 @@ export class AcpStdioTransport {
     }
 
     private async handleIncomingRequest(request: JsonRpcRequest): Promise<void> {
-        const handler = this.requestHandlers.get(request.method);
-        if (!handler) {
+        if (this.closed) {
+            logger.debug('[ACP] Ignoring inbound request on a closed connection', { id: request.id });
+            return;
+        }
+        const registration = this.requestHandlers.get(request.method);
+        if (!registration) {
             this.writePayload({
                 jsonrpc: '2.0',
                 id: request.id,
@@ -531,14 +555,28 @@ export class AcpStdioTransport {
             return;
         }
 
+        const id = request.id;
+        const controller = registration.cancellable && (typeof id === 'number' || typeof id === 'string')
+            ? new AbortController()
+            : undefined;
+        if (controller && id !== null) {
+            if (this.inboundRequests.has(id)) {
+                logger.debug('[ACP] Ignoring duplicate inbound request id', { id });
+                return;
+            }
+            this.inboundRequests.set(id, controller);
+        }
+
         try {
-            const result = await handler(request.params ?? null, request.id ?? null);
+            const result = await registration.handler(request.params ?? null, id ?? null, controller?.signal);
+            if (controller?.signal.aborted) return;
             this.writePayload({
                 jsonrpc: '2.0',
                 id: request.id,
                 result
             } satisfies JsonRpcResponse);
         } catch (error) {
+            if (controller?.signal.aborted) return;
             this.writePayload({
                 jsonrpc: '2.0',
                 id: request.id,
@@ -547,6 +585,8 @@ export class AcpStdioTransport {
                     message: error instanceof Error ? error.message : 'Internal error'
                 }
             } satisfies JsonRpcResponse);
+        } finally {
+            if (controller && id !== null) this.inboundRequests.delete(id);
         }
     }
 
@@ -596,6 +636,8 @@ export class AcpStdioTransport {
 
         this.closed = true;
         this.closeError = error;
+        for (const request of this.inboundRequests.values()) request.abort(ACP_REQUEST_ABORT_REASON.connectionClosed);
+        this.inboundRequests.clear();
         this.rejectAllPending(error);
     }
 
@@ -666,6 +708,14 @@ export class AcpStdioTransport {
         }
 
         const lowerText = text.toLowerCase();
+
+        // Noise before any keyword rule. Chromium's own log lines carry level
+        // words (ERROR) and status codes in their message part and would read
+        // as an authentication failure or a missing model; a bare `Error:` has
+        // no message at all. Neither says anything about the agent's request.
+        if (isNoiseStderrLine(text)) {
+            return 'none';
+        }
 
         // Cursor rejects `--model` / config ids with this exact stderr shape.
         // Require at least one non-space after the colon so a split before the

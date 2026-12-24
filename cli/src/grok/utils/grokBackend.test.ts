@@ -16,7 +16,8 @@ import {
     buildGrokAgentArgs,
     createGrokBackend,
     formatGrokError,
-    isGrokBuildAuxiliaryQuotaError
+    isGrokBuildAuxiliaryQuotaError,
+    isGrokToolErrorDiagnostic
 } from './grokBackend'
 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -56,8 +57,6 @@ describe('buildGrokAgentArgs', () => {
         setWindowsPlatform()
 
         expect(() => buildGrokAgentArgs({ cwd: 'C:\\repo&whoami' })).toThrow('Invalid cwd')
-        // A resolved executable is spawned without a shell, so the path stays one argument.
-        expect(buildGrokAgentArgs({ cwd: 'C:\\repo&whoami', command: '/usr/bin/agent' })).toContain('C:\\repo&whoami')
         expect(() => buildGrokAgentArgs({
             cwd: 'C:\\repo',
             model: 'grok|whoami'
@@ -75,7 +74,7 @@ describe('createGrokBackend', () => {
     })
 
     it('concatenates ACP text chunks as deltas instead of overlap-deduping them', () => {
-        createGrokBackend({ cwd: '/tmp/project', model: 'grok-4.6' })
+        createGrokBackend({ command: '/opt/grok/bin/grok', cwd: '/tmp/project', model: 'grok-4.6' })
         expect(constructorCalls).toHaveLength(1)
         expect(constructorCalls[0]?.textChunkMode).toBe('delta')
         expect(constructorCalls[0]?.flavor).toBe('grok')
@@ -92,6 +91,14 @@ describe('formatGrokError', () => {
     it('turns ACP auth failures into an actionable login hint', () => {
         expect(formatGrokError(new Error('Authentication required: no auth method id provided')))
             .toContain('grok login --device-auth')
+    })
+
+    it.each([
+        ['/opt/unified/cursor-agent', '`cursor-agent login`'],
+        ['C:\\Grok Build\\agent.cmd', '`agent login`'],
+        ['/opt/grok/bin/grok', '`grok login --device-auth`']
+    ])('names the installed command %s in the login hint', (command, hint) => {
+        expect(formatGrokError(new Error('Authentication required'), command)).toContain(hint)
     })
 
     it('preserves unrelated Grok errors', () => {
@@ -124,5 +131,23 @@ describe('isGrokBuildAuxiliaryQuotaError', () => {
             'status=402 Payment Required model_id=grok-4.5 spending-limit',
             'grok-4.5'
         )).toBe(false)
+    })
+})
+
+describe('isGrokToolErrorDiagnostic', () => {
+    it.each([
+        'ERROR tool_error file not found',
+        '2026-11-27T07:00:00.000000Z ERROR tool_error: command failed',
+        '[31mERROR[0m tool_error file not found'
+    ])('recognizes %j', (line) => {
+        expect(isGrokToolErrorDiagnostic(line)).toBe(true)
+    })
+
+    it.each([
+        'ERROR stream failed',
+        'WARN tool_error retrying',
+        'API request failed after ERROR tool_error'
+    ])('leaves %j visible', (line) => {
+        expect(isGrokToolErrorDiagnostic(line)).toBe(false)
     })
 })

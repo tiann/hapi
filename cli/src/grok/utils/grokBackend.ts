@@ -1,5 +1,6 @@
+import { win32 } from 'node:path'
 import { AcpSdkBackend } from '@/agent/backends/acp'
-import { needsWindowsShell, resolveGrokLaunchCommand } from '@/agent/grokCommand'
+import { grokSubprocess, requireGrokExecutable } from '@/agent/grokCommand'
 import { assertSafeWindowsShellArg } from './windowsShellArgs'
 
 const ANSI_SGR_PATTERN = /\u001b\[[0-9;]*m/g
@@ -18,9 +19,8 @@ function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
     return result
 }
 
-export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string; command?: string }): string[] {
-    // A directly spawned executable takes any workspace path as one argument.
-    if (needsWindowsShell(opts.command ?? 'grok')) assertSafeWindowsShellArg(opts.cwd, 'cwd')
+export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?: string }): string[] {
+    assertSafeWindowsShellArg(opts.cwd, 'cwd')
     if (opts.model) assertSafeWindowsShellArg(opts.model, 'model')
     if (opts.effort) assertSafeWindowsShellArg(opts.effort, 'effort')
 
@@ -44,11 +44,12 @@ export function createGrokBackend(opts: {
     model?: string
     effort?: string
 }): AcpSdkBackend {
-    const command = resolveGrokLaunchCommand(opts.command)
+    const command = opts.command ?? requireGrokExecutable()
     return new AcpSdkBackend({
         command,
-        args: buildGrokAgentArgs({ ...opts, command }),
+        args: buildGrokAgentArgs(opts),
         env: filterEnv(process.env),
+        spawnProcess: grokSubprocess(command).spawn,
         // Grok ACP emits true agent_message_chunk deltas. Default overlap
         // dedupe treats a later "0" after "300" as an already-buffered suffix
         // and drops it, so the hub stores 300 instead of 3000.
@@ -57,10 +58,13 @@ export function createGrokBackend(opts: {
     })
 }
 
-export function formatGrokError(error: unknown): string {
+export function formatGrokError(error: unknown, command = 'grok'): string {
     const message = stripAnsi(error instanceof Error ? error.message : String(error))
     if (/authentication required|no auth method id provided/i.test(message)) {
-        return 'Grok authentication required. Run `grok login --device-auth` (or `agent login` if Grok Build is installed as `agent`) on this machine, or configure XAI_API_KEY.'
+        // win32.parse accepts both separators, so it names a POSIX path too.
+        const { name } = win32.parse(command)
+        const login = name === 'agent' || name === 'cursor-agent' ? `${name} login` : 'grok login --device-auth'
+        return `Grok authentication required. Run \`${login}\` on this machine, or configure XAI_API_KEY.`
     }
     return message
 }
@@ -82,4 +86,13 @@ export function isGrokBuildAuxiliaryQuotaError(
     return /(?:status\s*=\s*)?402\s+Payment Required/i.test(message)
         && /model_id\s*=\s*grok-build\b/i.test(message)
         && /(?:spending-limit|run out of credits|need a Grok subscription)/i.test(message)
+}
+
+/**
+ * Grok logs tool failures to stderr as `ERROR tool_error ...` lines, which can
+ * follow a call that already succeeded (#2619). Tool status reaches the chat
+ * through ACP tool updates, so these lines are log-only.
+ */
+export function isGrokToolErrorDiagnostic(value: string): boolean {
+    return /^(?:\d{4}-\d{2}-\d{2}T\S+\s+)?ERROR\s+tool_error\b/.test(stripAnsi(value).trim())
 }

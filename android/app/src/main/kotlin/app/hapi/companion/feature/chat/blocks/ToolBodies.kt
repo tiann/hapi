@@ -108,11 +108,11 @@ internal fun ToolCallBody(tool: ChatToolCall, basePath: String?, modifier: Modif
 
 @Composable
 private fun QuestionToolBody(tool: ChatToolCall) {
-    // Compose test effects can resume on a worker. Keep CPU work off-main,
-    // but publish every resulting state change on Android's main thread.
+    // Keep CPU work off-main and return straight to the main thread to publish.
+    // Resuming the effect between the two hops could drop the update when
+    // several of these start in the same frame under the Compose test clock.
     val details by produceState<QuestionToolDetails?>(null, tool) {
-        val prepared = withContext(Dispatchers.Default) { questionToolDetails(tool) }
-        withContext(Dispatchers.Main.immediate) { value = prepared }
+        withContext(Dispatchers.Main.immediate) { value = withContext(Dispatchers.Default) { questionToolDetails(tool) } }
     }
     val prepared = details
     if (prepared == null) {
@@ -257,9 +257,10 @@ private fun GenericJsonInput(input: JsonElement?) {
         input is JsonPrimitive && input.isString -> ToolTextContent(code = input.content, language = null)
         else -> {
             val text by produceState<String?>(null, input) {
-                withContext(Dispatchers.Main.immediate) { value = null }
-                val prepared = withContext(Dispatchers.Default) { prettyJson(input) }
-                withContext(Dispatchers.Main.immediate) { value = prepared }
+                withContext(Dispatchers.Main.immediate) {
+                    value = null
+                    value = withContext(Dispatchers.Default) { prettyJson(input) }
+                }
             }
             text?.let { ToolTextContent(code = it, language = "json") }
         }
@@ -334,8 +335,7 @@ private fun ToolResultSection(tool: ChatToolCall) {
     }
     val isError = tool.state == "error"
     val rendering by produceState<ResultRendering?>(null, tool) {
-        val prepared = withContext(Dispatchers.Default) { resultRendering(tool) }
-        withContext(Dispatchers.Main.immediate) { value = prepared }
+        withContext(Dispatchers.Main.immediate) { value = withContext(Dispatchers.Default) { resultRendering(tool) } }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
