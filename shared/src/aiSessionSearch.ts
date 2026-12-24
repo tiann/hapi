@@ -24,6 +24,14 @@ export const AI_SEARCH_DEFAULT_LIMIT = 15
 export const AI_SEARCH_MAX_LIMIT = 50
 export const AI_SEARCH_MAX_QUERY_CHARACTERS = 500
 export const AI_SEARCH_DEFAULT_TIMEOUT_MS = 45_000
+/** Longest ranking deadline a hub accepts for its provider. */
+export const AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS = 240_000
+/**
+ * How long a client waits for the hub: ranking plus runner discovery. Longer
+ * than any hub deadline, so the hub decides when a search has timed out, and
+ * under the 5 minutes at which fetch implementations drop an idle response.
+ */
+export const AI_SEARCH_CLIENT_TIMEOUT_MS = AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS + 45_000
 export const AI_SEARCH_MAX_TIMEOUT_MS = 90_000
 export const AI_SEARCH_MAX_PROMPT_CHARACTERS = 80_000
 export const AI_SEARCH_MAX_MODEL_CHARACTERS = 128

@@ -3150,7 +3150,7 @@ export function SessionList(props: {
     const [aiSearchResponse, setAiSearchResponse] = useState<AiSessionSearchResponse | null>(null)
     const [aiSearchLoading, setAiSearchLoading] = useState(false)
     const [aiSearchError, setAiSearchError] = useState<string | null>(null)
-    const [aiSearchSubmittedQuery, setAiSearchSubmittedQuery] = useState<string | null>(null)
+    const [aiSearchSubmittedKey, setAiSearchSubmittedKey] = useState<string | null>(null)
     const [aiSearchRankerChanged, setAiSearchRankerChanged] = useState(false)
     const aiSearchAbortRef = useRef<AbortController | null>(null)
     const [searchExpanded, setSearchExpanded] = useState(false)
@@ -3310,9 +3310,13 @@ export function SessionList(props: {
 
     const contentSearchActive = searchMode === 'content' && normalizedQuery.length > 0
     const aiSearchActive = searchMode === 'ai' && normalizedQuery.length > 0
-    const aiSearchHasSubmittedCurrent = aiSearchActive
-        && aiSearchSubmittedQuery !== null
-        && aiSearchSubmittedQuery === normalizedQuery
+    // A result answers one query over one set of filters. Session IDs are left
+    // out so that new or updated sessions do not discard it.
+    const aiSearchKey = JSON.stringify([
+        normalizedQuery, machineFilter, timeRange?.start, timeRange?.end, listView.status, listView.unreadOnly,
+        showActiveOnly, showWorkingOnly, showScratchlistOnly, showBlockedOnly
+    ])
+    const aiSearchHasSubmittedCurrent = aiSearchActive && aiSearchSubmittedKey === aiSearchKey
     const contentSearchReady = contentSearchActive
         && Array.from(normalizedQuery).length >= MIN_CONTENT_SEARCH_QUERY_LENGTH
     const contentSearchHasIncompleteResults = contentSearchActive
@@ -3454,8 +3458,7 @@ export function SessionList(props: {
         },
         [allSessions, aiSearchActive, aiSearchHasSubmittedCurrent, aiSearchResponse, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
     )
-    // The ranker's response order, expressed as the list's relevance index so
-    // rows, sections, and project groups all follow it.
+    // The ranker's response order, expressed as a relevance index.
     const aiSearchScoreIndex = useMemo<SessionSearchScoreIndex | null>(() => {
         if (!aiSearchHasSubmittedCurrent || !aiSearchResponse) return null
         const { results } = aiSearchResponse
@@ -3464,8 +3467,8 @@ export function SessionList(props: {
             matchedIds: new Set(results.map(result => result.session.id))
         }
     }, [aiSearchHasSubmittedCurrent, aiSearchResponse])
-    const relevanceScoreIndex = aiSearchScoreIndex ?? searchScoreIndex
-    const orderedByQuery = hasTextQuery || aiSearchScoreIndex !== null
+    const relevanceScoreIndex = searchScoreIndex
+    const orderedByQuery = hasTextQuery
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
         if (aiSearchActive && aiSearchHasSubmittedCurrent) {
@@ -3707,17 +3710,15 @@ export function SessionList(props: {
 
 
     useEffect(() => {
-        if (!aiSearchActive) {
+        if (!aiSearchActive || (aiSearchSubmittedKey !== null && aiSearchSubmittedKey !== aiSearchKey)) {
             aiSearchAbortRef.current?.abort()
             aiSearchAbortRef.current = null
             setAiSearchLoading(false)
             setAiSearchError(null)
             setAiSearchResponse(null)
-            setAiSearchSubmittedQuery(null)
-        } else if (aiSearchSubmittedQuery !== null && aiSearchSubmittedQuery !== normalizedQuery) {
-            setAiSearchError(null)
+            setAiSearchSubmittedKey(null)
         }
-    }, [aiSearchActive, aiSearchSubmittedQuery, normalizedQuery])
+    }, [aiSearchActive, aiSearchSubmittedKey, aiSearchKey])
 
     useEffect(() => () => {
         aiSearchAbortRef.current?.abort()
@@ -3725,10 +3726,10 @@ export function SessionList(props: {
 
     // Resolved before submit so the hint can name who receives the history.
     const aiSearchAgentsQuery = useQuery({
-        queryKey: queryKeys.aiSearchAgents,
+        queryKey: queryKeys.aiSearchRanker,
         queryFn: async () => {
             if (!api) throw new Error('API unavailable')
-            return await api.getAiSearchAgents()
+            return await api.getAiSearchAgents({ rankerOnly: true })
         },
         enabled: Boolean(api) && searchMode === 'ai',
         staleTime: 15_000,
@@ -3789,7 +3790,7 @@ export function SessionList(props: {
         aiSearchAbortRef.current = null
         setAiSearchError(null)
         setAiSearchResponse(null)
-        setAiSearchSubmittedQuery(query)
+        setAiSearchSubmittedKey(aiSearchKey)
         // Filters that leave nothing to search must not widen to every session.
         if (contentSearchSessionIds.length === 0) {
             setAiSearchLoading(false)
@@ -3813,7 +3814,7 @@ export function SessionList(props: {
                 setAiSearchResponse(null)
                 if (error instanceof ApiError && error.status === 409) {
                     // Back to the hint, which will name the new recipient.
-                    setAiSearchSubmittedQuery(null)
+                    setAiSearchSubmittedKey(null)
                     setAiSearchRankerChanged(true)
                     void refetchAiSearchAgents()
                     return
@@ -3823,7 +3824,7 @@ export function SessionList(props: {
             .finally(() => {
                 if (!controller.signal.aborted) setAiSearchLoading(false)
             })
-    }, [aiSearchRanker, api, contentSearchSessionIds, normalizedQuery, refetchAiSearchAgents, t])
+    }, [aiSearchKey, aiSearchRanker, api, contentSearchSessionIds, normalizedQuery, refetchAiSearchAgents, t])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions
@@ -3903,15 +3904,30 @@ export function SessionList(props: {
     )
     // Members of a session group render under their leader, so every section
     // below works with leaders and ungrouped sessions only.
+    // AI hits form one list in the ranker's order; pinned, blocked, running and
+    // project sections would each reorder them, so they stay empty meanwhile.
+    const aiResultSessions = useMemo(
+        () => aiSearchScoreIndex
+            ? sortSessionsBySearchRelevance(
+                machineFilteredSessions.filter(session => aiSearchScoreIndex.matchedIds.has(session.id)),
+                aiSearchScoreIndex
+            )
+            : [],
+        [aiSearchScoreIndex, machineFilteredSessions]
+    )
+    const sectionedSessions = useMemo(
+        () => aiSearchScoreIndex ? [] : machineFilteredSessions,
+        [aiSearchScoreIndex, machineFilteredSessions]
+    )
     const sessionGroupLayout = useMemo(
-        () => layoutSessionGroups(allSessions, machineFilteredSessions),
-        [allSessions, machineFilteredSessions]
+        () => layoutSessionGroups(allSessions, sectionedSessions),
+        [allSessions, sectionedSessions]
     )
     const topLevelSessions = sessionGroupLayout.topLevel
     // Whole groups, for actions that reach members the list is not showing.
     const allGroupMembersByLeader = useMemo(() => collectGroupMembers(props.sessions), [props.sessions])
     // Members the current filters show, nested here or pinned elsewhere.
-    const shownGroupMembersByLeader = useMemo(() => collectGroupMembers(machineFilteredSessions), [machineFilteredSessions])
+    const shownGroupMembersByLeader = useMemo(() => collectGroupMembers(sectionedSessions), [sectionedSessions])
     const groupMembersByLeader = sessionGroupLayout.membersByLeader
     // Folders track the selected row; for a selected member that is its leader.
     const folderSelectedId = (selectedSessionId ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId) : undefined)
@@ -3970,7 +3986,7 @@ export function SessionList(props: {
     // rail + chip where they sit.
     const blockedSectionSessions = useMemo(() => {
         const now = Date.now()
-        const blocked = machineFilteredSessions
+        const blocked = sectionedSessions
             .filter(session => !session.globalPinned && sessionIsBlocked(session, { now }))
         // Same ordering rule as the global-pinned section. A bare `updatedAt`
         // sort discarded the search ranking the matches had already been
@@ -3981,7 +3997,7 @@ export function SessionList(props: {
             return sortSessionsBySearchRelevance(blocked, relevanceScoreIndex)
         }
         return [...blocked].sort(attentionSectionComparator)
-    }, [machineFilteredSessions, relevanceScoreIndex, orderedByQuery, attentionSectionComparator])
+    }, [sectionedSessions, relevanceScoreIndex, orderedByQuery, attentionSectionComparator])
     // Globally pinned blockers stay in Pinned rather than moving to Blocked,
     // so their collapsed rows are attributed to THAT header (#1717).
     const pinnedBlockedIds = useMemo(() => {
@@ -5994,7 +6010,7 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !aiSearchLoading && !aiSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !aiSearchLoading && !aiSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 && aiResultSessions.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {aiSearchActive
                             ? aiSearchHasSubmittedCurrent
@@ -6022,6 +6038,38 @@ export function SessionList(props: {
                                         : t('sessions.search.content.noResults')
                                     : t('sessions.search.content.minQuery')
                                 : t('sessions.search.noResults')}
+                    </div>
+                ) : null}
+
+                {aiResultSessions.length > 0 ? (
+                    <div data-testid="ai-search-results" className="flex flex-col gap-0.5 py-1">
+                        {aiResultSessions.map((s) => (
+                            <SessionItem
+                                key={s.id}
+                                onRequestDelete={setDeleteTarget}
+                                session={s}
+                                onSelect={props.onSelect}
+                                showPath={false}
+                                api={api}
+                                features={features}
+                                prNowMs={prNowMs}
+                                titleSuggestionAvailable={titleSuggestionAvailable}
+                                selected={s.id === selectedSessionId}
+                                showDetailedStatus={showDetailedStatus}
+                                inRunningSection
+                                projectLabel={getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
+                                machineLabel={showMachineFilterBar && activeMachineFilter === null
+                                    ? resolveMachineLabel(s.metadata?.machineId ?? null)
+                                    : undefined}
+                                contentSnippet={contentSnippetBySessionId.get(s.id)}
+                                contentSearchTruncated={contentSearchTruncatedBySessionId.has(s.id)}
+                                targetMessageId={contentTargetMessageIdBySessionId.get(s.id)}
+                                lastSeenVersion={lastSeenVersion}
+                                flashHighlight={s.id === flashBlockedSessionId}
+                                quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                quickArchivePending={quickArchivePendingIds.has(s.id)}
+                            />
+                        ))}
                     </div>
                 ) : null}
 

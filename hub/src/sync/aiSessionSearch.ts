@@ -4,6 +4,7 @@ import {
     AI_SEARCH_CLI_AGENTS,
     AI_SEARCH_DEFAULT_LIMIT,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
+    AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS,
     AI_SEARCH_PROVIDER_AGENT,
     MACHINE_CAPABILITIES,
     packAiSearchPrompt,
@@ -65,7 +66,7 @@ export function readAiSearchProviderConfig(
     return {
         ...config,
         timeoutMs: Number.isSafeInteger(timeoutRaw) && timeoutRaw > 0
-            ? timeoutRaw
+            ? Math.min(timeoutRaw, AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS)
             : AI_SEARCH_DEFAULT_TIMEOUT_MS,
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(dedicated ? {} : { usesTitleProvider: true })
@@ -257,6 +258,8 @@ export async function resolveAiSearchAgents(
         providerConfig?: AiSearchProviderConfig | null
         /** Tried first, so a disclosed runner is kept while it can still rank. */
         preferredMachineId?: string
+        /** Resolve only the ranker a search would use, probing no more than that needs. */
+        rankerOnly?: boolean
     } = {}
 ): Promise<AiSearchAgentsResponse> {
     const models = normalizeAiSearchModels(configuredModels)
@@ -297,13 +300,23 @@ export async function resolveAiSearchAgents(
         })
     }
 
-    for (const machine of machines) {
-        let availability: { agents: Array<{ agent: string; available: boolean; reason?: string }> }
-        try {
-            availability = await engine.getAgentAvailability(machine.id)
-        } catch {
-            continue
-        }
+    // Auto takes the provider if there is one, then the first available CLI.
+    const preferredAgent = configuredAgent !== 'auto'
+        ? configuredAgent
+        : providerConfig ? AI_SEARCH_PROVIDER_AGENT : AI_SEARCH_CLI_AGENTS[0]
+    const isSettled = () => options.rankerOnly
+        ? preferredAgent === AI_SEARCH_PROVIDER_AGENT || statusByAgent.get(preferredAgent)?.available === true
+        : AI_SEARCH_CLI_AGENTS.every((agent) => statusByAgent.get(agent)?.available)
+
+    // Probed together so several unresponsive runners cost one timeout.
+    const probes = isSettled() ? [] : machines.map((machine) => ({
+        machine,
+        availability: engine.getAgentAvailability(machine.id).catch(() => null)
+    }))
+    for (const probe of probes) {
+        const { machine } = probe
+        const availability = await probe.availability
+        if (!availability) continue
         for (const agent of AI_SEARCH_CLI_AGENTS) {
             const current = statusByAgent.get(agent)
             if (current?.available) continue
@@ -324,9 +337,7 @@ export async function resolveAiSearchAgents(
                 })
             }
         }
-        if (AI_SEARCH_CLI_AGENTS.every((agent) => statusByAgent.get(agent)?.available)) {
-            break
-        }
+        if (isSettled()) break
     }
 
     const agents = AI_SEARCH_AGENTS.map((agent) => statusByAgent.get(agent)!)
@@ -345,7 +356,10 @@ export async function resolveAiSearchAgents(
         resolvedAgent,
         resolvedModel,
         models,
-        agents
+        // Agents left unprobed have no known status to report.
+        agents: options.rankerOnly && resolvedAgent
+            ? agents.filter((entry) => entry.agent === resolvedAgent)
+            : agents
     }
 }
 
@@ -533,7 +547,12 @@ export async function runAiSessionSearch(
         options.namespace,
         configuredAgent,
         configuredModels,
-        { env: options.env, providerConfig, preferredMachineId: options.expectedRanker?.machineId }
+        {
+            env: options.env,
+            providerConfig,
+            preferredMachineId: options.expectedRanker?.machineId,
+            rankerOnly: true
+        }
     )
     const targetAgent = availability.resolvedAgent
     const targetEntry = targetAgent

@@ -33,6 +33,7 @@ import {
   SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
 import {
+  AI_SEARCH_CLIENT_TIMEOUT_MS,
   SESSION_NAME_MAX_LENGTH,
   assertBoundDisplayLinksSession,
   buildDisplayLinksToolName,
@@ -803,7 +804,7 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
             const response = await client.callTool(
               { name: AI_SEARCH_SESSIONS_TOOL_NAME, arguments: args },
               undefined,
-              { timeout: 120_000, signal: extra.signal }
+              { timeout: AI_SEARCH_CLIENT_TIMEOUT_MS + 5_000, signal: extra.signal }
             );
             return response as any;
           } catch (error) {

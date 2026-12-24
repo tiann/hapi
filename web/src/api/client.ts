@@ -646,10 +646,10 @@ export class ApiClient {
         )
     }
 
-    async getAiSearchAgents(signal?: AbortSignal): Promise<AiSearchAgentsResponse> {
+    /** `rankerOnly` skips probing runners that the next search would not use. */
+    async getAiSearchAgents(options: { rankerOnly?: boolean } = {}): Promise<AiSearchAgentsResponse> {
         return await this.request<AiSearchAgentsResponse>(
-            '/api/sessions/ai-search/agents',
-            { signal }
+            `/api/sessions/ai-search/agents${options.rankerOnly ? '?rankerOnly=1' : ''}`
         )
     }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test'
-import { MACHINE_CAPABILITIES } from '@hapi/protocol'
+import { AI_SEARCH_CLIENT_TIMEOUT_MS, MACHINE_CAPABILITIES } from '@hapi/protocol'
 import {
     AiSessionSearchError,
     buildAiSearchCandidates,
@@ -317,6 +317,56 @@ describe('hub aiSessionSearch', () => {
         expect(providerFetch).toHaveBeenCalledTimes(1)
     })
 
+    it('does not wait for runners when the hub provider ranks', async () => {
+        const getAgentAvailability = mock(() => new Promise<never>(() => {}))
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [makeMachine('m1')],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability,
+            runAiSearchPrompt: mock()
+        }
+        const providerConfig = { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast' }
+        const shown = await resolveAiSearchAgents(engine, 'default', 'auto', {}, { providerConfig, rankerOnly: true })
+        expect(shown.agents.map((entry) => entry.agent)).toEqual(['provider'])
+        const outcome = await runAiSessionSearch(engine, {
+            namespace: 'default',
+            query: 'timeout',
+            providerConfig,
+            providerFetch: async () => new Response(JSON.stringify({
+                choices: [{ message: { content: '{"results":[]}' } }]
+            }))
+        })
+        expect(outcome.agent).toBe('provider')
+        expect(getAgentAvailability).not.toHaveBeenCalled()
+    })
+
+    it('stops probing once the ranker is known, but lists every CLI for settings', async () => {
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [{ ...makeMachine('m1'), activeAt: 2_000 }, makeMachine('stalled')],
+            getSessionsByNamespace: () => [],
+            searchSessionContent: () => [],
+            getAgentAvailability: (id) => id === 'm1'
+                ? Promise.resolve({ agents: [{ agent: 'claude', available: true }] })
+                : new Promise((resolve) => setTimeout(() => resolve({ agents: [{ agent: 'pi', available: true }] }), 30)),
+            runAiSearchPrompt: mock()
+        }
+        const resolve = (rankerOnly: boolean) =>
+            resolveAiSearchAgents(engine, 'default', 'auto', {}, { providerConfig: null, rankerOnly })
+        expect((await resolve(true)).agents).toEqual([{ agent: 'claude', available: true, machineId: 'm1' }])
+        expect((await resolve(false)).agents.filter((entry) => entry.available).map((entry) => entry.agent))
+            .toEqual(['claude', 'pi'])
+    })
+
+    it('caps the provider timeout below the client deadline', () => {
+        expect(readAiSearchProviderConfig({
+            HAPI_AI_SEARCH_PROVIDER_BASE_URL: 'https://search.example/v1',
+            HAPI_AI_SEARCH_PROVIDER_API_KEY: 'k',
+            HAPI_AI_SEARCH_PROVIDER_MODEL: 'm',
+            HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS: '900000'
+        })?.timeoutMs).toBeLessThan(AI_SEARCH_CLIENT_TIMEOUT_MS)
+    })
+
     it('does not follow a provider redirect to another host', async () => {
         let leaked = 0
         const other = Bun.serve({ port: 0, fetch: () => { leaked += 1; return new Response('{}') } })
@@ -334,26 +384,25 @@ describe('hub aiSessionSearch', () => {
         }
     })
 
-    it('does not call the provider when canceled during discovery', async () => {
+    it('does not send history to a runner when canceled during discovery', async () => {
         const controller = new AbortController()
-        const providerFetch = mock(async () => new Response('{}'))
+        const runAiSearchPrompt = mock()
         await expect(runAiSessionSearch({
             getMachinesByNamespace: () => [makeMachine('m1')],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
             getAgentAvailability: async () => {
                 controller.abort()
-                return { agents: [] }
+                return { agents: [{ agent: 'claude', available: true }] }
             },
-            runAiSearchPrompt: mock()
+            runAiSearchPrompt
         }, {
             namespace: 'default',
             query: 'timeout',
             signal: controller.signal,
-            providerConfig: { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast' },
-            providerFetch
+            providerConfig: null
         })).rejects.toThrow('canceled')
-        expect(providerFetch).not.toHaveBeenCalled()
+        expect(runAiSearchPrompt).not.toHaveBeenCalled()
     })
 
     it('shortlists an old session that shares one word with a Russian query', () => {

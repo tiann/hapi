@@ -78,10 +78,12 @@ describe('SessionList AI search', () => {
         fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
 
         await waitFor(() => expect(screen.getByText('Oldest work')).toBeInTheDocument())
-        const text = document.body.textContent ?? ''
-        // beta holds the top hit, so it leads; inside it the top hit leads too.
-        expect(text.indexOf('Oldest work')).toBeLessThan(text.indexOf('Middle work'))
-        expect(text.indexOf('Oldest work')).toBeLessThan(text.indexOf('Newest work'))
+        // beta, alpha, beta: project groups must not pull the two beta hits together.
+        const text = screen.getByTestId('ai-search-results').textContent ?? ''
+        const positions = ['Oldest work', 'Newest work', 'Middle work'].map(name => text.indexOf(name))
+        expect(positions).not.toContain(-1)
+        expect(positions).toEqual([...positions].sort((a, b) => a - b))
+        expect(screen.getAllByText('Newest work')).toHaveLength(1)
         expect(aiSearchSessions).toHaveBeenCalledWith('race', expect.objectContaining({
             expectedRanker: { agent: 'provider', model: 'small', endpointId: 'e1' },
             sessionIds: expect.arrayContaining(['newest', 'middle', 'oldest'])
@@ -141,6 +143,27 @@ describe('SessionList AI search', () => {
             await useMachine(machineId)
             await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent(shown))
         }
+    })
+
+    it('asks for a new search when the machine filter changes', async () => {
+        const onMachine = (session: SessionSummary, machineId: string): SessionSummary =>
+            ({ ...session, metadata: { ...session.metadata!, machineId } })
+        const { aiSearchSessions } = setup(
+            [onMachine(newest, 'machine-a'), onMachine(middle, 'machine-b'), onMachine(oldest, 'machine-a')],
+            false,
+            { 'machine-a': 'laptop', 'machine-b': 'server' }
+        )
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        await waitFor(() => expect(screen.getByTestId('ai-search-results')).toBeInTheDocument())
+
+        fireEvent.click(screen.getByRole('button', { name: /^server/ }))
+
+        expect(screen.queryByTestId('ai-search-results')).not.toBeInTheDocument()
+        expect(screen.queryByText('No matching sessions found')).not.toBeInTheDocument()
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        expect(aiSearchSessions).toHaveBeenLastCalledWith('race', expect.objectContaining({ sessionIds: ['middle'] }))
     })
 
     it('does not submit until the recipient is known', async () => {

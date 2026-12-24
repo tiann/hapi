@@ -176,7 +176,7 @@ the base URL to the final address.
 | `HAPI_AI_SEARCH_PROVIDER_BASE_URL` | title provider | OpenAI-compatible Chat Completions base URL. |
 | `HAPI_AI_SEARCH_PROVIDER_API_KEY` | title provider | API key for that provider. |
 | `HAPI_AI_SEARCH_PROVIDER_MODEL` | title provider | Model id. |
-| `HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS` | `45000` | Request timeout. |
+| `HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS` | `45000` | Request timeout, at most `240000`. |
 | `HAPI_AI_SEARCH_PROVIDER_REASONING_EFFORT` | unset | Sent as `reasoning_effort` (for example `low`) for reasoning models. |
 
 ### Translating input to English

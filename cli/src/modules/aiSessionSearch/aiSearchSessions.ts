@@ -1,5 +1,5 @@
 import axios, { type AxiosInstance } from 'axios'
-import type { AiSearchAgentSetting } from '@hapi/protocol'
+import { AI_SEARCH_CLIENT_TIMEOUT_MS, type AiSearchAgentSetting } from '@hapi/protocol'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import {
     authHeaders,
@@ -84,7 +84,7 @@ export async function aiSearchSessions(
                 ...authHeaders(jwt),
                 'Content-Type': 'application/json'
             },
-            timeout: 95_000,
+            timeout: AI_SEARCH_CLIENT_TIMEOUT_MS,
             signal: options.signal,
             validateStatus: () => true
         }

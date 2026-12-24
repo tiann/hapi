@@ -558,7 +558,9 @@ export function createSessionsRoutes(
             return engine
         }
         const config = await readConfiguredAiSearchConfig()
-        const response = await resolveAiSearchAgents(engine, c.get('namespace'), config.agent, config.models)
+        const response = await resolveAiSearchAgents(engine, c.get('namespace'), config.agent, config.models, {
+            rankerOnly: c.req.query('rankerOnly') === '1'
+        })
         c.header('Cache-Control', 'no-store')
         return c.json(response)
     })

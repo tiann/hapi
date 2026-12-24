@@ -861,7 +861,7 @@ setInterval(() => {}, 1000)
         expect(harness.callTool).toHaveBeenCalledWith(
             { name: 'ai_search_sessions', arguments: { query: 'timeout race', limit: 5 } },
             undefined,
-            { timeout: 120_000, signal }
+            { timeout: 290_000, signal }
         )
     })
 
