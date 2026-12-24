@@ -4,7 +4,6 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { execSync } from 'node:child_process'
 import { recordClaudeRateLimitEvent, resolveClaudeSessionAccountKey } from '@/agent/agentQuotas'
 import type {
     SDKMessage,
@@ -17,6 +16,7 @@ import type { RawJSONLines } from '@/claude/types'
 import { isClaudeModelPreset } from '@hapi/protocol'
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
 import { logger } from '@/lib'
+import { runGit } from '@/utils/git'
 
 /**
  * SDK message types this converter knows how to turn into a transcript line.
@@ -86,16 +86,7 @@ function perRoundDelta(current: number, previous: number | undefined): number | 
  * Get current git branch for the working directory
  */
 function getGitBranch(cwd: string): string | undefined {
-    try {
-        const branch = execSync('git rev-parse --abbrev-ref HEAD', {
-            cwd,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore']
-        }).trim()
-        return branch || undefined
-    } catch {
-        return undefined
-    }
+    return runGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd) ?? undefined
 }
 
 /**
