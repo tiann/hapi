@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
+import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { AgentStateSchema, ExternalRefsSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
@@ -260,6 +260,8 @@ export class SessionCache {
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Map<string, Set<string>> = new Map()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
+    /** When a prompt reached an agent that has not reported thinking yet. */
+    private readonly promptDeliveredAtBySessionId: Map<string, number> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
     /**
      * Last time the hub saw real agent progress per session (tiann/hapi#1820).
@@ -487,6 +489,7 @@ export class SessionCache {
             const namespace = cached?.namespace
             const existed = this.sessions.delete(sessionId)
             this.pendingThinkingUntilBySessionId.delete(sessionId)
+            this.promptDeliveredAtBySessionId.delete(sessionId)
             this.activeMaintenanceTurnSessionIds.delete(sessionId)
             this.runtimeConfigUpdatedAtBySessionId.delete(sessionId)
             this.agentProgressAtBySessionId.delete(sessionId)
@@ -793,25 +796,30 @@ export class SessionCache {
      * would silence without the operator ever having seen it.
      */
     private hasUnacknowledgedBlockerBefore(
-        stored: StoredSession,
+        target: StoredSession,
         ackAt: number,
-        namespace: string
+        fromMerge: { footer: boolean; requestIds: ReadonlySet<string> }
     ): boolean {
-        const ownAckAt = stored.blockedAckAt ?? null
-        const covered = (at: number): boolean => ownAckAt !== null && at <= ownAckAt
-        const notifyAt = stored.lastNotifyAt
-        if (stored.lastNotifyStatus !== null && notifyAt !== null
-            && notifyAt < ackAt && !covered(notifyAt)) {
+        const ownAckAt = target.blockedAckAt ?? null
+        const silences = (at: number): boolean => at <= ackAt && (ownAckAt === null || at > ownAckAt)
+        const notifyAt = target.lastNotifyAt
+        if (getNotifyBlockReason(target.lastNotifyStatus) !== null && notifyAt !== null
+            && !fromMerge.footer && silences(notifyAt)) {
             return true
         }
-        const session = this.sessions.get(stored.id)
-        const requests = session?.agentState?.requests
-        if (!requests) return false
-        for (const request of Object.values(requests)) {
-            const since = typeof request.createdAt === 'number' ? request.createdAt : null
-            if (since !== null && since < ackAt && !covered(since)) return true
+        const session = this.sessions.get(target.id)
+        if (session && !session.active && session.metadata?.lifecycleState === 'archived'
+            && session.metadata.archivedBy === 'hub') {
+            return false
         }
-        return false
+        const targetState = AgentStateSchema.safeParse(target.agentState)
+        return computePendingRequests(
+            targetState.success ? targetState.data : null,
+            target.updatedAt,
+            Number.MAX_SAFE_INTEGER
+        ).some((request) => !request.nonBlocking
+            && !fromMerge.requestIds.has(request.id)
+            && silences(request.since))
     }
 
     replaceNotifyAfterTruncate(
@@ -908,7 +916,8 @@ export class SessionCache {
         // deleted (#1717 cold-review round 36) has nothing left to read
         // live — it must snapshot the source's ack before deletion and
         // pass it through here instead.
-        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null }
+        sourceSnapshot?: { blockedAckAt: number | null; blockedAckKeys: string[] | null; blockedAckReason: string | null },
+        fromMerge: { footer: boolean; requestIds: ReadonlySet<string> } = { footer: false, requestIds: new Set() }
     ): void {
         const source = sourceSnapshot ?? this.store.sessions.getSessionByNamespace(fromSessionId, namespace)
         const sourceAckAt = source?.blockedAckAt ?? null
@@ -941,6 +950,7 @@ export class SessionCache {
         // resurrect work the operator already dismissed.
         const transferKeyless = mergedKeys.length === 0
             && (targetAckAt === null || sourceAckAt > targetAckAt)
+            && !this.hasUnacknowledgedBlockerBefore(target, sourceAckAt, fromMerge)
         if (mergedKeys.length === 0 && !transferKeyless) return
         const targetSession = this.sessions.get(toSessionId)
         const livePendingKeys = new Set<string>()
@@ -1252,6 +1262,14 @@ export class SessionCache {
             session.activeTurnStartedAt = null
             this.activeMaintenanceTurnSessionIds.delete(session.id)
         }
+        if (requestedThinking) {
+            const deliveredAt = this.promptDeliveredAtBySessionId.get(session.id)
+            this.promptDeliveredAtBySessionId.delete(session.id)
+            if (!wasThinking && deliveredAt !== undefined
+                && hubNow - deliveredAt <= QUEUED_MESSAGE_THINKING_GRACE_MS) {
+                session.activeTurnStartedAt = deliveredAt
+            }
+        }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
         }
@@ -1408,6 +1426,33 @@ export class SessionCache {
      */
     clearQueuedThinkingGrace(sessionId: string): void {
         this.pendingThinkingUntilBySessionId.delete(sessionId)
+    }
+
+    /**
+     * Records the start of a turn whose prompt was not marked queued while the
+     * agent was idle: a scheduled one, or one that waited out the previous turn.
+     * Agents confirm the prompt shortly before or shortly after they report
+     * thinking, so a delivery to an idle agent is kept for `handleSessionAlive`.
+     */
+    noteTurnPromptDelivered(sessionId: string, deliveredAt: number): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if (!session.thinking) {
+            this.promptDeliveredAtBySessionId.set(sessionId, deliveredAt)
+            return
+        }
+        if (session.activeTurnStartedAt != null) return
+        session.activeTurnStartedAt = deliveredAt
+        this.bumpThinkingRevision(session)
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: {
+                activeTurnStartedAt: deliveredAt,
+                thinkingRevision: session.thinkingRevision,
+                hubGeneration: this.hubGeneration
+            } satisfies SessionPatch
+        })
     }
 
     markMessageQueued(
@@ -2735,6 +2780,7 @@ export class SessionCache {
         this.lastBroadcastAtBySessionId.delete(sessionId)
         this.todoBackfillAttemptedSessionIds.delete(sessionId)
         this.pendingThinkingUntilBySessionId.delete(sessionId)
+        this.promptDeliveredAtBySessionId.delete(sessionId)
         this.activeMaintenanceTurnSessionIds.delete(sessionId)
         this.agentProgressAtBySessionId.delete(sessionId)
         this.attachedJobEmitVersion.delete(sessionId)
@@ -3446,6 +3492,7 @@ export class SessionCache {
         // approvals on inactive duplicates are not lost. Active duplicates keep their
         // own agentState because permission approve/deny RPCs are routed by session id.
         // Read the latest target state right before writing to avoid overwriting live updates.
+        const fromMerge = { footer: false, requestIds: new Set<string>() }
         if ((options.mergeAgentState ?? true) && oldStored.agentState !== null) {
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const latest = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
@@ -3458,27 +3505,18 @@ export class SessionCache {
                     latest.agentStateVersion,
                     namespace
                 )
+                if (result.result === 'success') {
+                    const sourceState = AgentStateSchema.safeParse(oldStored.agentState)
+                    const targetState = AgentStateSchema.safeParse(latest.agentState)
+                    const targetRequests = (targetState.success ? targetState.data.requests : null) ?? {}
+                    for (const id of Object.keys((sourceState.success ? sourceState.data.requests : null) ?? {})) {
+                        if (!Object.hasOwn(targetRequests, id)) fromMerge.requestIds.add(id)
+                    }
+                }
                 if (result.result !== 'version-mismatch') break
                 // version-mismatch: retry with fresh snapshot
             }
         }
-
-        // #1717: the acknowledgement has to follow the requests it silences.
-        // The merge above moves the source's pending requests onto the target
-        // with their original `createdAt`, so without the watermark a prompt
-        // the operator already dismissed reads as newer-than-nothing and goes
-        // straight back to blocking. Keep the later of the two acks, so a
-        // genuinely newer request on either side still blocks.
-        // The acknowledgement now carries the identity of the blocker it
-        // covered, so a merge can transfer it without it swallowing anything
-        // else: a destination ack cannot hide an incoming source footer, and a
-        // source ack cannot hide an unanswered destination prompt. That is what
-        // the previous timestamp-only watermark could not express, and why a
-        // one-directional guard here was never going to be enough.
-        //
-        // Keyless acks (written before the identity existed) keep the old
-        // watermark semantics, so the later of the two still wins for them.
-        this.transferBlockedAck(oldSessionId, newSessionId, namespace)
 
         // The footer has to follow its transcript. `mergeSessionMessages` moves
         // the blocked turn onto the destination but replays no `message-added`,
@@ -3546,6 +3584,7 @@ export class SessionCache {
                     receivedAt: oldStored.lastNotifyReceivedAt
                 }
                 if (this.store.sessions.setSessionLastNotify(newSessionId, signal, namespace)) {
+                    fromMerge.footer = true
                     applyNotifyCacheUpdate = () => {
                         const session = this.sessions.get(newSessionId)
                         if (session) this.applyLastNotifyToCache(session, signal)
@@ -3562,6 +3601,24 @@ export class SessionCache {
                 namespace
             )
         }
+
+        // #1717: the acknowledgement has to follow the requests it silences.
+        // The merge above moves the source's pending requests onto the target
+        // with their original `createdAt`, so without the watermark a prompt
+        // the operator already dismissed reads as newer-than-nothing and goes
+        // straight back to blocking. Keep the later of the two acks, so a
+        // genuinely newer request on either side still blocks.
+        // The acknowledgement now carries the identity of the blocker it
+        // covered, so a merge can transfer it without it swallowing anything
+        // else: a destination ack cannot hide an incoming source footer, and a
+        // source ack cannot hide an unanswered destination prompt. That is what
+        // the previous timestamp-only watermark could not express, and why a
+        // one-directional guard here was never going to be enough.
+        //
+        // Keyless acks (written before the identity existed) keep the old
+        // watermark semantics, so the later of the two still wins for them.
+        this.transferBlockedAck(oldSessionId, newSessionId, namespace, undefined, undefined, fromMerge)
+
         return applyNotifyCacheUpdate
     }
 
