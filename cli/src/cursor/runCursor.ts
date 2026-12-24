@@ -183,7 +183,8 @@ export async function runCursor(opts: {
             } else {
                 currentPermissionMode = nextPermissionMode;
             }
-            applied.permissionMode = nextPermissionMode;
+            // A newer change may have replaced this one while Cursor was answering.
+            applied.permissionMode = currentPermissionMode;
         }
 
         return {
