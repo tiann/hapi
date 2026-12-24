@@ -300,6 +300,19 @@ describe('SessionList AI search', () => {
         expect(screen.queryByTestId('ai-search-ready')).not.toBeInTheDocument()
     })
 
+    it('does not blame the provider settings when a pinned CLI is unavailable', async () => {
+        const { getAiSearchAgents } = setup([newest])
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'pi', resolvedAgent: null, resolvedModel: null,
+            agents: [
+                { agent: 'provider', available: false, reason: 'misconfigured' },
+                { agent: 'pi', available: false, reason: 'no_capable_runner' }
+            ]
+        })
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('No AI search ranker is available'))
+    })
+
     it('does not submit until the recipient is known', async () => {
         const { aiSearchSessions, getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockImplementation(() => new Promise(() => {}))

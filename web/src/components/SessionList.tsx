@@ -3771,7 +3771,9 @@ export function SessionList(props: {
                 : 'sessions.search.ai.disclosureUnknown')
         }
         if (!data.resolvedAgent) {
-            return t(data.agents.some(entry => entry.reason === AI_SEARCH_PROVIDER_MISCONFIGURED)
+            // Fixing the provider does not bring back a CLI the owner chose instead.
+            const usesProvider = data.configuredAgent === 'auto' || data.configuredAgent === 'provider'
+            return t(usesProvider && data.agents.some(entry => entry.reason === AI_SEARCH_PROVIDER_MISCONFIGURED)
                 ? 'sessions.search.ai.misconfigured'
                 : 'sessions.search.ai.unavailable')
         }

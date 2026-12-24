@@ -193,6 +193,16 @@ describe('pi peer MCP integration', () => {
         });
     });
 
+    it('says what an AI search sends before asking for approval', async () => {
+        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        const harness = loadExtension();
+        const toolCall = harness.handlers.get('tool_call')![0];
+        const confirm = vi.fn(async (_title: string, _message: string) => false);
+        await toolCall({ toolName: 'mcp__hapi__ai_search_sessions', input: {} }, { ui: { confirm } });
+
+        expect(confirm.mock.calls[0]![1]).toMatch(/Titles, summaries, and message snippets of candidate sessions.*are sent to the ranking model/);
+    });
+
     it('allows a confirmed sensitive peer tool and does not gate list_peers', async () => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         const harness = loadExtension();

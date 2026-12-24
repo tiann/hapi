@@ -9,7 +9,7 @@ export const AI_SEARCH_SESSIONS_TOOL_NAME = 'ai_search_sessions' as const
 
 export const AI_SEARCH_SESSIONS_TOOL_TITLE = 'AI Search Sessions'
 
-export const AI_SEARCH_SESSIONS_TOOL_DESCRIPTION = 'Use single-turn AI ranking over historical HAPI sessions (metadata plus FTS5 message content index) to find sessions matching a natural-language query. Returns ranked session IDs with short match reasons and relevant message snippets.'
+export const AI_SEARCH_SESSIONS_TOOL_DESCRIPTION = "Find historical HAPI sessions matching a natural-language query with single-turn AI ranking. Sends titles, summaries, and message snippets of candidate sessions to the hub's ranking model. Returns ranked session IDs with short match reasons and message snippets."
 
 export const AI_SEARCH_SESSIONS_QUERY_DESCRIPTION = 'Natural-language description or keywords for finding historical HAPI sessions across metadata and indexed message content.'
 

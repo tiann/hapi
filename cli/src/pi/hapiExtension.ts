@@ -60,7 +60,7 @@ const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
     [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?',
-    [PEER_TOOL_NAMES.aiSearch]: 'Search historical HAPI sessions with AI? Matching excerpts are sent to the ranking model and returned to this agent.'
+    [PEER_TOOL_NAMES.aiSearch]: 'Search historical HAPI sessions with AI? Titles, summaries, and message snippets of candidate sessions, including recent ones that may not match, are sent to the ranking model configured on the hub. Selected results, with message excerpts, are returned to this agent.'
 });
 const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
