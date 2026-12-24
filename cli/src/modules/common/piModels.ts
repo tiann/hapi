@@ -6,7 +6,7 @@ import type { PiModelSummary, PiModelsResponse } from '@hapi/protocol/apiTypes'
 import { parsePiModels } from '../../pi/schemas'
 import { killProcessByChildProcess } from '../../utils/process'
 import { getErrorMessage } from './rpcResponses'
-import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS } from '../aiSessionSearch/piIsolation'
+import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS, resolvePiExecutablePath } from '../aiSessionSearch/piIsolation'
 
 export type ListPiModelsForMachineRequest = {
     /** List only what the isolated AI search ranker can load. */
@@ -126,9 +126,13 @@ export function resolveProbeCwd(): string {
     return cwd === parse(cwd).root ? homedir() : cwd
 }
 
-function runPiModelsProbe(args: readonly string[], cwd: string): Promise<ListPiModelsForMachineResponse> {
+function runPiModelsProbe(
+    args: readonly string[],
+    cwd: string,
+    command: string = getAgentLaunchCommand('pi')
+): Promise<ListPiModelsForMachineResponse> {
     return new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('pi'), [...args], {
+        const child = spawn(command, [...args], {
             env: process.env,
             cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -233,9 +237,12 @@ function runPiModelsProbe(args: readonly string[], cwd: string): Promise<ListPiM
 }
 
 async function runIsolatedPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
+    const executable = resolvePiExecutablePath()
+    // Windows launches through a shell, which would split a path with spaces.
+    const command = executable && process.platform === 'win32' ? `"${executable}"` : executable
     const { cwd, cleanup } = await createAiSearchWorkspace()
     try {
-        return await runPiModelsProbe(PI_ISOLATED_PROBE_ARGS, cwd)
+        return await runPiModelsProbe(PI_ISOLATED_PROBE_ARGS, cwd, command ?? undefined)
     } finally {
         await cleanup()
     }

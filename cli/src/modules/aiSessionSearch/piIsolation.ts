@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand'
 
 /**
  * Flags the Pi ranker runs with. The settings model list is probed with the
@@ -15,6 +16,18 @@ export const PI_AI_SEARCH_ISOLATION_ARGS = [
     '--no-themes',
     '--no-context-files'
 ] as const
+
+/**
+ * Absolute path of the Pi executable, or null when it is not installed. PATH
+ * entries may be relative, and isolated Pi processes start in another directory.
+ */
+export function resolvePiExecutablePath(env: NodeJS.ProcessEnv = process.env): string | null {
+    const command = resolveExecutable(getAgentLaunchCommand('pi', env), {
+        pathValue: env.PATH,
+        pathExt: env.PATHEXT
+    })
+    return command && resolve(command)
+}
 
 /** An empty working directory, so no project settings or files are picked up. */
 export async function createAiSearchWorkspace(): Promise<{ cwd: string; cleanup: () => Promise<void> }> {

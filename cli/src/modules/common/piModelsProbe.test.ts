@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, parse } from 'node:path'
+import { join, parse, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { spawnMock, killMock } = vi.hoisted(() => ({
@@ -53,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
 })
 
 describe('runPiModelsProbe spawn', () => {
@@ -150,6 +151,29 @@ describe('runPiModelsProbe spawn', () => {
         expect((await listPiModelsForMachine()).availableModels).toHaveLength(2)
         expect((await listPiModelsForMachine({ isolated: true })).availableModels).toHaveLength(1)
         expect(spawnMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('starts the isolated probe by absolute path when PATH is relative', async () => {
+        // The isolated probe runs in a temporary directory, where a relative path would not resolve.
+        killMock.mockResolvedValue(true)
+        const isWindows = process.platform === 'win32'
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi test pi bin-'))
+        try {
+            const piPath = join(binDir, isWindows ? 'pi.exe' : 'pi')
+            writeFileSync(piPath, '', { mode: 0o755 })
+            vi.stubEnv('PATH', relative(process.cwd(), binDir))
+            vi.stubEnv('PATHEXT', '.exe')
+
+            const pending = listPiModelsForMachine({ isolated: true })
+            await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(1))
+            child.emitModelsResponse([{ id: 'm1', provider: 'p1' }])
+            await pending
+
+            // Windows launches through a shell, which would split a path with spaces.
+            expect(spawnMock.mock.calls[0]?.[0]).toBe(isWindows ? `"${piPath}"` : piPath)
+        } finally {
+            rmSync(binDir, { recursive: true, force: true })
+        }
     })
 })
 

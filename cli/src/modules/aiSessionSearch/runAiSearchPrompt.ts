@@ -11,10 +11,10 @@ import {
     type RunAiSearchPromptResponse
 } from '@hapi/protocol'
 import { getAgentAvailability } from '@/agent/agentAvailability'
-import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand'
+import { resolveExecutable } from '@/agent/agentLaunchCommand'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { killProcessByChildProcess } from '@/utils/process'
-import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS } from './piIsolation'
+import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS, resolvePiExecutablePath } from './piIsolation'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
 
@@ -86,16 +86,12 @@ export async function buildAiSearchInvocation(
         // pi: --no-tools disables all built-in and extension tools; ephemeral
         // isolated cwd. Print mode reads a piped prompt from stdin, which keeps
         // it clear of the Windows command-line length limit.
-        const rawCommand = getAgentLaunchCommand('pi', env)
-        const command = resolveExecutable(rawCommand, {
-            pathValue: env.PATH,
-            pathExt: env.PATHEXT
-        })
+        const command = resolvePiExecutablePath(env)
         if (!command) {
             throw new Error('Pi CLI executable not found')
         }
         return {
-            command: resolvePath(command),
+            command,
             cwd,
             args: [
                 '--print',
