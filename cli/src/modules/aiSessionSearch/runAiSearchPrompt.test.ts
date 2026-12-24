@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events'
-import type { ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { RunAiSearchPromptRequestSchema } from '@hapi/protocol'
+import { isProcessAlive } from '@/utils/process'
 import {
     buildAiSearchInvocation,
     runAiSearchPrompt,
@@ -189,6 +190,45 @@ describe('runAiSearchPrompt', () => {
             }
         )
         expect(result).toEqual({ ok: true, text: String(prompt.length) })
+    })
+
+    it('stops the child when the hub cancels the search', async () => {
+        const controller = new AbortController()
+        const cleanup = vi.fn(async () => {})
+        const startedAt = Date.now()
+        let pid: number | undefined
+        const result = await runAiSearchPrompt(
+            { agent: 'pi', prompt: 'hello' },
+            {
+                signal: controller.signal,
+                checkAvailability: () => ({ agent: 'pi', available: true }),
+                buildInvocation: async () => ({
+                    command: process.execPath, cwd: process.cwd(), args: ['-e', 'setInterval(() => {}, 1000)'], stdinText: 'hello', cleanup
+                }),
+                spawnImpl: (command, args, opts) => {
+                    const child = spawn(command, args, opts)
+                    pid = child.pid
+                    setTimeout(() => controller.abort(), 50)
+                    return child
+                }
+            }
+        )
+        expect(result).toEqual({ ok: false, code: 'failed', error: 'AI search was canceled' })
+        expect(Date.now() - startedAt).toBeLessThan(15_000)
+        expect(isProcessAlive(pid!)).toBe(false)
+        expect(cleanup).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not start a search that was already canceled', async () => {
+        const spawnImpl = vi.fn()
+        const result = await runAiSearchPrompt({ agent: 'pi', prompt: 'hello' }, {
+            signal: AbortSignal.abort(),
+            checkAvailability: () => ({ agent: 'pi', available: true }),
+            buildInvocation: async () => ({ command: 'pi', cwd: '/tmp', args: [], stdinText: 'hello' }),
+            spawnImpl
+        })
+        expect(result.ok).toBe(false)
+        expect(spawnImpl).not.toHaveBeenCalled()
     })
 
     it('reports a timeout and stops the child', async () => {

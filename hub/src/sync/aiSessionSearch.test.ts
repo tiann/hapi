@@ -2,6 +2,7 @@ import { describe, expect, it, mock } from 'bun:test'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol'
 import {
     AiSessionSearchError,
+    buildAiSearchCandidates,
     readAiSearchProviderConfig,
     resolveAiSearchAgents,
     runAiSessionSearch,
@@ -203,6 +204,84 @@ describe('hub aiSessionSearch', () => {
             })
         })
         expect(dedicated.agents[0]).not.toHaveProperty('usesTitleProvider')
+    })
+
+    it('ranks a scope larger than one index query with a single model call, in ranker order', async () => {
+        const sessions = Array.from({ length: 9_000 }, (_, index) => makeSession(`session-${index}-${'x'.repeat(32)}`, `Work ${index}`, index))
+        const scope = sessions.slice(1).map((session) => session.id)
+        const first = scope[0]!
+        const last = scope.at(-1)!
+        const chunkSizes: number[] = []
+        const providerFetch = mock(async () => new Response(JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ results: [
+                { sessionId: first, score: 0.2 }, { sessionId: last, score: 0.9 }
+            ] }) } }]
+        })))
+        const outcome = await runAiSessionSearch({
+            getMachinesByNamespace: () => [],
+            getSessionsByNamespace: () => sessions,
+            searchSessionContent: (_term, _namespace, _limit, ids) => {
+                chunkSizes.push(JSON.stringify(ids).length)
+                return (ids ?? []).filter((id) => id === first || id === last).map((sessionId) => ({
+                    sessionId, messageId: `m-${sessionId}`, role: 'user' as const, seq: 1, createdAt: 1, snippet: 'needle', truncated: false
+                }))
+            },
+            getAgentAvailability: async () => ({ agents: [] }),
+            runAiSearchPrompt: mock()
+        }, {
+            namespace: 'default',
+            query: 'needle',
+            sessionIds: scope,
+            configuredAgent: 'provider',
+            providerConfig: { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast' },
+            providerFetch
+        })
+        expect(chunkSizes.length).toBeGreaterThan(1)
+        expect(Math.max(...chunkSizes)).toBeLessThanOrEqual(256 * 1024)
+        expect(providerFetch).toHaveBeenCalledTimes(1)
+        expect(outcome.results.map((result) => result.session.id)).toEqual([first, last])
+    })
+
+    it('searches every keyword and keeps room for the most selective one', () => {
+        const sessions = Array.from({ length: 61 }, (_, index) => makeSession(`s${index}`, 'Untitled', index))
+        const hit = (index: number) => ({
+            sessionId: `s${index}`, messageId: `m${index}`, role: 'user' as const, seq: 1, createdAt: 1, snippet: 'hit', truncated: false
+        })
+        const offsets: Record<string, number> = { alpha: 0, bravo: 20, charlie: 40 }
+        const candidates = buildAiSearchCandidates({
+            searchSessionContent: (term) => term === 'ERR-9041'
+                ? [hit(60)]
+                : term in offsets
+                    ? Array.from({ length: 20 }, (_, index) => hit(offsets[term]! + index))
+                    : []
+        }, 'default', sessions, 'alpha bravo charlie ERR-9041')
+        expect(candidates.contentMatches).toHaveLength(60)
+        expect(candidates.contentMatches[0]?.messageId).toBe('m60')
+    })
+
+    it('refuses to send history to a ranker other than the disclosed one', async () => {
+        const available = new Set(['claude', 'pi'])
+        const runAiSearchPrompt = mock(async () => ({ ok: true, text: '{"results":[]}' }))
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [{ ...makeMachine('m2'), activeAt: 2_000 }, makeMachine('m1')],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: ['claude', 'pi'].map((agent) => ({ agent, available: available.has(agent) })) }),
+            runAiSearchPrompt
+        }
+        const search = () => runAiSessionSearch(engine, {
+            namespace: 'default',
+            query: 'timeout',
+            providerConfig: null,
+            expectedRanker: { agent: 'claude', model: null, machineId: 'm1' }
+        })
+        // The disclosed runner is kept even though another is now more recent.
+        await search()
+        expect(runAiSearchPrompt.mock.calls[0] as unknown[]).toContain('m1')
+
+        available.delete('claude')
+        await expect(search()).rejects.toMatchObject({ code: 'ranker_changed', status: 409 })
+        expect(runAiSearchPrompt).toHaveBeenCalledTimes(1)
     })
 
     it('keeps an explicit empty scope empty', async () => {

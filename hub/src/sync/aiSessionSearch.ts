@@ -5,7 +5,7 @@ import {
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
     AI_SEARCH_PROVIDER_AGENT,
     MACHINE_CAPABILITIES,
-    buildAiSearchPrompt,
+    packAiSearchPrompt,
     extractAiSearchKeywords,
     normalizeAiSearchModel,
     normalizeAiSearchModels,
@@ -16,11 +16,12 @@ import {
     type AiSearchAgentStatus,
     type AiSearchAgentsResponse,
     type AiSearchCliAgent,
+    type AiSearchExpectedRanker,
     type AiSearchModels,
     type AiSessionSearchCandidateMatch,
     type AiSessionSearchCandidateSession
 } from '@hapi/protocol'
-import type { MessageContentSearchMatch } from '../store/messageContentSearch'
+import { MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES, type MessageContentSearchMatch } from '../store/messageContentSearch'
 import type { Machine, Session } from './syncEngine'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from '../web/routes/sessionSearchMatch'
 import {
@@ -155,6 +156,7 @@ const MAX_CONTENT_MATCHES = 60
 const PER_KEYWORD_CONTENT_LIMIT = 20
 
 export type AiSessionSearchErrorCode =
+    | 'ranker_changed'
     | 'unavailable'
     | 'timeout'
     | 'failed'
@@ -163,7 +165,7 @@ export class AiSessionSearchError extends Error {
     constructor(
         readonly code: AiSessionSearchErrorCode,
         message: string,
-        readonly status: 502 | 503 | 504
+        readonly status: 409 | 502 | 503 | 504
     ) {
         super(message)
         this.name = 'AiSessionSearchError'
@@ -225,6 +227,8 @@ export async function resolveAiSearchAgents(
     options: {
         env?: TitleProviderEnvironment
         providerConfig?: AiSearchProviderConfig | null
+        /** Tried first, so a disclosed runner is kept while it can still rank. */
+        preferredMachineId?: string
     } = {}
 ): Promise<AiSearchAgentsResponse> {
     const models = normalizeAiSearchModels(configuredModels)
@@ -237,7 +241,10 @@ export async function resolveAiSearchAgents(
             && hasCapability(machine, MACHINE_CAPABILITIES.AiSessionSearch)
             && hasCapability(machine, MACHINE_CAPABILITIES.AgentAvailability)
         )
-        .sort((a, b) => (b.activeAt ?? b.updatedAt ?? 0) - (a.activeAt ?? a.updatedAt ?? 0))
+        .sort((a, b) =>
+            Number(b.id === options.preferredMachineId) - Number(a.id === options.preferredMachineId)
+            || (b.activeAt ?? b.updatedAt ?? 0) - (a.activeAt ?? a.updatedAt ?? 0)
+        )
 
     const statusByAgent = new Map<AiSearchAgent, AiSearchAgentStatus>()
     statusByAgent.set(AI_SEARCH_PROVIDER_AGENT, providerConfig
@@ -313,6 +320,26 @@ export async function resolveAiSearchAgents(
     }
 }
 
+/** Split a scope to the size one content-index query accepts. */
+function chunkSessionScope(sessionIds: readonly string[]): string[][] {
+    const encoder = new TextEncoder()
+    const chunks: string[][] = []
+    let current: string[] = []
+    let bytes = 2
+    for (const id of sessionIds) {
+        const size = encoder.encode(JSON.stringify(id)).byteLength + 1
+        if (current.length > 0 && bytes + size > MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES) {
+            chunks.push(current)
+            current = []
+            bytes = 2
+        }
+        current.push(id)
+        bytes += size
+    }
+    if (current.length > 0) chunks.push(current)
+    return chunks
+}
+
 export function buildAiSearchCandidates(
     engine: Pick<AiSearchEngineLike, 'searchSessionContent'>,
     namespace: string,
@@ -325,8 +352,6 @@ export function buildAiSearchCandidates(
     contentMatches: AiSessionSearchCandidateMatch[]
     matchesByKey: Map<string, MessageContentSearchMatch>
     bestMatchBySessionId: Map<string, MessageContentSearchMatch>
-    allowedSessionIds: Set<string>
-    allowedMessageIdsBySession: Map<string, Set<string>>
 } {
     const scopeSet = scopedSessionIds ? new Set(scopedSessionIds) : null
     const scopedSessions = scopeSet
@@ -338,20 +363,41 @@ export function buildAiSearchCandidates(
         .map((term) => normalizeSessionSearchQuery(term))
         .filter(Boolean)
 
-    // 1. Gather FTS5 message-content matches across extracted keywords.
-    const matchesByKey = new Map<string, MessageContentSearchMatch>()
-    const bestMatchBySessionId = new Map<string, MessageContentSearchMatch>()
-    const contentHitSessionIds = new Set<string>()
+    // 1. Gather FTS5 message-content matches for every extracted keyword. A
+    //    scope covering all sessions needs no filter; a large one is split.
+    const scopedById = new Map(scopedSessions.map((session) => [session.id, session]))
+    const scopeChunks: Array<readonly string[] | undefined> = scopedSessions.length === sessions.length
+        ? [undefined]
+        : chunkSessionScope([...scopedById.keys()])
+    const contentTermsBySessionId = new Map<string, number>()
+    const hitsByTerm: MessageContentSearchMatch[][] = []
     for (const term of keywords) {
         if (Array.from(term).length < 2) continue
-        const hits = engine.searchSessionContent(
-            term,
-            namespace,
-            PER_KEYWORD_CONTENT_LIMIT,
-            scopedSessionIds
-        )
-        for (const hit of hits) {
-            contentHitSessionIds.add(hit.sessionId)
+        const hits = scopeChunks
+            .flatMap((chunk) => engine.searchSessionContent(term, namespace, PER_KEYWORD_CONTENT_LIMIT, chunk))
+            .filter((hit) => scopedById.has(hit.sessionId))
+        if (scopeChunks.length > 1) {
+            // Restore the index's own order (most recently updated first).
+            hits.sort((a, b) =>
+                (scopedById.get(b.sessionId)?.updatedAt ?? 0) - (scopedById.get(a.sessionId)?.updatedAt ?? 0)
+            )
+        }
+        const kept = hits.slice(0, PER_KEYWORD_CONTENT_LIMIT)
+        if (kept.length > 0) hitsByTerm.push(kept)
+        for (const sessionId of new Set(kept.map((hit) => hit.sessionId))) {
+            contentTermsBySessionId.set(sessionId, (contentTermsBySessionId.get(sessionId) ?? 0) + 1)
+        }
+    }
+
+    //    Take snippets from each term in turn, most selective first, so common
+    //    terms cannot crowd out a rare identifier.
+    hitsByTerm.sort((a, b) => a.length - b.length)
+    const matchesByKey = new Map<string, MessageContentSearchMatch>()
+    const bestMatchBySessionId = new Map<string, MessageContentSearchMatch>()
+    for (let rank = 0; rank < PER_KEYWORD_CONTENT_LIMIT; rank += 1) {
+        for (const hits of hitsByTerm) {
+            const hit = hits[rank]
+            if (!hit) continue
             const key = `${hit.sessionId}:${hit.messageId}`
             if (!matchesByKey.has(key) && matchesByKey.size < MAX_CONTENT_MATCHES) {
                 matchesByKey.set(key, hit)
@@ -360,7 +406,6 @@ export function buildAiSearchCandidates(
                 bestMatchBySessionId.set(hit.sessionId, hit)
             }
         }
-        if (matchesByKey.size >= MAX_CONTENT_MATCHES) break
     }
 
     // 2. Score metadata relevance across all scoped sessions so quiet/aged sessions
@@ -370,38 +415,26 @@ export function buildAiSearchCandidates(
         for (const term of normalizedTerms) {
             metaScore += scoreSessionSearchMatch(session, term)
         }
-        const hasContentHit = contentHitSessionIds.has(session.id)
-        return { session, metaScore, hasContentHit }
+        const contentTerms = contentTermsBySessionId.get(session.id) ?? 0
+        return { session, metaScore, contentTerms }
     })
 
     rankedSessions.sort((a, b) => {
-        const aRelevant = (a.metaScore > 0 ? 2 : 0) + (a.hasContentHit ? 1 : 0)
-        const bRelevant = (b.metaScore > 0 ? 2 : 0) + (b.hasContentHit ? 1 : 0)
+        const aRelevant = (a.metaScore > 0 ? 2 : 0) + (a.contentTerms > 0 ? 1 : 0)
+        const bRelevant = (b.metaScore > 0 ? 2 : 0) + (b.contentTerms > 0 ? 1 : 0)
         if (bRelevant !== aRelevant) return bRelevant - aRelevant
         if (b.metaScore !== a.metaScore) return b.metaScore - a.metaScore
+        if (b.contentTerms !== a.contentTerms) return b.contentTerms - a.contentTerms
         return (b.session.updatedAt ?? 0) - (a.session.updatedAt ?? 0)
     })
 
     const selectedSessions = rankedSessions.slice(0, MAX_CANDIDATE_SESSIONS).map((row) => row.session)
-    const allowedSessionIds = new Set(selectedSessions.map((session) => session.id))
-    const contentMatches: AiSessionSearchCandidateMatch[] = []
-    const allowedMessageIdsBySession = new Map<string, Set<string>>()
-
-    for (const hit of matchesByKey.values()) {
-        allowedSessionIds.add(hit.sessionId)
-        let messageSet = allowedMessageIdsBySession.get(hit.sessionId)
-        if (!messageSet) {
-            messageSet = new Set()
-            allowedMessageIdsBySession.set(hit.sessionId, messageSet)
-        }
-        messageSet.add(hit.messageId)
-        contentMatches.push({
-            sessionId: hit.sessionId,
-            messageId: hit.messageId,
-            role: hit.role,
-            snippet: hit.snippet
-        })
-    }
+    const contentMatches: AiSessionSearchCandidateMatch[] = [...matchesByKey.values()].map((hit) => ({
+        sessionId: hit.sessionId,
+        messageId: hit.messageId,
+        role: hit.role,
+        snippet: hit.snippet
+    }))
 
     const candidateSessions: AiSessionSearchCandidateSession[] = selectedSessions.map((session) => {
         const meta = toSessionSummaryMetadata(session.metadata)
@@ -423,9 +456,7 @@ export function buildAiSearchCandidates(
         candidateSessions,
         contentMatches,
         matchesByKey,
-        bestMatchBySessionId,
-        allowedSessionIds,
-        allowedMessageIdsBySession
+        bestMatchBySessionId
     }
 }
 
@@ -439,6 +470,7 @@ export async function runAiSessionSearch(
         configuredAgent?: AiSearchAgentSetting
         configuredModels?: AiSearchModels
         model?: string
+        expectedRanker?: AiSearchExpectedRanker
         timeoutMs?: number
         signal?: AbortSignal
         env?: TitleProviderEnvironment
@@ -472,7 +504,7 @@ export async function runAiSessionSearch(
         options.namespace,
         configuredAgent,
         configuredModels,
-        { env: options.env, providerConfig }
+        { env: options.env, providerConfig, preferredMachineId: options.expectedRanker?.machineId }
     )
     const targetAgent = availability.resolvedAgent
     const targetEntry = targetAgent
@@ -492,6 +524,20 @@ export async function runAiSessionSearch(
             ? `No text-only hub provider or zero-tool CLI agent (${AI_SEARCH_CLI_AGENTS.join(', ')}) is available for AI search`
             : `Configured AI search ranker "${configuredAgent}" is not available`
         throw new AiSessionSearchError('unavailable', detail, 503)
+    }
+
+    const expected = options.expectedRanker
+    if (expected && (
+        expected.agent !== targetAgent
+        || expected.model !== (targetModel ?? null)
+        || expected.machineId !== targetEntry?.machineId
+        || Boolean(expected.usesTitleProvider) !== Boolean(targetEntry?.usesTitleProvider)
+    )) {
+        throw new AiSessionSearchError(
+            'ranker_changed',
+            'The AI search ranker changed since it was shown. Review the new recipient and search again.',
+            409
+        )
     }
 
     const allSessions = engine.getSessionsByNamespace(options.namespace)
@@ -534,12 +580,23 @@ export async function runAiSessionSearch(
         }
     }
 
-    const prompt = buildAiSearchPrompt({
+    // Only rows that fit the runner's prompt limit are sent, so only their IDs
+    // are accepted back.
+    const packed = packAiSearchPrompt({
         query,
         limit,
         sessions: candidates.candidateSessions,
         contentMatches: candidates.contentMatches
     })
+    const prompt = packed.prompt
+    const allowedSessionIds = new Set(packed.sessions.map((session) => session.id))
+    const allowedMessageIdsBySession = new Map<string, Set<string>>()
+    for (const match of packed.contentMatches) {
+        allowedSessionIds.add(match.sessionId)
+        const messageIds = allowedMessageIdsBySession.get(match.sessionId) ?? new Set<string>()
+        messageIds.add(match.messageId)
+        allowedMessageIdsBySession.set(match.sessionId, messageIds)
+    }
     const timeoutMs = options.timeoutMs ?? AI_SEARCH_DEFAULT_TIMEOUT_MS
     const rpcResult = targetAgent === AI_SEARCH_PROVIDER_AGENT
         ? await runAiSearchViaProvider(providerConfig!, prompt, {
@@ -573,8 +630,8 @@ export async function runAiSessionSearch(
 
     const parsed = parseAiSearchModelResponse(
         rpcResult.text,
-        candidates.allowedSessionIds,
-        candidates.allowedMessageIdsBySession,
+        allowedSessionIds,
+        allowedMessageIdsBySession,
         limit
     )
     if (parsed === null) {
@@ -609,8 +666,8 @@ export async function runAiSessionSearch(
         model: targetModel ?? null,
         machineId: targetMachineId,
         keywords: candidates.keywords,
-        candidateCount: candidates.candidateSessions.length,
-        contentMatchCount: candidates.contentMatches.length,
+        candidateCount: packed.sessions.length,
+        contentMatchCount: packed.contentMatches.length,
         results
     }
 }

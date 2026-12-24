@@ -130,6 +130,8 @@ export async function runAiSearchPrompt(
     request: RunAiSearchPromptRequest,
     deps: {
         env?: NodeJS.ProcessEnv
+        /** Stops the CLI when the hub cancels the search. */
+        signal?: AbortSignal
         spawnImpl?: SpawnAiSearchFn
         checkAvailability?: typeof getAgentAvailability
         buildInvocation?: typeof buildAiSearchInvocation
@@ -174,7 +176,10 @@ export async function runAiSearchPrompt(
     // cross-spawn also launches npm `.cmd` shims on Windows without a raw shell.
     const spawnImpl = deps.spawnImpl ?? ((cmd, args, opts) => spawn(cmd, args, opts))
 
+    const canceled = { ok: false, code: 'failed', error: 'AI search was canceled' } as const
+
     try {
+        if (deps.signal?.aborted) return canceled
         const outcome = await new Promise<{
             exitCode: number | null
             stdout: string
@@ -195,8 +200,7 @@ export async function runAiSearchPrompt(
             let settled = false
             let timedOut = false
 
-            const timer = setTimeout(() => {
-                timedOut = true
+            const stop = () => {
                 // A Windows shim runs the CLI under cmd.exe, so stop the whole
                 // tree. Settle even if something in it refuses to exit.
                 const stopped = child.pid
@@ -208,12 +212,18 @@ export async function runAiSearchPrompt(
                     stderr: '',
                     timedOut
                 })))
+            }
+            const timer = setTimeout(() => {
+                timedOut = true
+                stop()
             }, timeoutMs)
+            deps.signal?.addEventListener('abort', stop, { once: true })
 
             const finish = (cb: () => void) => {
                 if (settled) return
                 settled = true
                 clearTimeout(timer)
+                deps.signal?.removeEventListener('abort', stop)
                 cb()
             }
 
@@ -251,6 +261,8 @@ export async function runAiSearchPrompt(
             })
             child.stdin?.end(invocation.stdinText, 'utf8')
         })
+
+        if (deps.signal?.aborted) return canceled
 
         if (outcome.timedOut) {
             return {

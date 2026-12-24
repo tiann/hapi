@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import {
+    AI_SEARCH_MAX_PROMPT_CHARACTERS,
+    RunAiSearchPromptRequestSchema,
     buildAiSearchPrompt,
+    packAiSearchPrompt,
     extractAiSearchKeywords,
     normalizeAiSearchModel,
     normalizeAiSearchModels,
@@ -84,5 +87,31 @@ describe('aiSessionSearch shared helpers', () => {
             provider: 'gpt-4.1-mini',
             claude: 'sonnet'
         })
+    })
+})
+
+describe('packAiSearchPrompt', () => {
+    it('fits a full candidate set into the runner request schema', () => {
+        const id = (index: number) => `${String(index).padStart(8, '0')}-1111-4222-8333-444444444444`
+        const input = {
+            query: 'q'.repeat(500),
+            limit: 20,
+            sessions: Array.from({ length: 180 }, (_, index) => ({
+                id: id(index), title: 't'.repeat(200), summary: 's'.repeat(300),
+                flavor: 'f'.repeat(24), project: 'p'.repeat(60), updatedAt: '2026-01-01', active: true
+            })),
+            contentMatches: Array.from({ length: 60 }, (_, index) => ({
+                sessionId: id(index), messageId: id(1_000 + index), role: 'assistant' as const, snippet: 'x'.repeat(400)
+            }))
+        }
+        expect(buildAiSearchPrompt(input).length).toBeGreaterThan(AI_SEARCH_MAX_PROMPT_CHARACTERS)
+
+        const packed = packAiSearchPrompt(input)
+        expect(RunAiSearchPromptRequestSchema.safeParse({ agent: 'pi', prompt: packed.prompt }).success).toBe(true)
+        expect(packed.contentMatches).toHaveLength(60)
+        expect(packed.sessions.length).toBeGreaterThan(100)
+        // Highest-priority rows survive, and only returned rows are in the prompt.
+        expect(packed.sessions).toEqual(input.sessions.slice(0, packed.sessions.length))
+        expect(packed.prompt).not.toContain(id(packed.sessions.length))
     })
 })

@@ -234,9 +234,9 @@ export class ApiMachineClient {
 
         this.rpcHandlerManager.registerHandler<unknown, RunAiSearchPromptResponse>(
             RPC_METHODS.RunAiSearchPrompt,
-            async (params) => {
+            async (params, signal) => {
                 const parsed = RunAiSearchPromptRequestSchema.parse(params)
-                return await runAiSearchPrompt(parsed)
+                return await runAiSearchPrompt(parsed, { signal })
             }
         )
 

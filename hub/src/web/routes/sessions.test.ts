@@ -2765,7 +2765,7 @@ describe('sessions routes', () => {
         expect(receivedSessionIds).toEqual(sessions.map((session) => session.id))
     })
 
-    it('accepts an AI-search scope above 500 sessions, bounds it by size, and lifts the idle timeout', async () => {
+    it('accepts a large AI-search scope, bounds the request size, and lifts the idle timeout', async () => {
         const engine = {
             getSessionsByNamespace: () => [],
             getMachinesByNamespace: () => [],
@@ -2794,9 +2794,9 @@ describe('sessions routes', () => {
         }, { disableRequestIdleTimeout: (request: Request) => { lifted.push(request) } })
 
         // Past validation: no ranker is connected in this fixture.
-        expect((await search(501)).status).not.toBe(400)
+        expect((await search(20_000)).status).toBe(503)
         expect(lifted).toHaveLength(1)
-        expect([400, 413]).toContain((await search(20_000)).status)
+        expect((await search(300_000)).status).toBe(413)
         expect(lifted).toHaveLength(1)
     })
 

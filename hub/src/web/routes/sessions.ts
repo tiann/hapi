@@ -79,6 +79,9 @@ const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 // Leave room for the query, limit, and JSON envelope; the serialized session
 // scope itself remains bounded by MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES.
 const MAX_CONTENT_SEARCH_REQUEST_BYTES = MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES + 4 * 1024
+// AI search takes the whole scope in one request, so one submit makes one
+// ranking call. The hub splits it for the content index. Fits ~100k sessions.
+const MAX_AI_SEARCH_REQUEST_BYTES = 4 * 1024 * 1024
 const MAX_CONTENT_SEARCH_QUERY_CHARACTERS = 200
 
 export type SessionsRouteOptions = {
@@ -563,7 +566,7 @@ export function createSessionsRoutes(
     app.post(
         '/sessions/ai-search',
         bodyLimit({
-            maxSize: MAX_CONTENT_SEARCH_REQUEST_BYTES,
+            maxSize: MAX_AI_SEARCH_REQUEST_BYTES,
             onError: (c) => c.json({ error: 'AI search request too large' }, 413)
         }),
         async (c) => {
@@ -586,10 +589,6 @@ export function createSessionsRoutes(
             if (!parsed.success) {
                 return c.json({ error: 'Invalid AI search request' }, 400)
             }
-            const sessionIds = parsed.data.sessionIds
-            if (sessionIds && serializeContentSearchSessionIds(sessionIds) === null) {
-                return c.json({ error: 'sessionIds too large' }, 400)
-            }
             // Ranking sends no bytes until the model answers, which can take
             // longer than the server's idle timeout.
             c.env?.disableRequestIdleTimeout?.(c.req.raw)
@@ -602,10 +601,11 @@ export function createSessionsRoutes(
                     namespace,
                     query: parsed.data.query,
                     limit: parsed.data.limit,
-                    sessionIds,
+                    sessionIds: parsed.data.sessionIds,
                     configuredAgent,
                     configuredModels: config.models,
                     model: parsed.data.model,
+                    expectedRanker: parsed.data.expectedRanker,
                     signal: c.req.raw.signal
                 })
                 const matchedIds = outcome.results.map((item) => item.session.id)

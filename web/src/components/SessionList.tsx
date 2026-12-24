@@ -3,7 +3,8 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useL
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { AiSessionSearchResponse, SessionContentSearchResponse, SessionSummary } from '@/types/api'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
+import type { AiSearchExpectedRanker } from '@hapi/protocol'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
@@ -3150,6 +3151,7 @@ export function SessionList(props: {
     const [aiSearchLoading, setAiSearchLoading] = useState(false)
     const [aiSearchError, setAiSearchError] = useState<string | null>(null)
     const [aiSearchSubmittedQuery, setAiSearchSubmittedQuery] = useState<string | null>(null)
+    const [aiSearchRankerChanged, setAiSearchRankerChanged] = useState(false)
     const aiSearchAbortRef = useRef<AbortController | null>(null)
     const [searchExpanded, setSearchExpanded] = useState(false)
     const [customStart, setCustomStart] = useState('')
@@ -3734,7 +3736,11 @@ export function SessionList(props: {
     })
     const aiSearchDisclosure = useMemo(() => {
         const data = aiSearchAgentsQuery.data
-        if (!data) return t('sessions.search.ai.disclosureUnknown')
+        if (!data) {
+            return t(aiSearchAgentsQuery.isError
+                ? 'sessions.search.ai.disclosureFailed'
+                : 'sessions.search.ai.disclosureUnknown')
+        }
         if (!data.resolvedAgent) return t('sessions.search.ai.unavailable')
         const status = data.agents.find(entry => entry.agent === data.resolvedAgent)
         const name = data.resolvedAgent !== 'provider'
@@ -3745,11 +3751,29 @@ export function SessionList(props: {
         return t('sessions.search.ai.disclosure', {
             target: data.resolvedModel ? `${name} (${data.resolvedModel})` : name
         })
-    }, [aiSearchAgentsQuery.data, t])
+    }, [aiSearchAgentsQuery.data, aiSearchAgentsQuery.isError, t])
+    const aiSearchRanker = useMemo<AiSearchExpectedRanker | null>(() => {
+        const data = aiSearchAgentsQuery.data
+        if (!data?.resolvedAgent) return null
+        const status = data.agents.find(entry => entry.agent === data.resolvedAgent)
+        return {
+            agent: data.resolvedAgent,
+            model: data.resolvedModel ?? null,
+            ...(status?.machineId ? { machineId: status.machineId } : {}),
+            ...(status?.usesTitleProvider ? { usesTitleProvider: true } : {})
+        }
+    }, [aiSearchAgentsQuery.data])
+    const refetchAiSearchAgents = aiSearchAgentsQuery.refetch
 
     const runAiSearch = useCallback(() => {
         const query = normalizedQuery
         if (!api || !query) return
+        // Nothing is sent until the hint has named the recipient.
+        if (!aiSearchRanker) {
+            void refetchAiSearchAgents({ cancelRefetch: false })
+            return
+        }
+        setAiSearchRankerChanged(false)
         aiSearchAbortRef.current?.abort()
         aiSearchAbortRef.current = null
         setAiSearchError(null)
@@ -3766,6 +3790,7 @@ export function SessionList(props: {
         void api.aiSearchSessions(query, {
             limit: 20,
             sessionIds: contentSearchSessionIds,
+            expectedRanker: aiSearchRanker,
             signal: controller.signal
         })
             .then((response) => {
@@ -3775,12 +3800,19 @@ export function SessionList(props: {
             .catch((error) => {
                 if (controller.signal.aborted) return
                 setAiSearchResponse(null)
+                if (error instanceof ApiError && error.status === 409) {
+                    // Back to the hint, which will name the new recipient.
+                    setAiSearchSubmittedQuery(null)
+                    setAiSearchRankerChanged(true)
+                    void refetchAiSearchAgents()
+                    return
+                }
                 setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
             })
             .finally(() => {
                 if (!controller.signal.aborted) setAiSearchLoading(false)
             })
-    }, [api, contentSearchSessionIds, normalizedQuery, t])
+    }, [aiSearchRanker, api, contentSearchSessionIds, normalizedQuery, refetchAiSearchAgents, t])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions
@@ -5583,7 +5615,7 @@ export function SessionList(props: {
                             searchMode={searchMode}
                             onSearchModeChange={setSearchMode}
                             onSubmitAiSearch={runAiSearch}
-                            aiSearchLoading={aiSearchLoading}
+                            aiSearchLoading={aiSearchLoading || aiSearchAgentsQuery.isLoading}
                             searchMatchMode={searchMatchMode}
                             onSearchMatchModeChange={setSearchMatchMode}
                             chromeMinPx={searchQuery.length > 0 ? searchChromePx : 0}
@@ -5949,6 +5981,11 @@ export function SessionList(props: {
                                         <p className="text-xs leading-relaxed text-[var(--app-hint)]">
                                             {t('sessions.search.ai.hintBody')}
                                         </p>
+                                        {aiSearchRankerChanged ? (
+                                            <p role="alert" className="text-xs font-medium leading-relaxed text-[var(--app-fg)]">
+                                                {t('sessions.search.ai.rankerChanged')}
+                                            </p>
+                                        ) : null}
                                         <p
                                             data-testid="ai-search-disclosure"
                                             className="text-xs leading-relaxed text-[var(--app-hint)]"

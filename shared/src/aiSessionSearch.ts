@@ -92,13 +92,24 @@ export const RunAiSearchPromptResponseSchema = z.object({
 })
 export type RunAiSearchPromptResponse = z.infer<typeof RunAiSearchPromptResponseSchema>
 
+/** The recipient a client showed its user before submitting. */
+export const AiSearchExpectedRankerSchema = z.object({
+    agent: AiSearchAgentSchema,
+    model: z.string().nullable(),
+    machineId: z.string().optional(),
+    usesTitleProvider: z.boolean().optional()
+})
+export type AiSearchExpectedRanker = z.infer<typeof AiSearchExpectedRankerSchema>
+
 export const AiSessionSearchRequestSchema = z.object({
     query: z.string().trim().min(1).max(AI_SEARCH_MAX_QUERY_CHARACTERS),
     limit: z.number().int().min(1).max(AI_SEARCH_MAX_LIMIT).optional(),
-    /** Bounded by serialized size in the hub route, like content search. */
+    /** Bounded by the hub route's request size limit. */
     sessionIds: z.array(z.string().min(1)).optional(),
     agent: AiSearchAgentSettingSchema.optional(),
-    model: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional()
+    model: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional(),
+    /** When set, the hub refuses to send history to any other ranker (409). */
+    expectedRanker: AiSearchExpectedRankerSchema.optional()
 })
 export type AiSessionSearchRequest = z.infer<typeof AiSessionSearchRequestSchema>
 
@@ -218,29 +229,68 @@ export function extractAiSearchKeywords(query: string, maxKeywords = 10): string
     return results.slice(0, maxKeywords)
 }
 
-export function buildAiSearchPrompt(input: {
+export type AiSearchPromptInput = {
     query: string
     limit: number
     sessions: readonly AiSessionSearchCandidateSession[]
     contentMatches: readonly AiSessionSearchCandidateMatch[]
-}): string {
-    const safeQuery = sanitizeInline(input.query, AI_SEARCH_MAX_QUERY_CHARACTERS)
-    const sessionLines = input.sessions.map((session) => {
-        const parts = [
-            session.id,
-            session.flavor ? `[${sanitizeInline(session.flavor, 24)}]` : '',
-            session.active ? '(active)' : '',
-            session.project ? `proj=${sanitizeInline(session.project, 40)}` : '',
-            session.updatedAt ? `upd=${sanitizeInline(session.updatedAt, 20)}` : '',
-            `title=${sanitizeInline(session.title, 120)}`,
-            session.summary ? `summary=${sanitizeInline(session.summary, 160)}` : ''
-        ].filter(Boolean)
-        return parts.join(' | ')
-    })
+}
 
-    const matchLines = input.contentMatches.map((match) => (
-        `${match.sessionId} | msg=${match.messageId} | ${match.role} | ${sanitizeInline(match.snippet, 220)}`
-    ))
+/**
+ * Build a prompt that fits `maxCharacters`, returning the rows it contains.
+ * Message matches are packed first, since they are the evidence metadata
+ * lacks, but use at most half the budget. Both lists must be in priority order.
+ */
+export function packAiSearchPrompt(
+    input: AiSearchPromptInput,
+    maxCharacters: number = AI_SEARCH_MAX_PROMPT_CHARACTERS
+): {
+    prompt: string
+    sessions: AiSessionSearchCandidateSession[]
+    contentMatches: AiSessionSearchCandidateMatch[]
+} {
+    const base = buildAiSearchPrompt({ ...input, sessions: [], contentMatches: [] }).length
+    const available = Math.max(0, maxCharacters - base)
+    const take = <T>(rows: readonly T[], format: (row: T) => string, budget: number) => {
+        const taken: T[] = []
+        let used = 0
+        for (const row of rows) {
+            const length = format(row).length + 1
+            if (used + length > budget) continue
+            used += length
+            taken.push(row)
+        }
+        return { taken, used }
+    }
+    const matches = take(input.contentMatches, formatMatchLine, Math.floor(available / 2))
+    const sessions = take(input.sessions, formatSessionLine, available - matches.used)
+    return {
+        prompt: buildAiSearchPrompt({ ...input, sessions: sessions.taken, contentMatches: matches.taken }),
+        sessions: sessions.taken,
+        contentMatches: matches.taken
+    }
+}
+
+function formatSessionLine(session: AiSessionSearchCandidateSession): string {
+    return [
+        session.id,
+        session.flavor ? `[${sanitizeInline(session.flavor, 24)}]` : '',
+        session.active ? '(active)' : '',
+        session.project ? `proj=${sanitizeInline(session.project, 40)}` : '',
+        session.updatedAt ? `upd=${sanitizeInline(session.updatedAt, 20)}` : '',
+        `title=${sanitizeInline(session.title, 120)}`,
+        session.summary ? `summary=${sanitizeInline(session.summary, 160)}` : ''
+    ].filter(Boolean).join(' | ')
+}
+
+function formatMatchLine(match: AiSessionSearchCandidateMatch): string {
+    return `${match.sessionId} | msg=${match.messageId} | ${match.role} | ${sanitizeInline(match.snippet, 220)}`
+}
+
+export function buildAiSearchPrompt(input: AiSearchPromptInput): string {
+    const safeQuery = sanitizeInline(input.query, AI_SEARCH_MAX_QUERY_CHARACTERS)
+    const sessionLines = input.sessions.map(formatSessionLine)
+    const matchLines = input.contentMatches.map(formatMatchLine)
 
     return [
         'You are a single-turn history session search ranker.',

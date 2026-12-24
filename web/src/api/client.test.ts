@@ -642,26 +642,19 @@ describe('ApiClient session content search', () => {
         }
     })
 
-    it('chunks oversized AI-search scopes and merges results by score', async () => {
-        const requests: string[][] = []
-        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
-            const { sessionIds } = JSON.parse(String(init?.body)) as { sessionIds: string[] }
-            requests.push(sessionIds)
-            const rank = requests.length
-            return new Response(JSON.stringify({
-                query: 'cache', agent: 'provider', machineId: 'hub', keywords: [],
-                candidateCount: 10, contentMatchCount: 1,
-                results: [{ session: { id: `hit-${rank}` }, score: rank / 10, reason: 'match' }]
-            }), { status: 200 })
-        })
+    it('sends an oversized AI-search scope as one ranking request', async () => {
+        const results = [{ session: { id: 'a' }, score: 0.2 }, { session: { id: 'b' }, score: 0.9 }]
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(JSON.stringify({ results }), { status: 200 })
+        )
         try {
             const sessionIds = Array.from({ length: 7_000 }, (_, index) => `session-${index}-${'x'.repeat(32)}`)
-            const response = await new ApiClient('test-token').aiSearchSessions('cache', { limit: 1, sessionIds })
+            const expectedRanker = { agent: 'claude' as const, model: null, machineId: 'm1' }
+            const response = await new ApiClient('test-token').aiSearchSessions('cache', { sessionIds, expectedRanker })
 
-            expect(requests.length).toBeGreaterThan(1)
-            expect(requests.flat()).toEqual(sessionIds)
-            expect(response.results.map(result => result.session.id)).toEqual([`hit-${requests.length}`])
-            expect(response.candidateCount).toBe(10 * requests.length)
+            expect(fetchMock).toHaveBeenCalledTimes(1)
+            expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ query: 'cache', sessionIds, expectedRanker })
+            expect(response.results.map(result => result.session.id)).toEqual(['a', 'b'])
         } finally {
             fetchMock.mockRestore()
         }

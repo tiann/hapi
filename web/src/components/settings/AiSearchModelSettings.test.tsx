@@ -39,10 +39,29 @@ describe('AiSearchModelSettings', () => {
         expect(screen.getByTestId('ai-search-model-pi')).toHaveValue('openai/gpt-5-mini')
     })
 
-    it('shows the configured hub provider model when provider is selected', () => {
+    it('overrides and clears the hub provider model', () => {
+        const onChangeModel = vi.fn()
+        renderPicker({ configuredAgent: 'provider', models: { provider: 'old-model' }, onChangeModel })
+        const input = screen.getByTestId('ai-search-model-provider')
+        expect(input).toHaveValue('old-model')
+
+        fireEvent.change(input, { target: { value: 'bad name' } })
+        fireEvent.blur(input)
+        expect(onChangeModel).not.toHaveBeenCalled()
+        expect(input).toHaveValue('old-model')
+
+        fireEvent.change(input, { target: { value: ' new-model ' } })
+        fireEvent.blur(input)
+        expect(onChangeModel).toHaveBeenLastCalledWith('provider', 'new-model')
+        fireEvent.change(input, { target: { value: '' } })
+        fireEvent.blur(input)
+        expect(onChangeModel).toHaveBeenLastCalledWith('provider', '')
+    })
+
+    it('shows the environment model of the hub provider when nothing overrides it', () => {
         renderPicker({ configuredAgent: 'provider', resolvedAgent: 'provider' })
 
-        expect(screen.getByTestId('ai-search-model-provider')).toHaveTextContent('gpt-fast')
+        expect(screen.getByTestId('ai-search-model-provider')).toHaveAttribute('placeholder', 'gpt-fast')
         expect(screen.queryByTestId('ai-search-model-claude')).not.toBeInTheDocument()
     })
 

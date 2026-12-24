@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
@@ -55,7 +55,7 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false) {
             </I18nProvider></ToastProvider>
         </QueryClientProvider>
     )
-    return { aiSearchSessions }
+    return { aiSearchSessions, getAiSearchAgents }
 }
 
 function enterAiQuery() {
@@ -71,6 +71,7 @@ describe('SessionList AI search', () => {
     it('shows results in ranked order instead of by recency', async () => {
         const { aiSearchSessions } = setup([newest, middle, oldest])
         enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
         fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
 
         await waitFor(() => expect(screen.getByText('Oldest work')).toBeInTheDocument())
@@ -79,6 +80,7 @@ describe('SessionList AI search', () => {
         expect(text.indexOf('Oldest work')).toBeLessThan(text.indexOf('Middle work'))
         expect(text.indexOf('Oldest work')).toBeLessThan(text.indexOf('Newest work'))
         expect(aiSearchSessions).toHaveBeenCalledWith('race', expect.objectContaining({
+            expectedRanker: { agent: 'provider', model: 'small' },
             sessionIds: expect.arrayContaining(['newest', 'middle', 'oldest'])
         }))
     })
@@ -91,5 +93,32 @@ describe('SessionList AI search', () => {
             "sends candidate titles, summaries, and message snippets to the hub's title provider (small)"
         ))
         expect(aiSearchSessions).not.toHaveBeenCalled()
+    })
+
+    it('does not submit until the recipient is known', async () => {
+        const { aiSearchSessions, getAiSearchAgents } = setup([newest])
+        getAiSearchAgents.mockImplementation(() => new Promise(() => {}))
+        enterAiQuery()
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+
+        expect(screen.getByTestId('session-list-ai-search-submit')).toBeDisabled()
+        expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('Checking which ranker')
+        expect(aiSearchSessions).not.toHaveBeenCalled()
+    })
+
+    it('shows the new recipient for review when the hub reports a changed ranker', async () => {
+        const { aiSearchSessions, getAiSearchAgents } = setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        aiSearchSessions.mockRejectedValueOnce(new ApiError('changed', 409))
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: 'pi', resolvedModel: 'other',
+            agents: [{ agent: 'pi', available: true }]
+        })
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('pi (other)'))
+        expect(screen.getByRole('alert')).toHaveTextContent('nothing was sent')
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
     })
 })

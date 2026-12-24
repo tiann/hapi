@@ -160,6 +160,10 @@ agents, make one model call to rank sessions. The ranker is chosen in
 a connected runner, run without tools. **Auto** uses the hub provider when one
 is configured, then the first available CLI.
 
+The ranker sees a shortlist, not your whole history: sessions whose details or
+messages contain words from the query come first, then recent ones. An older
+session that shares no words with the query may be missed.
+
 Each search sends the titles, summaries, and message snippets of candidate
 sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` connection
 variables are unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`

@@ -1,3 +1,4 @@
+import type { AiSearchExpectedRanker } from '@hapi/protocol'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
@@ -658,10 +659,12 @@ export class ApiClient {
             limit?: number
             sessionIds?: readonly string[]
             agent?: AiSearchAgentSetting
+            expectedRanker?: AiSearchExpectedRanker
             signal?: AbortSignal
         } = {}
     ): Promise<AiSessionSearchResponse> {
-        const search = (sessionIds?: readonly string[]) => this.request<AiSessionSearchResponse>(
+        // Always one request: each one is a model call.
+        return await this.request<AiSessionSearchResponse>(
             '/api/sessions/ai-search',
             {
                 method: 'POST',
@@ -669,27 +672,12 @@ export class ApiClient {
                 body: JSON.stringify({
                     query: query.trim(),
                     ...(options.limit !== undefined ? { limit: options.limit } : {}),
-                    ...(sessionIds !== undefined ? { sessionIds } : {}),
-                    ...(options.agent !== undefined ? { agent: options.agent } : {})
+                    ...(options.sessionIds !== undefined ? { sessionIds: [...new Set(options.sessionIds)] } : {}),
+                    ...(options.agent !== undefined ? { agent: options.agent } : {}),
+                    ...(options.expectedRanker !== undefined ? { expectedRanker: options.expectedRanker } : {})
                 })
             }
         )
-        if (options.sessionIds === undefined) return await search()
-
-        // Same byte-bounded scope contract as content search. Only a scope of
-        // several thousand sessions needs more than one ranking request.
-        const chunks = chunkContentSearchSessionIds([...new Set(options.sessionIds)])
-        if (chunks.length <= 1) return await search(chunks[0] ?? [])
-        const responses = await Promise.all(chunks.map(search))
-        const results = responses
-            .flatMap(response => response.results)
-            .sort((a, b) => b.score - a.score)
-        return {
-            ...responses[0]!,
-            candidateCount: responses.reduce((sum, response) => sum + response.candidateCount, 0),
-            contentMatchCount: responses.reduce((sum, response) => sum + response.contentMatchCount, 0),
-            results: options.limit === undefined ? results : results.slice(0, options.limit)
-        }
     }
 
     async searchSessionContentMatches(

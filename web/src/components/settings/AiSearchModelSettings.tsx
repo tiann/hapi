@@ -1,3 +1,4 @@
+import { normalizeAiSearchModel } from '@hapi/protocol'
 import type {
     AiSearchAgent,
     AiSearchAgentSetting,
@@ -46,7 +47,7 @@ export function AiSearchModelSettings(props: {
     }
 
     if (activeAgent === 'provider') {
-        const configuredModel = props.models.provider ?? activeStatus?.model ?? ''
+        const override = props.models.provider ?? ''
         return (
             <div
                 data-testid="ai-search-model-settings"
@@ -60,12 +61,34 @@ export function AiSearchModelSettings(props: {
                         {t('settings.general.aiSearch.model.providerHint')}
                     </div>
                 </div>
-                <div
+                <input
+                    // Remount when the saved override changes.
+                    key={override}
+                    type="text"
+                    aria-label={t('settings.general.aiSearch.model.selectLabel', { agent: activeAgent })}
                     data-testid="ai-search-model-provider"
-                    className="shrink-0 truncate rounded-md border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2.5 py-1.5 text-sm text-[var(--app-fg)] sm:max-w-64"
-                >
-                    {configuredModel || t('settings.general.aiSearch.model.cliDefault')}
-                </div>
+                    defaultValue={override}
+                    placeholder={(!override && activeStatus?.model) || t('settings.general.aiSearch.model.providerDefault')}
+                    disabled={props.disabled}
+                    maxLength={128}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+                    }}
+                    onBlur={(event) => {
+                        const next = event.target.value.trim()
+                        if (next === override) return
+                        // An invalid name would clear the override; keep the saved one.
+                        if (next && !normalizeAiSearchModel(next)) {
+                            event.target.value = override
+                            return
+                        }
+                        props.onChangeModel('provider', next)
+                    }}
+                    className="w-full min-w-0 shrink-0 rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2.5 py-1.5 text-sm text-[var(--app-fg)] outline-none focus:border-[var(--app-link)] disabled:opacity-50 sm:w-64"
+                />
             </div>
         )
     }
