@@ -402,10 +402,12 @@ Muse.ai is remote-only and offers no model or reasoning-effort switcher. Archive
 and reopen restore the same HAPI session through the stored Muse ACP id. Use a
 single account per runner: do not run parallel Muse sessions against one quota.
 
-Image and audio prompt attachments are skipped when the adapter reports
-`promptCapabilities.image`/`audio` as false. Non-image attachments are passed to
-the agent as `@path` text references only — copying an arbitrary file into the
-Muse workspace is a follow-up, not part of this integration.
+Image prompt attachments are sent as inline ACP image blocks only when the
+adapter reports `promptCapabilities.image` as true; museai-acp doesn't today, so
+images fall back to the same `@path` text reference used for every other
+attachment, audio included. Nothing is skipped — the reference just isn't
+dereferenced: copying the referenced file into the Muse workspace is a
+follow-up, not part of this integration.
 
 ## DeepSeek Harness
 
