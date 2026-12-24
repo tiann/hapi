@@ -180,6 +180,23 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         expect(world.processes.get('b')).toBe(OLD)
     })
 
+    it('does not stop a session again that a message brought back while the old process was exiting', async () => {
+        world.session('a')
+        world.exitDelay = 1
+        ;(world.engine as unknown as { stopRetryMs: number }).stopRetryMs = 50
+        await world.pass(65)
+        expect(world.calls).toEqual(['stop:a'])
+        // The old process has left the hub, but its exit is not confirmed yet.
+        world.processes.delete('a')
+        world.engine.handleSessionEnd({ sid: 'a', time: Date.now() })
+        const resumed = world.engine.resumeSession('a', 'default')
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(await resumed).toMatchObject({ type: 'success' })
+        await world.pass(100)
+        expect(world.calls).toEqual(['stop:a', 'start:a'])
+        expect(world.processes.get('a')).toBe(NEW)
+    })
+
     it('does not loop when a session comes back on another build', async () => {
         world.session('a')
         world.spawnBuild = NEW + 1

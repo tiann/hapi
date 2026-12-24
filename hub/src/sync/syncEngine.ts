@@ -380,6 +380,7 @@ export class SyncEngine {
         getMachine: (machineId) => this.machineCache.getMachine(machineId),
         canRestart: (session) => this.canRestartOnNewBuild(session),
         restart: async (session) => {
+            const hostPid = session.metadata?.hostPid
             for (let attempt = 1; ; attempt += 1) {
                 try {
                     await this.archiveSession(session.id)
@@ -389,6 +390,11 @@ export class SyncEngine {
                     if (attempt === 20) throw error
                     await new Promise((resolve) => setTimeout(resolve, this.stopRetryMs))
                 }
+                // A message sent meanwhile brings the session back by itself. Another
+                // stop would end that new process and lose the message.
+                await (this.resumeTails.get(session.id) ?? this.reopenTails.get(session.id))
+                const current = this.sessionCache.getSession(session.id)
+                if (current?.active && current.metadata?.hostPid !== hostPid) return
             }
             const result = await this.reopenSession(session.id, session.namespace)
             if (result.type !== 'success') throw new Error(result.message)
