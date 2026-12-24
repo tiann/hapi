@@ -380,26 +380,11 @@ export class SyncEngine {
         getMachine: (machineId) => this.machineCache.getMachine(machineId),
         canRestart: (session) => this.canRestartOnNewBuild(session),
         restart: async (session) => {
-            const hostPid = session.metadata?.hostPid
-            for (let attempt = 1; ; attempt += 1) {
-                try {
-                    await this.archiveSession(session.id)
-                    break
-                } catch (error) {
-                    // The old process often needs about ten seconds to exit.
-                    if (attempt === 20) throw error
-                    await new Promise((resolve) => setTimeout(resolve, this.stopRetryMs))
-                }
-                // A message sent meanwhile brings the session back by itself. Another
-                // stop would end that new process and lose the message.
-                await (this.resumeTails.get(session.id) ?? this.reopenTails.get(session.id))
-                const current = this.sessionCache.getSession(session.id)
-                if (current?.active && current.metadata?.hostPid !== hostPid) return
-            }
-            const result = await this.reopenSession(session.id, session.namespace)
+            const result = await this.archiveAndReopen(session)
             if (result.type !== 'success') throw new Error(result.message)
         }
     })
+    private readonly restartTails = new Map<string, Promise<ReopenSessionResult>>()
     private readonly stopRetryMs = 3_000
     private countOpenTerminals: (sessionId: string) => number = () => 0
     private inactivityTimer: NodeJS.Timeout | null = null
@@ -3100,6 +3085,26 @@ export class SyncEngine {
 
     setOpenTerminalCounter(count: (sessionId: string) => number): void {
         this.countOpenTerminals = count
+    }
+
+    private archiveAndReopen(session: Session): Promise<ReopenSessionResult> {
+        const running = this.restartTails.get(session.id)
+        if (running) return running
+        const restart = (async () => {
+            for (let attempt = 1; ; attempt += 1) {
+                try {
+                    await this.archiveSession(session.id)
+                    break
+                } catch (error) {
+                    // The old process often needs about ten seconds to exit.
+                    if (attempt === 20) throw error
+                    await new Promise((resolve) => setTimeout(resolve, this.stopRetryMs))
+                }
+            }
+            return await this.reopenSessionNow(session.id, session.namespace)
+        })().finally(() => this.restartTails.delete(session.id))
+        this.restartTails.set(session.id, restart)
+        return restart
     }
 
     /** Whether stopping the session loses nothing, and it can be brought back. */
@@ -6709,7 +6714,19 @@ export class SyncEngine {
         }
     }
 
+    /**
+     * A session that is being restarted comes back by itself. Starting it a second
+     * time would leave the restart's next stop to end the new process, and lose the
+     * message it was started for. Null when there is no restart, or it failed.
+     */
+    private async restartedSession(sessionId: string): Promise<{ type: 'success'; sessionId: string } | null> {
+        const result = await this.restartTails.get(sessionId)?.catch(() => null)
+        return result?.type === 'success' ? { type: 'success', sessionId: result.sessionId } : null
+    }
+
     async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+        const restarted = await this.restartedSession(sessionId)
+        if (restarted) return restarted
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }
@@ -7221,6 +7238,12 @@ export class SyncEngine {
      * needed to resume is missing.
      */
     async reopenSession(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
+        const restarted = await this.restartedSession(sessionId)
+        if (restarted) return { ...restarted, resumed: true }
+        return await this.reopenSessionNow(sessionId, namespace)
+    }
+
+    private async reopenSessionNow(sessionId: string, namespace: string): Promise<ReopenSessionResult> {
         if (this.archivedForkPending(sessionId, namespace)) {
             return { type: 'error', message: 'Archived fork is in progress; retry the fork before reopening', code: 'resume_failed' }
         }

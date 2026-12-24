@@ -180,7 +180,7 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         expect(world.processes.get('b')).toBe(OLD)
     })
 
-    it('does not stop a session again that a message brought back while the old process was exiting', async () => {
+    it('makes a message sent while the old process is exiting wait for the restart', async () => {
         world.session('a')
         world.exitDelay = 1
         ;(world.engine as unknown as { stopRetryMs: number }).stopRetryMs = 50
@@ -193,7 +193,7 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         await new Promise((resolve) => setTimeout(resolve, 100))
         expect(await resumed).toMatchObject({ type: 'success' })
         await world.pass(100)
-        expect(world.calls).toEqual(['stop:a', 'start:a'])
+        expect(world.calls).toEqual(['stop:a', 'stop:a', 'start:a'])
         expect(world.processes.get('a')).toBe(NEW)
     })
 
