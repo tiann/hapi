@@ -129,6 +129,21 @@ describe('MuseaiRemoteLauncher', () => {
         expect(session.setOperatingMode).toHaveBeenCalledWith('cloud_muse')
     })
 
+    it('confirms via RPC rather than trusting the default when a reused warm thread reports a different mode', async () => {
+        // Regression: a process-level warm pool (MUSEAI_WARM_POOL_SIZE) can
+        // hand a "fresh" (!resumed) session/new call a thread already
+        // running in local_coding from an earlier conversation. session/new
+        // itself reports the real starting mode through the same modes
+        // block captured by getSessionModeState — trusting the universal
+        // cloud_muse default without checking it let the mismatch through.
+        harness.modeState = { availableModeIds: ['cloud_muse', 'local_coding'], currentModeId: 'local_coding' }
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        await launcher.launch()
+        expect(harness.setModeCalls).toEqual([{ sessionId: 'museai-session-1', mode: 'cloud_muse' }])
+        expect(session.setOperatingMode).toHaveBeenCalledWith('cloud_muse')
+    })
+
     it('preserves the mode observed through the modes block on reopen, not the stale stored preference', async () => {
         // Regression: museai-acp v0.2.1 reports its current mode exclusively
         // through the ACP-standard top-level `modes` block

@@ -1072,8 +1072,20 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             }
         }
         const mode = explicitMode ?? this.currentOperatingMode ?? this.opts.operatingMode ?? 'cloud_muse'
-        if (mode === 'cloud_muse' && !resumed) {
-            // The adapter's own default on a fresh session; no RPC needed to confirm it.
+        // A process-level warm pool (MUSEAI_WARM_POOL_SIZE) can hand a fresh
+        // session/new call a thread already running in a different mode
+        // than this launch's own MUSEAI_MODE env var — "fresh" from HAPI's
+        // side (!resumed) does not guarantee the adapter's own default
+        // applies. session/new's response already reports the real starting
+        // mode (captured by getSessionModeState), so checking it costs no
+        // extra RPC; only a genuine mismatch falls through to confirm via
+        // setMode like any other disagreement.
+        const freshModeConfirmed = !resumed
+            ? backend.getSessionModeState(acpSessionId)?.currentModeId
+            : undefined
+        if (mode === 'cloud_muse' && !resumed && (freshModeConfirmed === undefined || freshModeConfirmed === 'cloud_muse')) {
+            // The adapter's own default on a fresh session, and nothing it
+            // reported disagrees; no RPC needed to confirm it.
             this.currentOperatingMode = mode
             this.session.setOperatingMode(mode)
         } else if (mode === 'cloud_muse' || mode === 'local_coding') {
