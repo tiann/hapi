@@ -1,5 +1,77 @@
 import type { AgentConfigFieldShape, AgentConfigSettingField } from './agentConfig'
 import type { PermissionMode, SteeringCapability, SteeringSessionMetadata, SteeringSessionState } from './modes'
+import type { Metadata } from './schemas'
+
+/** Metadata keys that can hold a flavor's native resume id. */
+export type NativeSessionIdField =
+    | 'agySessionId'
+    | 'claudeSessionId'
+    | 'codexSessionId'
+    | 'copilotSessionId'
+    | 'cursorSessionId'
+    | 'dshSessionId'
+    | 'geminiSessionId'
+    | 'grokSessionId'
+    | 'kimiSessionId'
+    | 'opencodeSessionId'
+    | 'piSessionId'
+
+/** Runtime binding that participates in native identity; null when the id alone identifies the conversation. */
+type NativeIdentityBinding = 'codex-runtime' | null
+
+/** Native transcript import offered for stopped sessions; null when none is offered. */
+type NativeTranscriptImport = 'codex' | 'pi' | null
+
+/** On-disk chat store holding the native id; null when the id is not stored there. */
+type NativeChatStore = 'cursor' | null
+
+/** Stored message format that can recover a missing native id. */
+export const NativeIdRecovery = {
+    Codex: 'codex',
+    Claude: 'claude',
+} as const
+
+export type NativeIdRecoverySource = typeof NativeIdRecovery[keyof typeof NativeIdRecovery]
+
+type NativeIdDedupPolicy = 'native-id' | 'confirmed-dsh' | null
+
+/** Hub rewind protocol used when a session advertises `rewindToMessage`; `opencode-reconciled` uses durable reservation and CLI reports, `native-rpc` dispatches the rewind RPC directly. */
+type RewindProtocol = 'native-rpc' | 'opencode-reconciled'
+
+/** How a persisted pending rewind intent restores hub history without diverging; null marks history diverged. */
+type RewindHistoryRestore = 'pending-intent' | null
+
+/** Rewind-safe shutdown preparation required before stopping a running session; null when stopping needs no preparation. */
+type RewindStopPreparation = 'prepare-lease' | null
+
+/** Runner protocol that forks a stopped session from its native history; null when a stopped session cannot fork. */
+type ArchivedFork = 'codex-runner' | null
+
+/** Where a running session can fork: `codex-shared-turns` allows a message boundary or the latest completed turn (never the live tail) and relies on Codex shared-runtime child validation; null requires an idle session. */
+type ForkWhileRunning = 'codex-shared-turns' | null
+
+/** Who places the fork preview cut of an active session: `runner` asks the runtime for the native cut; null cuts from hub rows. */
+type ForkPreviewCut = 'runner' | null
+
+/** Wait before a fork child is reported. */
+type ForkChildReadiness =
+    /** The Claude `--fork-session` child binds a native id distinct from the source's. */
+    | { readonly await: 'claude-distinct-native-id' }
+    /** The child binds the forked native id, after its session-ready event when `sessionReady`. */
+    | { readonly await: 'exact-native-id'; readonly sessionReady: boolean }
+
+/** How the hub builds a child from a native fork RPC result. */
+type ForkChildTrait = {
+    /** `rpc-native-id`: store the returned native id. `claude-fork-session`: store it unless the RPC answers `forkSession`, then the Claude child binds its own via `--fork-session`. `opencode-checkpoint`: store the verified OpenCode history checkpoint instead. */
+    readonly binding: 'rpc-native-id' | 'claude-fork-session' | 'opencode-checkpoint'
+    /** Null when the RPC result is final. */
+    readonly readiness: ForkChildReadiness | null
+    /** Source settings the native fork already carries, so they are not replayed onto the child; null when they are replayed. */
+    readonly nativeSettings: 'model-and-effort' | null
+}
+
+/** Fork entry the session list offers for an active session; null when it offers none. */
+type SessionListFork = 'current' | null
 
 export type Capability = 'model-change' | 'effort-change'
 
@@ -56,8 +128,38 @@ type FlavorTraits = LaunchPermissionTraits & {
     readonly decisionToolNamePrefix: string | null
     /** Offered when creating a new session. */
     readonly creatable: boolean
+    /** Identity required for hub deduplication; null when hub deduplication is disabled. */
+    readonly nativeIdDedupPolicy: NativeIdDedupPolicy
     /** How a queued message is delivered into an active turn; null if the flavor cannot steer. */
     readonly steering: SteeringCapability | null
+    /** Metadata key holding this flavor's native resume id; null when it has none. */
+    readonly nativeSessionIdField: NativeSessionIdField | null
+    /** Runtime binding that participates in native identity; null when the id alone identifies the conversation. */
+    readonly nativeIdentityBinding: NativeIdentityBinding
+    /** Native transcript import offered for stopped sessions; null when none is offered. */
+    readonly nativeTranscriptImport: NativeTranscriptImport
+    /** On-disk chat store holding the native id; null when the id is not stored there. */
+    readonly nativeChatStore: NativeChatStore
+    /** True when the same native id on another machine is a different conversation. */
+    readonly machineScopedNativeId: boolean
+    /** Stored messages that recover this flavor's native id; null when none. */
+    readonly nativeIdRecoveryFromMessages: NativeIdRecoverySource | null
+    /** Hub rewind protocol used when a session advertises `rewindToMessage`. */
+    readonly rewindProtocol: RewindProtocol
+    /** How a persisted pending rewind intent restores hub history without diverging; null marks history diverged. */
+    readonly rewindHistoryRestore: RewindHistoryRestore
+    /** Rewind-safe shutdown preparation required before stopping a running session; null when none is required. */
+    readonly rewindStopPreparation: RewindStopPreparation
+    /** Runner protocol that forks a stopped session from its native history; null when a stopped session cannot fork. */
+    readonly archivedFork: ArchivedFork
+    /** Where a running session can fork; null requires an idle session. */
+    readonly forkWhileRunning: ForkWhileRunning
+    /** Who places the fork preview cut of an active session; null cuts from hub rows. */
+    readonly forkPreviewCut: ForkPreviewCut
+    /** Native fork child handling; null when the flavor forks no native child. */
+    readonly forkChild: ForkChildTrait | null
+    /** Fork entry the session list offers for an active session; null when it offers none. */
+    readonly sessionListFork: SessionListFork
 }
 
 type LaunchModeOf<
@@ -68,6 +170,7 @@ type LaunchModeOf<
 type FlavorSpec<
     TModes extends readonly PermissionMode[],
     TLaunchModes extends readonly PermissionMode[] | null = null,
+    TNativeSessionIdField extends NativeSessionIdField | null = null
 > = {
     label: string
     /** Whether the flavor accepts a model change on a running session. */
@@ -85,7 +188,22 @@ type FlavorSpec<
     /** Saved new-session YOLO toggles from before permission modes migrate to the auto-approve mode. */
     migratesYoloToggle: boolean
     creatable: boolean
+    nativeIdDedupPolicy: NativeIdDedupPolicy
     steering: SteeringCapability | null
+    nativeSessionIdField: TNativeSessionIdField
+    nativeIdentityBinding: NativeIdentityBinding
+    nativeTranscriptImport: NativeTranscriptImport
+    nativeChatStore: NativeChatStore
+    machineScopedNativeId: boolean
+    nativeIdRecoveryFromMessages: NativeIdRecoverySource | null
+    rewindProtocol: RewindProtocol
+    rewindHistoryRestore: RewindHistoryRestore
+    rewindStopPreparation: RewindStopPreparation
+    archivedFork: ArchivedFork
+    forkWhileRunning: ForkWhileRunning
+    forkPreviewCut: ForkPreviewCut
+    forkChild: ForkChildTrait | null
+    sessionListFork: SessionListFork
 }
 
 const AUTO_APPROVE_MODES: readonly PermissionMode[] = ['yolo', 'bypassPermissions', 'always-proceed']
@@ -104,16 +222,25 @@ function findAutoApproveMode<TMode extends PermissionMode>(
     return autoApproveModes[0] ?? null
 }
 
+/** Traits inferred from a flavor declaration, preserving its literal fields. */
+type FlavorOf<
+    TModes extends readonly PermissionMode[],
+    TLaunchModes extends readonly PermissionMode[] | null,
+    TNativeSessionIdField extends NativeSessionIdField | null
+> = Omit<FlavorTraits, keyof LaunchPermissionTraits | 'permissionModes' | 'allowsPermissionMode' | 'nativeSessionIdField'>
+    & LaunchPermissionTraits<LaunchModeOf<TModes, TLaunchModes>> & {
+    readonly permissionModes: TModes
+    readonly nativeSessionIdField: TNativeSessionIdField
+    allowsPermissionMode(mode: string): mode is TModes[number]
+}
+
 function defineFlavor<
     const TModes extends readonly PermissionMode[],
     const TLaunchModes extends readonly PermissionMode[] | null = null,
+    const TNativeSessionIdField extends NativeSessionIdField | null = null
 >(
-    spec: FlavorSpec<TModes, TLaunchModes>
-): Omit<FlavorTraits, keyof LaunchPermissionTraits | 'permissionModes' | 'allowsPermissionMode'>
-    & LaunchPermissionTraits<LaunchModeOf<TModes, TLaunchModes>> & {
-    readonly permissionModes: TModes
-    allowsPermissionMode(mode: string): mode is TModes[number]
-} {
+    spec: FlavorSpec<TModes, TLaunchModes, TNativeSessionIdField>
+): FlavorOf<TModes, TLaunchModes, TNativeSessionIdField> {
     const yoloPermissionMode = findAutoApproveMode(spec.label, spec.permissionModes, 'permissionModes')
     const launchPermissionModes = (spec.launchPermissionModes ?? spec.permissionModes) as readonly LaunchModeOf<TModes, TLaunchModes>[]
     const capabilities = new Set<Capability>()
@@ -142,7 +269,22 @@ function defineFlavor<
         yoloPermissionMode,
         decisionToolNamePrefix: spec.decisionToolNamePrefix,
         creatable: spec.creatable,
+        nativeIdDedupPolicy: spec.nativeIdDedupPolicy,
         steering: spec.steering,
+        nativeSessionIdField: spec.nativeSessionIdField,
+        nativeIdentityBinding: spec.nativeIdentityBinding,
+        nativeTranscriptImport: spec.nativeTranscriptImport,
+        nativeChatStore: spec.nativeChatStore,
+        machineScopedNativeId: spec.machineScopedNativeId,
+        nativeIdRecoveryFromMessages: spec.nativeIdRecoveryFromMessages,
+        rewindProtocol: spec.rewindProtocol,
+        rewindHistoryRestore: spec.rewindHistoryRestore,
+        rewindStopPreparation: spec.rewindStopPreparation,
+        archivedFork: spec.archivedFork,
+        forkWhileRunning: spec.forkWhileRunning,
+        forkPreviewCut: spec.forkPreviewCut,
+        forkChild: spec.forkChild,
+        sessionListFork: spec.sessionListFork,
     }
 }
 
@@ -160,6 +302,21 @@ function isCursorAcpSession(metadata: SteeringSessionMetadata): boolean {
 const agy = defineFlavor({
     label: 'Antigravity',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'agySessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: true, launchGatedBySelectedModel: true },
@@ -177,6 +334,21 @@ const agy = defineFlavor({
 const claude = defineFlavor({
     label: 'Claude',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'claudeSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: NativeIdRecovery.Claude,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: 'pending-intent',
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'claude-fork-session', readiness: { await: 'claude-distinct-native-id' }, nativeSettings: null },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: true, launchGatedBySelectedModel: false },
@@ -194,6 +366,21 @@ const claude = defineFlavor({
 const codex = defineFlavor({
     label: 'Codex',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'codexSessionId',
+    nativeIdentityBinding: 'codex-runtime',
+    nativeTranscriptImport: 'codex',
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: NativeIdRecovery.Codex,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: 'codex-runner',
+    forkWhileRunning: 'codex-shared-turns',
+    forkPreviewCut: 'runner',
+    forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null },
+    sessionListFork: 'current',
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [
         { id: 'serviceTier', kind: 'select', optionSource: 'model' },
@@ -214,6 +401,21 @@ const codex = defineFlavor({
 const dsh = defineFlavor({
     label: 'DeepSeek Harness',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'confirmed-dsh',
+    nativeSessionIdField: 'dshSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: null,
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'fixed-presets', field: null, displayWireField: null, defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -233,6 +435,21 @@ const dsh = defineFlavor({
 const copilot = defineFlavor({
     label: 'Copilot',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'copilotSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -249,6 +466,21 @@ const copilot = defineFlavor({
 const cursor = defineFlavor({
     label: 'Cursor',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'cursorSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: 'cursor',
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'dependent-select', optionSource: 'machine' },
     settingsFields: [],
     effort: null,
@@ -266,6 +498,21 @@ const cursor = defineFlavor({
 const gemini = defineFlavor({
     label: 'Gemini',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'geminiSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: false,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
     effort: null,
@@ -283,6 +530,21 @@ const gemini = defineFlavor({
 const grok = defineFlavor({
     label: 'Grok Build',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'grokSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: false }, nativeSettings: null },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'effort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
@@ -294,12 +556,29 @@ const grok = defineFlavor({
     ownPermissionFormState: true,
     migratesYoloToggle: false,
     creatable: true,
-    steering: null,
+    // `_x.ai/interject` folds text into the in-flight `session/prompt`. An idle call starts a new turn, so the launcher only sends one while that prompt is outstanding.
+    steering: { activeTurnState: 'steeringActive' },
 })
 
 const kimi = defineFlavor({
     label: 'Kimi',
     supportsModelChange: true,
+    // Kimi can publish an id before the journal confirms it.
+    nativeIdDedupPolicy: null,
+    nativeSessionIdField: 'kimiSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime', field: null, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -316,6 +595,21 @@ const kimi = defineFlavor({
 const opencode = defineFlavor({
     label: 'OpenCode',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'opencodeSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'opencode-reconciled',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: 'prepare-lease',
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'opencode-checkpoint', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null },
+    sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
     effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
@@ -333,6 +627,21 @@ const opencode = defineFlavor({
 const pi = defineFlavor({
     label: 'Pi',
     supportsModelChange: true,
+    nativeIdDedupPolicy: 'native-id',
+    nativeSessionIdField: 'piSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: 'pi',
+    nativeChatStore: null,
+    machineScopedNativeId: true,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: 'model-and-effort' },
+    sessionListFork: null,
     modelField: { kind: 'grouped-select', optionSource: 'machine' },
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
@@ -354,6 +663,14 @@ export const Flavors = {
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors
+
+/** Flavor keys whose declarations include a native id field. */
+type NativeIdFlavor = {
+    [K in AgentFlavor]: typeof Flavors[K]['nativeSessionIdField'] extends NativeSessionIdField ? K : never
+}[AgentFlavor]
+
+/** Native id metadata key declared by a flavor. */
+type NativeIdFieldOf<T extends NativeIdFlavor> = typeof Flavors[T]['nativeSessionIdField']
 
 // Object.keys is not typed per key and z.enum needs a non-empty tuple.
 export const AGENT_FLAVORS = Object.keys(Flavors) as unknown as readonly [AgentFlavor, ...AgentFlavor[]]
@@ -384,6 +701,21 @@ const UNKNOWN_FLAVOR_TRAITS: FlavorTraits = {
     decisionToolNamePrefix: null,
     creatable: false,
     steering: null,
+    nativeIdDedupPolicy: null,
+    nativeSessionIdField: null,
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    machineScopedNativeId: false,
+    nativeIdRecoveryFromMessages: null,
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
 }
 
 function traitsOf(flavor: string | null | undefined): FlavorTraits {
@@ -447,6 +779,211 @@ export function usesFixedEffortOptions(flavor: string | null | undefined): boole
 
 export function getSettingsConfigFields(flavor: string | null | undefined): readonly AgentConfigSettingField[] {
     return traitsOf(flavor).settingsFields
+}
+
+/** A known flavor that declares a field never resolves to null; anything else may. */
+export function getNativeSessionIdField<T extends AgentFlavor>(
+    flavor: T
+): NativeSessionIdField | Extract<typeof Flavors[T]['nativeSessionIdField'], null>
+export function getNativeSessionIdField(flavor: string | null | undefined): NativeSessionIdField | null
+export function getNativeSessionIdField(flavor: string | null | undefined): NativeSessionIdField | null {
+    return traitsOf(flavor).nativeSessionIdField
+}
+
+export function getNativeIdDedupPolicy(flavor: string | null | undefined): NativeIdDedupPolicy {
+    return traitsOf(flavor).nativeIdDedupPolicy
+}
+
+/** True when a declared native id field belongs to a machine-scoped flavor. */
+export function isMachineScopedNativeIdField(field: NativeSessionIdField): boolean {
+    return isMachineScopedNativeId(getFlavorForNativeIdField(field))
+}
+
+const NATIVE_ID_FIELDS: readonly NativeSessionIdField[] = AGENT_FLAVORS
+    .map((flavor) => getNativeSessionIdField(flavor))
+    .filter((field): field is NativeSessionIdField => field !== null)
+
+/** All declared native id keys, in declaration order. */
+export function getNativeIdFields(): readonly NativeSessionIdField[] {
+    return NATIVE_ID_FIELDS
+}
+
+// Rows without a known flavor have no declared field. A session summary shows
+// the first id it finds in this order. Pi is absent: legacy rows predate it.
+const LEGACY_NATIVE_ID_FIELDS_IN_DISPLAY_ORDER: readonly NativeSessionIdField[] = [
+    'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId',
+    'grokSessionId', 'agySessionId', 'cursorSessionId', 'kimiSessionId',
+    'copilotSessionId', 'dshSessionId'
+]
+
+// The hub deduplicates rows without a known flavor by the first id it finds
+// in this order. It differs from the display order: Cursor precedes
+// Antigravity, Pi is included, and Kimi and DSH ids are never merged by their
+// raw value.
+const LEGACY_NATIVE_ID_FIELDS_IN_DEDUP_ORDER: readonly NativeSessionIdField[] = [
+    'codexSessionId', 'claudeSessionId', 'geminiSessionId', 'opencodeSessionId',
+    'grokSessionId', 'cursorSessionId', 'piSessionId', 'agySessionId',
+    'copilotSessionId'
+]
+
+/** Fields that can hold a row's raw dedup id: its declared field, or the legacy dedup order. */
+function getNativeIdDedupFieldsForFlavor(flavor: string | null | undefined): readonly NativeSessionIdField[] {
+    if (!isKnownFlavor(flavor)) return LEGACY_NATIVE_ID_FIELDS_IN_DEDUP_ORDER
+    const field = getNativeSessionIdField(flavor)
+    return field !== null && getNativeIdDedupPolicy(flavor) === 'native-id' ? [field] : []
+}
+
+type NativeIdMetadata = Partial<Record<NativeSessionIdField, string>> & {
+    flavor?: string | null
+}
+
+/** Resolves the key and value a row is deduplicated by when its id is merged by raw value. */
+export function resolveNativeIdForDedup(
+    metadata: NativeIdMetadata | null | undefined
+): { field: NativeSessionIdField; value: string } | null {
+    if (!metadata) return null
+    for (const field of getNativeIdDedupFieldsForFlavor(metadata.flavor)) {
+        const value = metadata[field]
+        if (typeof value === 'string' && value.length > 0) return { field, value }
+    }
+    return null
+}
+
+/** Native id identity the hub merges rows by, with every part that keeps two rows apart. */
+export type NativeIdDedupIdentity = {
+    field: NativeSessionIdField
+    value: string
+    /** Recorded machine for a machine-scoped field; null when the field is not scoped or no machine is recorded. */
+    machineId: string | null
+    /** Runtime binding for a field whose flavor declares one; null otherwise. */
+    bindingId: string | null
+}
+
+type NativeIdDedupMetadata = NativeIdMetadata & {
+    machineId?: string | null
+    codexRuntime?: { bindingId?: string } | null
+}
+
+/** Resolves the full raw dedup identity of a row from its stored metadata. */
+export function resolveNativeIdDedupIdentity(
+    metadata: NativeIdDedupMetadata | null | undefined
+): NativeIdDedupIdentity | null {
+    const resolved = resolveNativeIdForDedup(metadata)
+    if (!resolved || !metadata) return null
+    const machineId = isMachineScopedNativeIdField(resolved.field)
+        && typeof metadata.machineId === 'string'
+        && metadata.machineId.length > 0
+        ? metadata.machineId
+        : null
+    const bindingId = getNativeIdentityBinding(getFlavorForNativeIdField(resolved.field)) === 'codex-runtime'
+        ? metadata.codexRuntime?.bindingId ?? null
+        : null
+    return { field: resolved.field, value: resolved.value, machineId, bindingId }
+}
+
+export function isSameNativeIdDedupIdentity(
+    a: NativeIdDedupIdentity | null,
+    b: NativeIdDedupIdentity | null
+): boolean {
+    if (a === null || b === null) return a === b
+    return a.field === b.field
+        && a.value === b.value
+        && a.machineId === b.machineId
+        && a.bindingId === b.bindingId
+}
+
+/** Legacy native id keys a summary reads for rows whose flavor is missing or unknown. */
+export function getLegacyNativeIdFieldsInDisplayOrder(): readonly NativeSessionIdField[] {
+    return LEGACY_NATIVE_ID_FIELDS_IN_DISPLAY_ORDER
+}
+
+const FLAVOR_BY_NATIVE_ID_FIELD = new Map<NativeSessionIdField, AgentFlavor>(
+    AGENT_FLAVORS.flatMap((flavor) => {
+        const field = getNativeSessionIdField(flavor)
+        return field === null ? [] : [[field, flavor] as const]
+    })
+)
+
+/** Flavor that declares a native id field, for callers holding only a metadata key. */
+export function getFlavorForNativeIdField(field: NativeSessionIdField | null | undefined): AgentFlavor | undefined {
+    return field === null || field === undefined ? undefined : FLAVOR_BY_NATIVE_ID_FIELD.get(field)
+}
+
+export function isMachineScopedNativeId(flavor: string | null | undefined): boolean {
+    return traitsOf(flavor).machineScopedNativeId
+}
+
+export function getNativeIdRecoverySource(flavor: string | null | undefined): NativeIdRecoverySource | null {
+    return traitsOf(flavor).nativeIdRecoveryFromMessages
+}
+
+export function recoversNativeIdFromMessages(flavor: string | null | undefined): boolean {
+    return getNativeIdRecoverySource(flavor) !== null
+}
+
+export function getNativeIdentityBinding(flavor: string | null | undefined): NativeIdentityBinding {
+    return traitsOf(flavor).nativeIdentityBinding
+}
+
+export function getNativeTranscriptImport(flavor: string | null | undefined): NativeTranscriptImport {
+    return traitsOf(flavor).nativeTranscriptImport
+}
+
+export function getNativeChatStore(flavor: string | null | undefined): NativeChatStore {
+    return traitsOf(flavor).nativeChatStore
+}
+
+export function getNativeSessionId(
+    metadata: Metadata | null | undefined,
+    flavor: string | null | undefined
+): string | undefined {
+    const field = getNativeSessionIdField(flavor)
+    if (!field || !metadata) return undefined
+    const value = metadata[field]
+    return typeof value === 'string' ? value : undefined
+}
+
+/** Returns metadata with `id` stored in the flavor's declared native id field. */
+export function withNativeSessionId<T extends NativeIdFlavor>(
+    metadata: Metadata,
+    flavor: T,
+    id: string
+): Metadata & Record<NativeIdFieldOf<T>, string> {
+    const field: NativeIdFieldOf<T> = Flavors[flavor].nativeSessionIdField
+    return { ...metadata, [field]: id } as Metadata & Record<NativeIdFieldOf<T>, string>
+}
+
+export function getRewindProtocol(flavor: string | null | undefined): RewindProtocol {
+    return traitsOf(flavor).rewindProtocol
+}
+
+/** How a persisted pending rewind intent restores hub history without diverging; an absent (undefined) flavor uses Claude, a null flavor is unregistered. */
+export function getRewindHistoryRestore(flavor: string | null | undefined): RewindHistoryRestore {
+    return traitsOf(flavor === undefined ? 'claude' : flavor).rewindHistoryRestore
+}
+
+export function getRewindStopPreparation(flavor: string | null | undefined): RewindStopPreparation {
+    return traitsOf(flavor).rewindStopPreparation
+}
+
+export function getArchivedFork(flavor: string | null | undefined): ArchivedFork {
+    return traitsOf(flavor).archivedFork
+}
+
+export function getForkWhileRunning(flavor: string | null | undefined): ForkWhileRunning {
+    return traitsOf(flavor).forkWhileRunning
+}
+
+export function getForkPreviewCut(flavor: string | null | undefined): ForkPreviewCut {
+    return traitsOf(flavor).forkPreviewCut
+}
+
+export function getForkChild(flavor: string | null | undefined): ForkChildTrait | null {
+    return traitsOf(flavor).forkChild
+}
+
+export function getSessionListFork(flavor: string | null | undefined): SessionListFork {
+    return traitsOf(flavor).sessionListFork
 }
 
 // --- Convenience functions ---

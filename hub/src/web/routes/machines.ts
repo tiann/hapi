@@ -13,7 +13,7 @@ import {
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
-import { getPermissionModesForFlavor } from '@hapi/protocol/modes'
+import { Flavors, getPermissionModesForFlavor } from '@hapi/protocol/modes'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import { readPeerSpawnDefaults } from '../../config/peerSpawnDefaults'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
@@ -278,7 +278,7 @@ export function createMachinesRoutes(
         }
         if (
             parsed.data.permissionMode !== undefined
-            && !getPermissionModesForFlavor(effectiveAgent).includes(parsed.data.permissionMode)
+            && !Flavors[effectiveAgent].allowsLaunchPermissionMode(parsed.data.permissionMode)
         ) {
             return c.json({
                 error: `permission mode ${parsed.data.permissionMode} is not supported by ${effectiveAgent}`,
@@ -296,11 +296,11 @@ export function createMachinesRoutes(
         // When the caller supplies an explicit yolo boolean without a native
         // permissionMode, preserve the runner's boolean path — injecting a hub
         // mode would override yolo:false (runner prioritizes permissionMode).
-        // Flavors with an empty launch catalog (pi/dsh) must omit permissionMode.
+        // Launch-only catalogs do not supply a runtime UI default.
         const permissionModeForSpawn =
-            parsed.data.permissionMode === undefined && parsed.data.yolo !== undefined
-                ? undefined
-                : getPermissionModesForFlavor(resolved.agent).length === 0
+            parsed.data.permissionMode !== undefined
+                ? parsed.data.permissionMode
+                : parsed.data.yolo !== undefined || getPermissionModesForFlavor(resolved.agent).length === 0
                     ? undefined
                     : resolved.permissionMode
 

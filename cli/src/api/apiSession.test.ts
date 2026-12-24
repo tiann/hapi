@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from './types'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -421,11 +421,12 @@ describe('ApiSessionClient lazy materialization', () => {
         socket.triggerConnect()
         await flushTask
 
+        // The connect that flushes the queue must not follow session-end
+        // with a session-alive, which would mark the ended session active.
         expect(socket.emitted.map((entry) => entry.event)).toEqual([
             'message',
             'message',
-            'session-end',
-            'session-alive'
+            'session-end'
         ])
         client.close()
     })
@@ -2135,6 +2136,20 @@ describe('ApiSessionClient durable status identity', () => {
 });
 
 describe('ApiSessionClient metadata cancellation and reconnect ordering', () => {
+    it('skips an opted-in no-op without emitting a metadata update', async () => {
+        const client = new ApiSessionClient('token', createSession({
+            namespace: 'default', metadata: { path: '/tmp', host: 'fixture' }
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        try {
+            client.updateMetadata(current => current, { skipUnchanged: true })
+            expect(await client.flushMetadata()).toBe(true)
+            expect(socket.timeoutEmits.some(({ event }) => event === 'update-metadata')).toBe(false)
+        } finally {
+            client.close()
+        }
+    })
+
     it('abandons a retrying updateMetadata write without sending when signal aborts', async () => {
         socketHarness.sockets.length = 0
         axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
@@ -2491,6 +2506,58 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
             client.close()
         } finally {
             vi.useRealTimers()
+        }
+    })
+})
+
+describe('ApiSessionClient after session-end', () => {
+    const lifecycleEvents = (socket: (typeof socketHarness.sockets)[number]) =>
+        socket.emitted.map((entry) => entry.event).filter((event) => event === 'session-end' || event === 'session-alive')
+
+    beforeEach(() => {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockReset()
+        axiosHarness.get.mockImplementation(async (url: string) => (
+            String(url).endsWith('/messages')
+                ? { data: { messages: [] } }
+                : { data: { session: { metadataVersion: 0, metadata: null } } }
+        ))
+    })
+
+    it('does not announce the session alive when it reconnects after session-end', () => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        client.keepAlive(true, 'remote')
+
+        // Transport drops; socket.io buffers session-end and flushes it before
+        // the reconnect's 'connect' handler runs.
+        socket.connected = false
+        socket.trigger('disconnect', 'transport close')
+        socket.emitted.length = 0
+        client.sendSessionDeath('terminated')
+        socket.triggerConnect()
+
+        try {
+            expect(lifecycleEvents(socket)).toEqual(['session-end'])
+        } finally {
+            client.close()
+        }
+    })
+
+    it('drops a heartbeat sent after session-end', () => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        client.keepAlive(true, 'remote')
+        socket.emitted.length = 0
+
+        client.sendSessionDeath('terminated')
+        // A winding-down agent can still report thinking/mode changes.
+        client.keepAlive(false, 'remote')
+
+        try {
+            expect(lifecycleEvents(socket)).toEqual(['session-end'])
+        } finally {
+            client.close()
         }
     })
 })

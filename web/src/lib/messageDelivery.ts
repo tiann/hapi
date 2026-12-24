@@ -1,12 +1,11 @@
 import type { MessageDeliveryMode } from '@hapi/protocol'
 
 /**
- * The one-shot UI intent associated with a composer submission.  It is not
- * the wire delivery mode: `default` is resolved against the current session
- * state at the SessionChat boundary, while `queue` is an explicit operator
- * request not to steer an in-flight Pi turn.
+ * The one-shot UI intent associated with a composer submission. `default`
+ * follows the hub's follow-up default; `queue` and `steer` override it for
+ * this message only.
  */
-export type ComposerSendIntent = 'default' | 'queue'
+export type ComposerSendIntent = 'default' | MessageDeliveryMode
 
 /** Structural shape shared by React's mutable ref and the runtime adapter. */
 export type ComposerSendIntentRef = { current: ComposerSendIntent }
@@ -48,8 +47,8 @@ export function getRestoredComposerSendIntent(
  *
  * `undefined` asks the hub to apply its follow-up default (Settings → Chat):
  * the message is queued and, under Steer, offered to the running turn. An
- * explicit queue request, a scheduled message and a scratchlist addition
- * always queue.
+ * explicit intent overrides the default; a scheduled message and a
+ * scratchlist addition always queue.
  */
 export function resolveMessageDeliveryMode(input: {
     agentFlavor: string | null | undefined
@@ -58,5 +57,6 @@ export function resolveMessageDeliveryMode(input: {
     scheduledAt?: number | null
     routesToScratchlist?: boolean
 }): MessageDeliveryMode | undefined {
-    return input.intent === 'queue' || input.scheduledAt != null || input.routesToScratchlist ? 'queue' : undefined
+    if (input.scheduledAt != null || input.routesToScratchlist) return 'queue'
+    return input.intent === 'default' ? undefined : input.intent
 }

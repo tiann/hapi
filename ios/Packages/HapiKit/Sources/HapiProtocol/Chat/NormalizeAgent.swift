@@ -20,6 +20,83 @@ func parseAgentTimestampMs(_ value: JSONValue?) -> Int? {
     return Int((date.timeIntervalSince1970 * 1000).rounded())
 }
 
+/// Port of shared `isDisplayableHttpHref` (fail-closed; http/https only).
+public func isDisplayableHttpHref(_ href: String) -> Bool {
+    // Reject C0+C1 before Foundation trim — U+0085 (NEL) survives JS `trim` but
+    // is removed by `whitespacesAndNewlines`, which would desync copy/tap from web.
+    if href.unicodeScalars.contains(where: {
+        let value = $0.value
+        return value <= 0x1F || (value >= 0x7F && value <= 0x9F)
+    }) {
+        return false
+    }
+    let trimmed = href.displayLinkHrefPaddingStripped
+    guard !trimmed.isEmpty, trimmed.count <= 2048 else { return false }
+    // Raw `\` diverges web vs Foundation navigation — reject (shared parity).
+    if trimmed.contains("\\") { return false }
+    // Require a non-empty authority in the original href (`https://host/...`).
+    // Capture through `/` `?` `#` (not spaces) so multi-@ checks see the full
+    // authority — shared parity with Android java.net.URL host extraction.
+    guard let authorityRange = trimmed.range(
+        of: #"^https?://[^/?#]+"#,
+        options: [.regularExpression, .caseInsensitive]
+    ) else {
+        return false
+    }
+    let authorityPrefix = String(trimmed[authorityRange])
+    let authority = authorityPrefix.replacingOccurrences(
+        of: #"^https?://"#,
+        with: "",
+        options: .regularExpression
+    )
+    if authority.jsTrimmed.isEmpty { return false }
+    // Multiple raw `@` in the authority: WHATWG picks the last as host while
+    // java.net.URL leaves host empty — reject so platforms agree.
+    if authority.split(separator: "@", omittingEmptySubsequences: false).count > 2 {
+        return false
+    }
+    // Unencoded brackets/braces/pipes/delims in path/query/hash diverge web vs
+    // Foundation — require percent-encoding there. IPv6 hosts keep brackets in
+    // the authority.
+    let afterAuthority = trimmed[authorityRange.upperBound...]
+    if afterAuthority.contains(where: { #"[]{}"<>|^`"#.contains($0) }) {
+        return false
+    }
+    // Incomplete percent-escapes: WHATWG keeps a stray `%` while Foundation
+    // rewrites it to `%25` — reject so published cards open the same path.
+    if trimmed.range(of: #"%(?![0-9A-Fa-f]{2})"#, options: .regularExpression) != nil {
+        return false
+    }
+    // Validation copy only — keep original href bytes on DisplayLinkItem.
+    // Foundation `URL(string:)` rejects unescaped spaces that `new URL()` (web) accepts.
+    let validation = trimmed
+        .replacingOccurrences(of: " ", with: "%20")
+        .replacingOccurrences(of: "\u{00A0}", with: "%C2%A0")
+    guard let url = URL(string: validation), let scheme = url.scheme?.lowercased() else { return false }
+    guard scheme == "http" || scheme == "https" else { return false }
+    guard let host = url.host, !host.isEmpty else { return false }
+    return true
+}
+
+/// Port of shared `safeParseDisplayLinksInput`.
+func parseDisplayLinksInput(_ value: JSONValue?) -> [DisplayLinkItem] {
+    guard let items = value?.arrayValue else { return [] }
+    var urls: [DisplayLinkItem] = []
+    for item in items.prefix(20) {
+        if let href = item.stringValue {
+            guard isDisplayableHttpHref(href) else { continue }
+            urls.append(DisplayLinkItem(href: href.displayLinkHrefPaddingStripped))
+            continue
+        }
+        guard let object = item.objectValue else { continue }
+        let rawHref = asString(jsCoalesce(object["href"], object["url"]))
+        guard let href = rawHref, isDisplayableHttpHref(href) else { continue }
+        let title = asString(object["title"])?.jsTrimmed
+        urls.append(DisplayLinkItem(href: href.displayLinkHrefPaddingStripped, title: (title?.isEmpty == false) ? title : nil))
+    }
+    return urls
+}
+
 /// Port of `normalizeToolResultPermissions`.
 func normalizeToolResultPermissions(_ value: JSONValue?) -> ToolResultPermission? {
     guard let object = value?.objectValue else { return nil }
@@ -1014,6 +1091,24 @@ func normalizeAgentRecord(
                 localId: localId,
                 createdAt: createdAt,
                 content: .event(AgentEvent(object: data)),
+                isSidechain: false,
+                meta: meta
+            )
+        }
+
+        if dataType == "display-links" {
+            let urls = parseDisplayLinksInput(data["urls"])
+            if urls.isEmpty { return nil }
+            let uuid = asString(data["id"]) ?? messageId
+            return NormalizedMessage(
+                id: messageId,
+                localId: localId,
+                createdAt: createdAt,
+                content: .agent([.displayLinks(DisplayLinksContent(
+                    urls: urls,
+                    uuid: uuid,
+                    parentUUID: nil
+                ))]),
                 isSidechain: false,
                 meta: meta
             )

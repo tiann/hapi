@@ -13,25 +13,20 @@ import SwiftUI
 struct FilesView: View {
     private let session: HubSession
     private let sessionId: String
-    private let onSendReviewPrompt: ((String) -> Void)?
+    private let onSendReviewPrompt: DiffReviewPromptSender?
     @State private var model: FilesModel
     @State private var tab: FilesTab = .changes
     @State private var viewerRoute: FileViewerRoute?
-    @Environment(\.dismiss) private var dismiss
 
     init(
         session: HubSession,
         sessionId: String,
-        onSendReviewPrompt: ((String) -> Void)? = nil
+        onSendReviewPrompt: DiffReviewPromptSender? = nil
     ) {
         self.session = session
         self.sessionId = sessionId
         self.onSendReviewPrompt = onSendReviewPrompt
         _model = State(initialValue: FilesModel(sessionId: sessionId, requester: session.api))
-    }
-
-    private var sessionReviewComments: [DiffReviewComment] {
-        session.diffReview.comments(forSession: sessionId)
     }
 
     private enum FilesTab: String, CaseIterable, Identifiable {
@@ -102,30 +97,7 @@ struct FilesView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !sessionReviewComments.isEmpty {
-                DiffReviewBar(
-                    comments: sessionReviewComments,
-                    onSend: {
-                        let prompt = DiffReviewStore.formatReviewPrompt(sessionReviewComments)
-                        guard !prompt.isEmpty else { return }
-                        session.diffReview.clear(sessionId: sessionId)
-                        if let onSendReviewPrompt {
-                            onSendReviewPrompt(prompt)
-                        } else {
-                            let api = session.api
-                            let id = sessionId
-                            Task { _ = try? await api.sendMessage(sessionId: id, text: prompt) }
-                            dismiss()
-                        }
-                    },
-                    onDelete: { id in
-                        session.diffReview.delete(id: id, sessionId: sessionId)
-                    },
-                    onClearAll: {
-                        session.diffReview.clear(sessionId: sessionId)
-                    }
-                )
-            }
+            DiffReviewBar(session: session, sessionId: sessionId, onSendReviewPrompt: onSendReviewPrompt)
         }
         .navigationDestination(item: $viewerRoute) { route in
             // A replaced route value must rebuild the screen's @State model

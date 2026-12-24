@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AgentQuotaAccount, AgentQuotaBucket, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
 import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { useAppContext } from '@/lib/app-context'
+import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -11,6 +12,7 @@ type UsageRange = '7d' | '30d' | 'all'
 const AGENT_LABELS: Record<string, string> = {
     codex: 'Codex',
     agy: 'Antigravity (agy)',
+    cursor: 'Cursor',
     claude: 'Claude Code',
 }
 
@@ -124,6 +126,17 @@ function AccountQuotaCard(props: { account: AgentQuotaAccount; machineLabel?: st
                     {account.note ?? fallbackStatusNote}
                 </div>
             ) : null}
+
+            {account.agent === 'cursor' && account.buckets.length === 0 ? (
+                <a
+                    href="https://cursor.com/dashboard?tab=usage"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-block text-xs text-[var(--app-link)] hover:underline"
+                >
+                    {t('settings.usage.quotas.cursorDashboard')}
+                </a>
+            ) : null}
         </div>
     )
 }
@@ -157,34 +170,38 @@ function UsageBarList(props: { rows: UsageSummaryBucket[]; empty: string }) {
 }
 
 export default function SettingsUsagePage() {
-    const { api } = useAppContext()
+    const { api, token, baseUrl } = useAppContext()
     const { t } = useTranslation()
     const queryClient = useQueryClient()
+    const namespace = getNamespaceFromToken(token)
+    const isOwner = namespace === 'default'
+    // handleRefreshQuotas closes over this key, so a refresh that outlives an account or hub switch writes to the old entry.
+    const quotasQueryKey = [...queryKeys.usageQuotas, namespace, baseUrl]
     const [range, setRange] = useState<UsageRange>('7d')
     const [timeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
     const [isRefreshingQuotas, setIsRefreshingQuotas] = useState(false)
     const [refreshQuotasError, setRefreshQuotasError] = useState<string | null>(null)
 
     const query = useQuery({
-        queryKey: queryKeys.usageSummary(range, timeZone),
+        queryKey: [...queryKeys.usageSummary(range, timeZone), namespace, baseUrl],
         queryFn: async () => {
             if (!api) throw new Error('API unavailable')
             return await api.getUsageSummary(range, timeZone)
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api) && isOwner,
         staleTime: 30_000,
         refetchOnWindowFocus: false,
         retry: false
     })
 
     const quotasQuery = useQuery({
-        queryKey: queryKeys.usageQuotas,
+        queryKey: quotasQueryKey,
         queryFn: async () => {
             if (!api) throw new Error('API unavailable')
             setRefreshQuotasError(null)
             return await api.getUsageQuotas(false)
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api) && isOwner,
         staleTime: 60_000,
         refetchOnWindowFocus: false,
         retry: false
@@ -196,7 +213,7 @@ export default function SettingsUsagePage() {
         setRefreshQuotasError(null)
         try {
             const fresh = await api.getUsageQuotas(true)
-            queryClient.setQueryData(queryKeys.usageQuotas, fresh)
+            queryClient.setQueryData(quotasQueryKey, fresh)
         } catch (error) {
             setRefreshQuotasError(error instanceof Error ? error.message : String(error))
         } finally {
@@ -254,6 +271,14 @@ export default function SettingsUsagePage() {
     const cacheHitRate = query.data && query.data.totals.inputTokens > 0
         ? `${((query.data.totals.cacheReadTokens / query.data.totals.inputTokens) * 100).toFixed(1)}%`
         : '0%'
+
+    if (!isOwner) {
+        return (
+            <SettingsPageContent description={t('settings.usage.description')}>
+                <SettingsSection><SettingsRow label={t('settings.ownerOnly')} /></SettingsSection>
+            </SettingsPageContent>
+        )
+    }
 
     return (
         <SettingsPageContent description={t('settings.usage.description')}>

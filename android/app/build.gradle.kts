@@ -152,16 +152,19 @@ android {
         buildConfig = true
     }
 
+    val ciTestForks = providers.gradleProperty("ciTestForks").map(String::toInt).orElse(1)
     testOptions {
         // Robolectric specimens resolve fonts, drawables and strings.
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
-            // Chat pipeline smoke tests replay golden fixtures from the repo
-            // root (same wiring as :core:protocol / :core:data).
-            test.systemProperty(
-                "hapi.fixtures.dir",
-                rootDir.parentFile.resolve("shared/fixtures").absolutePath,
-            )
+            test.maxParallelForks = ciTestForks.get()
+            // Keep the three Robolectric workers off the runner during the data module's timing tests.
+            if (test.name == "testDebugUnitTest" && ciTestForks.get() > 1) {
+                test.mustRunAfter(":core:data:testDebugUnitTest")
+            }
+            val fixtures = rootDir.parentFile.resolve("shared/fixtures")
+            test.inputs.dir(fixtures).withPathSensitivity(PathSensitivity.RELATIVE)
+            test.systemProperty("hapi.fixtures.dir", fixtures.absolutePath)
         }
     }
 }

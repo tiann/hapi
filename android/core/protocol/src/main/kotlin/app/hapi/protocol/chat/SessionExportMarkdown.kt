@@ -24,6 +24,33 @@ private fun getSessionTitle(export: SessionExport): String {
     return export.session.id.take(8)
 }
 
+/** Port of web `formatDisplayLinkMarkdown` — explicit link + angle-bracket dest. */
+internal fun formatDisplayLinkMarkdown(href: String, title: String?): String {
+    // Fold title newlines to spaces so a blank line cannot split the MD link.
+    val foldedTitle = title?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
+    val labelRaw = foldedTitle ?: href
+    // Escape Markdown / entity-significant punctuation so the label stays
+    // literal text (match web formatDisplayLinkMarkdown).
+    val label = labelRaw
+        .replace("\\", "\\\\")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("<", "\\<")
+        .replace(">", "\\>")
+        .replace("&", "\\&")
+        .replace("*", "\\*")
+        .replace("_", "\\_")
+        .replace("`", "\\`")
+        .replace("~", "\\~")
+    // Keep raw spaces, existing %escapes, and IPv6 host brackets; percent-encode
+    // literal <>; escape & so CommonMark entity decode matches card href.
+    val destination = href
+        .replace("&", "&amp;")
+        .replace("<", "%3C")
+        .replace(">", "%3E")
+    return "[$label](<$destination>)"
+}
+
 private fun escapeYamlString(value: String): String = value
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
@@ -112,6 +139,16 @@ private fun formatAgentContentBlock(block: NormalizedAgentContent): String? = wh
     is NormalizedAgentContent.CodexReviewContent ->
         "- Codex review: ${block.review.overallCorrectness ?: "review"} (${block.review.findings.size} findings)"
     is NormalizedAgentContent.Summary -> "> Summary: ${block.summary}"
+    is NormalizedAgentContent.DisplayLinks -> {
+        // Match web/src/lib/sessionExport/markdown.ts: explicit links so spaces stay clickable.
+        if (block.urls.isEmpty()) {
+            null
+        } else {
+            block.urls.joinToString("\n") { item ->
+                "- Link: ${formatDisplayLinkMarkdown(item.href, item.title)}"
+            }
+        }
+    }
     is NormalizedAgentContent.Sidechain -> null
 }
 
