@@ -724,7 +724,7 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
             const session = makeSession(store, 'consumed-during-cancel')
             const msg = store.messages.addMessage(session.id, {
                 role: 'user', content: { type: 'text', text: 'synthetic' }
-            }, 'local-consumed')
+            }, 'local-consumed', Date.now() - 1000)
             const publisher = makePublisher()
             const invokedAt = Date.now()
             const io = makeIo(callback => {
@@ -732,9 +732,19 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
                 callback(null, [{ removed: true }])
             })
             const service = new MessageService(store, io, publisher as any)
+            service.releaseMatureScheduledMessages(invokedAt)
+            expect(publisher.events).toContainEqual({ type: 'scheduled-matured', sessionId: session.id })
             const result = await service.cancelQueuedMessage(session.id, msg.id)
             expect(result).toMatchObject({ status: 'invoked', message: { id: msg.id, invokedAt } })
             expect(publisher.events.some(event => event.type === 'message-cancelled')).toBe(false)
+
+            // Local IDs are scoped to a session; the previous maturity marker must be cleared.
+            const other = makeSession(store, 'reuse-consumed-id')
+            store.messages.addMessage(other.id, {
+                role: 'user', content: { type: 'text', text: 'next' }
+            }, 'local-consumed', invokedAt - 1000)
+            service.releaseMatureScheduledMessages(invokedAt)
+            expect(publisher.events).toContainEqual({ type: 'scheduled-matured', sessionId: other.id })
         })
         it('returns cancelled and emits message-cancelled SSE after CLI confirms removal', async () => {
             const store = makeStore()
