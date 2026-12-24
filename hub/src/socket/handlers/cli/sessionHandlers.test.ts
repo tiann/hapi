@@ -275,6 +275,23 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         }
     })
 
+    it('starts a Hermes turn at its dispatch claim when the receipt arrives late', async () => {
+        const { store, engine, session, socket } = await wire('hermes-late-receipt', 'hermes')
+        Object.assign(socket, { handshake: { auth: { sessionId: session.id } } })
+        const claimId = crypto.randomUUID()
+        const localIds = ['prompt']
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'prompt')
+        store.messages.reconcileHermesDispatch(session.id, localIds, 'dispatching', claimId)
+        const dispatchedBy = Date.now()
+        socket.trigger('session-alive', { sid: session.id, time: Date.now(), thinking: true })
+        await Bun.sleep(10)
+        socket.trigger('messages-consumed', { sid: session.id, localIds, claimId })
+
+        const [prompt] = store.messages.getLocalMessageStates(session.id, localIds)
+        expect(prompt?.invokedAt).toBeLessThanOrEqual(dispatchedBy)
+        expect(engine.getSession(session.id)?.activeTurnStartedAt).toBe(prompt!.invokedAt)
+    })
+
     it('shows a slow-clock runner blocked after the prompt that provoked it', async () => {
         // The runner is an hour behind, so its footer's author time predates
         // the hub's delivery stamp for the prompt that caused it. Only the

@@ -612,7 +612,9 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             && data.clearQueuedThinkingGrace !== true
             && data.maintenance !== true) {
             try {
-                onPromptDelivered?.(data.sid, confirmedAt, data.steered === true)
+                // A claimed receipt can be retried long after dispatch; its turn began at the claim.
+                const deliveredAt = data.claimId === undefined ? confirmedAt : invokedAt
+                onPromptDelivered?.(data.sid, deliveredAt, data.steered === true)
             } catch (err) {
                 console.error('onPromptDelivered failed', err)
             }
