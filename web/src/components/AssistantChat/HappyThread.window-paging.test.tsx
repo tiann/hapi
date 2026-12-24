@@ -37,7 +37,9 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
                     const part = parts[i]!
                     const openPanel = part.match(/^open-reasoning@(\d+):/)
                     if (!part.startsWith('collapsed-reasoning:') && !openPanel) {
-                        children.push(<MessagePart key={part} part={part} />)
+                        // One stored message can render several parts with the
+                        // same source id, so the key carries the position too.
+                        children.push(<MessagePart key={`${i}:${part}`} part={part} />)
                         continue
                     }
                     const prefix = openPanel ? openPanel[0]! : 'collapsed-reasoning:'
@@ -732,6 +734,79 @@ describe('reading a reply with a collapsed reasoning group', () => {
             ...rows(21, 25)
         ])
         expect(answerText().getBoundingClientRect().top).toBe(0)
+    })
+})
+
+describe('reading a part of a stored message that shares its id with another part', () => {
+    it.each([
+        ['answer text after collapsed reasoning', 'collapsed-reasoning:m12', 1_100, 0],
+        ['the second of two text parts', 'm12', 1_200, 1]
+    ])('keeps %s in place when an older page renames the reply', async (_label, firstPart, top, index) => {
+        runtime.rows = [[...rows(1, 11), firstPart, 'm12', ...rows(13, 18)].join(' ')]
+        const thread = renderThread({ outlineOpen: true })
+        let respond!: () => void
+        thread.onLoadMore.mockImplementation((onBeforeApply) => new Promise((resolve) => {
+            respond = () => {
+                onBeforeApply?.(1)
+                resolve({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 })
+            }
+        }))
+        const partBeingRead = () =>
+            thread.viewport.querySelectorAll<HTMLElement>('[data-hapi-source-message-id="m12"]')[index]!
+        thread.scrollTo(top)
+        expect(partBeingRead().getBoundingClientRect().top).toBe(0)
+
+        await act(async () => {
+            fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+            await Promise.resolve()
+        })
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+
+        // Of everything on screen, only the part being read survives the page.
+        await act(async () => { respond() })
+        thread.update({ hasMoreNewerMessages: true }, [
+            [...rows(-4, 11), firstPart, 'm12', ...rows(19, 30)].join(' ')
+        ])
+        expect(partBeingRead().getBoundingClientRect().top).toBe(0)
+    })
+
+    it('does not let a search mark inside a part become an anchor or shift the occurrence number', async () => {
+        // The highlighter wraps a match inside the first same-id part; it can
+        // be gone again by the time the page lands, so it must take no part
+        // in the anchor identity.
+        runtime.rows = [[...rows(1, 11), 'm12', 'm12', ...rows(13, 18)].join(' ')]
+        const thread = renderThread({ outlineOpen: true })
+        let respond!: () => void
+        thread.onLoadMore.mockImplementation((onBeforeApply) => new Promise((resolve) => {
+            respond = () => {
+                onBeforeApply?.(1)
+                resolve({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 })
+            }
+        }))
+        const parts = () => thread.viewport.querySelectorAll<HTMLElement>(
+            '[data-hapi-source-message-id="m12"]:not([data-hapi-source-search-match])'
+        )
+        thread.scrollTo(1_200)
+        const mark = document.createElement('mark')
+        mark.setAttribute('data-hapi-source-search-match', 'true')
+        mark.setAttribute('data-hapi-source-message-id', 'm12')
+        mark.className = 'hapi-message-search-target'
+        parts()[0]!.appendChild(mark)
+        expect(parts()[1]!.getBoundingClientRect().top).toBe(0)
+
+        await act(async () => {
+            fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+            await Promise.resolve()
+        })
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+
+        // The search is gone by the time the page lands.
+        mark.remove()
+        await act(async () => { respond() })
+        thread.update({ hasMoreNewerMessages: true }, [
+            [...rows(-4, 11), 'm12', 'm12', ...rows(19, 30)].join(' ')
+        ])
+        expect(parts()[1]!.getBoundingClientRect().top).toBe(0)
     })
 })
 

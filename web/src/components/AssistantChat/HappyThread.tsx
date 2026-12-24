@@ -343,11 +343,41 @@ export function captureScrollAnchor(viewport: HTMLElement, preferredId?: string 
     return null
 }
 
-/** The source message id a part carries, or the DOM id of a row. */
-function pagingAnchorId(element: HTMLElement): string {
-    return element.getAttribute('data-hapi-source-message-id')
-        ?? element.getAttribute('data-hapi-reasoning-source-id')
-        ?? element.id
+/** Search marks carry a source id but follow the search, not paging. */
+function isSearchMarkElement(element: HTMLElement): boolean {
+    return element.hasAttribute(SEARCH_TARGET_MATCH_ATTRIBUTE)
+}
+
+/**
+ * One element a paging anchor can attach to, in document order: a row, keyed
+ * by its DOM id, or a rendered part of a stored message. One stored message
+ * can render several parts with the same source id, so a part's key is built
+ * from its kind (reasoning or not), its source id and its occurrence among
+ * the parts with the same kind and id — capture and restore both derive it
+ * from this one list, and a key is never a DOM id. Search marks are left out:
+ * they come and go with the search, not with paging.
+ */
+function listPagingAnchors(
+    viewport: HTMLElement
+): Array<{ element: HTMLElement; key: string; sourceId: string | null }> {
+    const occurrences = new Map<string, number>()
+    const anchors: Array<{ element: HTMLElement; key: string; sourceId: string | null }> = []
+    for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
+        if (isSearchMarkElement(element)) continue
+        const sourceId = element.getAttribute('data-hapi-source-message-id')
+            ?? element.getAttribute('data-hapi-reasoning-source-id')
+            ?? null
+        if (sourceId === null) {
+            if (element.id) anchors.push({ element, key: element.id, sourceId: null })
+            continue
+        }
+        const kind = element.hasAttribute('data-hapi-reasoning-source-id') ? 'reasoning' : 'text'
+        const counted = `${kind}\u0000${sourceId}`
+        const occurrence = occurrences.get(counted) ?? 0
+        occurrences.set(counted, occurrence + 1)
+        anchors.push({ element, key: `${counted}\u0000${occurrence}`, sourceId })
+    }
+    return anchors
 }
 
 /**
@@ -388,15 +418,11 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
     const anchor = captureScrollAnchor(viewport)
     if (!anchor) return null
     const viewportRect = viewport.getBoundingClientRect()
-    // One message can render several parts, and a lookup finds the first.
-    const seen = new Set([anchor.id])
     const fallbacks: ScrollAnchor[] = []
     const reasoningFallbacks: ScrollAnchor[] = []
     let messageId: string | null = null
-    for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
-        const id = pagingAnchorId(element)
-        if (seen.has(id)) continue
-        seen.add(id)
+    for (const { element, key, sourceId } of listPagingAnchors(viewport)) {
+        if (sourceId === null && key === anchor.id) continue
         const rect = element.getBoundingClientRect()
         const isReasoning = element.hasAttribute('data-hapi-reasoning-source-id')
         const { visible, clippedTop } = isReasoning
@@ -407,9 +433,11 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
         // part still bounds how much a page may trim, but a reasoning part is
         // clipped by its panel so parts scrolled out of sight inside a panel
         // below the viewport cannot replace the text being read.
-        if (clippedTop <= viewportRect.top && id !== element.id && !id.startsWith('tool-call:')) messageId = id
+        if (clippedTop <= viewportRect.top && sourceId !== null && !sourceId.startsWith('tool-call:')) {
+            messageId = sourceId
+        }
         if (visible && rect.bottom > viewportRect.top) {
-            const fallback: ScrollAnchor = { id, topOffset: rect.top - viewportRect.top }
+            const fallback: ScrollAnchor = { id: key, topOffset: rect.top - viewportRect.top }
             if (isReasoning) {
                 const scroller = element.closest<HTMLElement>('[data-hapi-nested-scroll]')
                 if (scroller) {
@@ -447,33 +475,45 @@ function rebasePendingScroll(pending: PendingScrollRestore, viewport: HTMLElemen
     pending.scrollHeight = viewport.scrollHeight
 }
 
-function findPagingAnchorElement(viewport: HTMLElement, id: string): HTMLElement | null {
-    return document.getElementById(id)
-        ?? [...viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)].find((element) => pagingAnchorId(element) === id)
-        ?? null
-}
-
-export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = findPagingAnchorElement(viewport, anchor.id)
+function restoreAnchorWith(
+    viewport: HTMLElement,
+    anchor: ScrollAnchor,
+    resolve: (id: string) => HTMLElement | null
+): boolean {
+    const target = resolve(anchor.id)
     if (!target || !viewport.contains(target)) {
         // Restore each scrolled panel before the outer viewport: a
         // non-reasoning fallback can still restore the outer viewport while
         // the reader has a scrolled panel and answer text on screen together.
         for (const fallback of anchor.fallbacks ?? []) {
             if (fallback.nestedTopOffset === undefined) continue
-            const part = findPagingAnchorElement(viewport, fallback.id)
+            const part = resolve(fallback.id)
             if (!part || !viewport.contains(part)) continue
             const scroller = part.closest<HTMLElement>('[data-hapi-nested-scroll]')
             if (!scroller) continue
             scroller.scrollTop += (part.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
                 - fallback.nestedTopOffset
         }
-        return anchor.fallbacks?.some((fallback) => restoreScrollAnchor(viewport, fallback)) ?? false
+        return anchor.fallbacks?.some((fallback) => restoreAnchorWith(viewport, fallback, resolve)) ?? false
     }
     const viewportRect = viewport.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
     viewport.scrollTop += targetRect.top - viewportRect.top - anchor.topOffset
     return true
+}
+
+export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
+    // The row happy path keeps its direct DOM id lookup; the key map is built
+    // from the same list the capture reads, at most once per restore, so a
+    // fallback walk does not scan the document again per anchor.
+    let byKey: Map<string, HTMLElement> | null = null
+    const resolve = (id: string): HTMLElement | null => {
+        const byDomId = document.getElementById(id)
+        if (byDomId) return byDomId
+        byKey ??= new Map(listPagingAnchors(viewport).map(({ key, element }) => [key, element]))
+        return byKey.get(id) ?? null
+    }
+    return restoreAnchorWith(viewport, anchor, resolve)
 }
 
 function createSearchMatchMarkerElement(sourceMessageId: string | null): HTMLElement {
