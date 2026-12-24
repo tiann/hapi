@@ -150,7 +150,7 @@ export default {
   'sessions.search.ai.changeLink': '更换模型',
   'sessions.search.ai.setUpLink': '去设置',
   'sessions.search.ai.fueTitle': '新功能：AI 搜索历史会话',
-  'sessions.search.ai.fueBody': '按回车用 AI 查找历史会话，结果附带匹配理由。默认自动选用可用的模型，也可以在「设置 → 通用」里更换。',
+  'sessions.search.ai.fueBody': '按回车用 AI 查找历史会话，结果附带匹配理由。',
   'sessions.search.content.loading': '正在搜索消息内容…',
   'sessions.search.content.error': '消息内容搜索失败。',
   'sessions.search.content.minQuery': '搜索消息内容至少需要输入 2 个字符。',

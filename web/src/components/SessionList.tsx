@@ -1600,6 +1600,7 @@ export function SessionListSearch(props: {
     onSearchModeChange?: (mode: 'metadata' | 'content' | 'ai') => void
     onSubmitAiSearch?: () => void
     aiSearchLoading?: boolean
+    canConfigureAiSearch?: boolean
     searchMatchMode?: SessionSearchMode
     onSearchMatchModeChange?: (mode: SessionSearchMode) => void
     /** Minimum width of icon + clear. Query text may shrink; these may not. */
@@ -1801,13 +1802,15 @@ export function SessionListSearch(props: {
                     body={(
                         <div className="space-y-1.5">
                             <p>{t('sessions.search.ai.fueBody')}</p>
-                            <a
-                                href="/settings/general#ai-search"
-                                onClick={() => aiSearchFue.dismiss()}
-                                className="inline-block font-medium text-[var(--app-link)] underline underline-offset-2"
-                            >
-                                {t('sessions.search.ai.changeLink')}
-                            </a>
+                            {props.canConfigureAiSearch ? (
+                                <a
+                                    href="/settings/general#ai-search"
+                                    onClick={() => aiSearchFue.dismiss()}
+                                    className="inline-block font-medium text-[var(--app-link)] underline underline-offset-2"
+                                >
+                                    {t('sessions.search.ai.changeLink')}
+                                </a>
+                            ) : null}
                         </div>
                     )}
                     onDismiss={aiSearchFue.dismiss}
@@ -3009,6 +3012,8 @@ export function SessionList(props: {
     api: ApiClient | null
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
+    /** Only the hub owner can open the AI search settings. */
+    isHubOwner?: boolean
     machinesById?: Record<string, Machine>
     selectedSessionId?: string | null
 }) {
@@ -5684,6 +5689,7 @@ export function SessionList(props: {
                             onSearchModeChange={setSearchMode}
                             onSubmitAiSearch={runAiSearch}
                             aiSearchLoading={aiSearchLoading || aiSearchAgentsQuery.isLoading}
+                            canConfigureAiSearch={props.isHubOwner}
                             searchMatchMode={searchMatchMode}
                             onSearchMatchModeChange={setSearchMatchMode}
                             chromeMinPx={searchQuery.length > 0 ? searchChromePx : 0}
@@ -6011,7 +6017,7 @@ export function SessionList(props: {
                         ) : null}
                         <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
                             {aiSearchDisclosure}
-                            {aiSearchAgentsQuery.data ? (
+                            {props.isHubOwner && aiSearchAgentsQuery.data ? (
                                 <>
                                     {' '}
                                     <a

@@ -30,7 +30,7 @@ const newest = makeSession('newest', 'Newest work', '/work/alpha', now)
 const middle = makeSession('middle', 'Middle work', '/work/beta', now - 1_000)
 const oldest = makeSession('oldest', 'Oldest work', '/work/beta', now - 2_000)
 
-function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLabelsById?: Record<string, string>) {
+function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLabelsById?: Record<string, string>, isHubOwner = true) {
     const aiSearchSessions = vi.fn(async () => ({
         query: 'race', agent: 'provider', model: 'small', machineId: 'hub', keywords: [],
         candidateCount: 3, contentMatchCount: 0,
@@ -47,6 +47,7 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLab
                 <SessionList
                     sessions={shown}
                     machineLabelsById={machineLabelsById}
+                    isHubOwner={isHubOwner}
                     selectedSessionId={null}
                     onSelect={vi.fn()}
                     onNewSession={vi.fn()}
@@ -233,6 +234,13 @@ describe('SessionList AI search', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument()
         fireEvent.keyDown(input, { key: 'Enter' })
         expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+    })
+
+    it('names the recipient without a settings link for someone who is not the hub owner', async () => {
+        setup([newest], false, undefined, false)
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        expect(screen.queryByRole('link', { name: 'Change model' })).not.toBeInTheDocument()
     })
 
     it('says the provider settings are incomplete', async () => {

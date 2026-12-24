@@ -150,7 +150,7 @@ export default {
   'sessions.search.ai.changeLink': 'Change model',
   'sessions.search.ai.setUpLink': 'Open settings',
   'sessions.search.ai.fueTitle': 'New: AI session search',
-  'sessions.search.ai.fueBody': 'Press Enter to find past sessions with AI, with a reason for each match. It picks an available model by default; you can change it in Settings.',
+  'sessions.search.ai.fueBody': 'Press Enter to find past sessions with AI, with a reason for each match.',
   'sessions.search.content.loading': 'Searching message content…',
   'sessions.search.content.error': 'Message content search failed.',
   'sessions.search.content.minQuery': 'Enter at least 2 characters to search message content.',

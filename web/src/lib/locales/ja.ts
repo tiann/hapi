@@ -135,7 +135,7 @@ export default {
   'sessions.search.ai.changeLink': 'モデルを変更',
   'sessions.search.ai.setUpLink': '設定を開く',
   'sessions.search.ai.fueTitle': '新機能：AI セッション検索',
-  'sessions.search.ai.fueBody': 'Enter を押すと AI が過去のセッションを探し、一致した理由も表示します。既定では利用可能なモデルが自動で選ばれ、設定で変更できます。',
+  'sessions.search.ai.fueBody': 'Enter を押すと AI が過去のセッションを探し、一致した理由も表示します。',
   'sessions.search.content.loading': 'メッセージ内容を検索中…',
   'sessions.search.content.error': 'メッセージ内容の検索に失敗しました。',
   'sessions.search.content.minQuery': 'メッセージ内容を検索するには 2 文字以上入力してください。',
