@@ -346,7 +346,9 @@ describe('matchSessionsForMention', () => {
                 path: '/work/session-attached-jobs',
                 name: 'Peer: session-attached jobs',
                 flavor: 'cursor',
+                machineId: 'm1',
                 agentSessionId: 'shared-acp-thread',
+                nativeIdDedup: { field: 'cursorSessionId', value: 'shared-acp-thread', machineId: 'm1', bindingId: null },
                 lifecycleState: 'running',
             },
         })
@@ -357,7 +359,9 @@ describe('matchSessionsForMention', () => {
                 path: '/work/session-attached-jobs',
                 name: 'session-attached-jobs',
                 flavor: 'cursor',
+                machineId: 'm1',
                 agentSessionId: 'shared-acp-thread',
+                nativeIdDedup: { field: 'cursorSessionId', value: 'shared-acp-thread', machineId: 'm1', bindingId: null },
                 lifecycleState: 'archived',
             },
         })

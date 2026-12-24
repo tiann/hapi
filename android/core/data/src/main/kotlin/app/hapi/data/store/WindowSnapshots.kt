@@ -5,8 +5,15 @@ import app.hapi.protocol.wire.HapiJson
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
@@ -16,23 +23,156 @@ import kotlinx.serialization.json.Json
  * `android.util.AtomicFile` provides, hand-rolled here so plain JVM unit
  * tests can exercise it), pruned LRU to [maxSessions] files.
  *
- * Mirrors the web's `sessionStorage` persistence of
- * `PersistedMessageWindowState` (key `hapi:message-window:v2:`): messages +
- * cursors + epoch for instant cold-start rendering; `hydrate` in
- * `MessageWindowLogic` restores interrupted send states and flags stale
- * snapshots for a latest reset.
- *
- * TODO(B-M2b dedup): fold into the shared `JsonSnapshotStore` once that
- * lands — this class predates it in a parallel work package.
+ * When [scope] is supplied and [debounceMs] > 0 (production wiring), [save]
+ * coalesces rapid updates (such as streaming SSE frames) per session into a
+ * single debounced write after [debounceMs] ms, eliminating per-frame full-window
+ * JSON serialization and `fd.sync()` stalls. [flush] immediately persists any
+ * pending snapshots (called on session close, backgrounding, and hub teardown).
  */
 class WindowSnapshots(
     private val dir: File,
     private val maxSessions: Int = DEFAULT_MAX_SESSIONS,
     private val json: Json = HapiJson,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val scope: CoroutineScope? = null,
+    private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
 ) {
+    private val lock = Any()
+    private val writeLock = Any()
+    private val pending = LinkedHashMap<String, PendingWrite>()
+    private val debounceJobs = HashMap<String, Job>()
+    private val versions = HashMap<String, Long>()
 
-    suspend fun save(sessionId: String, snapshot: PersistedMessageWindow): Unit = withContext(io) {
+    private data class PendingWrite(
+        val version: Long,
+        val snapshot: PersistedMessageWindow,
+    )
+
+    /** Number of atomic disk writes completed; exposed for unit tests. */
+    @Volatile
+    internal var diskWriteCount: Int = 0
+        private set
+
+    suspend fun save(sessionId: String, snapshot: PersistedMessageWindow) {
+        val targetScope = scope
+        if (targetScope == null || debounceMs <= 0L) {
+            val version = synchronized(lock) { bumpVersionLocked(sessionId) }
+            writeToDisk(sessionId, version, snapshot)
+            return
+        }
+        var previousJob: Job? = null
+        var nextJob: Job? = null
+        synchronized(lock) {
+            val version = bumpVersionLocked(sessionId)
+            pending[sessionId] = PendingWrite(version, snapshot)
+            previousJob = debounceJobs.remove(sessionId)
+            var jobRef: Job? = null
+            val job = targetScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    delay(debounceMs)
+                    val toWrite = synchronized(lock) {
+                        val current = pending[sessionId]
+                        if (current != null && current.version == version) {
+                            pending.remove(sessionId)
+                        } else {
+                            null
+                        }
+                    } ?: return@launch
+                    writeToDisk(sessionId, toWrite.version, toWrite.snapshot)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    // Best-effort snapshot persistence; next change retries.
+                } finally {
+                    synchronized(lock) {
+                        if (debounceJobs[sessionId] === jobRef) {
+                            debounceJobs.remove(sessionId)
+                        }
+                    }
+                }
+            }
+            jobRef = job
+            debounceJobs[sessionId] = job
+            nextJob = job
+        }
+        previousJob?.cancel()
+        nextJob?.start()
+    }
+
+    /**
+     * Immediately writes pending debounced snapshot(s) to disk. Safe to call
+     * during scope teardown or backgrounding (runs the disk write under
+     * [NonCancellable]).
+     */
+    suspend fun flush(sessionId: String? = null) {
+        val cancelledJobs = ArrayList<Job>()
+        val batch: List<Pair<String, PendingWrite>> = synchronized(lock) {
+            if (sessionId != null) {
+                debounceJobs.remove(sessionId)?.let(cancelledJobs::add)
+                val entry = pending.remove(sessionId)
+                if (entry != null) listOf(sessionId to entry) else emptyList()
+            } else {
+                cancelledJobs.addAll(debounceJobs.values)
+                debounceJobs.clear()
+                val all = pending.entries.map { it.key to it.value }
+                pending.clear()
+                all
+            }
+        }
+        cancelledJobs.forEach { it.cancel() }
+        if (batch.isEmpty()) return
+        withContext(NonCancellable + io) {
+            for ((id, entry) in batch) {
+                runCatching { writeToDiskBlocking(id, entry.version, entry.snapshot) }
+            }
+        }
+    }
+
+    suspend fun load(sessionId: String): PersistedMessageWindow? {
+        synchronized(lock) { pending[sessionId]?.snapshot }?.let { return it }
+        return withContext(io) {
+            val file = fileFor(sessionId)
+            if (!file.isFile) return@withContext null
+            try {
+                val snapshot = json.decodeFromString(PersistedMessageWindow.serializer(), file.readText())
+                // Touch for LRU recency: reading a snapshot marks the session live.
+                file.setLastModified(System.currentTimeMillis())
+                snapshot
+            } catch (_: Exception) {
+                file.delete()
+                null
+            }
+        }
+    }
+
+    suspend fun delete(sessionId: String) {
+        val cancelled = synchronized(lock) {
+            bumpVersionLocked(sessionId)
+            pending.remove(sessionId)
+            debounceJobs.remove(sessionId)
+        }
+        cancelled?.cancel()
+        withContext(io) {
+            synchronized(writeLock) {
+                fileFor(sessionId).delete()
+            }
+            Unit
+        }
+    }
+
+    private fun bumpVersionLocked(sessionId: String): Long {
+        val next = (versions[sessionId] ?: 0L) + 1L
+        versions[sessionId] = next
+        return next
+    }
+
+    private suspend fun writeToDisk(sessionId: String, version: Long, snapshot: PersistedMessageWindow) = withContext(io) {
+        writeToDiskBlocking(sessionId, version, snapshot)
+    }
+
+    private fun writeToDiskBlocking(sessionId: String, version: Long, snapshot: PersistedMessageWindow) = synchronized(writeLock) {
+        val isLatest = synchronized(lock) { versions[sessionId] == version }
+        if (!isLatest) return@synchronized
         dir.mkdirs()
         val target = fileFor(sessionId)
         val temp = File(dir, target.name + ".tmp")
@@ -45,26 +185,8 @@ class WindowSnapshots(
             target.delete()
             temp.renameTo(target)
         }
+        diskWriteCount += 1
         prune()
-    }
-
-    suspend fun load(sessionId: String): PersistedMessageWindow? = withContext(io) {
-        val file = fileFor(sessionId)
-        if (!file.isFile) return@withContext null
-        try {
-            val snapshot = json.decodeFromString(PersistedMessageWindow.serializer(), file.readText())
-            // Touch for LRU recency: reading a snapshot marks the session live.
-            file.setLastModified(System.currentTimeMillis())
-            snapshot
-        } catch (_: Exception) {
-            file.delete()
-            null
-        }
-    }
-
-    suspend fun delete(sessionId: String): Unit = withContext(io) {
-        fileFor(sessionId).delete()
-        Unit
     }
 
     /** Drop the least-recently-written files beyond [maxSessions]. */
@@ -83,8 +205,9 @@ class WindowSnapshots(
         return File(dir, name + SUFFIX)
     }
 
-    private companion object {
+    companion object {
         const val DEFAULT_MAX_SESSIONS = 10
-        const val SUFFIX = ".window.json"
+        const val DEFAULT_DEBOUNCE_MS = 500L
+        private const val SUFFIX = ".window.json"
     }
 }

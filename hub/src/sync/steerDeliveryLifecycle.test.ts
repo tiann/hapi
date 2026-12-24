@@ -7,7 +7,7 @@ import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
 
-function createEngine(store = new Store(':memory:'), flavor: 'opencode' | 'claude' | 'codex' | 'cursor' = 'opencode') {
+function createEngine(store = new Store(':memory:'), flavor: 'opencode' | 'claude' | 'grok' | 'codex' | 'cursor' = 'opencode') {
     const events: SyncEvent[] = []
     const io = { of: () => ({ to: () => ({ emit() {} }) }) }
     const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast(event: SyncEvent) { events.push(event) } } as never)
@@ -28,7 +28,7 @@ function expectUnknown(store: Store, engine: SyncEngine, sessionId: string) {
     expect(engine.getDeliverableMessagesAfter(sessionId, { afterSeq: 0, limit: 100, now: Date.now() }).map(message => message.localId)).not.toContain('pending')
 }
 
-describe.each(['opencode', 'claude'] as const)('%s pending delivery ownership', (flavor) => {
+describe.each(['opencode', 'claude', 'grok'] as const)('%s pending delivery ownership', (flavor) => {
     it('holds only unconfirmed dispatches as unknown when the session ends', () => {
         const { store, engine, session, events } = createEngine(new Store(':memory:'), flavor)
         const other = store.sessions.getOrCreateSession('other', { path: '/tmp/other', flavor: 'opencode' }, null, 'other-namespace')
@@ -69,15 +69,35 @@ describe.each(['opencode', 'claude'] as const)('%s pending delivery ownership', 
     })
 
     it('keeps pending delivery during a live reconnect but resolves an expired owner to unknown', () => {
+        const prevEnv = {
+            HAPI_TITLE_PROVIDER_BASE_URL: process.env.HAPI_TITLE_PROVIDER_BASE_URL,
+            HAPI_TITLE_PROVIDER_API_KEY: process.env.HAPI_TITLE_PROVIDER_API_KEY,
+            HAPI_TITLE_PROVIDER_MODEL: process.env.HAPI_TITLE_PROVIDER_MODEL,
+        }
+        process.env.HAPI_TITLE_PROVIDER_BASE_URL = 'http://127.0.0.1:1'
+        process.env.HAPI_TITLE_PROVIDER_API_KEY = 'test-key'
+        process.env.HAPI_TITLE_PROVIDER_MODEL = 'test-model'
         const { store, engine, session } = createEngine(new Store(':memory:'), flavor)
         const clock = spyOn(Date, 'now')
         try {
             engine.handleRealtimeEvent({ type: 'session-updated', sessionId: session.id })
             expect(engine.getQueuedState(session.id, ['pending']).dispatchingLocalIds).toEqual(['pending'])
-            clock.mockReturnValue(session.activeAt + 300_001)
+            // Re-read from cache: handleSessionAlive may have replaced the cached
+            // session object (e.g. when title suggestion records a turn start).
+            const current = engine.getSession(session.id)!
+            clock.mockReturnValue(current.activeAt + 300_001)
             engine['expireInactive']()
+            expect(engine.getSession(session.id)?.active).toBe(false)
             expectUnknown(store, engine, session.id)
-        } finally { clock.mockRestore(); engine.stop(); store.close() }
+        } finally {
+            clock.mockRestore()
+            engine.stop()
+            store.close()
+            for (const [key, value] of Object.entries(prevEnv)) {
+                if (value === undefined) delete process.env[key]
+                else process.env[key] = value
+            }
+        }
     })
 })
 

@@ -59,4 +59,9 @@ class MessageWindowStores(
     suspend fun clear(sessionId: String) {
         mutex.withLock { stores[sessionId] }?.clear()
     }
+
+    /** Immediately flushes any debounced disk snapshots (backgrounding / teardown / session close). */
+    suspend fun flush(sessionId: String? = null) {
+        snapshots?.flush(sessionId)
+    }
 }

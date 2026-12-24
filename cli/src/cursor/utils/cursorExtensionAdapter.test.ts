@@ -7,7 +7,7 @@ import type { AgentState } from '@/api/types';
 import type { AgentMessage } from '@/agent/types';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { clearGeneratedImages, getGeneratedImage } from '@/modules/common/generatedImages';
-import { CursorExtensionAdapter } from './cursorExtensionAdapter';
+import { CursorExtensionAdapter, forgetCursorTodos } from './cursorExtensionAdapter';
 
 type ExtensionHandler = (params: unknown, requestId: string | number | null) => Promise<unknown>;
 
@@ -43,6 +43,7 @@ function createHarness(options?: { onCreatePlanAccepted?: () => void }) {
     return {
         handlers,
         adapter,
+        session,
         getAgentState: () => agentState,
         getMessages: () => messages
     };
@@ -253,6 +254,37 @@ describe('CursorExtensionAdapter', () => {
                     { content: 'Step two', priority: 'medium', status: 'completed' }
                 ]
             }
+        ]);
+    });
+
+    it('merges todo updates by id, keeps cancellations and clears on an empty replacement', async () => {
+        const { handlers, getMessages } = createHarness();
+        const update = handlers.get('cursor/update_todos')!;
+        await update({ todos: [{ id: 'a', content: 'One', status: 'pending' }, { id: 'b', content: 'Two', status: 'pending' }] }, null);
+        await update({ merge: true, todos: [{ id: 'b', content: 'Two', status: 'cancelled' }, { id: 'c', content: 'Three', status: 'in_progress' }] }, null);
+        await update({ merge: false, todos: [] }, null);
+        await update({}, null);
+
+        const lists = getMessages().map((message) => message.type === 'plan' ? message.items.map((item) => `${item.content}:${item.status}`) : null);
+        expect(lists).toEqual([
+            ['One:pending', 'Two:pending'],
+            ['One:pending', 'Two:cancelled', 'Three:in_progress'],
+            []
+        ]);
+    });
+
+    it('does not resurrect todos from before a local TUI handoff', async () => {
+        const { handlers, session, getMessages } = createHarness();
+        const update = handlers.get('cursor/update_todos')!;
+        await update({ todos: [{ id: 'a', content: 'One', status: 'pending' }, { id: 'b', content: 'Two', status: 'pending' }] }, null);
+        // The user rewinds past todo b in the local TUI, then returns to remote.
+        forgetCursorTodos(session);
+        await update({ merge: true, todos: [{ id: 'a', content: 'One', status: 'completed' }] }, null);
+
+        const lists = getMessages().map((message) => message.type === 'plan' ? message.items.map((item) => `${item.content}:${item.status}`) : null);
+        expect(lists).toEqual([
+            ['One:pending', 'Two:pending'],
+            ['One:completed']
         ]);
     });
 
@@ -473,8 +505,11 @@ describe('CursorExtensionAdapter with the ACP backend', () => {
 
         const callId = promptMessages.find((message) => message.type === 'tool_call')?.id;
         expect(callId).toMatch(/^call-ask#/);
-        expect(Object.keys(agentState.requests ?? {})).toEqual([callId]);
-        expect(agentState.requests?.[callId!]).toMatchObject({ toolCallId: callId });
+        // The pending request has its own URL-safe key; toolCallId ties it to the card.
+        const requestKeys = Object.keys(agentState.requests ?? {});
+        expect(requestKeys).toHaveLength(1);
+        expect(requestKeys[0]).toMatch(/^call-ask_[0-9a-f-]{36}$/);
+        expect(agentState.requests?.[requestKeys[0]!]).toMatchObject({ toolCallId: callId });
 
         await handlers.get('cursor/task')!({ toolCallId: 'task-a', status: 'running' }, null);
         await handlers.get('cursor/task')!({ toolCallId: 'task-a', status: 'completed' }, null);

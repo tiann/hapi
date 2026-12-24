@@ -68,6 +68,9 @@ internal class HomeSessions : SessionListStore {
     override suspend fun renameSession(sessionId: String, name: String): Unit = error("unexpected action")
     override suspend fun deleteSession(sessionId: String): Unit = error("unexpected action")
     override suspend fun reopenSession(sessionId: String): ReopenSessionResponse = error("unexpected action")
+    override suspend fun updateSessionSummary(sessionId: String, text: String): Unit = error("unexpected action")
+    override suspend fun suggestSessionTitle(sessionId: String): String = error("unexpected action")
+    override suspend fun titleSuggestionAvailable(): Boolean = false
 }
 
 internal class HomeMachines : MachineListStore {
@@ -234,11 +237,15 @@ class HomeScreenTest {
         compose.onNodeWithContentDescription(label(R.string.sessions_search_open)).performClick()
         compose.onNodeWithTag("home-search-input").performTextInput("Build")
         compose.waitUntil(10_000) { viewModel.uiState.value.rows.size == 1 }
+        // The screen collects uiState asynchronously; idleness does not cover a
+        // collector that has not resumed yet, so wait for the list to follow.
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Fix Android").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("Build API").assertIsDisplayed()
         compose.onNodeWithText("Fix Android").assertDoesNotExist()
         capture("search")
         compose.onNodeWithContentDescription(label(R.string.sessions_search_close)).performClick()
         compose.waitUntil(10_000) { viewModel.uiState.value.searchQuery.isEmpty() && viewModel.uiState.value.rows.size == 2 }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Fix Android").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("home-search-input").assertDoesNotExist()
         compose.onNodeWithText("Fix Android").assertIsDisplayed()
         assertEquals("laptop", viewModel.uiState.value.activeMachineFilter)

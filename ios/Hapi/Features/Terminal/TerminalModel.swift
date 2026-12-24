@@ -86,6 +86,7 @@ final class TerminalModel {
     @ObservationIgnored private var isAgentSubscribed: Bool = false
     @ObservationIgnored private var started: Bool = false
     @ObservationIgnored private var backgroundedAt: Date?
+    @ObservationIgnored private let makeSocketClient: (@MainActor () -> TerminalSocketClient)?
 
     private static let fontSizeDefaultsKey = "settings.terminalFontSize"
 
@@ -94,13 +95,15 @@ final class TerminalModel {
         sessionId: String,
         canViewAgentTerminal: Bool,
         canOpenShellTerminal: Bool,
-        initialMode: Mode? = nil
+        initialMode: Mode? = nil,
+        makeSocketClient: (@MainActor () -> TerminalSocketClient)? = nil
     ) {
         self.hub = hub
         self.sessionId = sessionId
         self.canViewAgentTerminal = canViewAgentTerminal
         self.canOpenShellTerminal = canOpenShellTerminal
         self.shellTerminalId = hub.shellTerminalId(for: sessionId)
+        self.makeSocketClient = makeSocketClient
 
         if let initialMode {
             self.mode = initialMode
@@ -205,18 +208,23 @@ final class TerminalModel {
     }
 
     private func connectSocket() {
-        let auth = hub.authManager
-        let client = TerminalSocketClient(configuration: .init(
-            baseURL: hub.baseURL,
-            tokenProvider: { rejectedToken in
-                if let rejectedToken {
-                    // Naming the rejected token makes the auth manager refresh
-                    // past it instead of returning the same cached JWT.
-                    return try? await auth.refreshAfterUnauthorized(failedToken: rejectedToken)
+        let client: TerminalSocketClient
+        if let makeSocketClient {
+            client = makeSocketClient()
+        } else {
+            let auth = hub.authManager
+            client = TerminalSocketClient(configuration: .init(
+                baseURL: hub.baseURL,
+                tokenProvider: { rejectedToken in
+                    if let rejectedToken {
+                        // Naming the rejected token makes the auth manager refresh
+                        // past it instead of returning the same cached JWT.
+                        return try? await auth.refreshAfterUnauthorized(failedToken: rejectedToken)
+                    }
+                    return try? await auth.validToken()
                 }
-                return try? await auth.validToken()
-            }
-        ))
+            ))
+        }
         socketClient = client
         hasCreatedShellForCurrentConnection = false
         isAgentSubscribed = false
@@ -262,6 +270,7 @@ final class TerminalModel {
         shellEmulator.reset()
         shellEmulator.resize(cols: currentCols, rows: currentRows)
         if mode == .shell {
+            scrollOffsetFromBottom = 0
             renderGeneration = shellEmulator.generation
         }
 
@@ -471,6 +480,17 @@ final class TerminalModel {
         case .shell:
             guard !hasCreatedShellForCurrentConnection else { return }
             hasCreatedShellForCurrentConnection = true
+            // Every new socket connection's `terminal:create` causes the hub to
+            // replay up to 256 KB of buffered `terminal:output` for the retained
+            // `shellTerminalId`. Reset prior emulator state first so replayed output
+            // replaces rather than duplicates or overlays existing screen content.
+            shellReady = false
+            shellEmulator.reset()
+            shellEmulator.resize(cols: cols, rows: rows)
+            if mode == .shell {
+                scrollOffsetFromBottom = 0
+                renderGeneration = shellEmulator.generation
+            }
             let tid = shellTerminalId
             Task {
                 await client.createShell(sessionId: sid, terminalId: tid, cols: cols, rows: rows)

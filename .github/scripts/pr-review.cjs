@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const SIGNATURE = '*HAPI Bot*';
 const VERSION = 2;
+const DEFAULT_MAX_REVIEWS = 5;
 const SEVERITIES = ['Blocker', 'Major', 'Minor', 'Nit'];
 const DECISIONS = ['pass', 'needs_changes', 'needs_clarification'];
 // Minor and Nit findings are advisory; only these keep a PR from passing.
@@ -75,16 +76,47 @@ function hasReview(reviews, snapshot) {
     );
 }
 
-function skipReason(pull) {
+function isBotAuthor(user) {
+    return user?.type === 'Bot' || Boolean(user?.login && user.login.endsWith('[bot]'));
+}
+
+function skipReason(pull, { skipErrorLabel = false } = {}) {
     if (pull.state !== 'open') return 'PR is no longer open';
     if (pull.draft) return 'PR is a draft';
+    if (isBotAuthor(pull.user)) return 'PR author is a bot';
     if (pull.labels?.some(label => label.name === 'bot-skip')) return 'PR has bot-skip label';
+    if (skipErrorLabel && pull.labels?.some(label => label.name === VERDICT_LABELS.error.name)) {
+        return `PR has ${VERDICT_LABELS.error.name} label`;
+    }
     return null;
 }
 
-function requestContext(context) {
-    const pullNumber = context.payload.pull_request.number;
-    if (!Number.isSafeInteger(pullNumber) || pullNumber <= 0) throw new Error('Invalid PR number');
+function parsePullNumber(value) {
+    if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? value : null;
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+        const parsed = Number(value.trim());
+        return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+}
+
+function parsePositiveInt(value, fallback, label) {
+    if (value === undefined || value === null || String(value).trim() === '') return fallback;
+    const parsed = parsePullNumber(value);
+    if (!parsed) throw new Error(`Invalid ${label}`);
+    return parsed;
+}
+
+function hasValidShas(pull) {
+    return [pull.head_sha, pull.base_sha].every(sha => /^[a-f0-9]{40}$/i.test(sha));
+}
+
+function requestContext(context, env = process.env) {
+    const raw = env.PR_NUMBER !== undefined && String(env.PR_NUMBER).trim() !== ''
+        ? env.PR_NUMBER
+        : context.payload?.pull_request?.number;
+    const pullNumber = parsePullNumber(raw);
+    if (!pullNumber) throw new Error('Invalid PR number');
     return { ...context.repo, pull_number: pullNumber };
 }
 
@@ -129,9 +161,67 @@ async function listBotReviews(github, request, env) {
     }), env.HAPI_BOT_LOGINS);
 }
 
+async function needsReview(github, repo, pull, digest, env, options = {}) {
+    const reason = skipReason(pull, options);
+    if (reason) return { eligible: false, reason };
+    const snapshot = { pull: snapshotPull(pull) };
+    if (!hasValidShas(snapshot.pull)) return { eligible: false, reason: 'invalid review commit SHA' };
+    snapshot.input_id = inputId(snapshot.pull, digest);
+    const reviews = await listBotReviews(github, { ...repo, pull_number: pull.number }, env);
+    if (hasReview(reviews, snapshot)) return { eligible: false, reason: 'these inputs have already been reviewed' };
+    return { eligible: true };
+}
+
+async function discoverReviews({ github, context, core, env = process.env }) {
+    const digest = policyDigest(env.GITHUB_WORKSPACE);
+    const rawTarget = env.PR_NUMBER === undefined || env.PR_NUMBER === null ? '' : String(env.PR_NUMBER).trim();
+
+    if (rawTarget) {
+        const pullNumber = parsePullNumber(rawTarget);
+        if (!pullNumber) throw new Error('Invalid PR number');
+        const { data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber });
+        const check = await needsReview(github, context.repo, pull, digest, env, { skipErrorLabel: false });
+        const prs = check.eligible ? [pull.number] : [];
+        core.info(check.eligible
+            ? `Selected PR #${pull.number} for manual review.`
+            : `Skipping PR #${pull.number}: ${check.reason}.`);
+        core.setOutput('prs', JSON.stringify(prs));
+        return { prs, skipped: check.eligible ? [] : [{ number: pull.number, reason: check.reason }] };
+    }
+
+    const limit = parsePositiveInt(env.MAX_REVIEWS_PER_SWEEP, DEFAULT_MAX_REVIEWS, 'MAX_REVIEWS_PER_SWEEP');
+    const pulls = await github.paginate(github.rest.pulls.list, {
+        ...context.repo,
+        state: 'open',
+        sort: 'updated',
+        direction: 'desc',
+        per_page: 100,
+    });
+
+    const prs = [];
+    const skipped = [];
+    for (const pull of pulls) {
+        if (prs.length >= limit) {
+            core.info(`Reached sweep cap (${limit}); remaining open PRs will be checked on the next run.`);
+            break;
+        }
+        const check = await needsReview(github, context.repo, pull, digest, env, { skipErrorLabel: true });
+        if (check.eligible) {
+            prs.push(pull.number);
+            core.info(`Selected PR #${pull.number} for review.`);
+        } else {
+            skipped.push({ number: pull.number, reason: check.reason });
+        }
+    }
+
+    if (!prs.length) core.info('No open PRs need review.');
+    core.setOutput('prs', JSON.stringify(prs));
+    return { prs, skipped };
+}
+
 async function prepareReview({ github, context, core, env = process.env }) {
     core.setOutput('should_review', 'false');
-    const request = requestContext(context);
+    const request = requestContext(context, env);
     const { data: pull } = await github.rest.pulls.get(request);
     const reason = skipReason(pull);
     if (reason) return skip(core, reason);
@@ -143,9 +233,7 @@ async function prepareReview({ github, context, core, env = process.env }) {
         pull: snapshotPull(pull),
         policy_digest: digest,
     };
-    for (const sha of [snapshot.pull.head_sha, snapshot.pull.base_sha]) {
-        if (!/^[a-f0-9]{40}$/i.test(sha)) throw new Error('Invalid review commit SHA');
-    }
+    if (!hasValidShas(snapshot.pull)) throw new Error('Invalid review commit SHA');
     snapshot.input_id = inputId(snapshot.pull, digest);
     const reviews = await listBotReviews(github, request, env);
     if (hasReview(reviews, snapshot)) return skip(core, 'these inputs have already been reviewed');
@@ -365,7 +453,7 @@ function renderReview(result, snapshot) {
 
 async function publishReview({ github, context, core, env = process.env, getDiff = readDiff }) {
     core.setOutput('published', 'false');
-    const request = requestContext(context);
+    const request = requestContext(context, env);
     const snapshot = JSON.parse(fs.readFileSync(env.REVIEW_CONTEXT_PATH, 'utf8'));
     const digest = policyDigest(env.GITHUB_WORKSPACE);
     if (snapshot.version !== VERSION || snapshot.repository !== `${request.owner}/${request.repo}`
@@ -410,7 +498,7 @@ async function publishReview({ github, context, core, env = process.env, getDiff
 // Runs only when a review of these inputs failed. A newer run (new commits or
 // description) owns the label instead, so stale failures leave it alone.
 async function markReviewError({ github, context, core, env = process.env }) {
-    const request = requestContext(context);
+    const request = requestContext(context, env);
     const snapshot = JSON.parse(fs.readFileSync(env.REVIEW_CONTEXT_PATH, 'utf8'));
     const { data: live } = await github.rest.pulls.get(request);
     if (skipReason(live) || inputId(snapshotPull(live), snapshot.policy_digest) !== snapshot.input_id) {
@@ -421,6 +509,6 @@ async function markReviewError({ github, context, core, env = process.env }) {
 }
 
 module.exports = {
-    VERDICT_LABELS, inputId, marker, botReviews, hasReview, prepareReview, validateResult, verdict,
+    VERDICT_LABELS, inputId, marker, botReviews, hasReview, discoverReviews, prepareReview, validateResult, verdict,
     changedLines, readDiff, renderReview, publishReview, markReviewError,
 };

@@ -98,6 +98,7 @@ vi.mock('node:child_process', () => ({
 
 import { AcpStdioTransport, isAcpIndeterminateError } from './AcpStdioTransport';
 import { killProcessByChildProcess } from '@/utils/process';
+import { logger } from '@/ui/logger';
 
 function emitStdout(chunk: string): void {
     for (const handler of spawnState.stdoutDataHandlers) {
@@ -552,6 +553,112 @@ describe('AcpStdioTransport closed stdin writes', () => {
         expect(seen.map((error) => error.type)).toEqual([type]);
     });
 
+    test('keeps Chromium framework log lines off onStderrError', async () => {
+        // An agent CLI shipped inside an Electron app prints base-logging lines
+        // at every start (codesign checks, console messages). Their message
+        // part carries words the keyword rules classify — read as errors they
+        // landed in DSH conversations, one per child start.
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string; message: string; raw: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        const codeSign = '[1205/133553.123456:ERROR:electron/shell/common/mac/codesign_util.cc(87)] ' +
+            'SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67054 "(null)" (-67054)';
+        for (const handler of handlers) {
+            handler(`${codeSign}\n`);
+            // the same line arriving in pieces, without its newline yet
+            handler(codeSign.slice(0, 31));
+            handler(`${codeSign.slice(31)}\n`);
+            handler('[1205/133553.123456:INFO:CONSOLE(12)] "Failed to load resource: the server responded with a status of 404"\n');
+            handler('[1205/133553.123456:ERROR:auth.cc(3)] Authentication required\n');
+            // a real report from the agent, right after the noise
+            handler('Error: url is not supported for stdio\n');
+        }
+
+        expect(seen).toEqual([{
+            type: 'unknown',
+            message: 'Error: url is not supported for stdio',
+            raw: 'Error: url is not supported for stdio'
+        }]);
+    });
+
+    test('does not report a newline-free Chromium log line as an error', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        for (const handler of handlers) {
+            handler('[1205/133553.123456:ERROR:electron/shell/common/mac/codesign_util.cc(87)] ' +
+                'SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67054 "(null)" (-67054)');
+        }
+
+        expect(seen).toEqual([]);
+    });
+
+    test('reports only the real error when noise and reports arrive in one chunk', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string; message: string; raw: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        // framework noise, a real report, more noise — including one whose
+        // message alone would have read as an authentication failure.
+        for (const handler of handlers) {
+            handler('[72341:72343:1205/133553.123456:ERROR:electron/shell/common/mac/codesign_util.cc:149] ' +
+                'SecCodeCheckValidity: Error Domain=NSOSStatusErrorDomain Code=-67054 "(null)" (-67054)\n' +
+                'Error: url is not supported for stdio\n' +
+                '[1205/133553.123456:ERROR:network_service.cc:87] permission denied\n');
+        }
+
+        expect(seen).toEqual([{
+            type: 'unknown',
+            message: 'Error: url is not supported for stdio',
+            raw: 'Error: url is not supported for stdio'
+        }]);
+    });
+
+    test('drops a bare Error: line, and does not report it early while its message is still arriving', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'agent' });
+        const seen: Array<{ type: string; message: string; raw: string }> = [];
+        transport.onStderrError((error) => seen.push(error));
+        const proc = (transport as unknown as { process: {
+            stderr: { on: ReturnType<typeof vi.fn> };
+        } }).process;
+        const handlers = (proc.stderr.on as ReturnType<typeof vi.fn>).mock.calls
+            .filter((call) => call[0] === 'data')
+            .map((call) => call[1] as (value: string) => void);
+
+        for (const handler of handlers) handler('Error:\n');
+        expect(seen).toEqual([]);
+
+        // the same line cut after the word: nothing yet, the full line once
+        for (const handler of handlers) handler('Error:');
+        expect(seen).toEqual([]);
+        for (const handler of handlers) handler(' url is not supported for stdio\n');
+        expect(seen).toEqual([{
+            type: 'unknown',
+            message: 'Error: url is not supported for stdio',
+            raw: 'Error: url is not supported for stdio'
+        }]);
+    });
+
     test('reports a completed non-HTTP/2 cancellation record', async () => {
         const transport = await AcpStdioTransport.create({ command: 'agent' });
         const seen: Array<{ type: string; message: string; raw: string }> = [];
@@ -669,5 +776,118 @@ describe('AcpStdioTransport closed stdin writes', () => {
         const transport = await AcpStdioTransport.create({ command: 'gemini' });
         await expect(transport.sendRequest('initialize')).rejects.toThrow('WritableIterable is closed');
         await expect(transport.sendRequest('session/new')).rejects.toThrow('WritableIterable is closed');
+    });
+});
+
+describe('AcpStdioTransport inbound request lifetime', () => {
+    afterEach(() => {
+        spawnState.stdinWrite.mockClear();
+        spawnState.exitCode = null;
+    });
+
+    const frame = (message: object) => emitStdout(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+
+    test('acknowledges withdrawal of only the matching inbound request once', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const signals = new Map<unknown, AbortSignal>();
+        transport.registerRequestHandler('elicitation/create', async (_params, id, signal) => {
+            if (!signal) return;
+            signals.set(id, signal);
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            return { action: 'cancel' };
+        }, { cancellable: true });
+        frame({ method: 'elicitation/create', id: 0 });
+        frame({ method: 'elicitation/create', id: '0' });
+
+        frame({ method: '$/cancel_request', params: { requestId: 0 } });
+        frame({ method: '$/cancel_request', params: { requestId: 0 } });
+
+        expect(signals.get(0)?.reason).toBe('agent-cancelled');
+        expect(signals.get('0')?.aborted).toBe(false);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(spawnState.stdinWrite.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+            { jsonrpc: '2.0', id: 0, error: { code: -32800, message: 'Request cancelled' } }
+        ]);
+        spawnState.closeHandlers[0]!(0, null);
+    });
+
+    test('closes all pending inbound requests when the serving connection closes', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const signals: AbortSignal[] = [];
+        transport.registerRequestHandler('elicitation/create', async (_params, _id, signal) => {
+            if (!signal) return;
+            signals.push(signal);
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        }, { cancellable: true });
+        frame({ method: 'elicitation/create', id: 1 });
+        frame({ method: 'elicitation/create', id: 2 });
+
+        spawnState.closeHandlers[0]!(0, null);
+        frame({ method: '$/cancel_request', params: { requestId: 1 } });
+
+        expect(signals.map(signal => signal.reason)).toEqual(['connection-closed', 'connection-closed']);
+        await Promise.resolve();
+        expect(spawnState.stdinWrite).not.toHaveBeenCalled();
+    });
+
+    test('leaves a non-cancellable inbound request unaffected by withdrawal', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        let complete!: () => void;
+        const handler = vi.fn(async () => {
+            await new Promise<void>(resolve => { complete = resolve; });
+            return { action: 'accept' };
+        });
+        transport.registerRequestHandler('elicitation/create', handler);
+        frame({ method: 'elicitation/create', id: 0 });
+        frame({ method: '$/cancel_request', params: { requestId: 0 } });
+        expect(handler).toHaveBeenCalledWith(null, 0, undefined);
+        complete();
+        await vi.waitFor(() => expect(spawnState.stdinWrite).toHaveBeenCalledTimes(1));
+        expect(JSON.parse(spawnState.stdinWrite.mock.calls[0]![0])).toEqual({
+            jsonrpc: '2.0', id: 0, result: { action: 'accept' }
+        });
+        spawnState.closeHandlers[0]!(0, null);
+    });
+
+    test('logs requests discarded on duplicate id or after connection close', async () => {
+        const debug = vi.spyOn(logger, 'debug');
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const handler = vi.fn(async (_params, _id, signal?: AbortSignal) => {
+            await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+        });
+        transport.registerRequestHandler('elicitation/create', handler, { cancellable: true });
+        try {
+            frame({ method: 'elicitation/create', id: 0 });
+            frame({ method: 'elicitation/create', id: 0 });
+            spawnState.closeHandlers[0]!(0, null);
+            frame({ method: 'elicitation/create', id: 1 });
+
+            expect(handler).toHaveBeenCalledOnce();
+            expect(debug).toHaveBeenCalledWith(expect.stringContaining('duplicate inbound request'), { id: 0 });
+            expect(debug).toHaveBeenCalledWith(expect.stringContaining('closed connection'), { id: 1 });
+        } finally {
+            debug.mockRestore();
+        }
+    });
+
+    test('ignores late withdrawal after HAPI replied with cancel', async () => {
+        const transport = await AcpStdioTransport.create({ command: 'opencode' });
+        const signals: AbortSignal[] = [];
+        transport.registerRequestHandler('elicitation/create', async (_params, _id, signal) => {
+            if (signal) signals.push(signal);
+            return { action: 'cancel' };
+        }, { cancellable: true });
+        frame({ method: 'elicitation/create', id: 0 });
+        await vi.waitFor(() => expect(spawnState.stdinWrite).toHaveBeenCalledTimes(1));
+        frame({ method: '$/cancel_request', params: { requestId: 0 } });
+        frame({ method: 'elicitation/create', id: 0 });
+        await vi.waitFor(() => expect(spawnState.stdinWrite).toHaveBeenCalledTimes(2));
+
+        expect(signals.map(signal => signal.aborted)).toEqual([false, false]);
+        expect(spawnState.stdinWrite.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+            { jsonrpc: '2.0', id: 0, result: { action: 'cancel' } },
+            { jsonrpc: '2.0', id: 0, result: { action: 'cancel' } }
+        ]);
+        spawnState.closeHandlers[0]!(0, null);
     });
 });

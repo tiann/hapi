@@ -32,6 +32,12 @@ class MarkdownImageRoutingTest {
         assertEquals(MarkdownImageSrc.SessionFile("chart.png"), resolveMarkdownImageSrc("chart.png?v=2#top", ws))
         // Percent-encoded spaces decode to the real workspace path (web decodeHref).
         assertEquals(MarkdownImageSrc.SessionFile("my shot.png"), resolveMarkdownImageSrc("my%20shot.png", ws))
+        // Literal non-BMP surrogate pairs stay intact alongside percent escapes.
+        assertEquals(MarkdownImageSrc.SessionFile("📈 chart.png"), resolveMarkdownImageSrc("📈%20chart.png", ws))
+        assertEquals(MarkdownImageSrc.SessionFile("docs/📈 2026.png"), resolveMarkdownImageSrc("docs/%F0%9F%93%88%202026.png", ws))
+        // Malformed percent escapes return null instead of guessing.
+        assertNull(resolveMarkdownImageSrc("bad%2G.png", ws))
+        assertNull(resolveMarkdownImageSrc("bad%2.png", ws))
         // Extension check is case-insensitive; the path keeps its case.
         assertEquals(MarkdownImageSrc.SessionFile("IMG.PNG"), resolveMarkdownImageSrc("IMG.PNG", ws))
     }

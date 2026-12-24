@@ -37,8 +37,8 @@ fun isNewerVersionedPatch(patchVersion: Long, currentVersion: Long): Boolean {
  * present `scratchlistUpdatedAt` is always relevant ([Session] carries no such
  * field). Kotlin cannot distinguish an absent `activeTurnStartedAt` on the
  * cached session from an explicit `null` the way TS `undefined !== null` does;
- * the divergence is unobservable through [applySessionDetailPatch] because
- * that field is never assigned anyway.
+ * an explicit `null` patch clears the field either way, so the applied result
+ * matches.
  */
 fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boolean {
     patch.active?.let { if (session.active != it) return false }
@@ -69,6 +69,7 @@ fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boole
     patch.collaborationMode?.let { if (session.collaborationMode != it) return false }
     patch.copilotAgentMode?.let { if (session.copilotAgentMode != it) return false }
     patch.backgroundTaskCount?.let { if (session.backgroundTaskCount != it) return false }
+    patch.backgroundTasks?.let { if (session.backgroundTasks != it) return false }
     if (patch.scratchlistUpdatedAt != null) return false
     return true
 }
@@ -82,17 +83,17 @@ fun isRenderIrrelevantSessionPatch(session: Session, patch: SessionPatch): Boole
  * Replicated exactly from the TS reference:
  * - flat fields (`active`, `thinking`, `activeAt`, `model`,
  *   `modelReasoningEffort`, `effort`, `serviceTier`, `permissionMode`,
- *   `collaborationMode`, `copilotAgentMode`, `backgroundTaskCount`) are
- *   last-write-wins when present; a present-`null` `model` /
+ *   `collaborationMode`, `copilotAgentMode`, `backgroundTaskCount`,
+ *   `backgroundTasks`) are last-write-wins when present; a present-`null` `model` /
  *   `modelReasoningEffort` / `effort` / `serviceTier` clears the field;
  * - `updatedAt` is max-monotonic (a rejected stale replay must not rewind it);
  * - versioned sub-patches apply only when strictly newer than the cached
  *   watermark (`todosUpdatedAt` / `teamStateUpdatedAt` treat absent as 0);
- * - **`activeTurnStartedAt` and `scratchlistUpdatedAt` are deliberately NOT
- *   applied** — the TS reference never assigns them (`scratchlistUpdatedAt`
- *   is a bare refetch trigger; `activeTurnStartedAt` only arrives with full
- *   session payloads). They still participate in the render-irrelevance
- *   check, matching `Object.entries` semantics.
+ * - `activeTurnStartedAt` is last-write-wins when present; a present-`null`
+ *   clears it and an absent field keeps the cached turn start;
+ * - **`scratchlistUpdatedAt` is deliberately NOT applied** — it is a bare
+ *   refetch trigger. It still participates in the render-irrelevance check,
+ *   matching `Object.entries` semantics.
  */
 fun applySessionDetailPatch(session: Session, patch: SessionPatch): Session? {
     if (isRenderIrrelevantSessionPatch(session, patch)) {
@@ -109,6 +110,10 @@ fun applySessionDetailPatch(session: Session, patch: SessionPatch): Session? {
     patch.active?.let { if (next.active != it) set(next.copy(active = it)) }
     patch.thinking?.let { if (next.thinking != it) set(next.copy(thinking = it)) }
     patch.activeAt?.let { if (next.activeAt != it) set(next.copy(activeAt = it)) }
+    val activeTurnStartedAt = patch.activeTurnStartedAt
+    if (activeTurnStartedAt is OptionalField.Present && next.activeTurnStartedAt != activeTurnStartedAt.value) {
+        set(next.copy(activeTurnStartedAt = activeTurnStartedAt.value))
+    }
     // Monotonic with hub applySessionPatch: a rejected stale
     // metadata/agentState replay must not rewind updatedAt.
     patch.lastUserMessageAt?.let {
@@ -141,6 +146,7 @@ fun applySessionDetailPatch(session: Session, patch: SessionPatch): Session? {
     patch.collaborationMode?.let { if (next.collaborationMode != it) set(next.copy(collaborationMode = it)) }
     patch.copilotAgentMode?.let { if (next.copilotAgentMode != it) set(next.copy(copilotAgentMode = it)) }
     patch.backgroundTaskCount?.let { if (next.backgroundTaskCount != it) set(next.copy(backgroundTaskCount = it)) }
+    patch.backgroundTasks?.let { if (next.backgroundTasks != it) set(next.copy(backgroundTasks = it)) }
     // Version gates: dual SSE can deliver duplicates out of order. Only mark
     // changed when a strictly newer version lands — otherwise keep the
     // previous object identity (no redundant render).

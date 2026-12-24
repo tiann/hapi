@@ -33,15 +33,16 @@ describe('title lock draft', () => {
         await waitFor(() => expect(f.onRename).toHaveBeenCalledWith(undefined, true))
     })
 
-    it('defaults unlocked, never locks on manual rename, and saves both values together', async () => {
+    it('defaults unlocked, never locks on manual rename, and omits untouched padlock', async () => {
         const f = fixture()
         expect(screen.getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'false')
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Manual' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-        await waitFor(() => expect(f.onRename).toHaveBeenCalledWith('Manual', false))
+        // Omit titleLocked when padlock untouched so hub keeps titleLockSource (#2831).
+        await waitFor(() => expect(f.onRename).toHaveBeenCalledWith('Manual', undefined))
     })
 
-    it('saves a lock-only change and permits a manual rename while locked', async () => {
+    it('saves a lock-only change and omits lock on title-only rename while locked', async () => {
         const f = fixture()
         fireEvent.click(screen.getByRole('button', { name: label }))
         expect(f.onRename).not.toHaveBeenCalled()
@@ -51,7 +52,7 @@ describe('title lock draft', () => {
         f.update({ currentTitleLocked: true })
         fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Another manual title' } })
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-        await waitFor(() => expect(f.onRename).toHaveBeenCalledWith('Another manual title', true))
+        await waitFor(() => expect(f.onRename).toHaveBeenCalledWith('Another manual title', undefined))
     })
 
     it('unlocks without replacing the title, and saves a generated title with its lock', async () => {
@@ -89,6 +90,15 @@ describe('title lock draft', () => {
         f.update({ currentName: 'Incoming agent title' })
         expect(screen.getByRole('textbox')).toHaveValue('My draft')
         expect(screen.getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('does not unlock a name_once stamp that arrives while the title draft is open', async () => {
+        const f = fixture()
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'My draft' } })
+        // Agent names + auto-locks while the dialog is open; padlock was never clicked.
+        f.update({ currentName: 'Agent named', currentTitleLocked: true })
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+        await waitFor(() => expect(f.onRename).toHaveBeenCalledWith('My draft', undefined))
     })
 
     it('retains the draft on failure and disables duplicate submissions until save finishes', async () => {

@@ -1,47 +1,89 @@
 name: Codex PR Review
 
+# GitHub blocks pull_request_target here and throttles cron heavily (often
+# hours apart), so a completed PR Test run is the primary sweep trigger. It
+# runs default-branch code with secrets and never checks out the PR; the cron
+# stays as a fallback for PRs whose Test run never starts (e.g. awaiting
+# fork-run approval).
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, synchronize, edited]
+  workflow_run:
+    workflows: [Test]
+    types: [completed]
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Optional PR number to review immediately (also retries codex-review:error)'
+        required: false
+        type: string
 
 concurrency:
-  group: codex-pr-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Push-triggered Test runs do nothing here; keep them out of the shared group
+  # so they cannot replace a pending sweep.
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number != '' && format('codex-pr-review-pr-{0}', inputs.pr_number) || github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request' && format('codex-pr-review-noop-{0}', github.run_id) || 'codex-pr-review' }}
+  cancel-in-progress: false
 
 jobs:
-  pr-review:
-    if: |
-      github.event.pull_request.draft == false &&
-      !endsWith(github.actor, '[bot]') &&
-      !contains(github.event.pull_request.labels.*.name, 'bot-skip')
+  discover:
+    # Test also runs on pushes; only PR runs can bring new review inputs.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      prs: ${{ steps.discover.outputs.prs }}
+    steps:
+      - name: Checkout review policy
+        uses: actions/checkout@v4
+
+      - name: Discover PRs needing review
+        id: discover
+        uses: actions/github-script@v7
+        env:
+          HAPI_BOT_LOGINS: ${{ vars.HAPI_BOT_LOGINS }}
+          MAX_REVIEWS_PER_SWEEP: ${{ vars.CODEX_MAX_REVIEWS_PER_SWEEP }}
+          PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
+        with:
+          script: |
+            const { discoverReviews } = require('./.github/scripts/pr-review.cjs');
+            await discoverReviews({ github, context, core });
+
+  pr-review:
+    needs: discover
+    if: needs.discover.outputs.prs != '' && needs.discover.outputs.prs != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        pr_number: ${{ fromJson(needs.discover.outputs.prs) }}
     permissions:
       contents: read
       issues: read
       checks: read
       statuses: read
       pull-requests: write
-    outputs:
-      review_result: ${{ steps.run_codex.outputs.final-message }}
 
     steps:
-      # Load executable scripts and prompts from trusted base code. PR objects
-      # are fetched for inspection below, never checked out or run.
+      # Load executable scripts and prompts from trusted default-branch code.
+      # PR objects are fetched for inspection below, never checked out or run.
       - name: Checkout review policy
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
 
       - name: Prepare review context and check for duplicate inputs
         id: prepare
         uses: actions/github-script@v7
+        env:
+          HAPI_BOT_LOGINS: ${{ vars.HAPI_BOT_LOGINS }}
+          PR_NUMBER: ${{ matrix.pr_number }}
         with:
           script: |
             const { prepareReview } = require('./.github/scripts/pr-review.cjs');
             await prepareReview({ github, context, core });
-        env:
-          HAPI_BOT_LOGINS: ${{ vars.HAPI_BOT_LOGINS }}
 
       - name: Fetch fixed review commits
         if: steps.prepare.outputs.should_review == 'true'
@@ -77,6 +119,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           HAPI_BOT_LOGINS: ${{ vars.HAPI_BOT_LOGINS }}
+          PR_NUMBER: ${{ matrix.pr_number }}
           REVIEW_CONTEXT_PATH: ${{ steps.prepare.outputs.context_path }}
           REVIEW_RESULT: ${{ steps.run_codex.outputs.final-message }}
         with:
@@ -84,11 +127,13 @@ jobs:
             const { publishReview } = require('./.github/scripts/pr-review.cjs');
             await publishReview({ github, context, core });
 
-      # Cancelled runs are superseded by a newer run, which owns the label.
+      # Failed reviews get codex-review:error so scheduled sweeps do not retry
+      # them in a loop; remove the label or run workflow_dispatch to retry.
       - name: Mark a failed review
         if: failure() && steps.prepare.outputs.should_review == 'true'
         uses: actions/github-script@v7
         env:
+          PR_NUMBER: ${{ matrix.pr_number }}
           REVIEW_CONTEXT_PATH: ${{ steps.prepare.outputs.context_path }}
         with:
           script: |

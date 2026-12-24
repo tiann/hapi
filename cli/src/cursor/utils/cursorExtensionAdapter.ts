@@ -32,6 +32,16 @@ export type CursorExtensionMessageHandler = (message: AgentMessage) => void;
 /** Invoked when the operator accepts a CreatePlan request (Yes / Yes for session). */
 export type CursorCreatePlanAcceptedHandler = () => void;
 
+// Adapters are rebuilt with each backend; the merge baseline must outlive them.
+// ponytail: in-memory only, so the first merge after a CLI restart shows just the changed todos
+// until Cursor sends a full list. Persist in agent state if that matters.
+const todosBySession = new WeakMap<ApiSessionClient, PlanItem[]>();
+
+/** The local TUI can rewind the chat, so later merges must not resurrect todos from before the handoff. */
+export function forgetCursorTodos(session: ApiSessionClient): void {
+    todosBySession.delete(session);
+}
+
 export class CursorExtensionAdapter {
     private readonly pending = new Map<string, PendingExtensionRequest>();
 
@@ -64,17 +74,17 @@ export class CursorExtensionAdapter {
         this.backend.registerExtensionRequestHandler('cursor/update_todos', async (params) => {
             this.handleTodoUpdate(params);
             return {};
-        });
+        }, true);
 
         this.backend.registerExtensionRequestHandler('cursor/task', async (params) => {
             this.handleTaskNotification(params);
             return {};
-        });
+        }, true);
 
         this.backend.registerExtensionRequestHandler('cursor/generate_image', async (params) => {
             await this.handleGenerateImage(params);
             return {};
-        });
+        }, true);
     }
 
     /**
@@ -183,23 +193,21 @@ export class CursorExtensionAdapter {
     }
 
     private handleTodoUpdate(params: unknown): void {
-        if (!isObject(params)) return;
-        const todos = Array.isArray(params.todos) ? params.todos : [];
-        const items: PlanItem[] = [];
-        for (const entry of todos) {
+        if (!isObject(params) || !Array.isArray(params.todos)) return;
+        // merge: true carries only the changed todos; anything else replaces the list (empty clears it).
+        const items = params.merge === true ? [...(todosBySession.get(this.session) ?? [])] : [];
+        for (const entry of params.todos) {
             if (!isObject(entry)) continue;
             const content = asString(entry.content) ?? asString(entry.title) ?? '';
             if (!content) continue;
-            const status = normalizeTodoStatus(asString(entry.status));
-            items.push({
-                content,
-                priority: 'medium',
-                status
-            });
+            const id = asString(entry.id) ?? undefined;
+            const item: PlanItem = { id, content, priority: 'medium', status: normalizeTodoStatus(asString(entry.status)) };
+            const index = id ? items.findIndex((existing) => existing.id === id) : -1;
+            if (index < 0) items.push(item);
+            else items[index] = item;
         }
-        if (items.length > 0) {
-            this.onMessage({ type: 'plan', items });
-        }
+        todosBySession.set(this.session, items);
+        this.onMessage({ type: 'plan', items });
     }
 
     private handleTaskNotification(params: unknown): void {
@@ -404,7 +412,7 @@ function validateQuestionAnswers(params: unknown, answers?: Record<string, strin
 }
 
 function normalizeTodoStatus(status: string | null): PlanItem['status'] {
-    if (status === 'in_progress' || status === 'completed' || status === 'pending') {
+    if (status === 'in_progress' || status === 'completed' || status === 'cancelled' || status === 'pending') {
         return status;
     }
     return 'pending';

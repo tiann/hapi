@@ -23,10 +23,13 @@ import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
 import { getAgentAvailability } from './agentAvailability'
 import { getAgentLaunchCommand } from './agentLaunchCommand'
+import { probeCursorQuota } from './cursorQuota'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
-const AGY_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
+// agy 1.5.x needs about 4s for `models` and 6s for a headless `/usage`, so the
+// shared 5s provider timeout failed every Antigravity quota read.
+const AGY_PROBE_TIMEOUT_MS = 10_000
 // One deadline bounds the models check plus the parallel usage and credits
 // pair: each command gets only the time left in the hub's 20s quota window,
 // minus 3s to write the response. A slow agy then cannot time out the whole
@@ -1424,7 +1427,8 @@ export async function getAgentQuotasResponse(options?: {
         const accounts = await Promise.all([
             probeCodexQuota(env, probeTimeoutMs),
             probeAgyQuota(env, { refresh }),
-            probeClaudeQuota(env)
+            probeClaudeQuota(env),
+            probeCursorQuota(env, probeTimeoutMs)
         ])
         const fetchedAt = Date.now()
         const response: AgentQuotasResponse = {

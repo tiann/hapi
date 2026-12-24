@@ -14,6 +14,7 @@ import app.hapi.protocol.wire.SessionSummaryMetadata
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -87,6 +88,8 @@ class FilesViewModelTest {
         initialSort: DirectorySort = DirectorySort.DEFAULT,
         sortSource: Flow<DirectorySort> = MutableStateFlow(initialSort),
         onSortChanged: suspend (DirectorySort) -> Unit = {},
+        expandedSource: Flow<Set<String>> = MutableStateFlow(emptySet()),
+        onExpandedChanged: suspend (Set<String>) -> Unit = {},
         pendingDownloadSource: Flow<PendingDownloadRequest?> = MutableStateFlow(null),
         onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
         sessions: Flow<List<SessionSummary>> = MutableStateFlow(emptyList()),
@@ -98,6 +101,8 @@ class FilesViewModelTest {
             initialSort = initialSort,
             sortSource = sortSource,
             onSortChanged = onSortChanged,
+            expandedSource = expandedSource,
+            onExpandedChanged = onExpandedChanged,
             pendingDownloadSource = pendingDownloadSource,
             onPendingDownloadChanged = onPendingDownloadChanged,
             sessions = sessions,
@@ -411,6 +416,118 @@ class FilesViewModelTest {
         advanceUntilIdle()
         // First user choice wins; later source emissions are ignored.
         assertEquals(DirectorySort(DirectorySortField.NAME, DirectorySortDirection.DESC), viewModel.sort.value)
+    }
+
+    // -------------------------------------------------- expand persistence --
+
+    @Test
+    fun `toggleDirectory persists the expand set on every change`() = runTest {
+        val persisted = mutableListOf<Set<String>>()
+        val gateway = FakeFilesGateway().apply {
+            directories[null] = ListDirectoryResponse(
+                success = true,
+                entries = listOf(dir("src"), file("a.txt")),
+            )
+            directories["src"] = ListDirectoryResponse(
+                success = true,
+                entries = listOf(file("nested.txt")),
+            )
+        }
+        val viewModel = buildViewModel(gateway, onExpandedChanged = { persisted += it })
+        viewModel.start()
+        advanceUntilIdle()
+        assertTrue(persisted.isEmpty())
+
+        viewModel.toggleDirectory("src")
+        advanceUntilIdle()
+        assertTrue(viewModel.browse.value.rows.map { rowName(it) }.contains("nested.txt"))
+        assertEquals(listOf<Set<String>>(setOf("src")), persisted)
+
+        viewModel.toggleDirectory("src")
+        advanceUntilIdle()
+        assertFalse(viewModel.browse.value.rows.map { rowName(it) }.contains("nested.txt"))
+        // Web writes on every expand AND collapse (`writeExpanded` both branches).
+        assertEquals(listOf<Set<String>>(setOf("src"), emptySet()), persisted)
+    }
+
+    @Test
+    fun `rapid expand and collapse reach persistence in interaction order`() = runTest {
+        // Each toggle used to launch an independent coroutine; the first write
+        // could suspend and let a later snapshot land first, so an older set
+        // became the persisted one and restored a directory the user had just
+        // collapsed (review Minor). Writes now go through one ordered queue.
+        val persisted = mutableListOf<Set<String>>()
+        val firstWriteStarted = CompletableDeferred<Unit>()
+        val releaseFirstWrite = CompletableDeferred<Unit>()
+        var writes = 0
+        val gateway = FakeFilesGateway().apply {
+            directories[null] = ListDirectoryResponse(success = true, entries = listOf(dir("src")))
+            directories["src"] = ListDirectoryResponse(success = true, entries = listOf(file("nested.txt")))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            onExpandedChanged = { set ->
+                writes++
+                if (writes == 1) {
+                    firstWriteStarted.complete(Unit)
+                    releaseFirstWrite.await()
+                }
+                persisted += set
+            },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        viewModel.toggleDirectory("src") // expand -> {src}
+        // Let the first (suspending) write actually start before the second.
+        firstWriteStarted.await()
+        viewModel.toggleDirectory("src") // collapse -> {}
+        advanceUntilIdle()
+
+        // The second write is queued behind the suspended first one, not ahead.
+        assertEquals(emptyList<Set<String>>(), persisted)
+
+        releaseFirstWrite.complete(Unit)
+        advanceUntilIdle()
+        // Expand then collapse, in that order — never the collapsed set first.
+        assertEquals(listOf<Set<String>>(setOf("src"), emptySet()), persisted)
+    }
+
+    @Test
+    fun `expanded source restores the tree until the user toggles`() = runTest {
+        val source = MutableStateFlow<Set<String>>(emptySet())
+        val gateway = FakeFilesGateway().apply {
+            directories[null] = ListDirectoryResponse(
+                success = true,
+                entries = listOf(dir("src"), dir("docs")),
+            )
+            directories["src"] = ListDirectoryResponse(
+                success = true,
+                entries = listOf(file("nested.txt")),
+            )
+            directories["docs"] = ListDirectoryResponse(
+                success = true,
+                entries = listOf(file("guide.md")),
+            )
+        }
+        val viewModel = buildViewModel(gateway, expandedSource = source)
+        viewModel.start()
+        advanceUntilIdle()
+        assertEquals(listOf("docs", "src"), viewModel.browse.value.rows.map { rowName(it) })
+
+        // A persisted set applies on arrival and loads the restored directory.
+        source.value = setOf("src")
+        advanceUntilIdle()
+        assertTrue(viewModel.browse.value.rows.map { rowName(it) }.contains("nested.txt"))
+        assertTrue(gateway.listDirectoryCalls.contains("src"))
+
+        // First user toggle stops the persisted set from re-applying.
+        viewModel.toggleDirectory("src")
+        advanceUntilIdle()
+        assertFalse(viewModel.browse.value.rows.map { rowName(it) }.contains("nested.txt"))
+        source.value = setOf("src", "docs")
+        advanceUntilIdle()
+        assertFalse(viewModel.browse.value.rows.map { rowName(it) }.contains("guide.md"))
     }
 
     @Test

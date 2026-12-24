@@ -50,8 +50,8 @@ public struct SessionPatch: Equatable, Sendable {
     public var readState: SessionReadState?
     public var active: Bool?
     public var thinking: Bool?
-    /// Carried on the wire but NOT applied by `applySessionDetailPatch`
-    /// (mirroring `web/src/lib/sessionPatch.ts`).
+    /// Start of the running turn: `.value` sets it, `.null` clears it, and
+    /// `nil` (absent) keeps the cached value.
     public var activeTurnStartedAt: PatchField<Int>?
     public var activeAt: Int?
     public var lastUserMessageAt: Int?

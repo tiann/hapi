@@ -44,6 +44,13 @@ data class HapiExtendedColors(
     /** Amber caution accent for warning bands (context indicator, cautions). */
     val warning: Color,
     /**
+     * Amber fill for a control that itself carries an "amber means held / not
+     * sent" contract (web `bg-amber-500`, the scratchlist send button), with
+     * [onWarningFill] as its foreground. [warning] stays a text / glyph tint.
+     */
+    val warningFill: Color,
+    val onWarningFill: Color,
+    /**
      * Secondary reading text (iOS `textSecondary`): tool subtitles, reasoning
      * labels, status captions. Darker than [hint], which stays for
      * placeholders and disabled-looking metadata.
@@ -78,6 +85,8 @@ val HapiLightExtendedColors = HapiExtendedColors(
     hint = Color(0xFF6B7280),
     // Amber-700: 5.0:1 on white.
     warning = Color(0xFFB45309),
+    warningFill = Color(0xFFF59E0B),
+    onWarningFill = Color(0xFFFFFFFF),
     textSecondary = Color(0xFF52555E),
     cardSurface = Color(0xFFF6F7F9),
     composerSurface = Color(0xFFFFFFFF),
@@ -106,6 +115,8 @@ val HapiDarkExtendedColors = HapiExtendedColors(
     hint = Color(0xFF8E8E93),
     // Amber-400: 10.2:1 on the M3 dark surface.
     warning = Color(0xFFFBBF24),
+    warningFill = Color(0xFFF59E0B),
+    onWarningFill = Color(0xFFFFFFFF),
     textSecondary = Color(0xFFA8ADB8),
     cardSurface = Color(0xFF171A21),
     composerSurface = Color(0xFF1C2028),
@@ -137,6 +148,8 @@ val HapiOledExtendedColors = HapiExtendedColors(
     hint = Color(0xFF8E8E93),
     // Amber-400 on the pure-black canvas.
     warning = Color(0xFFFBBF24),
+    warningFill = Color(0xFFF59E0B),
+    onWarningFill = Color(0xFFFFFFFF),
     textSecondary = Color(0xFFA8ADB8),
     cardSurface = Color(0xFF0A0A0C),
     composerSurface = Color(0xFF131316),

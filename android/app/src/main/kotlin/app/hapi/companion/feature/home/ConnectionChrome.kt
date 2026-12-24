@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.home
 
 import app.hapi.data.sse.ConnectionFailure
+import app.hapi.data.sse.NetworkRoute
 import app.hapi.data.sse.OutageNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,24 +12,26 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 
 /**
  * What the global connection banner should show right now — the Android twin
- * of the web reference's banner stack (`web/src/App.tsx`: `SyncingBanner`
- * above `ReconnectingBanner`).
+ * of the web reference's banner stack (`web/src/App.tsx`: `OfflineBanner`,
+ * `SyncingBanner`, and `ReconnectingBanner`).
  *
- * Syncing wins while a full resync is in flight (web:
- * `showReconnectingBanner = sseDisconnected && !isSyncing`); otherwise a
- * reconnecting notice appears once the outage has outlived the 4 s grace
- * (`reconnectOutageNotice` — the flow [ConnectionChrome] consumes), carrying
- * the attributed failure for the reason label (`ReconnectingBanner.tsx`) —
- * or showing reason-less when the outage is auth-side (no transport attempt
- * has run yet, e.g. repeated token-refresh failures).
+ * Offline (no active network interface reported by `AndroidNetworkMonitor`)
+ * takes top priority so airplane mode / true disconnects do not spin a
+ * misleading "Reconnecting…". Otherwise Syncing wins while a full resync is
+ * in flight; otherwise a reconnecting notice appears once the outage has
+ * outlived the grace period, carrying the attributed failure reason.
  */
 sealed interface GlobalConnectionNotice {
+    /** Device has no active network interface (`networkRoute.networkId == null`). */
+    data object Offline : GlobalConnectionNotice
+
     /** Reconnecting after a failure; [failure] labels the reason when known. */
     data class Reconnecting(val failure: ConnectionFailure?) : GlobalConnectionNotice
 
@@ -61,6 +64,7 @@ class ConnectionChrome(
     globalOutageNotice: Flow<OutageNotice?>,
     scope: CoroutineScope,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    networkRoute: Flow<NetworkRoute?> = flowOf(null),
 ) {
     private val syncActivity = MutableStateFlow(SyncActivity())
     private var resyncDepth = 0
@@ -130,10 +134,19 @@ class ConnectionChrome(
             outage?.let { GlobalConnectionNotice.Reconnecting(it.failure) }
         }
 
+    private val offlineNotice: Flow<Boolean> =
+        networkRoute
+            .map { route -> route != null && route.networkId == null }
+            .distinctUntilChanged()
+
     /** The banner state; null = no banner. */
     val notice: StateFlow<GlobalConnectionNotice?> =
-        combine(reconnectingNotice, syncingNotice) { reconnecting, syncing ->
-                if (syncing) GlobalConnectionNotice.Syncing else reconnecting
+        combine(offlineNotice, reconnectingNotice, syncingNotice) { offline, reconnecting, syncing ->
+                when {
+                    offline -> GlobalConnectionNotice.Offline
+                    syncing -> GlobalConnectionNotice.Syncing
+                    else -> reconnecting
+                }
             }
             .stateIn(scope, SharingStarted.Eagerly, null)
 

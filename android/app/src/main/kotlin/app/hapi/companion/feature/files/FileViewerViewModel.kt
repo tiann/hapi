@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -57,7 +58,7 @@ sealed interface FileContentUiState {
         val isMarkdown: Boolean,
     ) : FileContentUiState
 
-    /** Raw image bytes for `BitmapFactory` (identity equality is fine here). */
+    /** Raw image bytes for the Coil pipeline (identity equality is fine here). */
     class Image(val bytes: ByteArray, val mimeType: String) : FileContentUiState
 }
 
@@ -105,6 +106,10 @@ class FileViewerViewModel(
     private val gateway: FilesGateway,
     private val scope: CoroutineScope,
     private val strings: FileViewerStrings = FileViewerStrings(),
+    /** Persisted preview/source choice (web localStorage `hapi.filePreview.markdownMode.v1`); applied until the user toggles. */
+    private val markdownPreviewSource: Flow<Boolean> = emptyFlow(),
+    /** Persistence hook invoked on user-driven preview/source toggles. */
+    private val onMarkdownPreviewChanged: suspend (Boolean) -> Unit = {},
     /**
      * Pending-download recovery across process recreation: a surviving
      * persisted request re-runs the fetch once on start so a download
@@ -137,6 +142,15 @@ class FileViewerViewModel(
     @Volatile private var downloadInteracted = false
     private var downloadJob: Job? = null
     private val pendingDownloadPersist = OrderedWriteQueue(scope)
+    /** Serializes markdown preview persistence writes in interaction order. */
+    private val markdownPreviewPersist = OrderedWriteQueue(scope)
+    /**
+     * Explicit preview/source tap stops the persisted choice from re-applying
+     * (sort-source twin). Written from the main thread (chip tap), read by the
+     * [markdownPreviewSource] collector on [scope]'s dispatcher — volatile for
+     * visibility across those threads, like [downloadInteracted].
+     */
+    @Volatile private var markdownPreviewOverridden = false
     private var started = false
     private var diffJob: Job? = null
 
@@ -194,6 +208,13 @@ class FileViewerViewModel(
                 clearPersistedPendingDownload(ifUntouched = true)
             }
             resumeJob?.start()
+        }
+        scope.launch {
+            markdownPreviewSource.collect { preview ->
+                if (!markdownPreviewOverridden && preview != stateFlow.value.markdownPreview) {
+                    stateFlow.update { it.copy(markdownPreview = preview) }
+                }
+            }
         }
     }
 
@@ -404,8 +425,32 @@ class FileViewerViewModel(
         loadDiff()
     }
 
+    /**
+     * Preview/source toggle: applies immediately and persists (web
+     * `setMarkdownPreviewMode`). Every explicit tap is persisted, including
+     * one equal to the temporary default shown before [markdownPreviewSource]
+     * first emits — that default is not the stored preference, and
+     * [markdownPreviewOverridden] stops the stored value from applying, so
+     * skipping the write would resurrect it on reopen (same guarantee as the
+     * files-screen sort). Only the redundant state update is skipped.
+     */
     fun setMarkdownPreview(preview: Boolean) {
-        stateFlow.update { it.copy(markdownPreview = preview) }
+        markdownPreviewOverridden = true
+        if (stateFlow.value.markdownPreview != preview) {
+            stateFlow.update { it.copy(markdownPreview = preview) }
+        }
+        // Ordered: rapid toggles must reach DataStore in interaction order,
+        // or an older choice can become the persisted one (review Minor, same
+        // guarantee as the files-screen expand/sort writes).
+        markdownPreviewPersist.enqueue {
+            try {
+                onMarkdownPreviewChanged(preview)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort persistence; the in-memory choice is already applied.
+            }
+        }
     }
 
     // ---------------------------------------------------------------- diff --

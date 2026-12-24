@@ -79,6 +79,39 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
         return c.json({ events })
     })
 
+    /**
+     * Neglect axis over elevated work_ads (#2733): latest status ≠ done per
+     * session, waiting_on_you before half_finished, coldest-first.
+     */
+    app.get('/work-graph/open-loops', (c) => {
+        const namespace = c.get('namespace')
+        const minAgeRaw = c.req.query('min_age_ms')
+        const limitRaw = c.req.query('limit')
+        const project = c.req.query('project') || undefined
+        const bucketRaw = c.req.query('bucket')
+
+        const minAgeMs = minAgeRaw ? Number(minAgeRaw) : undefined
+        if (minAgeMs !== undefined && (!Number.isFinite(minAgeMs) || minAgeMs < 0)) {
+            return c.json({ error: 'Invalid min_age_ms' }, 400)
+        }
+        const limit = limitRaw ? Number(limitRaw) : undefined
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
+            return c.json({ error: 'Invalid limit' }, 400)
+        }
+        if (bucketRaw != null && bucketRaw !== 'waiting_on_you' && bucketRaw !== 'half_finished') {
+            return c.json({ error: 'Invalid bucket' }, 400)
+        }
+
+        const result = store.workGraph.queryOpenLoops(namespace, {
+            minAgeMs,
+            limit,
+            project,
+            bucket: bucketRaw as 'waiting_on_you' | 'half_finished' | undefined
+        })
+        c.header('Cache-Control', 'no-store')
+        return c.json(result)
+    })
+
     app.get('/work-graph/events/:eventId', (c) => {
         const namespace = c.get('namespace')
         const eventId = c.req.param('eventId')

@@ -22,7 +22,15 @@ by online runners. See the [native app guide](../docs/guide/native-apps.md) for 
 differences, pairing and features currently available through the web.
 
 - **Session actions:** pin/archive plus Rename, Delete and explicit Reopen
-  from the list/chat actions. Delete requires an inactive session. Resume or
+  from the list/chat actions. Delete requires an inactive session. The list's
+  long-press sheet follows the web `SessionActionMenu`: a live session offers
+  Archive, a disconnected one Reopen and Delete (never Delete while live). It
+  also has **Copy reference**, the same `@session` prose the composer inserts,
+  copied to the clipboard with a snackbar confirmation. When the hub advertises
+  the `titleSuggestion` capability the list's Rename dialog offers **Generate**:
+  an unedited generated title is saved as the session summary, anything typed
+  or edited as a rename (web `RenameSessionDialog`). The capability is probed
+  on list entry and re-probed after a failed probe. Resume or
   Reopen can return another session ID: seed its window, move the draft and
   replace navigation with the returned ID.
 - **Composer:** optimistic send, queue/steer where supported, drafts and

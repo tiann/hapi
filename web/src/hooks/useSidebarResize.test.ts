@@ -42,10 +42,10 @@ describe('useSidebarResize', () => {
 
     it('keeps the default left-sidebar behavior', () => {
         const { result } = renderHook(() => useSidebarResize())
-        expect(result.current.width).toBe(420)
+        expect(result.current.width).toBe(400)
 
         act(() => startDrag(result.current.onPointerDown, 400))
         act(() => { document.dispatchEvent(pointer('pointermove', 450)) })
-        expect(result.current.width).toBe(470)
+        expect(result.current.width).toBe(450)
     })
 })

@@ -361,6 +361,25 @@ class TokenAuthenticatorTest {
     }
 
     @Test
+    fun `ensureFreshToken exchanges an already expired cached jwt`() {
+        // The terminal sockets authenticate only in the namespace handshake
+        // (no 401 re-auth), so their token provider must go through this
+        // method on every attempt: currentJwt() hands out the expired token
+        // as-is, ensureFreshToken() replaces it.
+        val nowMs = 1_000_000_000_000L
+        val expiredJwt = fakeJwt(expSeconds = (nowMs / 1000) - 60)
+        store.set(HubCredentials(hubUrl, accessToken, jwt = expiredJwt))
+        server.enqueue(authOk(jwt2))
+        val authenticator = TokenAuthenticator(hubUrl, store, OkHttpClient(), events) { nowMs }
+
+        assertEquals(expiredJwt, authenticator.currentJwt())
+        assertEquals(jwt2, runBlocking { authenticator.ensureFreshToken() })
+        assertEquals(1, server.requestCount)
+        assertEquals("/api/auth", server.takeRequest().path)
+        assertEquals(jwt2, store.get(hubUrl)?.jwt)
+    }
+
+    @Test
     fun `ensureFreshToken treats an undecodable jwt as stale`() {
         store.set(HubCredentials(hubUrl, accessToken, jwt = "garbage"))
         server.enqueue(authOk(jwt2))

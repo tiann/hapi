@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 class FakeSessionListStore : SessionListStore {
@@ -60,6 +61,14 @@ class FakeSessionListStore : SessionListStore {
         calls += "reopen:$sessionId"
         return app.hapi.protocol.wire.ReopenSessionResponse(sessionId = sessionId, resumed = true)
     }
+
+    override suspend fun updateSessionSummary(sessionId: String, text: String) {
+        calls += "summary:$sessionId:$text"
+    }
+
+    override suspend fun suggestSessionTitle(sessionId: String): String = "Suggested title"
+
+    override suspend fun titleSuggestionAvailable(): Boolean = true
 }
 
 class FakeMachineListStore : MachineListStore {
@@ -152,8 +161,115 @@ class StoreSyncTargetsTest {
         val router = SyncEventRouter(StoreSyncTargets(sessions, machines, this))
         router.route(global, EngineEvent.Handshake(subscriptionId = "sub-1", resume = EngineEvent.Resume.Gap))
         advanceUntilIdle()
-        assertEquals(listOf("fullResync"), sessions.calls)
+        assertEquals(listOf("refresh"), sessions.calls)
         assertEquals(listOf("refresh"), machines.calls)
+    }
+
+    @Test
+    fun `dual SSE gap simultaneously deduplicates sessions-list and machines and prioritizes open session messages`() = runTest {
+        val events = mutableListOf<String>()
+        val sessionsGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val machinesGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val detailGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val messagesGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        val sessions = object : SessionDetailStore, SessionListStore by FakeSessionListStore() {
+            override suspend fun refresh() {
+                events += "sessions.refresh"
+                sessionsGate.await()
+            }
+            override fun sessionDetail(sessionId: String) = MutableStateFlow<app.hapi.protocol.wire.Session?>(null)
+            override fun cachedDetailIds(): List<String> = listOf("s1")
+            override fun currentDetail(sessionId: String): app.hapi.protocol.wire.Session? = null
+            override suspend fun loadSessionDetail(sessionId: String): app.hapi.protocol.wire.Session {
+                events += "detail:$sessionId"
+                detailGate.await()
+                throw RuntimeException("done")
+            }
+            override fun releaseDetail(sessionId: String) = Unit
+            override fun updateDetailLocal(sessionId: String, transform: (app.hapi.protocol.wire.Session) -> app.hapi.protocol.wire.Session) = Unit
+        }
+        val machines = object : MachineListStore by FakeMachineListStore() {
+            override suspend fun refresh() {
+                events += "machines.refresh"
+                machinesGate.await()
+            }
+        }
+        val msgApi = object : MessagesApi {
+            override suspend fun getMessages(sessionId: String, query: MessagesQuery): MessagesResponse {
+                events += "messages:$sessionId"
+                messagesGate.await()
+                return MessagesResponse(
+                    messages = emptyList(),
+                    page = MessagesPage(direction = "latest", limit = 200, epoch = 1, reset = false, hasMore = false),
+                )
+            }
+            override suspend fun getQueuedState(sessionId: String, localIds: List<String>): QueuedStateResponse {
+                events += "queued:$sessionId"
+                return QueuedStateResponse(emptyList(), emptyList())
+            }
+            override suspend fun getMessageContext(sessionId: String, messageId: String) = null
+        }
+        val windows = MessageWindowStores(api = msgApi, scope = backgroundScope)
+        windows.open("s1")
+
+        val targets = StoreSyncTargets(sessions, machines, backgroundScope, windows)
+        val router = SyncEventRouter(targets)
+
+        // Both Session and Global SSE report a gap simultaneously.
+        router.route(sessionScope, EngineEvent.Handshake(subscriptionId = "sub-s", resume = EngineEvent.Resume.Gap))
+        router.route(global, EngineEvent.Handshake(subscriptionId = "sub-g", resume = EngineEvent.Resume.Gap))
+        runCurrent()
+
+        // Concurrency is capped at 3, and open-session messages + detail claim the first slots.
+        assertEquals(3, targets.resyncQueue.stats().inFlight)
+        kotlin.test.assertTrue("messages:s1" in events)
+        kotlin.test.assertTrue("detail:s1" in events)
+
+        messagesGate.complete(Unit)
+        detailGate.complete(Unit)
+        sessionsGate.complete(Unit)
+        machinesGate.complete(Unit)
+        // Drive backgroundScope tasks until the queue drains completely.
+        repeat(10) { runCurrent() }
+        assertEquals(GapResyncStats(inFlight = 0, queued = 0), targets.resyncQueue.stats())
+
+        // Dual SSE gap must only invoke sessions.refresh, machines.refresh, and detail:s1 ONCE each (deduplicated).
+        assertEquals(1, events.count { it == "sessions.refresh" })
+        assertEquals(1, events.count { it == "machines.refresh" })
+        assertEquals(1, events.count { it == "detail:s1" })
+    }
+
+    @Test
+    fun `global-only SSE gap refreshes all cached session details alongside list and machines`() = runTest {
+        val events = mutableListOf<String>()
+        val sessions = object : SessionDetailStore, SessionListStore by FakeSessionListStore() {
+            override suspend fun refresh() {
+                events += "sessions.refresh"
+            }
+            override fun sessionDetail(sessionId: String) = MutableStateFlow<app.hapi.protocol.wire.Session?>(null)
+            override fun cachedDetailIds(): List<String> = listOf("s-terminal", "s-other")
+            override fun currentDetail(sessionId: String): app.hapi.protocol.wire.Session? = null
+            override suspend fun loadSessionDetail(sessionId: String): app.hapi.protocol.wire.Session {
+                events += "detail:$sessionId"
+                throw RuntimeException("done")
+            }
+            override fun releaseDetail(sessionId: String) = Unit
+            override fun updateDetailLocal(sessionId: String, transform: (app.hapi.protocol.wire.Session) -> app.hapi.protocol.wire.Session) = Unit
+        }
+        val machines = object : MachineListStore by FakeMachineListStore() {
+            override suspend fun refresh() {
+                events += "machines.refresh"
+            }
+        }
+        val router = SyncEventRouter(StoreSyncTargets(sessions, machines, this))
+        router.route(global, EngineEvent.Handshake(subscriptionId = "sub-g", resume = EngineEvent.Resume.Gap))
+        advanceUntilIdle()
+
+        assertEquals(1, events.count { it == "detail:s-terminal" })
+        assertEquals(1, events.count { it == "detail:s-other" })
+        assertEquals(1, events.count { it == "sessions.refresh" })
+        assertEquals(1, events.count { it == "machines.refresh" })
     }
 
     @Test

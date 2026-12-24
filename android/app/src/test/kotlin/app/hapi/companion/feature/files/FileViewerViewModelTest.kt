@@ -18,6 +18,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -32,6 +34,8 @@ class FileViewerViewModelTest {
         staged: Boolean? = null,
         mode: ViewerMode? = null,
         line: Int? = null,
+        markdownPreviewSource: Flow<Boolean> = emptyFlow(),
+        onMarkdownPreviewChanged: suspend (Boolean) -> Unit = {},
         pendingDownloadSource: Flow<PendingDownloadRequest?> = MutableStateFlow(null),
         onPendingDownloadChanged: suspend (PendingDownloadRequest?) -> Unit = {},
     ): FileViewerViewModel = FileViewerViewModel(
@@ -42,6 +46,8 @@ class FileViewerViewModelTest {
         focusLine = line,
         gateway = gateway,
         scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler)),
+        markdownPreviewSource = markdownPreviewSource,
+        onMarkdownPreviewChanged = onMarkdownPreviewChanged,
         pendingDownloadSource = pendingDownloadSource,
         onPendingDownloadChanged = onPendingDownloadChanged,
     )
@@ -167,6 +173,140 @@ class FileViewerViewModelTest {
 
         viewModel.setMarkdownPreview(false)
         assertEquals(false, viewModel.state.value.markdownPreview)
+    }
+
+    @Test
+    fun `markdown source applies the persisted choice until the user toggles`() = runTest {
+        // The VM seam takes preview values; Navigation flips the Source pref.
+        val previewSource = MutableStateFlow(true)
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
+        }
+        val viewModel = buildViewModel(gateway, path = "README.md", markdownPreviewSource = previewSource)
+        viewModel.start()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.markdownPreview)
+
+        // A persisted Source choice applies while the user hasn't toggled.
+        previewSource.value = false
+        advanceUntilIdle()
+        assertEquals(false, viewModel.state.value.markdownPreview)
+
+        // First user tap wins; later source emissions are ignored. Both steps
+        // must genuinely emit (MutableStateFlow conflates equal values).
+        viewModel.setMarkdownPreview(true)
+        advanceUntilIdle()
+        previewSource.value = true
+        advanceUntilIdle()
+        previewSource.value = false
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.markdownPreview)
+    }
+
+    @Test
+    fun `setMarkdownPreview persists every explicit tap via the hook`() = runTest {
+        val persisted = mutableListOf<Boolean>()
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
+        }
+        val viewModel = buildViewModel(gateway, path = "README.md", onMarkdownPreviewChanged = { persisted += it })
+        viewModel.start()
+        advanceUntilIdle()
+        assertTrue(persisted.isEmpty())
+
+        viewModel.setMarkdownPreview(false)
+        advanceUntilIdle()
+        assertEquals(listOf(false), persisted)
+
+        // A same-value tap writes again, like the files-screen sort: the value
+        // on screen may be the temporary default rather than the stored
+        // preference, and the override already blocks the stored one.
+        viewModel.setMarkdownPreview(false)
+        advanceUntilIdle()
+        assertEquals(listOf(false, false), persisted)
+
+        viewModel.setMarkdownPreview(true)
+        advanceUntilIdle()
+        assertEquals(listOf(false, false, true), persisted)
+    }
+
+    @Test
+    fun `explicitly selecting the temporary default preview persists it over the stored preference`() = runTest {
+        // Before markdownPreviewSource emits the viewer shows the web default
+        // (preview); the stored preference is Source. Tapping the already
+        // highlighted Preview chip must still be persisted: the override
+        // already blocks the stored value, so a skipped write would bring the
+        // old preference back on reopen (independent review finding; twin of
+        // the files-screen sort fix).
+        val stored = MutableStateFlow<Boolean?>(null)
+        val persisted = mutableListOf<Boolean>()
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            path = "README.md",
+            markdownPreviewSource = stored.filterNotNull(),
+            onMarkdownPreviewChanged = { persisted += it },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.markdownPreview)
+
+        viewModel.setMarkdownPreview(true)
+        advanceUntilIdle()
+        assertEquals(listOf(true), persisted)
+
+        // The delayed stored value arrives afterwards and must not win.
+        stored.value = false
+        advanceUntilIdle()
+        assertTrue(viewModel.state.value.markdownPreview)
+    }
+
+    @Test
+    fun `rapid preview toggles reach persistence in interaction order`() = runTest {
+        // Each toggle used to launch an independent coroutine; the first write
+        // could suspend and let a later choice land first, so an older choice
+        // became the persisted one (review Minor, same guarantee as the
+        // files-screen expand/sort writes). Writes now go through one ordered queue.
+        val persisted = mutableListOf<Boolean>()
+        val firstWriteStarted = CompletableDeferred<Unit>()
+        val releaseFirstWrite = CompletableDeferred<Unit>()
+        var writes = 0
+        val gateway = FakeFilesGateway().apply {
+            diffFileResult = GitCommandResponse(success = true, stdout = "")
+            readFileResult = FileReadResponse(success = true, content = b64("# Title"))
+        }
+        val viewModel = buildViewModel(
+            gateway,
+            path = "README.md",
+            onMarkdownPreviewChanged = { choice ->
+                writes++
+                if (writes == 1) {
+                    firstWriteStarted.complete(Unit)
+                    releaseFirstWrite.await()
+                }
+                persisted += choice
+            },
+        )
+        viewModel.start()
+        advanceUntilIdle()
+
+        viewModel.setMarkdownPreview(false) // source
+        // Let the first (suspending) write actually start before the second.
+        firstWriteStarted.await()
+        viewModel.setMarkdownPreview(true) // back to preview
+        advanceUntilIdle()
+
+        // The second write is queued behind the suspended first one, not ahead.
+        assertEquals(emptyList<Boolean>(), persisted)
+
+        releaseFirstWrite.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), persisted)
     }
 
     @Test

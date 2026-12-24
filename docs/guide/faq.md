@@ -46,6 +46,13 @@ native pairing: Android rejects HTTP, and iOS HTTP input remains subject to
 system network policy. Run `hapi hub --relay` or place an HTTPS reverse
 proxy/tunnel in front of the hub.
 
+One exception: saving a GitHub personal access token (Settings → GitHub)
+always requires HTTPS or `localhost`, even over the cleartext LAN URL above —
+unlike the hub's own session token, a leaked GitHub PAT works against GitHub
+indefinitely and HAPI has no way to revoke it. Run `hapi hub --relay`, or
+place an HTTPS reverse proxy/tunnel in front of the hub, then save the token
+from its HTTPS URL.
+
 If your phone cannot connect, make sure the hub is not only listening on `127.0.0.1`. For LAN access, set `listenHost` to `0.0.0.0` in `~/.hapi/settings.json` or set `HAPI_LISTEN_HOST=0.0.0.0`, then restart `hapi hub`.
 
 For internet access:

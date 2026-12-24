@@ -456,6 +456,7 @@ func checklistItems(_ input: JSONValue?) -> [(glyph: String, text: String)] {
         let glyph: String
         switch item["status"]?.chatString {
         case "completed", "complete", "done": glyph = "☑"
+        case "cancelled": glyph = "⊘"
         case "in_progress": glyph = "◐"
         default: glyph = "☐"
         }

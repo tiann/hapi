@@ -95,10 +95,42 @@ describe('agy quota subprocess arguments', () => {
                 settled.result = value
                 settled.at = Date.now()
             })
-            await vi.advanceTimersByTimeAsync(5_000)
+            await vi.advanceTimersByTimeAsync(10_000)
             expect(settled.result).toBeDefined()
             expect(settled.result?.status).toBe('ok')
-            expect(settled.at).toBe(startedAt + 9_000)
+            expect(settled.at).toBe(startedAt + 14_000)
+        } finally {
+            vi.useRealTimers()
+            killMock.mockReset()
+        }
+    })
+
+    it('reads quotas from an agy whose usage and credits each take more than 5s', async () => {
+        // Timings measured with agy 1.5.25: models ~4s, /usage ~6.2s, /credits ~5.2s.
+        vi.useFakeTimers()
+        killMock.mockResolvedValue(false)
+        const delays: Record<string, number> = { models: 4_000, '/usage': 6_500, '/credits': 5_500 }
+        spawnMock.mockImplementation((_command: string, args: string[]) => {
+            const child = Object.assign(new EventEmitter(), {
+                stdout: new EventEmitter(),
+                stderr: new EventEmitter(),
+                kill: vi.fn()
+            })
+            const key = args[0] === 'models' ? 'models' : args[1]
+            const output = key === 'models' ? 'gemini-3-pro' : key === '/usage' ? USAGE_JSON : CREDITS_JSON
+            setTimeout(() => {
+                child.stdout.emit('data', `${output}\n`)
+                child.emit('close', 0)
+            }, delays[key])
+            return child
+        })
+
+        try {
+            const probe = probeAgyQuota({})
+            await vi.advanceTimersByTimeAsync(10_500)
+            const result = await probe
+            expect(result.status).toBe('ok')
+            expect(result.creditsLabel).toBe('10 G1 credits')
         } finally {
             vi.useRealTimers()
             killMock.mockReset()

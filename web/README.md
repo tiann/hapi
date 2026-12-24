@@ -87,6 +87,14 @@ Save applies the title and lock together; Cancel discards both changes. Unlockin
 allows future agent title updates without immediately changing the current title.
 The Hub persists and enforces the lock across clients, restarts, and resume.
 
+### Agent title policy (hub Settings → General)
+
+Owner hub setting `agentTitlePolicy` (`allow_rename` default, or `name_once`).
+`name_once` gives agents one naming shot via `change_title`; the hub auto-locks
+after that agent write (not provisional `promptTitle`). Spawn labels, board
+summaries, and manual renames do not burn the shot. Unlock remains the escape
+hatch for another agent naming.
+
 ### Chat interface (`src/components/SessionChat.tsx`)
 
 - Message thread with infinite scroll.
@@ -114,6 +122,7 @@ The Hub persists and enforces the lock across clients, restarts, and resume.
 
 - Git status view (staged/unstaged files).
 - File search with ripgrep.
+- In the Directories tab, right-click or long-press a file or folder to copy its path or add it to the chat composer. The workspace root uses `.` as its relative path. Absolute paths are available when the session has a working directory.
 - Navigate to file viewer.
 
 ### File viewer (`src/routes/sessions/file.tsx`)

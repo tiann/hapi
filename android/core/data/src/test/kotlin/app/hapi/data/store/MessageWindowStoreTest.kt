@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -761,5 +762,135 @@ class MessageWindowStoreTest {
         assertEquals(merged.content, state.messages.first { it.id == "call-row" }.wire.content)
         assertEquals(false, state.pendingGapRecovery)
         assertNull(state.warning)
+    }
+
+    @Test
+    fun `superseded syncTail cancels the previous in-flight coroutine immediately`() = runTest {
+        var firstCancelled = false
+        val firstGate = kotlinx.coroutines.CompletableDeferred<MessagesResponse>()
+        val secondGate = kotlinx.coroutines.CompletableDeferred<MessagesResponse>()
+        var callCount = 0
+        val api = object : MessagesApi {
+            override suspend fun getMessages(sessionId: String, query: MessagesQuery): MessagesResponse {
+                callCount += 1
+                return if (callCount == 1) {
+                    try {
+                        firstGate.await()
+                    } catch (c: kotlinx.coroutines.CancellationException) {
+                        firstCancelled = true
+                        throw c
+                    }
+                } else {
+                    secondGate.await()
+                }
+            }
+
+            override suspend fun getQueuedState(sessionId: String, localIds: List<String>) =
+                QueuedStateResponse(emptyList(), emptyList())
+
+            override suspend fun getMessageContext(sessionId: String, messageId: String) = null
+        }
+
+        val initial = MessageWindowState(
+            sessionId = "cancel-test",
+            epoch = 1,
+            oldestPosition = MessagePosition(1000, 1),
+            newestPosition = MessagePosition(1000, 1),
+            messages = listOf(agentRow("a-1", 1, 1000).asWindowMessage()),
+        )
+        val store = MessageWindowStore("cancel-test", api, backgroundScope, initialState = initial)
+
+        // Start a normal incremental sync (in flight on firstGate).
+        val firstSync = launch { store.syncTail() }
+        runCurrent()
+        assertEquals(1, callCount)
+        assertEquals(false, firstCancelled)
+
+        // Trigger cached re-entry activation -> supersedes the running sync and cancels it.
+        store.activate()
+        val secondSync = launch { store.syncTail() }
+        runCurrent()
+
+        assertTrue(firstCancelled, "superseded syncTail coroutine must be cancelled immediately")
+        assertEquals(2, callCount)
+
+        secondGate.complete(latestPage(listOf(agentRow("a-2", 2, 2000)), epoch = 1))
+        firstSync.join()
+        secondSync.join()
+        assertEquals(listOf("a-2"), store.state.value.messages.map { it.id })
+    }
+
+    @Test
+    fun `WindowSnapshots debounces rapid saves by 500ms and flushes immediately on demand`() = runTest {
+        val dir = temp.newFolder()
+        val snapshots = WindowSnapshots(
+            dir = dir,
+            io = Dispatchers.Unconfined,
+            scope = backgroundScope,
+            debounceMs = 500L,
+        )
+
+        // 50 rapid streaming frame saves -> 0 disk writes before debounce expires.
+        repeat(50) { idx ->
+            snapshots.save(
+                "stream-session",
+                PersistedMessageWindow(
+                    messages = listOf(agentRow("a-$idx", idx.toLong() + 1, (idx + 1) * 1000L).asWindowMessage()),
+                    epoch = 1,
+                ),
+            )
+        }
+        assertEquals(0, snapshots.diskWriteCount)
+        // In-memory pending snapshot is still readable by load() before disk flush.
+        assertEquals("a-49", snapshots.load("stream-session")?.messages?.single()?.id)
+
+        // Advance 499ms -> still debounced (0 disk writes).
+        advanceTimeBy(499L)
+        runCurrent()
+        assertEquals(0, snapshots.diskWriteCount)
+
+        // Advance 1ms to 500ms -> exactly 1 coalesced disk write.
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(1, snapshots.diskWriteCount)
+
+        // Another save followed by explicit flush() writes immediately without waiting 500ms.
+        snapshots.save(
+            "stream-session",
+            PersistedMessageWindow(
+                messages = listOf(agentRow("a-final", 99, 99_000L).asWindowMessage()),
+                epoch = 2,
+            ),
+        )
+        assertEquals(1, snapshots.diskWriteCount)
+        snapshots.flush("stream-session")
+        assertEquals(2, snapshots.diskWriteCount)
+
+        // Verify persisted on disk with a fresh reader instance.
+        val reader = WindowSnapshots(dir = dir, io = Dispatchers.Unconfined)
+        assertEquals("a-final", reader.load("stream-session")?.messages?.single()?.id)
+    }
+
+    @Test
+    fun `WindowSnapshots delete cancels pending debounced save and prevents resurrection`() = runTest {
+        val dir = temp.newFolder()
+        val snapshots = WindowSnapshots(
+            dir = dir,
+            io = Dispatchers.Unconfined,
+            scope = backgroundScope,
+            debounceMs = 500L,
+        )
+        snapshots.save(
+            "ephemeral-session",
+            PersistedMessageWindow(
+                messages = listOf(agentRow("a-1", 1, 1_000L).asWindowMessage()),
+                epoch = 1,
+            ),
+        )
+        snapshots.delete("ephemeral-session")
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(0, snapshots.diskWriteCount)
+        assertNull(snapshots.load("ephemeral-session"))
     }
 }

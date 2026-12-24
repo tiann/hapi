@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { convertPiCompactionUsage, convertPiEvent, convertPiTurnUsage } from './piEventConverter';
+import { convertPiCustomMessage, convertPiCompactionUsage, convertPiEvent, convertPiTurnUsage } from './piEventConverter';
 import type { PiAgentEvent } from './types';
 
 // 1x1 red PNG.
@@ -383,5 +383,30 @@ describe('convertPiEvent', () => {
         weird.assistantMessageEvent = undefined;
         // Should not throw
         expect(convertPiEvent(weird as unknown as PiAgentEvent)).toEqual([]);
+    });
+});
+
+describe('convertPiCustomMessage', () => {
+    const end = (message: Record<string, unknown>) => ({ type: 'message_end', message } as PiAgentEvent);
+
+    it('accepts string and block-array content, text only', () => {
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'demo', content: 'hi', display: true })))
+            .toEqual({ customType: 'demo', message: 'hi' });
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'demo', display: true, content: [
+            { type: 'text', text: 'a' }, { type: 'image', data: 'x', mimeType: 'image/png' }, { type: 'text', text: 'b' },
+        ] }))).toEqual({ customType: 'demo', message: 'a\nb' });
+    });
+
+    it('ignores display:false, other roles, message_start and empty content', () => {
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'd', content: 'x', display: false }))).toBeNull();
+        expect(convertPiCustomMessage(end({ role: 'assistant', content: 'x', display: true }))).toBeNull();
+        expect(convertPiCustomMessage({ type: 'message_start', message: { role: 'custom', content: 'x', display: true } } as PiAgentEvent)).toBeNull();
+        expect(convertPiCustomMessage(end({ role: 'custom', customType: 'd', content: '  ', display: true }))).toBeNull();
+    });
+
+    it('truncates oversized content', () => {
+        const out = convertPiCustomMessage(end({ role: 'custom', customType: 'd', content: 'x'.repeat(30_000), display: true }));
+        expect(out!.message.length).toBeLessThan(20_100);
+        expect(out!.message.endsWith('(truncated)')).toBe(true);
     });
 });

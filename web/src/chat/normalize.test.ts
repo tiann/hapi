@@ -1035,6 +1035,51 @@ describe('normalizeDecryptedMessage', () => {
         })
     })
 
+    it('carries a background descriptor through a Claude tool result', () => {
+        const background = {
+            moment: 'start', terminal: { status: 'running' }
+        }
+        const message = makeMessage({
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'user',
+                    uuid: 'u-bg',
+                    message: {
+                        role: 'user',
+                        content: [{ type: 'tool_result', tool_use_id: 'call-bg', content: 'running', background }]
+                    }
+                }
+            }
+        })
+
+        const normalized = normalizeDecryptedMessage(message)
+
+        expect(normalized?.role === 'agent' && normalized.content[0]).toMatchObject({
+            type: 'tool-result', tool_use_id: 'call-bg', background
+        })
+    })
+
+    it('carries a completion descriptor through a wire tool-call-result', () => {
+        const background = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 3 }
+        }
+        const message = makeMessage({
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: { type: 'tool-call-result', callId: 'call-bg', output: 'done', background }
+            }
+        })
+
+        const normalized = normalizeDecryptedMessage(message)
+
+        expect(normalized?.role === 'agent' && normalized.content[0]).toMatchObject({
+            type: 'tool-result', tool_use_id: 'call-bg', background
+        })
+    })
+
     it('normalizes Codex review JSON messages as structured review content', () => {
         const message = makeMessage({
             role: 'agent',
@@ -1128,6 +1173,19 @@ describe('normalizeDecryptedMessage', () => {
                 type: 'text',
                 text: '{"findings": ['
             }]
+        })
+    })
+
+    it.each([
+        { entries: [], expected: [] },
+        { entries: [{ content: 'Retired', status: 'cancelled' }], expected: [{ step: 'Retired', status: 'cancelled' }] }
+    ])('keeps ACP clears and cancellations: $entries', ({ entries, expected }) => {
+        const message = makeMessage({ role: 'agent', content: { type: 'codex', data: { type: 'plan', entries } } })
+        expect(normalizeDecryptedMessage(message)).toMatchObject({
+            role: 'agent', content: [
+                { type: 'tool-call', id: 'cursor-plan-state', input: { plan: expected } },
+                { type: 'tool-result', content: { plan: expected } }
+            ]
         })
     })
 

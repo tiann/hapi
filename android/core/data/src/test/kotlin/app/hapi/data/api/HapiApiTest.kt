@@ -494,6 +494,70 @@ class HapiApiTest {
     }
 
     @Test
+    fun `session config catalog endpoints hit their per-flavor paths and decode`() {
+        server.enqueue(
+            ok("""{"success":true,"options":[{"value":"low","name":"Low"},{"value":"high"}],"currentValue":"high","currentModelId":"m1","targetModelId":"m1"}""")
+        )
+        val opencode = runBlocking { session.api.getSessionOpencodeReasoningEffortOptions("s1") }
+        assertEquals("/api/sessions/s1/opencode-reasoning-effort-options", server.takeRequest().path)
+        assertTrue(opencode.success)
+        assertEquals("low", opencode.options!!.first().value)
+        assertEquals("Low", opencode.options!!.first().name)
+        assertEquals("high", opencode.currentValue)
+
+        server.enqueue(ok("""{"success":true,"options":[{"value":"high","name":"Think hard"}],"currentValue":null}"""))
+        val grok = runBlocking { session.api.getSessionGrokReasoningEffortOptions("s1") }
+        assertEquals("/api/sessions/s1/grok-reasoning-effort-options", server.takeRequest().path)
+        assertEquals("Think hard", grok.options!!.single().name)
+        assertNull(grok.currentValue)
+
+        server.enqueue(ok("""{"success":true,"availableModels":[{"provider":"pi","modelId":"0.5-pro","reasoning":true}]}"""))
+        val pi = runBlocking { session.api.getSessionPiModels("s1") }
+        assertEquals("/api/sessions/s1/pi-models", server.takeRequest().path)
+        assertEquals("0.5-pro", pi.availableModels!!.single().modelId)
+        assertTrue(pi.availableModels!!.single().reasoning == true)
+
+        server.enqueue(
+            ok(
+                """{"success":true,"availableModels":[{"modelId":"composer-2.5[fast=true]"}],"cliModelSkus":[{"modelId":"composer-2.5-high","name":"High"}],"currentModelId":"composer-2.5[fast=true]","parameterized":true}"""
+            )
+        )
+        val sessionCursor = runBlocking { session.api.getSessionCursorModels("s1") }
+        assertEquals("/api/sessions/s1/cursor-models", server.takeRequest().path)
+        assertEquals("composer-2.5[fast=true]", sessionCursor.currentModelId)
+        assertEquals("composer-2.5[fast=true]", sessionCursor.availableModels!!.single().modelId)
+        assertEquals("High", sessionCursor.cliModelSkus!!.single().name)
+        assertTrue(sessionCursor.parameterized == true)
+
+        server.enqueue(ok("""{"success":true,"availableModels":[],"cliModelSkus":[]}"""))
+        runBlocking { session.api.getMachineCursorModels("m1") }
+        assertEquals("/api/machines/m1/cursor-models", server.takeRequest().path)
+    }
+
+    @Test
+    fun `service tier posts the string value`() {
+        // The hub schema takes `'fast' | 'standard'` only (`null` is a 400),
+        // so the parameter is non-null and nothing else is ever sent.
+        server.enqueue(ok("""{"ok":true}"""))
+        runBlocking { session.api.setServiceTier("s1", "fast") }
+        val request = server.takeRequest()
+        assertEquals("/api/sessions/s1/service-tier", request.path)
+        assertEquals(
+            "fast",
+            Json.parseToJsonElement(request.body.readUtf8()).jsonObject.getValue("serviceTier").jsonPrimitive.content,
+        )
+
+        server.enqueue(ok("""{"ok":true}"""))
+        runBlocking { session.api.setServiceTier("s1", "standard") }
+        val standard = server.takeRequest()
+        assertEquals("/api/sessions/s1/service-tier", standard.path)
+        assertEquals(
+            "standard",
+            Json.parseToJsonElement(standard.body.readUtf8()).jsonObject.getValue("serviceTier").jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun `unregister device is a DELETE with a json body`() {
         server.enqueue(ok("""{"ok":true}"""))
 
@@ -618,6 +682,23 @@ class HapiApiTest {
     }
 
     @Test
+    fun `rename machine patches the display name and an empty string clears it`() {
+        server.enqueue(ok("{}"))
+
+        runBlocking { session.api.renameMachine("m1", "Laptop") }
+
+        val request = server.takeRequest()
+        assertEquals("PATCH", request.method)
+        assertEquals("/api/machines/m1", request.path)
+        assertEquals("""{"displayName":"Laptop"}""", request.body.readUtf8())
+
+        // Empty display name = clear the custom name back to the hostname.
+        server.enqueue(ok("{}"))
+        runBlocking { session.api.renameMachine("m1", "") }
+        assertEquals("""{"displayName":""}""", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
     fun `transcription providers decode from the discovery endpoint`() {
         server.enqueue(
             ok(
@@ -681,5 +762,130 @@ class HapiApiTest {
         runBlocking { session.api.readSessionFile("s1", "README.md") }
 
         assertEquals("/api/sessions/s1/file?path=README.md", server.takeRequest().path)
+    }
+
+    // --------------------------------------------------- OkHttp governance --
+
+    @Test
+    fun `HubSession configures 20s pingInterval, 16 maxRequestsPerHost, and isolates imageClient dispatcher`() {
+        assertEquals(20_000, session.apiClient.pingIntervalMillis)
+        assertEquals(16, session.apiClient.dispatcher.maxRequestsPerHost)
+        assertTrue(
+            session.apiClient.dispatcher !== session.imageClient.dispatcher,
+            "imageClient must have its own Dispatcher isolated from apiClient",
+        )
+        assertEquals(20_000, session.imageClient.pingIntervalMillis)
+        // Evicting connections must succeed without closing the session.
+        session.evictConnections()
+        server.enqueue(ok("""{"sessions":[]}"""))
+        val res = runBlocking { session.api.getSessions() }
+        assertTrue(res.sessions.isEmpty())
+    }
+
+    @Test
+    fun `HapiApi assigns graded callTimeouts per endpoint tier`() {
+        assertEquals(20_000, session.api.messagesClient.callTimeoutMillis)
+        assertEquals(30_000, session.api.writeClient.callTimeoutMillis)
+        assertEquals(120_000, session.api.archiveClient.callTimeoutMillis)
+        assertTrue(session.api.archiveClient.readTimeoutMillis >= 120_000)
+        assertEquals(5_000, session.api.visibilityClient.callTimeoutMillis)
+        assertEquals(0, session.api.exemptClient.callTimeoutMillis)
+    }
+
+    @Test
+    fun `HapiApi throws RequestTimedOutException on slow-trickle message fetch and write`() {
+        val fastTimeouts = HapiCallTimeouts(
+            messagesMs = 250L,
+            writeMs = 250L,
+            archiveMs = 2_000L,
+            visibilityMs = 200L,
+        )
+        val fastApi = HapiApi(
+            baseUrl = server.url("/"),
+            client = session.apiClient,
+            imageClient = session.imageClient,
+            authClient = session.apiClient,
+            callTimeouts = fastTimeouts,
+        )
+
+        // Slow trickle body: 1 byte every 120ms over a ~90-byte response -> readTimeout never fires,
+        // but 250ms callTimeout must fire and throw RequestTimedOutException.
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"messages":[],"page":{"direction":"latest","limit":20,"epoch":1,"reset":false,"hasMore":false}}""")
+                .throttleBody(1, 120, java.util.concurrent.TimeUnit.MILLISECONDS),
+        )
+        val msgTimeout = assertFailsWith<RequestTimedOutException> {
+            runBlocking { fastApi.getMessages("s1", limit = 20) }
+        }
+        assertEquals(1L, msgTimeout.seconds)
+
+        // Stalled write (headers delayed past writeMs=250ms) -> throws RequestTimedOutException.
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(1_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .setBody("""{"ok":true}"""),
+        )
+        val writeTimeout = assertFailsWith<RequestTimedOutException> {
+            runBlocking { fastApi.abortSession("s1") }
+        }
+        assertEquals(1L, writeTimeout.seconds)
+
+        // Large file upload is EXEMPT from writeMs (succeeds even when slower than 250ms).
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(450, java.util.concurrent.TimeUnit.MILLISECONDS)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"success":true,"path":"/tmp/a.png"}"""),
+        )
+        val uploaded = runBlocking {
+            fastApi.uploadFile("s1", "a.png", "AAAA", "image/png")
+        }
+        assertTrue(uploaded.success)
+        assertEquals("/tmp/a.png", uploaded.path)
+    }
+
+    @Test
+    fun `uploadFile reports real-time upload progress through CountingRequestBody`() {
+        server.enqueue(ok("""{"success":true,"path":"/tmp/big.bin"}"""))
+        val progress = mutableListOf<Pair<Long, Long>>()
+        val payload = "A".repeat(16_384)
+        val response = runBlocking {
+            session.api.uploadFile(
+                sessionId = "s1",
+                filename = "big.bin",
+                contentBase64 = payload,
+                mimeType = "application/octet-stream",
+                onProgress = { written, total -> progress += written to total },
+            )
+        }
+        assertTrue(response.success)
+        assertTrue(progress.isNotEmpty())
+        assertEquals(0L, progress.first().first)
+        assertEquals(progress.last().second, progress.last().first)
+        assertTrue(progress.last().second > payload.length.toLong())
+    }
+
+    @Test
+    fun `early external call cancellation does not masquerade as RequestTimedOutException`() {
+        server.enqueue(
+            MockResponse()
+                .setHeadersDelay(5, java.util.concurrent.TimeUnit.SECONDS)
+                .setBody("""{"ok":true}"""),
+        )
+        val canceller = Thread {
+            Thread.sleep(60)
+            session.apiClient.dispatcher.cancelAll()
+        }
+        canceller.start()
+        val error = assertFailsWith<java.io.IOException> {
+            runBlocking { session.api.abortSession("s1") }
+        }
+        canceller.join()
+        kotlin.test.assertFalse(
+            error is RequestTimedOutException,
+            "early external cancel must surface as IOException, not RequestTimedOutException",
+        )
     }
 }

@@ -5,7 +5,7 @@ name: Auto Merge
 # approval or a PR check workflow completes, with a periodic sweep as fallback.
 on:
   workflow_run:
-    workflows: [Auto Merge Signal, Test, android, ios, fixtures, Push Relay Image, Codex PR Review]
+    workflows: [Auto Merge Signal, Test, android, ios, fixtures, Push Relay Image]
     types: [completed]
   schedule:
     - cron: '7,37 * * * *'
