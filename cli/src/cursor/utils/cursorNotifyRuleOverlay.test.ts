@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     chmodSync,
     existsSync,
@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SESSION_SUMMARY_CONTRACT_LINE } from '@/modules/common/sessionSummaryInstruction';
+import { gitEnv } from '@/utils/git';
 import {
     buildNotifyRuleContent,
     classifyContendedNotifyOverlayLock,
@@ -77,6 +78,7 @@ describe('installCursorNotifyRuleOverlay', () => {
     });
 
     afterEach(() => {
+        vi.unstubAllEnvs();
         rmSync(cwd, { recursive: true, force: true });
         rmSync(hapiHome, { recursive: true, force: true });
         if (previousHapiHome === undefined) {
@@ -210,8 +212,8 @@ describe('installCursorNotifyRuleOverlay', () => {
             ''
         ].join('\n');
         writeFileSync(primary, tracked, 'utf-8');
-        execFileSync('git', ['init'], { cwd });
-        execFileSync('git', ['add', `.cursor/rules/${RULE_FILENAME_PRIMARY}`], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
+        execFileSync('git', ['add', `.cursor/rules/${RULE_FILENAME_PRIMARY}`], { cwd, env: gitEnv() });
 
         const overlay = installCursorNotifyRuleOverlay({ cwd, project: 'alt' });
         expect(readFileSync(primary, 'utf-8')).toBe(tracked);
@@ -244,8 +246,8 @@ describe('installCursorNotifyRuleOverlay', () => {
         const altUser = '# pre-existing alternate user rule\n';
         writeFileSync(alternate, altUser, 'utf-8');
         writeFileSync(primary, '# primary will be tracked\n', 'utf-8');
-        execFileSync('git', ['init'], { cwd });
-        execFileSync('git', ['add', `.cursor/rules/${RULE_FILENAME_PRIMARY}`], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
+        execFileSync('git', ['add', `.cursor/rules/${RULE_FILENAME_PRIMARY}`], { cwd, env: gitEnv() });
 
         const overlay = installCursorNotifyRuleOverlay({ cwd, project: 'scoped' });
         expect(overlay.rulePath).toBe(alternate);
@@ -255,7 +257,7 @@ describe('installCursorNotifyRuleOverlay', () => {
     });
 
     it('reaps git exclude leases left by crashed sessions', () => {
-        execFileSync('git', ['init'], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
         const excludePath = join(cwd, '.git', 'info', 'exclude');
         mkdirSync(dirname(excludePath), { recursive: true });
         const deadLease = `${HAPI_NOTIFY_GIT_EXCLUDE_MARKER_PREFIX} 2147483646:dead-lease\n/.cursor/rules/${RULE_FILENAME_PRIMARY}\n`;
@@ -308,14 +310,14 @@ describe('installCursorNotifyRuleOverlay', () => {
 
         const nested = join(cwd, 'packages', '[id]');
         mkdirSync(nested, { recursive: true });
-        execFileSync('git', ['init'], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
         const overlay = installCursorNotifyRuleOverlay({ cwd: nested, project: 'brackets' });
         const exclude = readFileSync(join(cwd, '.git', 'info', 'exclude'), 'utf-8');
         expect(exclude).toContain('/packages/\\[id\\]/.cursor/rules/');
         const ignored = execFileSync(
             'git',
             ['-C', cwd, 'check-ignore', '-v', '--', `packages/[id]/.cursor/rules/${RULE_FILENAME_PRIMARY}`],
-            { encoding: 'utf-8' }
+            { encoding: 'utf-8', env: gitEnv() }
         );
         expect(ignored.length).toBeGreaterThan(0);
         overlay.cleanup();
@@ -349,7 +351,7 @@ describe('installCursorNotifyRuleOverlay', () => {
     });
 
     it('excludes the transient rule from ordinary git staging', () => {
-        execFileSync('git', ['init'], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
         const overlay = installCursorNotifyRuleOverlay({ cwd, project: 'stage' });
         const exclude = readFileSync(join(cwd, '.git', 'info', 'exclude'), 'utf-8');
         expect(exclude).toContain(HAPI_NOTIFY_GIT_EXCLUDE_MARKER_PREFIX);
@@ -358,7 +360,7 @@ describe('installCursorNotifyRuleOverlay', () => {
         const ignored = execFileSync(
             'git',
             ['-C', cwd, 'check-ignore', '-v', `--`, `.cursor/rules/${RULE_FILENAME_PRIMARY}`],
-            { encoding: 'utf-8' }
+            { encoding: 'utf-8', env: gitEnv() }
         );
         expect(ignored).toContain(`/.cursor/rules/${RULE_FILENAME_PRIMARY}`);
 
@@ -368,12 +370,50 @@ describe('installCursorNotifyRuleOverlay', () => {
     });
 
     it('preserves pre-existing .git/info/exclude rules across install and cleanup', () => {
-        execFileSync('git', ['init'], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
         const excludePath = join(cwd, '.git', 'info', 'exclude');
         writeFileSync(excludePath, '# keep-me\nlocal-notes.txt\n', 'utf-8');
         const overlay = installCursorNotifyRuleOverlay({ cwd });
         overlay.cleanup();
         expect(readFileSync(excludePath, 'utf-8')).toBe('# keep-me\nlocal-notes.txt\n');
+    });
+
+    it.each(['GIT_DIR', 'GIT_COMMON_DIR'])('never writes to an unrelated repo that %s points at', (key) => {
+        const other = join(hapiHome, 'other');
+        mkdirSync(other);
+        const excludes = [cwd, other].map((repo) => {
+            execFileSync('git', ['init'], { cwd: repo, env: gitEnv() });
+            const excludePath = join(repo, '.git', 'info', 'exclude');
+            mkdirSync(dirname(excludePath), { recursive: true });
+            writeFileSync(excludePath, '# keep-me\n', 'utf-8');
+            return excludePath;
+        });
+
+        vi.stubEnv(key, join(other, '.git'));
+        const overlay = installCursorNotifyRuleOverlay({ cwd });
+        const [mine, unrelated] = excludes.map((excludePath) => readFileSync(excludePath, 'utf-8'));
+        overlay.cleanup();
+
+        expect(unrelated).toBe('# keep-me\n');
+        expect(mine).toContain(`/.cursor/rules/${RULE_FILENAME_PRIMARY}`);
+    });
+
+    it('still sees a tracked rule when GIT_DIR points at an unrelated repo', () => {
+        const primary = rulePathOf(cwd);
+        const other = join(hapiHome, 'other');
+        mkdirSync(dirname(primary), { recursive: true });
+        mkdirSync(other);
+        writeFileSync(primary, '# tracked\n', 'utf-8');
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
+        execFileSync('git', ['add', `.cursor/rules/${RULE_FILENAME_PRIMARY}`], { cwd, env: gitEnv() });
+        execFileSync('git', ['init'], { cwd: other, env: gitEnv() });
+
+        vi.stubEnv('GIT_DIR', join(other, '.git'));
+        const overlay = installCursorNotifyRuleOverlay({ cwd });
+        const during = readFileSync(primary, 'utf-8');
+        overlay.cleanup();
+
+        expect(during).toBe('# tracked\n');
     });
 
     it('clears ownership state without recursively deleting a concurrent install dir', () => {
@@ -487,7 +527,7 @@ describe('installCursorNotifyRuleOverlay', () => {
         // Poison exclude so the recovery install registers ownership then fails
         // before writing (exclude lease write throws). chmod after write — mode
         // on writeFileSync is ignored when git init already created the file.
-        execFileSync('git', ['init'], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
         const excludePath = join(cwd, '.git', 'info', 'exclude');
         mkdirSync(dirname(excludePath), { recursive: true });
         writeFileSync(excludePath, '# blocked\n', 'utf-8');
@@ -576,7 +616,7 @@ describe('installCursorNotifyRuleOverlay', () => {
     });
 
     it('skips install when the exclude lock is abandoned by a dead PID', () => {
-        execFileSync('git', ['init'], { cwd });
+        execFileSync('git', ['init'], { cwd, env: gitEnv() });
         const excludePath = join(cwd, '.git', 'info', 'exclude');
         mkdirSync(dirname(excludePath), { recursive: true });
         writeFileSync(excludePath, '', 'utf-8');
