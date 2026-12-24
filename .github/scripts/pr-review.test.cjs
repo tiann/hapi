@@ -78,7 +78,7 @@ function harness(t) {
     t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
     const state = {
         pull: pull(), reviews: [], posts: [], outputs: {}, diffReads: 0, getCalls: 0,
-        createdLabels: [], warnings: [], existingLabels: new Set(),
+        createdLabels: [], warnings: [], existingLabels: new Set(), comments: [],
     };
     const labelNames = () => state.pull.labels.map(label => label.name);
     const env = { GITHUB_WORKSPACE: path.resolve(__dirname, '../..'), RUNNER_TEMP: temporary };
@@ -109,6 +109,10 @@ function harness(t) {
                 for (const name of labels) {
                     if (!labelNames().includes(name)) state.pull.labels.push({ name });
                 }
+            },
+            createComment: async ({ issue_number, body }) => {
+                assert.equal(issue_number, 1842);
+                state.comments.push({ body, user: { type: 'Bot', login: 'github-actions[bot]' } });
             },
         }, pulls: {
             get: async () => {
@@ -538,7 +542,7 @@ test('a failed review is labeled only while its inputs are still current', async
     assert.deepEqual(h.labels(), []);
 });
 
-function discoverHarness(pulls, reviewsByPr = {}) {
+function discoverHarness(pulls, reviewsByPr = {}, commentsByPr = {}) {
     const state = { outputs: {}, infos: [], getCalls: [], reviewCalls: [], listCalls: 0 };
     const env = { GITHUB_WORKSPACE: path.resolve(__dirname, '../..') };
     const context = { repo: { owner: 'tiann', repo: 'hapi' }, payload: {} };
@@ -548,6 +552,7 @@ function discoverHarness(pulls, reviewsByPr = {}) {
     };
     const github = {
         rest: {
+            issues: { listComments: () => {} },
             pulls: {
                 list: () => {},
                 listReviews: () => {},
@@ -570,6 +575,9 @@ function discoverHarness(pulls, reviewsByPr = {}) {
             if (method === github.rest.pulls.listReviews) {
                 state.reviewCalls.push(params.pull_number);
                 return structuredClone(reviewsByPr[params.pull_number] || []);
+            }
+            if (method === github.rest.issues.listComments) {
+                return structuredClone(commentsByPr[params.issue_number] || []);
             }
             throw new Error('Unexpected paginate method');
         },
@@ -635,6 +643,25 @@ test('discoverReviews manual PR_NUMBER retries codex-review:error and rejects in
     await assert.rejects(h.discover({ PR_NUMBER: '0' }), /Invalid PR number/);
 });
 
+test('discoverReviews retries a codex-review:error PR once its inputs change', async t => {
+    const hFailed = harness(t);
+    await hFailed.prepare();
+    await hFailed.markError();
+    assert.equal(hFailed.state.comments.length, 1);
+
+    const failed = { ...pull(), labels: [{ name: label('error') }] };
+    const pulls = [
+        { ...failed, number: 401 },
+        { ...failed, number: 402, head: { sha: 'c'.repeat(40) } },
+        { ...failed, number: 403, title: 'Rank session search by relevance (edited)' },
+    ];
+    const comments = Object.fromEntries(pulls.map(item => [item.number, hFailed.state.comments]));
+    const h = discoverHarness(pulls, {}, comments);
+    const found = await h.discover();
+    assert.deepEqual(found.prs, [402, 403]);
+    assert.deepEqual(found.skipped, [{ number: 401, reason: `PR has ${label('error')} label` }]);
+});
+
 test('prepare, publish, and markError resolve PR number from env.PR_NUMBER without pull_request payload', async t => {
     const h = harness(t);
     h.env.PR_NUMBER = '1842';
@@ -647,6 +674,7 @@ test('prepare, publish, and markError resolve PR number from env.PR_NUMBER witho
                 addLabels: async ({ labels }) => {
                     for (const name of labels) h.state.pull.labels.push({ name });
                 },
+                createComment: async () => {},
             },
             pulls: {
                 get: async ({ pull_number }) => {

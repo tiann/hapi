@@ -80,14 +80,11 @@ function isBotAuthor(user) {
     return user?.type === 'Bot' || Boolean(user?.login && user.login.endsWith('[bot]'));
 }
 
-function skipReason(pull, { skipErrorLabel = false } = {}) {
+function skipReason(pull) {
     if (pull.state !== 'open') return 'PR is no longer open';
     if (pull.draft) return 'PR is a draft';
     if (isBotAuthor(pull.user)) return 'PR author is a bot';
     if (pull.labels?.some(label => label.name === 'bot-skip')) return 'PR has bot-skip label';
-    if (skipErrorLabel && pull.labels?.some(label => label.name === VERDICT_LABELS.error.name)) {
-        return `PR has ${VERDICT_LABELS.error.name} label`;
-    }
     return null;
 }
 
@@ -161,12 +158,22 @@ async function listBotReviews(github, request, env) {
     }), env.HAPI_BOT_LOGINS);
 }
 
-async function needsReview(github, repo, pull, digest, env, options = {}) {
-    const reason = skipReason(pull, options);
+async function needsReview(github, repo, pull, digest, env, { skipErrorLabel = false } = {}) {
+    const reason = skipReason(pull);
     if (reason) return { eligible: false, reason };
     const snapshot = { pull: snapshotPull(pull) };
     if (!hasValidShas(snapshot.pull)) return { eligible: false, reason: 'invalid review commit SHA' };
     snapshot.input_id = inputId(snapshot.pull, digest);
+    if (skipErrorLabel && pull.labels?.some(label => label.name === VERDICT_LABELS.error.name)) {
+        // Skip only the inputs that failed; a label without a recorded failure stays skipped.
+        const comments = botReviews(await github.paginate(github.rest.issues.listComments, {
+            ...repo, issue_number: pull.number, per_page: 100,
+        }), env.HAPI_BOT_LOGINS);
+        const failed = comments.filter(comment => comment.body.includes(`<!-- hapi-pr-review:v${VERSION}:`));
+        if (!failed.length || failed.some(comment => comment.body.includes(marker(snapshot.input_id)))) {
+            return { eligible: false, reason: `PR has ${VERDICT_LABELS.error.name} label` };
+        }
+    }
     const reviews = await listBotReviews(github, { ...repo, pull_number: pull.number }, env);
     if (hasReview(reviews, snapshot)) return { eligible: false, reason: 'these inputs have already been reviewed' };
     return { eligible: true };
@@ -505,6 +512,15 @@ async function markReviewError({ github, context, core, env = process.env }) {
         return skip(core, 'PR inputs changed since the failed review');
     }
     await syncVerdictLabel(github, request, core, live.labels, 'error');
+    // Records which inputs failed, so the sweep retries once they change.
+    try {
+        await github.rest.issues.createComment({
+            owner: request.owner, repo: request.repo, issue_number: request.pull_number,
+            body: `Review run failed. It runs again after new commits or a title or description edit.\n\n${marker(snapshot.input_id)}\n${SIGNATURE}`,
+        });
+    } catch (error) {
+        core.warning(`Could not record the failed review inputs: ${error.message}`);
+    }
     return { labeled: VERDICT_LABELS.error.name };
 }
 
