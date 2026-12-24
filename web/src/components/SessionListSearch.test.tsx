@@ -1,21 +1,34 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { SessionListSearch } from './SessionList'
 
+// Hosted under a subpath, so a link that ignores the base path shows up.
+const rootRoute = createRootRoute()
+const router = createRouter({
+    routeTree: rootRoute.addChildren([
+        createRoute({ getParentRoute: () => rootRoute, path: '/settings/general' })
+    ]),
+    history: createMemoryHistory({ initialEntries: ['/hapi/'] }),
+    basepath: '/hapi'
+})
+
 function renderSearch(overrides: Partial<Parameters<typeof SessionListSearch>[0]> = {}) {
     return render(
-        <I18nProvider>
-            <SessionListSearch
-                value=""
-                onChange={vi.fn()}
-                expanded={true}
-                onExpandedChange={vi.fn()}
-                searchMode="metadata"
-                onSearchModeChange={vi.fn()}
-                {...overrides}
-            />
-        </I18nProvider>
+        <RouterContextProvider router={router as never}>
+            <I18nProvider>
+                <SessionListSearch
+                    value=""
+                    onChange={vi.fn()}
+                    expanded={true}
+                    onExpandedChange={vi.fn()}
+                    searchMode="metadata"
+                    onSearchModeChange={vi.fn()}
+                    {...overrides}
+                />
+            </I18nProvider>
+        </RouterContextProvider>
     )
 }
 
@@ -179,7 +192,7 @@ describe('SessionListSearch content-scope FUE', () => {
 
         expect(onSearchModeChange).toHaveBeenCalledWith('ai')
         expect(screen.getByRole('dialog', { name: 'New: AI session search' })).toBeInTheDocument()
-        expect(screen.getByRole('link', { name: 'Change model' })).toHaveAttribute('href', '/settings/general#ai-search')
+        expect(screen.getByRole('link', { name: 'Change model' })).toHaveAttribute('href', '/hapi/settings/general#ai-search')
         fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
         expect(window.localStorage.getItem('hapi.fue.v1.session-list-ai-search')).toBe('1')
     })

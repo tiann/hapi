@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type ApiClient } from '@/api/client'
 import type { AiSearchAgentsResponse } from '@hapi/protocol'
@@ -7,6 +8,16 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
+
+// Hosted under a subpath, so a link that ignores the base path shows up.
+const rootRoute = createRootRoute()
+const router = createRouter({
+    routeTree: rootRoute.addChildren([
+        createRoute({ getParentRoute: () => rootRoute, path: '/settings/general' })
+    ]),
+    history: createMemoryHistory({ initialEntries: ['/hapi/'] }),
+    basepath: '/hapi'
+})
 
 beforeEach(() => {
     localStorage.clear()
@@ -43,7 +54,7 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLab
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const list = (shown: SessionSummary[]) => (
         <QueryClientProvider client={queryClient}>
-            <ToastProvider><I18nProvider>
+            <RouterContextProvider router={router as never}><ToastProvider><I18nProvider>
                 <SessionList
                     sessions={shown}
                     machineLabelsById={machineLabelsById}
@@ -56,7 +67,7 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLab
                     renderHeader={false}
                     api={{ aiSearchSessions, getAiSearchAgents } as unknown as ApiClient}
                 />
-            </I18nProvider></ToastProvider>
+            </I18nProvider></ToastProvider></RouterContextProvider>
         </QueryClientProvider>
     )
     const { rerender } = render(list(sessions))
@@ -251,7 +262,7 @@ describe('SessionList AI search', () => {
         })
         enterAiQuery()
         await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('nothing will be sent'))
-        expect(screen.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/general#ai-search')
+        expect(screen.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/hapi/settings/general#ai-search')
         expect(screen.queryByTestId('ai-search-ready')).not.toBeInTheDocument()
     })
 

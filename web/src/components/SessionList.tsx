@@ -6,6 +6,7 @@ import type { AiSessionSearchResponse, SessionContentSearchResponse, SessionSumm
 import { ApiError, type ApiClient } from '@/api/client'
 import { AI_SEARCH_MAX_QUERY_CHARACTERS, AI_SEARCH_PROVIDER_MISCONFIGURED, type AiSearchExpectedRanker } from '@hapi/protocol'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
+import { AiSearchSettingsLink } from '@/components/AiSearchSettingsLink'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
@@ -1803,13 +1804,12 @@ export function SessionListSearch(props: {
                         <div className="space-y-1.5">
                             <p>{t('sessions.search.ai.fueBody')}</p>
                             {props.canConfigureAiSearch ? (
-                                <a
-                                    href="/settings/general#ai-search"
+                                <AiSearchSettingsLink
                                     onClick={() => aiSearchFue.dismiss()}
-                                    className="inline-block font-medium text-[var(--app-link)] underline underline-offset-2"
+                                    className="inline-block font-medium"
                                 >
                                     {t('sessions.search.ai.changeLink')}
-                                </a>
+                                </AiSearchSettingsLink>
                             ) : null}
                         </div>
                     )}
@@ -6020,14 +6020,11 @@ export function SessionList(props: {
                             {props.isHubOwner && aiSearchAgentsQuery.data ? (
                                 <>
                                     {' '}
-                                    <a
-                                        href="/settings/general#ai-search"
-                                        className="whitespace-nowrap text-[var(--app-link)] underline underline-offset-2"
-                                    >
+                                    <AiSearchSettingsLink className="whitespace-nowrap">
                                         {t(aiSearchRanker
                                             ? 'sessions.search.ai.changeLink'
                                             : 'sessions.search.ai.setUpLink')}
-                                    </a>
+                                    </AiSearchSettingsLink>
                                 </>
                             ) : null}
                         </p>
