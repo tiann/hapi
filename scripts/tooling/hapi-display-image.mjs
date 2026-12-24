@@ -19,6 +19,8 @@
  */
 
 import { closeSync, openSync, readSync, readFileSync, lstatSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
@@ -206,11 +208,32 @@ if (!mcpUrl) {
     process.exit(5)
 }
 
+// The MCP endpoint requires the session credential. It may only go to loopback.
+const mcpTarget = new URL(mcpUrl)
+if (!['localhost', '127.0.0.1', '[::1]'].includes(mcpTarget.hostname)) {
+    console.error('session hapiMcpUrl is not a loopback URL')
+    process.exit(5)
+}
+const hapiHome = process.env.HAPI_HOME?.replace(/^~(?=[\\/]|$)/, homedir()) || join(homedir(), '.hapi')
+const mcpTokenPath = join(hapiHome, 'sessions', session.id, 'display-links.token')
+let mcpToken
+try {
+    mcpToken = readFileSync(mcpTokenPath, 'utf8').trim()
+} catch {
+    console.error(`cannot read the session credential ${mcpTokenPath} (run on the session's machine with the same HAPI_HOME)`)
+    process.exit(5)
+}
+
 console.error(`hapi-display-image: session=${session.id} mcp=${mcpUrl}`)
 
 const mediaTool = detectMediaTool(imagePath)
 const client = new Client({ name: 'hapi-display-image', version: '1.0.0' }, { capabilities: {} })
-const transport = new StreamableHTTPClientTransport(new URL(mcpUrl))
+const transport = new StreamableHTTPClientTransport(mcpTarget, {
+    requestInit: { headers: { Authorization: `Bearer ${mcpToken}` } },
+    // proxy: false - Bun otherwise honors HTTP_PROXY for loopback and would leak
+    // the credential to the proxy.
+    fetch: (url, init) => fetch(url, { ...init, redirect: 'error', proxy: false }),
+})
 await client.connect(transport)
 const result = await client.callTool({
     name: mediaTool,

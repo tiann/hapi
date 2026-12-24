@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
+import { execFile } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { promisify } from 'node:util'
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
@@ -1475,6 +1479,48 @@ describe('startHappyServer display_links', () => {
         expect((await request({ 'mcp-session-id': mcpSessionId }, 'tools/list')).status).toBe(401)
         expect((await request({ 'mcp-session-id': mcpSessionId, Authorization }, 'tools/list')).status).toBe(200)
     })
+
+    it('accepts the hapi-display-image.mjs shell fallback (#3091)', async () => {
+        sendAgentMessage = vi.fn()
+        const server = await startHappyServer({
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Media', path: '/tmp', flavor: 'claude' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+        } as unknown as ApiSessionClient, { enableLinkPr: false })
+        stopServer = server.stop
+        const hub = createServer((req, res) => {
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify(req.url === '/api/auth'
+                ? { token: 'jwt' }
+                : { session: { id: TEST_SESSION_ID, metadata: { hapiMcpUrl: server.url } } }))
+        })
+        await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve))
+        const root = await mkdtemp(join(tmpdir(), 'hapi-display-image-'))
+        const file = join(root, 'pixel.png')
+        writeFileSync(file, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+        // Bun's isolated linker installs the MCP SDK under cli/ only, so run a copy
+        // of the script where that install resolves.
+        const cliDir = join(import.meta.dirname, '../../..')
+        const script = join(root, 'hapi-display-image.mjs')
+        await copyFile(join(cliDir, '../scripts/tooling/hapi-display-image.mjs'), script)
+        await symlink(join(cliDir, 'node_modules'), join(root, 'node_modules'), 'junction')
+        try {
+            const { stdout } = await promisify(execFile)('bun', [script, file], {
+                env: {
+                    ...process.env,
+                    HAPI_HOST: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`,
+                    HAPI_SESSION_ID: TEST_SESSION_ID,
+                    CLI_API_TOKEN: 'test',
+                },
+            })
+            expect(JSON.parse(stdout).isError).not.toBe(true)
+            expect(sendAgentMessage).toHaveBeenCalledTimes(1)
+        } finally {
+            await new Promise((resolve) => hub.close(resolve))
+            await rm(root, { recursive: true, force: true })
+        }
+    }, 20_000)
 
     it('answers GET /display-links health before MCP dispatch (no paint, session id)', async () => {
         const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
