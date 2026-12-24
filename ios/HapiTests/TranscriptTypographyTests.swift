@@ -68,7 +68,7 @@ final class TranscriptTypographyTests: XCTestCase {
         host.view.layoutIfNeeded()
         func find(_ view: UIView) -> UICollectionView? {
             if let collection = view as? UICollectionView { return collection }
-            return view.subviews.lazy.compactMap(find).first
+            return view.subviews.firstMatchResult(find)
         }
         return (window, try XCTUnwrap(find(host.view)))
     }
@@ -126,7 +126,8 @@ final class TranscriptTypographyTests: XCTestCase {
     }
 
     private func attachDiagnosticTrace(_ samples: [[String: Any]], anchorID: String,
-                                       expectedOffset: CGFloat) {
+                                       expectedOffset: CGFloat,
+                                       name: String = "growing-text-deep-offset-diagnostics") {
         let record: [String: Any] = [
             "anchorID": anchorID,
             "expectedAnchorOffset": Double(expectedOffset),
@@ -138,9 +139,9 @@ final class TranscriptTypographyTests: XCTestCase {
         guard let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys, .prettyPrinted]) else {
             return
         }
-        print("HAPI_TRANSCRIPT_DIAGNOSTIC \(String(decoding: data, as: UTF8.self))")
+        // Attach the full trace before touching the simulator's console pipe.
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-        attachment.name = "growing-text-deep-offset-diagnostics"
+        attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
@@ -156,8 +157,17 @@ final class TranscriptTypographyTests: XCTestCase {
         let oldHeight = cell.frame.height
         let offset = cell.frame.minY - view.contentOffset.y
         driver.size = .xxxLarge
-        await settle { (driver.typography?.bodySize ?? 0) > 16 && cell.frame.height > oldHeight }
-        XCTAssertEqual(cell.frame.minY - view.contentOffset.y, offset, accuracy: 1)
+        let index = IndexPath(item: 25, section: 0)
+        await settle {
+            view.layoutIfNeeded()
+            return (driver.typography?.bodySize ?? 0) > 16
+                && view.indexPathsForVisibleItems.contains(index)
+                && (view.cellForItem(at: index)?.frame.height ?? 0) > oldHeight
+        }
+        // The previous cell reference may have been recycled during invalidation.
+        view.layoutIfNeeded()
+        let resized = try XCTUnwrap(view.cellForItem(at: index))
+        XCTAssertEqual(resized.frame.minY - view.contentOffset.y, offset, accuracy: 1)
         let typography = try XCTUnwrap(driver.typography)
         XCTAssertEqual(typography.inlineCodeSize / typography.bodySize, 15 / 16, accuracy: 0.001)
         let recycled = try await browse(view, index: 60)
@@ -172,11 +182,18 @@ final class TranscriptTypographyTests: XCTestCase {
         driver.size = .accessibility5
         driver.weight = .bold
         await settle { (driver.typography?.bodySize ?? 0) > 40 && driver.typography?.boldText == true }
+        try await waitAtLeast("accessibility5-bottom", .zero) {
+            abs(view.contentOffset.y - (view.contentSize.height - view.bounds.height)) <= 1
+                && (view.cellForItem(at: IndexPath(item: 79, section: 0))?.frame.height ?? 0) > 500
+        }
         XCTAssertEqual(view.contentOffset.y, view.contentSize.height - view.bounds.height, accuracy: 1)
         let cell = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 79, section: 0)))
         XCTAssertGreaterThan(cell.frame.height, 500)
         driver.size = .large
         await settle { driver.typography?.bodySize == 16 }
+        try await waitAtLeast("large-bottom", .zero) {
+            abs(view.contentOffset.y - (view.contentSize.height - view.bounds.height)) <= 1
+        }
         XCTAssertEqual(view.contentOffset.y, view.contentSize.height - view.bounds.height, accuracy: 1)
     }
 
@@ -187,12 +204,46 @@ final class TranscriptTypographyTests: XCTestCase {
         defer { window.isHidden = true }
         await settle { driver.layouts.contains(0) }
         let cell = try await browse(view, index: 25)
+        let oldHeight = cell.frame.height
+        let index = IndexPath(item: 25, section: 0)
         view.contentOffset.y = cell.frame.minY + 400
         view.layoutIfNeeded()
         await settle()
+        let anchorID = "25"
+        var diagnostics: [[String: Any]] = []
+        diagnostics.append(diagnosticSample(anchorID: anchorID, driver: driver, view: view,
+                                            phase: "before-typography-change", elapsedMilliseconds: 0))
+        defer {
+            attachDiagnosticTrace(diagnostics, anchorID: anchorID, expectedOffset: 1,
+                                  name: "shrinking-text-clamp-diagnostics")
+        }
+        let elapsedStart = ProcessInfo.processInfo.systemUptime
+        var clampMilliseconds: Int?
         driver.size = .large
-        await settle { driver.typography?.bodySize == 16 }
-        let resized = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 25, section: 0)))
+        // A first, intermediate self-sizing pass can already be shorter than the old
+        // row before the final measurement applies the clamp. Wait (same 2-second
+        // bound) for the measured row to end at the viewport top; the assertion below
+        // is unchanged and still fails if the clamp never happens.
+        await settle {
+            view.layoutIfNeeded()
+            diagnostics.append(diagnosticSample(
+                anchorID: anchorID, driver: driver, view: view, phase: "wait-for-clamp",
+                elapsedMilliseconds: elapsedMilliseconds(since: elapsedStart)
+            ))
+            guard let updated = view.cellForItem(at: index) else { return false }
+            let clamped = driver.typography?.bodySize == 16 && updated.frame.height < oldHeight
+                && abs(updated.frame.maxY - view.contentOffset.y - 1) <= 1
+            if clamped { clampMilliseconds = elapsedMilliseconds(since: elapsedStart) }
+            return clamped
+        }
+        // How long the product took to clamp after the type size changed (CI collects it).
+        print("CLAMP_WAIT ms=\(clampMilliseconds.map { String($0) } ?? "timeout")")
+        view.layoutIfNeeded()
+        let resized = try XCTUnwrap(view.cellForItem(at: index))
+        diagnostics.append(diagnosticSample(
+            anchorID: anchorID, driver: driver, view: view, phase: "assertion",
+            elapsedMilliseconds: elapsedMilliseconds(since: elapsedStart)
+        ))
         XCTAssertEqual(resized.frame.maxY - view.contentOffset.y, 1, accuracy: 1)
     }
 
@@ -273,12 +324,14 @@ final class TranscriptTypographyTests: XCTestCase {
         for width: CGFloat in [1024, 768, 507, 320] {
             driver.width = width
             await settle {
+                view.layoutIfNeeded()
                 guard let frame = view.cellForItem(at: IndexPath(item: 25, section: 0))?.frame else { return false }
                 return abs(view.bounds.width - width) < 1
                     && abs(frame.width - HapiReadingLayout.contentWidth(in: width)) < 1
                     && abs(frame.midX - width / 2) < 1
                     && abs(frame.minY - view.contentOffset.y - offset) < 1
             }
+            view.layoutIfNeeded()
             let frame = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 25, section: 0))).frame
             XCTAssertEqual(frame.width, HapiReadingLayout.contentWidth(in: width), accuracy: 1)
             XCTAssertEqual(frame.midX, width / 2, accuracy: 1)
@@ -286,6 +339,7 @@ final class TranscriptTypographyTests: XCTestCase {
         }
         driver.weight = .bold
         await settle { driver.typography?.boldText == true }
+        view.layoutIfNeeded()
         let frame = try XCTUnwrap(view.cellForItem(at: IndexPath(item: 25, section: 0))).frame
         XCTAssertEqual(frame.minY - view.contentOffset.y, offset, accuracy: 1)
     }

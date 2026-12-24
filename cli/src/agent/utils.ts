@@ -1,8 +1,13 @@
-import { isObject } from '@hapi/protocol';
+import { isObject, redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol';
 import type { PermissionRequest } from './types';
 
 export function deriveToolInput(request: PermissionRequest): unknown {
     return request.rawInput !== undefined ? request.rawInput : request.rawOutput ?? null;
+}
+
+/** Whitelist HAPI display_links tool input before agentState / hub persistence. */
+export function sanitizePermissionToolInput(toolName: string, input: unknown): unknown {
+    return shouldRedactDisplayLinksToolInput(toolName) ? redactDisplayLinksToolInput(input) : input;
 }
 
 type ToolNameSource = 'title' | 'raw_input_name' | 'raw_input_tool' | 'kind' | 'default';

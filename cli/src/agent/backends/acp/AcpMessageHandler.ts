@@ -3,12 +3,16 @@ import { logger } from '@/ui/logger';
 import type { AgentMessage, PlanItem } from '@/agent/types';
 import { registerGeneratedImageFromAcpBlock } from '@/modules/common/generatedImages';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
-import { asString, isObject } from '@hapi/protocol';
+import { asString, isObject, redactDisplayLinksToolInput, shouldRedactDisplayLinksToolInput } from '@hapi/protocol';
 import { extractNotifySummary } from '@hapi/protocol/messages';
 import { canonicalizeDiffToolInput, deriveToolNameWithSource, isPlaceholderToolName } from '@/agent/utils';
 import { parseRateLimitText } from '@/agent/rateLimitParser';
 import { isInternalEventJson } from '@/agent/internalEventFilter';
 import { ACP_SESSION_UPDATE_TYPES } from './constants';
+
+function redactIfDisplayLinks(name: string, input: unknown): unknown {
+    return shouldRedactDisplayLinksToolInput(name) ? redactDisplayLinksToolInput(input) : input;
+}
 
 function normalizeStatus(status: unknown): 'pending' | 'in_progress' | 'completed' | 'failed' {
     if (status === 'in_progress' || status === 'completed' || status === 'failed') {
@@ -1028,6 +1032,7 @@ export class AcpMessageHandler {
             name = canonical.name;
             input = canonical.input;
         }
+        input = redactIfDisplayLinks(name, input);
 
         this.toolCalls.set(toolCallId, { name, input });
 
@@ -1073,6 +1078,7 @@ export class AcpMessageHandler {
                 name = canonical.name;
                 input = canonical.input;
             }
+            input = redactIfDisplayLinks(name, input);
             this.toolCalls.set(toolCallId, { name, input });
             this.onMessage({
                 type: 'tool_call',
@@ -1108,7 +1114,7 @@ export class AcpMessageHandler {
                         const derivedName = deriveToolNameFromUpdate(update);
                         name = this.selectToolNameForUpdate(existing.name ?? null, derivedName);
                     }
-                    input = nextInput;
+                    input = redactIfDisplayLinks(name, nextInput);
                     this.toolCalls.set(toolCallId, { name, input });
                     rederived = true;
                 }

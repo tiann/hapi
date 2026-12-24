@@ -177,6 +177,139 @@ describe('reduceTimeline', () => {
         expect((events[0] as any).event.message).toBe('Background command stopped')
     })
 
+    function backgroundCall(createdAt: number): TracedMessage {
+        return {
+            id: `msg-call-${createdAt}`,
+            localId: null,
+            createdAt,
+            role: 'agent',
+            content: [{
+                type: 'tool-call',
+                id: 'call-bg',
+                name: 'Bash',
+                input: { command: 'sleep 30' },
+                description: null,
+                uuid: `u-call-${createdAt}`,
+                parentUUID: null
+            }],
+            isSidechain: false
+        } as unknown as TracedMessage
+    }
+
+    function backgroundResult(
+        content: string,
+        background: unknown,
+        createdAt: number,
+        options?: { isError?: boolean; agentTimestamp?: number | null }
+    ): TracedMessage {
+        return {
+            id: `msg-result-${createdAt}`,
+            localId: null,
+            createdAt,
+            ...(options?.agentTimestamp !== undefined ? { agentTimestamp: options.agentTimestamp } : {}),
+            role: 'agent',
+            content: [{
+                type: 'tool-result',
+                tool_use_id: 'call-bg',
+                content,
+                is_error: options?.isError ?? false,
+                uuid: `u-result-${createdAt}`,
+                parentUUID: null,
+                ...(background === undefined ? {} : { background })
+            }],
+            isSidechain: false
+        } as unknown as TracedMessage
+    }
+
+    function backgroundCard(messages: TracedMessage[]) {
+        const { blocks } = reduceTimeline(messages, makeContext())
+        return blocks.find((block) => block.kind === 'tool-call') as Extract<typeof blocks[number], { kind: 'tool-call' }>
+    }
+
+    it('replaces the Claude launch text with the completion summary on success and failure', () => {
+        const start = { moment: 'start', terminal: { status: 'running' } }
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const succeeded = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('Command running in background with ID: bash_1', start, 1_700_000_001_000),
+            backgroundResult('Background command "bun test" completed (exit code 0)', complete, 1_700_000_010_000)
+        ])
+
+        expect(succeeded.tool.state).toBe('completed')
+        expect(succeeded.tool.result).toBe('Background command "bun test" completed (exit code 0)')
+        expect(succeeded.tool.background).toEqual(complete)
+
+        const failedRef = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 1 }
+        }
+        const failed = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('Command running in background with ID: bash_2', start, 1_700_000_001_000),
+            backgroundResult(
+                'Background command "Spawn two research jobs and wait" failed with exit code 1',
+                failedRef,
+                1_700_000_010_000,
+                { isError: true }
+            )
+        ])
+
+        expect(failed.tool.state).toBe('error')
+        expect(failed.tool.result).toBe('Background command "Spawn two research jobs and wait" failed with exit code 1')
+        expect(failed.tool.background).toEqual(failedRef)
+    })
+
+    it('replaces an agy placeholder with the completion output', () => {
+        const start = { moment: 'start', terminal: { status: 'running' } }
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const card = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('Running in the background. The result appears when agy reports it.', start, 1_700_000_001_000),
+            backgroundResult('done', complete, 1_700_000_010_000)
+        ])
+
+        expect(card.tool.result).toBe('done')
+        expect(card.tool.background).toEqual(complete)
+    })
+
+    it('does not let a replayed start result overwrite a completed result or its completion time', () => {
+        const complete = {
+            moment: 'complete', terminal: { status: 'exited', exitCode: 0 }
+        }
+        const stale = { moment: 'start', terminal: { status: 'running' } }
+        const card = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('done', complete, 1_700_000_005_000),
+            backgroundResult('Running in the background.', stale, 1_700_000_009_000)
+        ])
+
+        expect(card.tool.result).toBe('done')
+        expect(card.tool.completedAt).toBe(1_700_000_005_000)
+        expect(card.tool.background).toEqual(complete)
+    })
+
+    it('keeps error state and execCompletedAt when a late start arrives after completion', () => {
+        const failed = { moment: 'complete', terminal: { status: 'exited', exitCode: 1 } }
+        const start = { moment: 'start', terminal: { status: 'running' } }
+        const card = backgroundCard([
+            backgroundCall(1_700_000_000_000),
+            backgroundResult('failed output', failed, 1_700_000_005_000, { isError: true }),
+            backgroundResult('Command running in background with ID: bash_1', start, 1_700_000_009_000, {
+                isError: false,
+                agentTimestamp: 1_700_000_001_000
+            })
+        ])
+
+        expect(card.tool.state).toBe('error')
+        expect(card.tool.result).toBe('failed output')
+        expect(card.tool.completedAt).toBe(1_700_000_005_000)
+        expect(card.tool.execCompletedAt).toBeNull()
+        expect(card.tool.background).toEqual(failed)
+    })
+
     it('suppresses sentinel reply to task-notification (summary path)', () => {
         const notifMsg: TracedMessage = {
             id: 'msg-notif',
@@ -1956,6 +2089,32 @@ describe('reduceTimeline', () => {
             summary: 'Inspect README',
             activity: 'Completed: ok'
         })
+    })
+
+    it('renders display-links agent content as a dedicated timeline block', () => {
+        const href = 'https://github.com/tia' + 'nn' + '/hapi/issues/1516'
+        const { blocks } = reduceTimeline([
+            {
+                id: 'msg-links',
+                localId: null,
+                createdAt: 1_700_000_000_000,
+                role: 'agent',
+                content: [{
+                    type: 'display-links',
+                    urls: [{ href, title: 'Issue 1516' }],
+                    uuid: 'u-links',
+                    parentUUID: null
+                }],
+                isSidechain: false
+            } as TracedMessage
+        ], makeContext())
+
+        expect(blocks).toHaveLength(1)
+        expect(blocks[0]).toMatchObject({
+            kind: 'display-links',
+            urls: [{ href: 'https://github.com/tiann/hapi/issues/1516', title: 'Issue 1516' }]
+        })
+        expect(blocks[0].kind).not.toBe('user-text')
     })
 })
 

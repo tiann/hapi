@@ -1267,13 +1267,18 @@ describe('session model', () => {
             type: 'system',
             subtype: 'background_tasks_changed',
             uuid: `snapshot-${taskIds.length}`,
-            tasks: taskIds.map((task_id) => ({ task_id, task_type: 'local_bash', description: `run ${task_id}` }))
+            tasks: taskIds.map((task_id) => ({
+                task_id,
+                task_type: 'local_bash',
+                description: `run ${task_id}`,
+                ...(task_id === 'b1' ? { callId: 'call-1' } : {})
+            }))
         })
 
         snapshot(['b1', 'b2'])
         expect(cache.getSession(session.id)?.backgroundTaskCount).toBe(2)
         expect(cache.getSession(session.id)?.backgroundTasks).toEqual([
-            { id: 'b1', type: 'local_bash', description: 'run b1' },
+            { id: 'b1', type: 'local_bash', description: 'run b1', callId: 'call-1' },
             { id: 'b2', type: 'local_bash', description: 'run b2' }
         ])
 
@@ -1297,6 +1302,10 @@ describe('session model', () => {
             .map((event) => (event as { data?: { backgroundTaskCount?: number } }).data?.backgroundTaskCount)
             .filter((count) => count !== undefined)
         ).toEqual([2, 0])
+        expect(events
+            .filter((event) => event.type === 'session-updated' && event.sessionId === session.id)
+            .flatMap((event) => (event as { data?: { backgroundTasks?: unknown[] } }).data?.backgroundTasks ?? [])
+        ).toContainEqual({ id: 'b1', type: 'local_bash', description: 'run b1', callId: 'call-1' })
     })
 
     it('records activity only for the first messages-consumed transition while retaining duplicate acknowledgements', () => {

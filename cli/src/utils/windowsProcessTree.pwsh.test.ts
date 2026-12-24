@@ -81,6 +81,23 @@ ${windowsProcessTreeCimCommand(1234)}
         expect(result.stdout.trim()).toBe('OK:4000,3000,2000,1234')
     })
 
+    it('drops a parent-child link when the apparent parent started after the child (reused parent PID)', () => {
+        const mock = `
+function Get-CimInstance {
+  param($ClassName, $Filter)
+  [pscustomobject]@{ ProcessId = 1234; ParentProcessId = 0; CreationDate = [datetime]'2026-12-13T10:00:05Z' }
+  [pscustomobject]@{ ProcessId = 2000; ParentProcessId = 1234; CreationDate = [datetime]'2026-12-13T10:00:01Z' }
+  [pscustomobject]@{ ProcessId = 3000; ParentProcessId = 1234; CreationDate = [datetime]'2026-12-13T10:00:06Z' }
+  [pscustomobject]@{ ProcessId = 4000; ParentProcessId = 2000; CreationDate = [datetime]'2026-12-13T10:00:07Z' }
+  [pscustomobject]@{ ProcessId = $PID; ParentProcessId = 0; CreationDate = [datetime]'2026-12-13T10:00:08Z' }
+}
+${windowsProcessTreeCimCommand(1234)}
+`
+        const result = runPwsh(mock)
+        expect(result.status).toBe(0)
+        expect(result.stdout.trim()).toBe('OK:3000,1234')
+    })
+
     it('emits OK:root alone when the mocked tree has no children', () => {
         const mock = `
 function Get-CimInstance {
