@@ -1045,11 +1045,19 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 const message = error instanceof Error ? error.message : String(error)
                 logger.warn('[museai-acp] operating mode apply failed', { message })
                 if (!resumed) {
-                    // The switch never took effect on a fresh session, so the
-                    // adapter is still on its guaranteed default — do not show
-                    // a mode HAPI never confirmed was applied.
-                    this.currentOperatingMode = 'cloud_muse'
-                    this.session.setOperatingMode('cloud_muse')
+                    // The switch never took effect, so the adapter is still
+                    // on its guaranteed default for THIS launch — which is
+                    // `mode` itself, not universally cloud_muse: an explicit
+                    // non-cloud_muse request already set MUSEAI_MODE on the
+                    // spawned child's own env before this RPC ever ran (see
+                    // museaiAcpBackend.ts), so the child's actual starting
+                    // mode is `mode`. (By elimination `mode` is always
+                    // 'local_coding' here — the only other value, cloud_muse,
+                    // is handled by the no-RPC branch above and never reaches
+                    // this catch.) Do not show a mode that was never applied
+                    // AND never the adapter's own starting state either.
+                    this.currentOperatingMode = mode
+                    this.session.setOperatingMode(mode)
                 } else {
                     // Prefer the adapter's own report of its current mode —
                     // but only when it differs from the mode that was just

@@ -1,0 +1,120 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MessageQueue2 } from '@/utils/MessageQueue2'
+import type { MuseaiMode } from './types'
+
+const harness = vi.hoisted(() => ({
+    backend: null as Record<string, ReturnType<typeof vi.fn>> | null,
+    createCalls: [] as Array<{ opts?: { operatingMode?: string } }>,
+    setModeCalls: [] as Array<{ sessionId: string; mode: string }>,
+    setModeError: null as Error | null,
+    modeOption: null as { currentValue?: string } | null
+}))
+
+vi.mock('./utils/museaiAcpBackend', () => ({
+    createMuseaiBackend: vi.fn((_env?: unknown, opts?: { operatingMode?: string }) => {
+        harness.createCalls.push({ opts })
+        const backend = {
+            initialize: vi.fn(async () => {}),
+            newSession: vi.fn(async () => 'museai-session-1'),
+            loadSession: vi.fn(async () => { throw new Error('not used in this test') }),
+            resumeSession: vi.fn(async () => { throw new Error('not used in this test') }),
+            supportsSessionResume: vi.fn(() => false),
+            suppressUpdatesDuring: vi.fn(async (fn: () => Promise<unknown>) => fn()),
+            setMode: vi.fn(async (sessionId: string, mode: string) => {
+                harness.setModeCalls.push({ sessionId, mode })
+                if (harness.setModeError) throw harness.setModeError
+            }),
+            getConfigOptionByCategory: vi.fn((_sessionId: string, category: string) =>
+                category === 'mode' ? harness.modeOption : null),
+            getSessionModelsMetadata: vi.fn(() => null),
+            setConfigOption: vi.fn(async () => ({})),
+            onStderrError: vi.fn(),
+            onPermissionRequest: vi.fn(),
+            prompt: vi.fn(async () => {}),
+            cancelPrompt: vi.fn(async () => {}),
+            supportsImagePrompts: vi.fn(() => false),
+            disconnect: vi.fn(async () => {})
+        }
+        harness.backend = backend
+        return backend
+    })
+}))
+
+vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
+    buildHapiMcpBridge: vi.fn(async () => ({
+        server: { url: 'http://127.0.0.1:0/mcp', stop: vi.fn() },
+        mcpServers: {}
+    }))
+}))
+
+vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
+    AcpPermissionHandler: class {
+        async cancelAll(): Promise<void> {}
+    }
+}))
+
+vi.mock('@/ui/ink/RemoteModeDisplay', () => ({ RemoteModeDisplay: () => null }))
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
+
+import { MuseaiRemoteLauncher } from './museaiRemoteLauncher'
+
+function createSession() {
+    const queue = new MessageQueue2<MuseaiMode>((mode) => JSON.stringify(mode))
+    queue.close()
+    const session = {
+        path: '/tmp/museai-test',
+        logPath: '/tmp/museai-test/hapi.log',
+        client: {
+            rpcHandlerManager: { registerHandler: vi.fn() },
+            updateMetadata: vi.fn((fn: (metadata: unknown) => unknown) => fn({})),
+            flushMetadata: vi.fn(async () => true)
+        },
+        queue,
+        sessionId: null as string | null,
+        onSessionFound: vi.fn(),
+        getPermissionMode: (): string | undefined => 'default',
+        onThinkingChange: vi.fn(),
+        sendAgentMessage: vi.fn(),
+        sendSessionEvent: vi.fn(),
+        setOperatingMode: vi.fn(),
+        pushKeepAlive: vi.fn()
+    }
+    return session
+}
+
+describe('MuseaiRemoteLauncher', () => {
+    afterEach(() => {
+        harness.backend = null
+        harness.createCalls = []
+        harness.setModeCalls = []
+        harness.setModeError = null
+        harness.modeOption = null
+    })
+
+    it('publishes the explicitly-requested mode, not a hardcoded cloud_muse, when setMode fails on a fresh local_coding launch', async () => {
+        // Regression: a fresh launch with an explicit local_coding request
+        // passes MUSEAI_MODE=local_coding to the spawned child (see
+        // museaiAcpBackend.ts), so the adapter's actual starting mode for
+        // THIS launch is local_coding, not the universal cloud_muse default.
+        // If the confirming setMode RPC then fails, the launcher must not
+        // overwrite that with a hardcoded cloud_muse it never observed.
+        harness.setModeError = new Error('RPC timeout')
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {
+            operatingMode: 'local_coding',
+            explicitOperatingMode: 'local_coding'
+        })
+        await launcher.launch()
+        expect(harness.setModeCalls).toEqual([{ sessionId: 'museai-session-1', mode: 'local_coding' }])
+        expect(session.setOperatingMode).toHaveBeenCalledWith('local_coding')
+        expect(session.setOperatingMode).not.toHaveBeenCalledWith('cloud_muse')
+    })
+
+    it('publishes cloud_muse with no RPC when no explicit mode is requested on a fresh launch', async () => {
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        await launcher.launch()
+        expect(harness.setModeCalls).toEqual([])
+        expect(session.setOperatingMode).toHaveBeenCalledWith('cloud_muse')
+    })
+})
