@@ -225,7 +225,8 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
             resolveSessionAccess: () => ({ ok: true, value: stored }),
             emitAccessError() {},
             onWebappEvent: (event) => engine.handleRealtimeEvent(event as SyncEvent),
-            onPromptDelivered: (sid, at) => engine.clearSessionLastNotifyOnDelivery(sid, at)
+            onSessionAlive: (payload) => engine.handleSessionAlive(payload),
+            onPromptDelivered: (sid, at, steered) => engine.handlePromptDelivered(sid, at, steered)
         })
         return { store, engine, session, socket }
     }
@@ -282,6 +283,49 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         sendFooter(socket, session.id, 'blocked', runnerNow - 20_000)
 
         expect(engine.getSession(session.id)?.lastNotify ?? null).toBeNull()
+    })
+
+    it('starts the turn of a prompt that waited out the previous turn when it is delivered', async () => {
+        const { store, engine, session, socket } = await wire('socket-waiting-prompt')
+        const alive = (thinking: boolean) => socket.trigger('session-alive', { sid: session.id, time: Date.now(), thinking })
+        store.messages.addMessage(
+            session.id,
+            { role: 'user', content: { type: 'text', text: 'later' } },
+            'scheduled-1',
+            Date.now() - 1_000
+        )
+
+        alive(true)
+        expect(engine.getSession(session.id)?.activeTurnStartedAt).toBeNull()
+        alive(false)
+        socket.trigger('messages-consumed', { sid: session.id, localIds: ['scheduled-1'] })
+        alive(true)
+
+        const delivered = store.messages.getMessages(session.id).find((message) => message.localId === 'scheduled-1')
+        expect(delivered?.invokedAt).toBeNumber()
+        expect(engine.getSession(session.id)?.activeTurnStartedAt).toBe(delivered!.invokedAt)
+
+        // The next turn has no prompt of its own, so it must not reuse this one.
+        alive(false)
+        alive(true)
+        expect(engine.getSession(session.id)?.activeTurnStartedAt).toBeNull()
+    })
+
+    it('starts the turn when the agent confirms its prompt after it began thinking, but not for a steer', async () => {
+        const { engine, session, socket } = await wire('socket-late-confirmation')
+        const consume = (localId: string, steered: boolean) => {
+            socket.trigger('message', {
+                sid: session.id, localId, message: { role: 'user', content: { type: 'text', text: 'hi' } }
+            })
+            socket.trigger('messages-consumed', { sid: session.id, localIds: [localId], steered })
+        }
+        socket.trigger('session-alive', { sid: session.id, time: Date.now(), thinking: true })
+
+        consume('steer-1', true)
+        expect(engine.getSession(session.id)?.activeTurnStartedAt).toBeNull()
+
+        consume('prompt-1', false)
+        expect(engine.getSession(session.id)?.activeTurnStartedAt).toBeNumber()
     })
 })
 

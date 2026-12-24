@@ -296,6 +296,8 @@ export function ImagePreview(props: {
         if (!viewerOpen) return
 
         const handleKeyDown = (event: KeyboardEvent) => {
+            // Modified keys belong to the browser, such as Ctrl/Cmd +/-/0 page zoom.
+            if (event.ctrlKey || event.metaKey) return
             if (event.key === 'Escape') {
                 closeViewer()
             }
@@ -477,6 +479,7 @@ export function ImagePreview(props: {
                     </div>
                     <div
                         className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden active:cursor-grabbing"
+                        data-wheel-zoom
                         onWheel={handleWheel}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}
