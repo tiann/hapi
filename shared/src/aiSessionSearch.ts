@@ -353,16 +353,30 @@ function jsonObjectCandidates(raw: string): string[] {
     return [raw.trim(), braced(raw), braced(fenced)].filter(Boolean)
 }
 
-const RawAiSearchModelOutputSchema = z.object({
-    results: z.array(z.object({
-        sessionId: z.string().min(1),
-        // Models fill unused fields with null or "". An unusable value counts
-        // as absent, so it cannot discard the other ranked sessions.
-        messageId: z.string().optional().catch(undefined),
-        score: z.number().optional().catch(undefined),
-        reason: z.string().optional().catch(undefined)
-    }))
+const RawAiSearchModelOutputSchema = z.object({ results: z.array(z.unknown()) })
+
+const RawAiSearchModelRowSchema = z.object({
+    sessionId: z.string().trim().min(1),
+    // Models fill unused fields with null or "". An unusable value counts as
+    // absent, so it cannot discard the ranked session.
+    messageId: z.string().optional().catch(undefined),
+    score: z.number().optional().catch(undefined),
+    reason: z.string().optional().catch(undefined)
 })
+
+/**
+ * The usable rows of one reply. A malformed row is skipped, but a reply with
+ * nothing except malformed rows is invalid rather than an empty result.
+ */
+function parseAiSearchModelRows(value: unknown): z.infer<typeof RawAiSearchModelRowSchema>[] | null {
+    const envelope = RawAiSearchModelOutputSchema.safeParse(value)
+    if (!envelope.success) return null
+    const rows = envelope.data.results.flatMap((row) => {
+        const parsed = RawAiSearchModelRowSchema.safeParse(row)
+        return parsed.success ? [parsed.data] : []
+    })
+    return rows.length > 0 || envelope.data.results.length === 0 ? rows : null
+}
 
 /**
  * Parse and strictly validate the AI ranker's JSON output against the exact
@@ -374,14 +388,11 @@ export function parseAiSearchModelResponse(
     allowedMessageIdsBySession: ReadonlyMap<string, ReadonlySet<string>>,
     maxResults: number
 ): ParsedAiSearchResult[] | null {
-    let rows: z.infer<typeof RawAiSearchModelOutputSchema>['results'] | null = null
+    let rows: ReturnType<typeof parseAiSearchModelRows> = null
     for (const jsonText of jsonObjectCandidates(raw)) {
         try {
-            const parsed = RawAiSearchModelOutputSchema.safeParse(JSON.parse(jsonText))
-            if (parsed.success) {
-                rows = parsed.data.results
-                break
-            }
+            rows = parseAiSearchModelRows(JSON.parse(jsonText))
+            if (rows) break
         } catch {
             // Not JSON; try the next candidate.
         }
@@ -392,7 +403,7 @@ export function parseAiSearchModelResponse(
     const output: ParsedAiSearchResult[] = []
     for (const item of rows) {
         if (output.length >= maxResults) break
-        const sessionId = item.sessionId.trim()
+        const sessionId = item.sessionId
         if (!allowedSessionIds.has(sessionId) || seen.has(sessionId)) continue
         seen.add(sessionId)
 

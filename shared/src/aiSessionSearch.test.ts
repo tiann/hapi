@@ -92,6 +92,18 @@ describe('aiSessionSearch shared helpers', () => {
         ])
     })
 
+    it('skips malformed rows but rejects a reply with no usable row', () => {
+        const malformed = [{ sessionId: null }, { sessionId: ' ' }, { score: 0.9 }, null, 'sess-1']
+        const parse = (results: unknown[]) =>
+            parseAiSearchModelResponse(JSON.stringify({ results }), new Set(['sess-1']), new Map(), 10)
+
+        expect(parse([...malformed, { sessionId: 'sess-1', score: 0.9, reason: 'valid' }])).toEqual([
+            { sessionId: 'sess-1', score: 0.9, reason: 'valid' }
+        ])
+        expect(parse(malformed)).toBeNull()
+        expect(parse([])).toEqual([])
+    })
+
     it('returns null on non-JSON responses', () => {
         // A reason may quote a fence, with or without an outer one.
         const quoted = JSON.stringify({
