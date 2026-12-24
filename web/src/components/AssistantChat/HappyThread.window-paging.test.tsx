@@ -1369,6 +1369,35 @@ describe('jumping to an outline entry', () => {
         expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
         expect(thread.topRow()).toBe('m14')
     })
+
+    it.each<[string, (viewport: HTMLElement) => void]>([
+        ['Page Down', (viewport) => fireEvent.keyDown(viewport, { key: 'PageDown' })],
+        ['End', (viewport) => fireEvent.keyDown(viewport, { key: 'End' })],
+        ['Shift and Space', (viewport) => fireEvent.keyDown(viewport, { key: ' ', shiftKey: true })]
+    ])('keeps the reader position after an outline jump when %s cancels the realignment', async (_, gesture) => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')] })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await settle(50)
+        expect(thread.topRow()).toBe('m3')
+
+        thread.scrollTo(700)
+        gesture(thread.viewport)
+        await settle(2_000)
+        expect(thread.topRow()).toBe('m8')
+    })
+
+    it('keeps the outline realignment when Space activates a focused button', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')] })
+        fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+        await settle(50)
+        expect(thread.topRow()).toBe('m3')
+
+        thread.scrollTo(700)
+        const button = thread.viewport.appendChild(document.createElement('button'))
+        fireEvent.keyDown(button, { key: ' ' })
+        await settle(2_000)
+        expect(thread.topRow()).toBe('m3')
+    })
 })
 
 describe('jumping to a search hit while a forward page is in flight', () => {

@@ -1774,9 +1774,17 @@ export function HappyThread(props: {
             }
             if (DOWNWARD_SCROLL_KEYS.has(event.key)) {
                 // Space also activates the focused control, and scrolls up with Shift.
-                const scrollsDown = event.key !== ' '
-                    || (!event.shiftKey && !(target instanceof Element && target.closest('button, a, summary, select, [role="button"]')))
-                if (scrollsDown) retryForwardPageAtEnd()
+                const isSpace = event.key === ' '
+                const onFocusedControl = isSpace
+                    && target instanceof Element
+                    && target.closest('button, a, summary, select, [role="button"]') !== null
+                const scrollsDown = !isSpace || (!event.shiftKey && !onFocusedControl)
+                if (scrollsDown) {
+                    cancelSearchRecentering()
+                    retryForwardPageAtEnd()
+                } else if (isSpace && event.shiftKey && !onFocusedControl) {
+                    cancelSearchRecentering()
+                }
                 return
             }
             if (!UPWARD_SCROLL_KEYS.has(event.key)) return
