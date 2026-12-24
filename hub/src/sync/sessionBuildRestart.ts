@@ -11,8 +11,8 @@ const QUIET_MS = 60_000
  * not come back stays archived, and the operator can reopen it.
  */
 export class SessionBuildRestarter {
-    /** Session id → since when it could have been restarted. */
-    private readonly quietSince = new Map<string, number>()
+    /** Session id → since when it could have been restarted on this runner build. */
+    private readonly quiet = new Map<string, { build: string; since: number }>()
     /** Machines with a restart under way. */
     private readonly running = new Set<string>()
     /** Each session gets one restart per runner build, so that nothing can loop. */
@@ -34,12 +34,13 @@ export class SessionBuildRestarter {
         for (const session of this.deps.getSessions()) {
             const machine = this.outdatedOn(session)
             if (!machine || !this.deps.canRestart(session)) {
-                this.quietSince.delete(session.id)
+                this.quiet.delete(session.id)
                 continue
             }
-            const since = this.quietSince.get(session.id) ?? now
-            this.quietSince.set(session.id, since)
             const build = `${machine.id}:${machine.metadata?.startedCliMtimeMs}`
+            const known = this.quiet.get(session.id)
+            const since = known?.build === build ? known.since : now
+            this.quiet.set(session.id, { build, since })
             const attempt = `${session.id}:${build}`
             if (now - since < QUIET_MS || this.running.has(machine.id) || this.failed.has(build) || this.tried.has(attempt)) continue
             this.tried.add(attempt)

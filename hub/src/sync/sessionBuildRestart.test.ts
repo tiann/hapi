@@ -197,6 +197,17 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         expect(world.processes.get('a')).toBe(NEW)
     })
 
+    it('waits the full minute again after another upgrade', async () => {
+        world.session('a')
+        await world.pass(50)
+        world.machine('m1', NEW + 1)
+        expect(world.engine.getMachine('m1')?.metadata?.startedCliMtimeMs).toBe(NEW + 1)
+        await world.pass(55)
+        expect(world.calls).toEqual([])
+        await world.pass(10)
+        expect(world.calls).toEqual(['stop:a', 'start:a'])
+    })
+
     it('does not loop when a session comes back on another build', async () => {
         world.session('a')
         world.spawnBuild = NEW + 1
