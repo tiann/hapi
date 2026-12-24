@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
@@ -216,6 +216,65 @@ describe('shared history projection', () => {
             await projection.history({ turns: [{ id: 'turn-1', status: 'completed', items: [item] }] });
             expect(send.mock.calls[0]?.[0]).toMatchObject({ imageId: expectedContentId });
             expect((await resolveGeneratedImage(expectedContentId, 'upgrade-session'))?.content).toEqual(originalBytes);
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('never evicts other snapshots to restore a published image, but does for a new one', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-full-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-full-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('full-session');
+            const cache = join(directory, 'generated-media');
+            await mkdir(cache);
+            const others = Array.from({ length: 200 }, (_, index) => `${index.toString(16).padStart(64, '0')}.bin`);
+            await Promise.all(others.map(name => writeFile(join(cache, name), 'x')));
+            const snapshots = async () => (await readdir(cache)).filter(name => name.endsWith('.bin')).sort();
+
+            const path = join(directory, 'shot.png');
+            const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+            await writeFile(path, bytes);
+            const { rows, send, session } = imageHub('full-session');
+            const projection = new SharedCodexProjection(session, 'thread', async () => {});
+            const legacyId = createHash('sha256').update('thread:turn-1:view-old:viewed_image').digest('hex');
+            const publishedId = createHash('sha256').update(legacyId).update(bytes).digest('hex');
+            rows.set('codex:thread:turn-1:view-old:viewed_image', publishedId);
+            const replay = { turns: [{ id: 'turn-1', status: 'completed', items: [{ type: 'imageView', id: 'view-old', path }] }] };
+
+            await projection.history(replay);
+            await flushGeneratedImageDiskWritesForTesting();
+            expect(await snapshots()).toEqual(others);
+            expect((await resolveGeneratedImage(publishedId, 'full-session'))?.content).toEqual(bytes);
+
+            // The hub does not answer and the source changed: still nothing is evicted.
+            await writeFile(path, Buffer.concat([bytes, bytes]));
+            const lookup = vi.spyOn(session, 'getStoredGeneratedImageId').mockResolvedValue(undefined);
+            resetGeneratedImageMemoryCacheForTesting();
+            projection.reset();
+            await projection.history(replay);
+            await flushGeneratedImageDiskWritesForTesting();
+            expect(await snapshots()).toEqual(others);
+            lookup.mockRestore();
+
+            send.mockClear();
+            await projection.notification('item/completed', {
+                threadId: 'thread', turnId: 'turn-2', item: { type: 'imageView', id: 'view-new', path }
+            });
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedImageMemoryCacheForTesting();
+            expect(await resolveGeneratedImage(send.mock.calls[0]?.[0].imageId, 'full-session')).not.toBeNull();
+            expect(await snapshots()).toHaveLength(200);
         } finally {
             clearGeneratedImages();
             await flushGeneratedImageDiskWritesForTesting();

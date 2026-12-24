@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { recordUserMessage } from './sessionUserActivity'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
@@ -387,7 +387,10 @@ export function reconcileLegacyGeneratedImageMessage(
     incomingContent: unknown,
     legacyGeneratedImageId: string
 ): StoredMessage | null {
-    if (!GENERATED_IMAGE_HASH_PATTERN.test(legacyGeneratedImageId)) return null
+    // Derive the legacy ID from the row key (`codex:<threadId>:<key>`), so a
+    // content-addressed ID can never be passed off as the legacy one.
+    if (!localId.startsWith('codex:')
+        || createHash('sha256').update(localId.slice('codex:'.length)).digest('hex') !== legacyGeneratedImageId) return null
     const incoming = extractGeneratedImageLocation(incomingContent)
     if (!incoming || incoming.imageId === legacyGeneratedImageId || !GENERATED_IMAGE_HASH_PATTERN.test(incoming.imageId)) {
         return null

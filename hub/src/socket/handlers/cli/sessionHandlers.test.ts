@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, mock } from 'bun:test'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
@@ -1326,15 +1327,16 @@ describe('legacy Codex generated-image reconciliation', () => {
                 onAgentProgress,
             })
 
-            const legacyId = 'a'.repeat(64)
             const contentId1 = 'b'.repeat(64)
             const contentId2 = 'c'.repeat(64)
             const rootLocalId = 'codex:thread-1:turn-1:view-1:viewed_image'
             const childLocalId = 'codex:child-1:turn-1:view-1:viewed_image'
+            const legacyId = createHash('sha256').update('thread-1:turn-1:view-1:viewed_image').digest('hex')
+            const childLegacyId = createHash('sha256').update('child-1:turn-1:view-1:viewed_image').digest('hex')
 
             // Pre-PR rows stored with legacy memory-only IDs.
             socket.trigger('message', { sid: session.id, localId: rootLocalId, message: makeGeneratedImageMessage(legacyId) })
-            socket.trigger('message', { sid: session.id, localId: childLocalId, message: makeGeneratedImageMessage(legacyId, { child: true }) })
+            socket.trigger('message', { sid: session.id, localId: childLocalId, message: makeGeneratedImageMessage(childLegacyId, { child: true }) })
             const beforeRows = store.messages.getAllMessages(session.id)
             expect(beforeRows).toHaveLength(2)
             const rootBefore = beforeRows[0]!
@@ -1355,7 +1357,7 @@ describe('legacy Codex generated-image reconciliation', () => {
             socket.trigger('message', {
                 sid: session.id,
                 localId: childLocalId,
-                legacyGeneratedImageId: legacyId,
+                legacyGeneratedImageId: childLegacyId,
                 message: makeGeneratedImageMessage(contentId1, { child: true, mimeType: 'image/webp' }),
             })
 
@@ -1397,8 +1399,16 @@ describe('legacy Codex generated-image reconciliation', () => {
             socket.trigger('message', {
                 sid: session.id,
                 localId: childLocalId,
-                legacyGeneratedImageId: legacyId,
+                legacyGeneratedImageId: childLegacyId,
                 message: makeGeneratedImageMessage(contentId2, { child: true }),
+            })
+
+            // Nor may the current ID be passed off as the legacy one.
+            socket.trigger('message', {
+                sid: session.id,
+                localId: rootLocalId,
+                legacyGeneratedImageId: contentId1,
+                message: makeGeneratedImageMessage(contentId2),
             })
 
             const afterSecondReplay = store.messages.getAllMessages(session.id)

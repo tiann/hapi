@@ -274,10 +274,13 @@ async function ensurePrivateCacheDir(cacheDir: string): Promise<void> {
     // Keep a cache inside a Git worktree out of commits. The last matching
     // rule wins, so appending also covers a file that already has other rules.
     const ignorePath = join(cacheDir, '.gitignore')
-    const rules = await readFile(ignorePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return ''
+    const ignoreInfo = await lstat(ignorePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
         throw error
     })
+    // Git ignores a symlinked .gitignore, and appending would edit its target.
+    if (ignoreInfo && !ignoreInfo.isFile()) throw new Error('Generated media cache ignore file is not a regular file')
+    const rules = ignoreInfo ? await readFile(ignorePath, 'utf8') : ''
     if (rules.trimEnd().split(/\r?\n/).at(-1) !== '*') {
         await appendFile(ignorePath, rules && !rules.endsWith('\n') ? '\n*\n' : '*\n', { mode: 0o600 })
     }
@@ -295,10 +298,11 @@ async function writeFileAtomic(targetPath: string, data: string | Uint8Array): P
     }
 }
 
-async function pruneDiskCache(cacheDir: string, generation: number): Promise<void> {
-    if (generation !== cacheGeneration) return
+type DiskSnapshot = { key: string; binPath: string; metaPath: string; size: number; mtimeMs: number }
+
+async function listDiskSnapshots(cacheDir: string): Promise<{ snapshots: DiskSnapshot[]; totalBytes: number }> {
     const entries = await readdir(cacheDir, { withFileTypes: true }).catch(() => [])
-    const snapshots: Array<{ key: string; binPath: string; metaPath: string; size: number; mtimeMs: number }> = []
+    const snapshots: DiskSnapshot[] = []
     let totalBytes = 0
 
     for (const entry of entries) {
@@ -323,7 +327,12 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
         totalBytes += info.size
         snapshots.push({ key, binPath, metaPath, size: info.size, mtimeMs: info.mtimeMs })
     }
+    return { snapshots, totalBytes }
+}
 
+async function pruneDiskCache(cacheDir: string, generation: number): Promise<void> {
+    if (generation !== cacheGeneration) return
+    let { snapshots, totalBytes } = await listDiskSnapshots(cacheDir)
     if (snapshots.length > MAX_GENERATED_IMAGE_DISK_COUNT || totalBytes > MAX_GENERATED_IMAGE_DISK_BYTES) {
         snapshots.sort((a, b) => a.mtimeMs - b.mtimeMs)
         let remainingCount = snapshots.length
@@ -342,7 +351,7 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
     }
 }
 
-function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, sessionId?: string): void {
+function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, sessionId?: string, keepExisting = false): void {
     if (!sessionId || !configuration.cliApiToken) return
     const byteLength = metadata.content.byteLength
     if (
@@ -369,6 +378,10 @@ function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, se
     const task = diskWriteQueue.then(async () => {
         if (generation !== cacheGeneration) return
         await ensurePrivateCacheDir(cacheDir)
+        if (keepExisting) {
+            const { snapshots, totalBytes } = await listDiskSnapshots(cacheDir)
+            if (snapshots.length >= MAX_GENERATED_IMAGE_DISK_COUNT || totalBytes + byteLength > MAX_GENERATED_IMAGE_DISK_BYTES) return
+        }
         if (generation !== cacheGeneration) return
         writtenDiskFilePaths.add(binPath)
         writtenDiskFilePaths.add(metaPath)
@@ -650,7 +663,7 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
     return String.fromCharCode(...bytes.subarray(start, end))
 }
 
-export function registerGeneratedImage(args: { id: string; path: string; mimeType: string; bytes: Uint8Array; fileName?: string | null; sessionId?: string }): GeneratedImageMetadata {
+export function registerGeneratedImage(args: { id: string; path: string; mimeType: string; bytes: Uint8Array; fileName?: string | null; sessionId?: string; keepExisting?: boolean }): GeneratedImageMetadata {
     const content = Buffer.from(args.bytes)
     if (content.byteLength > MAX_GENERATED_IMAGE_BYTES) {
         throw new Error('File is too large to display inline')
@@ -671,7 +684,7 @@ export function registerGeneratedImage(args: { id: string; path: string; mimeTyp
     const sessionId = args.sessionId ?? (hasMultipleMediaSessions ? undefined : generatedMediaSessionId)
     const key = scopedMediaKey(metadata.id, sessionId)
     storeInMemoryGeneratedImage(metadata, key)
-    scheduleSnapshotWrite(metadata, key, sessionId)
+    scheduleSnapshotWrite(metadata, key, sessionId, args.keepExisting)
 
     return metadata
 }
@@ -746,6 +759,7 @@ async function readPersistedGeneratedImage(
 export async function ensureGeneratedImagePersisted(
     id: string,
     sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId,
+    keepExisting = false,
 ): Promise<boolean> {
     if (!sessionId || !configuration.cliApiToken) return false
     const key = scopedMediaKey(id, sessionId)
@@ -756,7 +770,7 @@ export async function ensureGeneratedImagePersisted(
     if (await isPersisted()) return true
     const cached = getGeneratedImage(id, sessionId)
     if (!cached) return false
-    scheduleSnapshotWrite(cached, key, sessionId)
+    scheduleSnapshotWrite(cached, key, sessionId, keepExisting)
     return isPersisted()
 }
 
@@ -839,6 +853,8 @@ export async function registerGeneratedImageFromPath(args: {
     contentAddressed?: boolean
     /** With contentAddressed: admit the source only if it still produces this ID. */
     expectedId?: string
+    /** Write to disk only if that evicts no other snapshot. */
+    keepExisting?: boolean
 }): Promise<GeneratedImageMetadata | null> {
     try {
         if (args.contentAddressed && args.id) {
@@ -859,6 +875,7 @@ export async function registerGeneratedImageFromPath(args: {
             path: args.path,
             fileName: args.fileName,
             sessionId: args.sessionId,
+            keepExisting: args.keepExisting,
             mimeType,
             bytes
         })

@@ -168,6 +168,7 @@ export class SharedCodexProjection {
             key: string;
             fileName?: string | null;
             source?: Record<string, unknown>;
+            fromHistory: boolean;
         },
         send: (body: Record<string, unknown>, key: string, options?: { legacyGeneratedImageId?: string }) => void,
     ): Promise<void> {
@@ -179,6 +180,9 @@ export class SharedCodexProjection {
         // The hub never rebinds a published content-addressed ID, so changed
         // source bytes could only waste cache space other images still need.
         const publishedId = storedId && storedId !== legacyId ? storedId : unpersistedId;
+        // Replay walks oldest first, and its sources are still readable. Another
+        // snapshot may be the last copy of its image, so do not evict it.
+        const keepExisting = storedId ? storedId !== legacyId : storedId === undefined && args.fromHistory;
         const image = (publishedId ? await resolveGeneratedImage(publishedId, sessionId) : null)
             ?? await registerGeneratedImageFromPath({
                 path: args.path,
@@ -187,10 +191,11 @@ export class SharedCodexProjection {
                 sessionId,
                 contentAddressed: true,
                 expectedId: publishedId,
+                keepExisting,
             });
         if (!image) return;
         const shouldMigrate = image.id !== legacyId;
-        const persisted = shouldMigrate && await ensureGeneratedImagePersisted(image.id, sessionId);
+        const persisted = shouldMigrate && await ensureGeneratedImagePersisted(image.id, sessionId, keepExisting);
         if (shouldMigrate && !persisted) {
             this.unpersistedImages.set(args.key, image.id);
             if (this.emitted.has(args.key)) return;
@@ -409,7 +414,7 @@ export class SharedCodexProjection {
                 send({ type: 'tool-call-result', callId, output: { plan: event.plan, source: 'codex', status: 'updated' } }, `${key}:result`);
             } else if (event.type === 'generated_image' && typeof event.saved_path === 'string') {
                 await this.projectPathImage(
-                    { path: event.saved_path, key, fileName: string(event.file_name) },
+                    { path: event.saved_path, key, fileName: string(event.file_name), fromHistory },
                     send,
                 );
             } else if (event.type === 'viewed_image' && typeof event.path === 'string') {
@@ -417,6 +422,7 @@ export class SharedCodexProjection {
                     {
                         path: event.path,
                         key,
+                        fromHistory,
                         source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', ...(callId ? { toolCallId: callId } : {}) },
                     },
                     send,

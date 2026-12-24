@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { configuration } from '@/configuration'
 import {
@@ -787,6 +787,28 @@ describe('generatedImages', () => {
             if (prevOverride === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
             else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevOverride
             await rm(tempRoot, { recursive: true, force: true })
+        }
+    })
+
+    it.skipIf(process.platform === 'win32')('writes no snapshot when the ignore file is a symlink', async () => {
+        const prevOverride = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        const root = await mkdtemp(join(tmpdir(), 'hapi-genimg-ignore-link-'))
+        const cache = join(root, 'generated-media')
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = root
+            await mkdir(cache)
+            await writeFile(join(root, 'shared-ignore'), '*.log\n')
+            await symlink(join(root, 'shared-ignore'), join(cache, '.gitignore'))
+            registerGeneratedImage({ id: 'linked', path: 'shot.png', mimeType: 'image/png', bytes: Buffer.from('bytes') })
+            expect(await ensureGeneratedImagePersisted('linked')).toBe(false)
+            expect((await readdir(cache)).filter((name) => name.endsWith('.bin'))).toEqual([])
+            expect(await readFile(join(root, 'shared-ignore'), 'utf8')).toBe('*.log\n')
+        } finally {
+            clearGeneratedImages()
+            await flushGeneratedImageDiskWritesForTesting()
+            if (prevOverride === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevOverride
+            await rm(root, { recursive: true, force: true })
         }
     })
 
