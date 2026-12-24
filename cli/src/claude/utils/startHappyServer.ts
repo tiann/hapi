@@ -42,7 +42,7 @@ import {
     createDisplayLinksCredentialSource,
     readDisplayLinksRequestToken,
 } from '@/claude/utils/displayLinksAuth';
-import { publishMcpServer } from '@/claude/utils/mcpServerCredential';
+import { publishMcpServer, unpublishMcpServer } from '@/claude/utils/mcpServerCredential';
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
@@ -1416,7 +1416,13 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     });
 
     const mcpUrl = baseUrl.toString();
-    const credentialFile = publishMcpServer(client.sessionId, { url: mcpUrl, token });
+    let credentialFile: string;
+    try {
+        credentialFile = publishMcpServer(client.sessionId, { url: mcpUrl, token });
+    } catch (error) {
+        server.close();
+        throw error;
+    }
     client.updateMetadata((metadata) => ({
         ...metadata,
         hapiMcpUrl: mcpUrl,
@@ -1442,6 +1448,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');
+            unpublishMcpServer(credentialFile, mcpUrl);
             if (awarenessPollTimer) {
                 clearInterval(awarenessPollTimer);
                 awarenessPollTimer = undefined;

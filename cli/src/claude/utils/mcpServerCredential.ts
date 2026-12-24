@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveHapiHomeDir } from '@/configuration'
@@ -36,6 +36,16 @@ function writeServerFile(path: string, server: { url: string; token: string }): 
     writeFileSync(tmp, JSON.stringify(server), { mode: 0o600 })
     renameSync(tmp, path)
     return path
+}
+
+/** Removes the file on shutdown, unless a newer server of the session replaced it. */
+export function unpublishMcpServer(path: string, url: string): void {
+    try {
+        readMcpServerToken(path, url)
+        unlinkSync(path)
+    } catch {
+        // Already gone or replaced.
+    }
 }
 
 /** Reads the credential for `url`. Refuses when the file describes another server. */

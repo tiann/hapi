@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { execFile } from 'node:child_process'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { promisify } from 'node:util'
@@ -1486,6 +1486,39 @@ describe('startHappyServer display_links', () => {
         const mcpSessionId = accepted.headers.get('mcp-session-id')!
         expect((await request({ 'mcp-session-id': mcpSessionId }, 'tools/list')).status).toBe(401)
         expect((await request({ 'mcp-session-id': mcpSessionId, Authorization }, 'tools/list')).status).toBe(200)
+    })
+
+    it('removes its credential file on stop, but not the one of a newer server', async () => {
+        const session = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => null,
+            updateMetadata: vi.fn(),
+        } as unknown as ApiSessionClient
+        const older = await startHappyServer(session, { enableLinkPr: false })
+        const newer = await startHappyServer(session, { enableLinkPr: false })
+        older.stop()
+        expect(JSON.parse(readFileSync(newer.credentialFile, 'utf8')).url).toBe(newer.url)
+        newer.stop()
+        expect(existsSync(newer.credentialFile)).toBe(false)
+    })
+
+    it('closes the listener when no credential file can be written', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'hapi-no-credential-'))
+        const file = join(root, 'not-a-directory')
+        writeFileSync(file, '')
+        const listeners = () => process.getActiveResourcesInfo().filter((name) => name === 'TCPServerWrap').length
+        const before = listeners()
+        for (const name of ['HAPI_HOME', 'TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, file)
+        try {
+            await expect(startHappyServer({
+                sessionId: TEST_SESSION_ID,
+                updateMetadata: vi.fn(),
+            } as unknown as ApiSessionClient, { enableLinkPr: false })).rejects.toThrow()
+            await vi.waitFor(() => expect(listeners()).toBe(before))
+        } finally {
+            vi.unstubAllEnvs()
+            await rm(root, { recursive: true, force: true })
+        }
     })
 
     it('accepts the hapi-display-image.mjs shell fallback (#3091)', async () => {
