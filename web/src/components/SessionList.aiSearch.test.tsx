@@ -217,6 +217,33 @@ describe('SessionList AI search', () => {
         expect(screen.queryByRole('link', { name: 'Open settings' })).not.toBeInTheDocument()
     })
 
+    it('asks for a shorter query instead of submitting one the hub rejects', async () => {
+        const { aiSearchSessions } = setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'x'.repeat(501) } })
+
+        expect(screen.getByRole('alert')).toHaveTextContent('501 characters')
+        expect(screen.getByTestId('session-list-ai-search-submit')).toBeDisabled()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(aiSearchSessions).not.toHaveBeenCalled()
+
+        fireEvent.change(input, { target: { value: ` ${'x'.repeat(500)} ` } })
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+    })
+
+    it('explains a search refused by the rate limit', async () => {
+        const { aiSearchSessions } = setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        aiSearchSessions.mockRejectedValueOnce(new ApiError('limited', 429))
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Too many AI searches'))
+    })
+
     it('says the provider settings are incomplete', async () => {
         const { getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockResolvedValue({

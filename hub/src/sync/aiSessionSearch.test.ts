@@ -1,3 +1,5 @@
+import type { RunAiSearchPromptResponse } from '@hapi/protocol'
+import { AI_SEARCH_NAMESPACE_CONCURRENCY, AiSearchLimiter } from './aiSearchLimiter'
 import { describe, expect, it, mock } from 'bun:test'
 import { AI_SEARCH_CLIENT_TIMEOUT_MS, MACHINE_CAPABILITIES } from '@hapi/protocol'
 import {
@@ -44,6 +46,19 @@ function makeSession(id: string, name: string, updatedAt: number): Session {
             path: '/home/user/hapi'
         }
     } as unknown as Session
+}
+
+function limitedEngine(runAiSearchPrompt: AiSearchEngineLike['runAiSearchPrompt']): AiSearchEngineLike {
+    return {
+        getMachinesByNamespace: () => [makeMachine('m1')],
+        getSessionsByNamespace: () => [makeSession('s-1', 'Timeout work', 1)],
+        searchSessionContent: () => [{
+            sessionId: 's-1', messageId: 'm-1', role: 'assistant', seq: 1, createdAt: 1,
+            snippet: 'timeout elsewhere', truncated: false
+        }],
+        getAgentAvailability: async () => ({ agents: [{ agent: 'claude', available: true }] }),
+        runAiSearchPrompt
+    }
 }
 
 describe('hub aiSessionSearch', () => {
@@ -539,6 +554,42 @@ describe('hub aiSessionSearch', () => {
         expect(outcome.results[0]?.session.id).toBe('s-old')
         expect(outcome.results[0]?.reason).toBe('Fixed the timeout race')
         expect(outcome.results[0]?.match?.messageId).toBe('m-99')
+    })
+
+    it('links no message when the ranker cites none', async () => {
+        const outcome = await runAiSessionSearch(limitedEngine(async () => ({
+            ok: true, text: '{"results":[{"sessionId":"s-1","reason":"title"}]}'
+        })), { namespace: 'default', query: 'timeout', providerConfig: null })
+
+        expect(outcome.results[0]?.session.id).toBe('s-1')
+        expect(outcome.results[0]?.match).toBeNull()
+    })
+
+    it('refuses searches over the limit and frees the slot however one ends', async () => {
+        const limiter = new AiSearchLimiter()
+        let calls = 0
+        let gate = Promise.withResolvers<void>()
+        const search = (outcome: () => Promise<RunAiSearchPromptResponse>) => runAiSessionSearch(limitedEngine(async () => {
+            calls += 1
+            await gate.promise
+            return await outcome()
+        }), { namespace: 'default', query: 'timeout', providerConfig: null, limiter })
+        const outcomes: Array<() => Promise<RunAiSearchPromptResponse>> = [
+            async () => ({ ok: true, text: '{"results":[]}' }),
+            async () => ({ ok: false, code: 'failed', error: 'canceled' }),
+            async () => { throw new Error('runner gone') }
+        ]
+
+        for (const outcome of outcomes) {
+            calls = 0
+            gate = Promise.withResolvers<void>()
+            const running = Array.from({ length: AI_SEARCH_NAMESPACE_CONCURRENCY }, () => search(outcome))
+            const settled = Promise.allSettled(running)
+            await expect(search(outcome)).rejects.toMatchObject({ code: 'rate_limited', status: 429 })
+            gate.resolve()
+            await settled
+            expect(calls).toBe(AI_SEARCH_NAMESPACE_CONCURRENCY)
+        }
     })
 
     it('throws 503 unavailable when neither provider nor zero-tool CLI is available', async () => {

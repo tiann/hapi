@@ -123,6 +123,8 @@ export default {
   'sessions.search.ai.error': 'AI セッション検索に失敗しました',
   'sessions.search.ai.via': '{agent} によるランキング',
   'sessions.search.ai.hintBody': 'キーワードでも、覚えている内容の説明でも検索できます。結果から該当メッセージを開けます。',
+  'sessions.search.ai.tooLong': '入力が長すぎます（{count} 文字）。{max} 文字以内に短くしてください。',
+  'sessions.search.ai.rateLimited': 'AI 検索の回数が多すぎます。実行中の検索が終わるのを待つか、数分後にもう一度お試しください。',
   'sessions.search.ai.disclosure': '送信すると、候補セッションのタイトル、要約、メッセージの抜粋が {target} に送信されます。',
   'sessions.search.ai.disclosureUnknown': '履歴の送信先モデルを確認しています...',
   'sessions.search.ai.disclosureFailed': '履歴の送信先モデルを確認できませんでした。Enter で再試行します。',

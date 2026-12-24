@@ -138,6 +138,8 @@ export default {
   'sessions.search.ai.error': 'AI session search failed',
   'sessions.search.ai.via': 'Ranked by {agent}',
   'sessions.search.ai.hintBody': 'Use keywords or describe what you remember. Results link to matching messages.',
+  'sessions.search.ai.tooLong': 'Your description is too long ({count} characters). Shorten it to {max} or fewer to search.',
+  'sessions.search.ai.rateLimited': 'Too many AI searches right now. Wait for one to finish, or try again in a few minutes.',
   'sessions.search.ai.disclosure': 'Submitting sends candidate titles, summaries, and message snippets to {target}.',
   'sessions.search.ai.disclosureUnknown': 'Checking which ranker will receive the history...',
   'sessions.search.ai.disclosureFailed': 'Could not check which ranker will receive the history. Press Enter to try again.',

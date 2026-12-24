@@ -4,7 +4,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { AiSessionSearchResponse, SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import { ApiError, type ApiClient } from '@/api/client'
-import { AI_SEARCH_PROVIDER_MISCONFIGURED, type AiSearchExpectedRanker } from '@hapi/protocol'
+import { AI_SEARCH_MAX_QUERY_CHARACTERS, AI_SEARCH_PROVIDER_MISCONFIGURED, type AiSearchExpectedRanker } from '@hapi/protocol'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
@@ -2036,7 +2036,7 @@ export function SessionListSearch(props: {
                     <button
                         type="button"
                         data-testid="session-list-ai-search-submit"
-                        disabled={props.aiSearchLoading}
+                        disabled={props.aiSearchLoading || props.value.trim().length > AI_SEARCH_MAX_QUERY_CHARACTERS}
                         onClick={() => props.onSubmitAiSearch?.()}
                         className="flex min-h-[48px] min-w-[44px] shrink-0 items-center justify-center border-l border-[var(--app-border)] text-[var(--app-link)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset"
                         title={t('sessions.search.ai.submit')}
@@ -3317,6 +3317,7 @@ export function SessionList(props: {
     // out so that new or updated sessions do not discard it.
     // The ranker sees the query as typed: case can tell identifiers apart.
     const aiSearchQuery = searchQuery.trim()
+    const aiSearchTooLong = aiSearchQuery.length > AI_SEARCH_MAX_QUERY_CHARACTERS
     const aiSearchKey = JSON.stringify([
         aiSearchQuery, machineFilter, timeRange?.start, timeRange?.end, listView.status, listView.unreadOnly,
         showActiveOnly, showWorkingOnly, showScratchlistOnly, showBlockedOnly
@@ -3789,7 +3790,7 @@ export function SessionList(props: {
 
     const runAiSearch = useCallback(() => {
         const query = aiSearchQuery
-        if (!api || !query) return
+        if (!api || !query || aiSearchTooLong) return
         // Nothing is sent until the hint has named the recipient.
         if (!aiSearchRanker) {
             void refetchAiSearchAgents({ cancelRefetch: false })
@@ -3829,12 +3830,16 @@ export function SessionList(props: {
                     void refetchAiSearchAgents()
                     return
                 }
+                if (error instanceof ApiError && error.status === 429) {
+                    setAiSearchError(t('sessions.search.ai.rateLimited'))
+                    return
+                }
                 setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
             })
             .finally(() => {
                 if (!controller.signal.aborted) setAiSearchLoading(false)
             })
-    }, [aiSearchKey, aiSearchQuery, aiSearchRanker, api, contentSearchSessionIds, refetchAiSearchAgents, t])
+    }, [aiSearchKey, aiSearchQuery, aiSearchRanker, aiSearchTooLong, api, contentSearchSessionIds, refetchAiSearchAgents, t])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions
@@ -6000,6 +6005,14 @@ export function SessionList(props: {
                                 {t('sessions.search.ai.rankerChanged')}
                             </p>
                         ) : null}
+                        {aiSearchTooLong ? (
+                            <p role="alert" className="font-medium text-[var(--app-fg)]">
+                                {t('sessions.search.ai.tooLong', {
+                                    count: aiSearchQuery.length,
+                                    max: AI_SEARCH_MAX_QUERY_CHARACTERS
+                                })}
+                            </p>
+                        ) : null}
                         <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
                             {aiSearchDisclosure}
                             {aiSearchAgentsQuery.data ? (
@@ -6070,7 +6083,7 @@ export function SessionList(props: {
                                 ? t('sessions.search.ai.noResults')
                                 // Only invite a search that can run; otherwise the line
                                 // above says what is missing.
-                                : aiSearchRanker ? (
+                                : aiSearchRanker && !aiSearchTooLong ? (
                                     <div data-testid="ai-search-ready" className="mx-auto max-w-xs space-y-1">
                                         <p>{t('sessions.search.ai.hint')}</p>
                                         <p className="text-xs leading-relaxed">
