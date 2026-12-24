@@ -3756,8 +3756,10 @@ export function SessionList(props: {
         staleTime: 15_000,
         retry: false
     })
+    // A failed refresh leaves the old answer in the cache, but no longer vouches for it.
+    const aiSearchDiscovery = aiSearchAgentsQuery.isError ? undefined : aiSearchAgentsQuery.data
     const aiSearchDisclosure = useMemo(() => {
-        const data = aiSearchAgentsQuery.data
+        const data = aiSearchDiscovery
         if (!data) {
             return t(aiSearchAgentsQuery.isError
                 ? 'sessions.search.ai.disclosureFailed'
@@ -3787,9 +3789,9 @@ export function SessionList(props: {
         return t('sessions.search.ai.disclosure', {
             target: details ? `${name} (${details})` : name
         })
-    }, [aiSearchAgentsQuery.data, aiSearchAgentsQuery.isError, machineLabelsById, t])
+    }, [aiSearchDiscovery, aiSearchAgentsQuery.isError, machineLabelsById, t])
     const aiSearchRanker = useMemo<AiSearchExpectedRanker | null>(() => {
-        const data = aiSearchAgentsQuery.data
+        const data = aiSearchDiscovery
         if (!data?.resolvedAgent) return null
         const status = data.agents.find(entry => entry.agent === data.resolvedAgent)
         return {
@@ -3799,7 +3801,7 @@ export function SessionList(props: {
             ...(status?.usesTitleProvider ? { usesTitleProvider: true } : {}),
             ...(status?.endpointId ? { endpointId: status.endpointId } : {})
         }
-    }, [aiSearchAgentsQuery.data])
+    }, [aiSearchDiscovery])
     const refetchAiSearchAgents = aiSearchAgentsQuery.refetch
 
     const runAiSearch = useCallback(() => {
@@ -3844,6 +3846,8 @@ export function SessionList(props: {
                     void refetchAiSearchAgents()
                     return
                 }
+                // The named ranker may be gone, so check again before the next submit.
+                if (error instanceof ApiError && error.status === 503) void refetchAiSearchAgents()
                 setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
             })
             .finally(() => {
@@ -6026,7 +6030,7 @@ export function SessionList(props: {
                         ) : null}
                         <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
                             {aiSearchDisclosure}
-                            {props.isHubOwner && aiSearchAgentsQuery.data ? (
+                            {props.isHubOwner && aiSearchDiscovery ? (
                                 <>
                                     {' '}
                                     <AiSearchSettingsLink className="whitespace-nowrap">

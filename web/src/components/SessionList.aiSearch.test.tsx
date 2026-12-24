@@ -326,4 +326,43 @@ describe('SessionList AI search', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('nothing was sent')
         expect(aiSearchSessions).toHaveBeenCalledTimes(1)
     })
+
+    it('stops naming a ranker that went offline until discovery finds one', async () => {
+        const { aiSearchSessions, getAiSearchAgents } = setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        const pressEnter = () => fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+
+        aiSearchSessions.mockRejectedValueOnce(new ApiError('ranker offline', 503))
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: null, resolvedModel: null,
+            agents: [{ agent: 'pi', available: false, reason: 'no_capable_runner' }]
+        })
+        pressEnter()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('No AI search ranker is available'))
+        expect(screen.getByText('ranker offline')).toBeInTheDocument()
+
+        // Finding a ranker again only names it; sending takes another submit.
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: 'pi', resolvedModel: 'other',
+            agents: [{ agent: 'pi', available: true }]
+        })
+        pressEnter()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('pi (other)'))
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+        pressEnter()
+        expect(aiSearchSessions).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not keep naming the old recipient when the refresh fails', async () => {
+        const { aiSearchSessions, getAiSearchAgents } = setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        aiSearchSessions.mockRejectedValueOnce(new ApiError('settings unreadable', 503))
+        getAiSearchAgents.mockRejectedValue(new ApiError('settings unreadable', 503))
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).not.toHaveTextContent('small'))
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+    })
 })
