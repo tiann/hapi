@@ -7,7 +7,9 @@ const harness = vi.hoisted(() => ({
     createCalls: [] as Array<{ opts?: { operatingMode?: string } }>,
     setModeCalls: [] as Array<{ sessionId: string; mode: string }>,
     setModeError: null as Error | null,
-    modeOption: null as { currentValue?: string } | null
+    modeOption: null as { currentValue?: string } | null,
+    modeState: null as { availableModeIds: string[]; currentModeId: string | null } | null,
+    supportsLoad: false
 }))
 
 vi.mock('./utils/museaiAcpBackend', () => ({
@@ -16,8 +18,9 @@ vi.mock('./utils/museaiAcpBackend', () => ({
         const backend = {
             initialize: vi.fn(async () => {}),
             newSession: vi.fn(async () => 'museai-session-1'),
-            loadSession: vi.fn(async () => { throw new Error('not used in this test') }),
+            loadSession: vi.fn(async () => 'museai-session-1'),
             resumeSession: vi.fn(async () => { throw new Error('not used in this test') }),
+            supportsLoadSession: vi.fn(() => harness.supportsLoad),
             supportsSessionResume: vi.fn(() => false),
             suppressUpdatesDuring: vi.fn(async (fn: () => Promise<unknown>) => fn()),
             setMode: vi.fn(async (sessionId: string, mode: string) => {
@@ -26,6 +29,7 @@ vi.mock('./utils/museaiAcpBackend', () => ({
             }),
             getConfigOptionByCategory: vi.fn((_sessionId: string, category: string) =>
                 category === 'mode' ? harness.modeOption : null),
+            getSessionModeState: vi.fn(() => harness.modeState),
             getSessionModelsMetadata: vi.fn(() => null),
             setConfigOption: vi.fn(async () => ({})),
             onStderrError: vi.fn(),
@@ -58,7 +62,7 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
 
 import { MuseaiRemoteLauncher } from './museaiRemoteLauncher'
 
-function createSession() {
+function createSession(sessionId: string | null = null) {
     const queue = new MessageQueue2<MuseaiMode>((mode) => JSON.stringify(mode))
     queue.close()
     const session = {
@@ -70,7 +74,7 @@ function createSession() {
             flushMetadata: vi.fn(async () => true)
         },
         queue,
-        sessionId: null as string | null,
+        sessionId: sessionId as string | null,
         onSessionFound: vi.fn(),
         getPermissionMode: (): string | undefined => 'default',
         onThinkingChange: vi.fn(),
@@ -89,6 +93,8 @@ describe('MuseaiRemoteLauncher', () => {
         harness.setModeCalls = []
         harness.setModeError = null
         harness.modeOption = null
+        harness.modeState = null
+        harness.supportsLoad = false
     })
 
     it('publishes the explicitly-requested mode, not a hardcoded cloud_muse, when setMode fails on a fresh local_coding launch', async () => {
@@ -116,5 +122,25 @@ describe('MuseaiRemoteLauncher', () => {
         await launcher.launch()
         expect(harness.setModeCalls).toEqual([])
         expect(session.setOperatingMode).toHaveBeenCalledWith('cloud_muse')
+    })
+
+    it('preserves the mode observed through the modes block on reopen, not the stale stored preference', async () => {
+        // Regression: museai-acp v0.2.1 reports its current mode exclusively
+        // through the ACP-standard top-level `modes` block
+        // (modes.currentModeId) — it has no 'mode' config option at all
+        // (confirmed against acp_server.py: config_options only ever
+        // contains "Approval"). Reading getConfigOptionByCategory(...,
+        // 'mode') for this adapter always returns undefined, so the resumed
+        // branch fell through to the stale stored preference and sent it
+        // back to the adapter, undoing a switch the user made via /mode.
+        harness.supportsLoad = true
+        harness.modeOption = null
+        harness.modeState = { availableModeIds: ['cloud_muse', 'local_coding'], currentModeId: 'local_coding' }
+        const session = createSession('existing-row-id')
+        const launcher = new MuseaiRemoteLauncher(session as never, { operatingMode: 'cloud_muse' })
+        await launcher.launch()
+        expect(harness.setModeCalls).toEqual([])
+        expect(session.setOperatingMode).toHaveBeenCalledWith('local_coding')
+        expect(session.setOperatingMode).not.toHaveBeenCalledWith('cloud_muse')
     })
 })

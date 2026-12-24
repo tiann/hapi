@@ -463,6 +463,45 @@ describe('AcpSdkBackend', () => {
         });
     });
 
+    it('captures modes.currentModeId from a session/load response, separately from config options', async () => {
+        // museai-acp v0.2.1 reports its current mode exclusively through the
+        // top-level `modes` block — its own `configOptions` array only ever
+        // contains an "Approval" select, never a mode entry.
+        const backend = new AcpSdkBackend({ command: 'museai-acp' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/load') {
+                    return {
+                        modes: {
+                            currentModeId: 'local_coding',
+                            availableModes: [
+                                { id: 'local_coding', name: 'Local coding' },
+                                { id: 'cloud_muse', name: 'Cloud Muse' }
+                            ]
+                        },
+                        configOptions: [
+                            { id: 'approval_mode', category: 'approval', currentValue: 'ask', options: [] }
+                        ]
+                    };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        const sessionId = await backend.loadSession({ sessionId: 'museai-session-1', cwd: '/tmp/x', mcpServers: [] });
+
+        expect(sessionId).toBe('museai-session-1');
+        expect(backend.getSessionModeState(sessionId)).toEqual({
+            availableModeIds: ['local_coding', 'cloud_muse'],
+            currentModeId: 'local_coding'
+        });
+        expect(backend.getConfigOptionByCategory(sessionId, 'mode')).toBeUndefined();
+    });
+
     it('captures Grok reasoning efforts from x.ai session metadata and switches with set_mode', async () => {
         const backend = new AcpSdkBackend({ command: 'grok' });
         const calls: Array<{ method: string; params: unknown }> = [];

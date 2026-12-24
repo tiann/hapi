@@ -1005,9 +1005,12 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
      * session may already be running whatever mode it was last switched to
      * — the metadata write for a mode switch can lag behind it — so a resume
      * first tries to read the adapter's own report of its current mode
-     * (session/load's response populates the `mode` config option's
-     * currentValue, same mechanism already used for `model`) rather than
-     * trust stored metadata that might be behind. The one exception: an
+     * (session/load's response reports it through the ACP-standard
+     * `modes.currentModeId` block, captured by AcpSdkBackend's
+     * getSessionModeState — NOT a config option: museai-acp v0.2.1's
+     * config_options array only ever contains "Approval", confirmed against
+     * its own source) rather than trust stored metadata that might be
+     * behind. The one exception: an
      * explicit MUSEAI_MODE/--museai-mode choice for the LAUNCH that is
      * establishing this backend for the first time (currentOperatingMode
      * still null — a later respawn is not a fresh user request) always
@@ -1023,7 +1026,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     ): Promise<void> {
         const explicitMode = this.currentOperatingMode === null ? this.opts.explicitOperatingMode : undefined
         if (resumed && explicitMode === undefined) {
-            const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
+            const observed = backend.getSessionModeState(acpSessionId)?.currentModeId
             if (observed === 'cloud_muse' || observed === 'local_coding') {
                 this.currentOperatingMode = observed
                 this.session.setOperatingMode(observed)
@@ -1062,7 +1065,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     // Prefer the adapter's own report of its current mode —
                     // but only when it differs from the mode that was just
                     // rejected: an observation equal to the failed request
-                    // is not evidence (the config option may simply echo the
+                    // is not evidence (the modes block may simply echo the
                     // input rather than confirm applied state, and this
                     // backend's successful setMode calls don't update it
                     // either — session/load is the only point it's known
@@ -1084,7 +1087,7 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     // protocol doesn't have (MuseaiOperatingMode is exactly
                     // cloud_muse | local_coding) — not a museai-only patch
                     // defensible under a flavor-addition PR.
-                    const observed = backend.getConfigOptionByCategory(acpSessionId, 'mode')?.currentValue
+                    const observed = backend.getSessionModeState(acpSessionId)?.currentModeId
                     if ((observed === 'cloud_muse' || observed === 'local_coding') && observed !== mode) {
                         this.currentOperatingMode = observed
                         this.session.setOperatingMode(observed)
