@@ -692,7 +692,11 @@ export class RpcGateway {
             machineId,
             RPC_METHODS.PrepareCursorImport,
             { uuid, workspacePath: workspacePath ?? null, ...upgrade },
-            upgrade ? CURSOR_UPGRADE_RPC_TIMEOUT_MS : MODEL_LIST_RPC_TIMEOUT_MS
+            upgrade ? CURSOR_UPGRADE_RPC_TIMEOUT_MS : MODEL_LIST_RPC_TIMEOUT_MS,
+            undefined,
+            // The reply decides which store the session uses, so only the machine's
+            // own socket may answer. That room is joined after a namespace check.
+            `machine:${machineId}`
         )
         return PrepareCursorImportRpcResponseSchema.parse(result)
     }
@@ -896,12 +900,19 @@ export class RpcGateway {
         method: string,
         params: unknown,
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        requiredRoom?: string
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal, requiredRoom)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+    private async rpcCall(
+        method: string,
+        params: unknown,
+        timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
+        signal?: AbortSignal,
+        requiredRoom?: string
+    ): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
@@ -910,6 +921,10 @@ export class RpcGateway {
         const socket = this.io.of('/cli').sockets.get(socketId)
         if (!socket) {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
+        }
+
+        if (requiredRoom && !socket.rooms.has(requiredRoom)) {
+            throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
 
         if (signal?.aborted) {

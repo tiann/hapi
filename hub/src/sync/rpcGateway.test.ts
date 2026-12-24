@@ -206,6 +206,28 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         expect(calls).toEqual(['old', 'old'])
     })
 
+    it('asks only a socket authorized for the machine to prepare a Cursor store', async () => {
+        const registry = new RpcRegistry()
+        const calls: string[] = []
+        const fixture = (id: string, rooms: string[]) => ({ id, rooms: new Set(rooms), timeout: () => ({ emitWithAck: async () => {
+            calls.push(id)
+            return JSON.stringify({ success: false, uuid: 'uuid', reason: 'not_found', message: 'none', durationMs: 1 })
+        } }) })
+        const sockets = new Map([
+            ['owner', fixture('owner', ['machine:machine-1'])],
+            ['other-namespace', fixture('other-namespace', [])]
+        ])
+        const gateway = new RpcGateway({ of: () => ({ sockets }) } as unknown as Server, registry)
+        const method = `machine-1:${RPC_METHODS.PrepareCursorImport}`
+
+        registry.register(sockets.get('owner') as unknown as Socket, method)
+        await gateway.prepareCursorImportForMachine('machine-1', 'uuid', '/repo')
+        registry.register(sockets.get('other-namespace') as unknown as Socket, method)
+        await expect(gateway.prepareCursorImportForMachine('machine-1', 'uuid', '/repo'))
+            .rejects.toBeInstanceOf(RpcTargetMissingError)
+        expect(calls).toEqual(['owner'])
+    })
+
     it('does not fall back to the newer generic wrapper when an older process alias is unavailable', async () => {
         const registry = new RpcRegistry()
         const newer = { id: 'new' } as Socket
