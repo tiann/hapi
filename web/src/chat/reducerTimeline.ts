@@ -1006,6 +1006,19 @@ export function reduceTimeline(
                     continue
                 }
 
+                if (c.type === 'display-links') {
+                    blocks.push({
+                        kind: 'display-links',
+                        id: `${msg.id}:${idx}`,
+                        localId: msg.localId,
+                        createdAt: msg.createdAt,
+                        invokedAt: msg.invokedAt,
+                        urls: c.urls,
+                        meta: msg.meta
+                    })
+                    continue
+                }
+
                 if (c.type === 'reasoning') {
                     const streamId = nonBlank(c.streamId)
                     if (streamId) {
@@ -1189,6 +1202,8 @@ export function reduceTimeline(
                     })()
 
                     const existing = toolBlocksById.get(c.tool_use_id)
+                    const keepsCompletedResult = c.background?.moment === 'start'
+                        && existing?.tool.background?.moment === 'complete'
                     const block = ensureToolBlock(blocks, toolBlocksById, c.tool_use_id, {
                         createdAt: msg.createdAt,
                         invokedAt: msg.invokedAt,
@@ -1199,7 +1214,8 @@ export function reduceTimeline(
                         name: permissionEntry?.toolName ?? (c.commandExecution ? 'CodexBash' : 'Tool'),
                         input: existing?.tool.input ?? permissionEntry?.input ?? c.commandExecution?.input ?? null,
                         description: null,
-                        permission
+                        permission,
+                        background: c.background
                         // NOTE: no agentTimestamp seed here. execStartedAt must
                         // only ever originate from a tool_use entry; the tool_use
                         // path backfills it via setEarliestExecStartedAt. Seeding
@@ -1215,13 +1231,13 @@ export function reduceTimeline(
                             executionDurationMs: c.commandExecution.durationMs ?? block.tool.executionDurationMs,
                             ...(!existing ? { startedAt: null, startUnavailable: true } : {})
                         } : {}),
-                        result: c.content,
-                        completedAt: msg.createdAt,
+                        result: keepsCompletedResult ? existing?.tool.result : c.content,
+                        completedAt: keepsCompletedResult ? existing?.tool.completedAt ?? msg.createdAt : msg.createdAt,
                         // Only a real Claude timestamp — never the hub receive
                         // time — so toolDurationMs never subtracts two clocks.
                         // Null here leaves the tool on the hub-time fallback.
-                        execCompletedAt: msg.agentTimestamp ?? null,
-                        state: c.is_error ? 'error' : 'completed'
+                        execCompletedAt: keepsCompletedResult ? existing?.tool.execCompletedAt ?? null : msg.agentTimestamp ?? null,
+                        state: keepsCompletedResult ? existing?.tool.state ?? 'completed' : (c.is_error ? 'error' : 'completed')
                     }
                     continue
                 }

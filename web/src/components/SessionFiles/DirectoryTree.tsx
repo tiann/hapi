@@ -154,6 +154,11 @@ function DirectoryNode(props: {
     const toast = useToast()
     const [downloadingPath, setDownloadingPath] = useState<string | null>(null)
     const isExpanded = props.expanded.has(props.path)
+    const { onRequestFileMenu } = props
+    const rowHandlers = useFileMenuTrigger({
+        onOpen: () => props.onToggle(props.path),
+        onOpenMenu: onRequestFileMenu ? (point) => onRequestFileMenu(props.path, point) : undefined,
+    })
     const { entries, error, isLoading } = useSessionDirectory(props.api, props.sessionId, props.path, {
         enabled: isExpanded
     })
@@ -194,7 +199,8 @@ function DirectoryNode(props: {
         <div>
             <button
                 type="button"
-                onClick={() => props.onToggle(props.path)}
+                {...rowHandlers}
+                aria-expanded={isExpanded}
                 className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-[var(--app-subtle-bg)] transition-colors"
                 style={{ paddingLeft: indent }}
             >
@@ -223,7 +229,7 @@ function DirectoryNode(props: {
                                     label={entry.name}
                                     depth={childDepth}
                                     onOpenFile={props.onOpenFile}
-                                    onRequestFileMenu={props.onRequestFileMenu}
+                                    onRequestFileMenu={onRequestFileMenu}
                                     expanded={props.expanded}
                                     onToggle={props.onToggle}
                                     sort={props.sort}
@@ -245,8 +251,8 @@ function DirectoryNode(props: {
                                     downloadDisabled={Boolean(downloadingPath)}
                                     onOpen={() => props.onOpenFile(filePath)}
                                     onDownload={() => void handleDownload(filePath, entry.name)}
-                                    onOpenMenu={props.onRequestFileMenu
-                                        ? (point) => props.onRequestFileMenu!(filePath, point)
+                                    onOpenMenu={onRequestFileMenu
+                                        ? (point) => onRequestFileMenu(filePath, point)
                                         : undefined}
                                 />
                             )

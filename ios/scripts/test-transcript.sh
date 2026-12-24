@@ -14,7 +14,30 @@ items = [x for x in json.load(sys.stdin)["runtimes"]
          and any(d["identifier"] == device_type for d in x.get("supportedDeviceTypes", []))]
 print(max(items, key=lambda x: tuple(map(int, x["version"].split("."))))["identifier"])
 ' "$device_type")
+if [[ ${1:-} == --reuse-device ]]; then
+    existing=$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+runtime, device_type = sys.argv[1:]
+devices = json.load(sys.stdin)["devices"].get(runtime, [])
+matching = [d for d in devices if d.get("deviceTypeIdentifier") == device_type]
+print(f"SIMULATOR inventory {runtime}: " + ", ".join("{}={}".format(d["name"], d["state"]) for d in devices), file=sys.stderr)
+if matching:
+    device = sorted(matching, key=lambda d: (d["state"] != "Booted", d["udid"]))[0]
+    print(device["udid"])
+' "$runtime" "$device_type")
+    if [[ -n $existing ]]; then
+        printf 'SIMULATOR existing %s %s %s\n' "$runtime" "$device_type" "$existing" >&2
+        printf '%s\n' "$existing"
+        exit 0
+    fi
+fi
+
 device=$(xcrun simctl create "HAPI Transcript Tests" "$device_type" "$runtime")
+if [[ ${1:-} == --reuse-device ]]; then
+    printf 'SIMULATOR created %s %s %s\n' "$runtime" "$device_type" "$device" >&2
+    printf '%s\n' "$device"
+    exit 0
+fi
 trap 'xcrun simctl delete "$device" >/dev/null 2>&1 || true' EXIT
 
 result_bundle_args=()

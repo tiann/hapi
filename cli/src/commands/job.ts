@@ -128,6 +128,9 @@ ${chalk.bold('Wake on terminal (tiann/hapi#1489, default off):')}
   --wake-on-terminal   When the job hits completed/failed, hub resumes the owning
                        session and posts a prompt so an idle agent can continue.
   --wake-prompt TEXT   Optional prescription appended to the wake message.
+  Use when your follow-up is needed, e.g. continue batches, check in at a deadline, verify artifacts, diagnose/retry failures.
+  Keep meter-only when the terminal state needs no action from you.
+  Write an actionable --wake-prompt; hub drops wakes while the session is thinking.
 
 ${chalk.bold('Progress UI (--progress):')}
   unknown             → "running · 2h" + subtle indeterminate striped bar (no %)

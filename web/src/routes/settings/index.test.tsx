@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { CHAT_SHORTCUTS_STORAGE_KEY } from '@/lib/chatShortcuts'
@@ -14,7 +14,7 @@ import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setSessionHeaderMetadata, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
@@ -24,6 +24,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
     setComposerEnterBehavior: vi.fn(),
     setCodexExplorationCollapsed: vi.fn(),
     setVoice: vi.fn(),
+    setSessionHeaderMetadata: vi.fn(),
     setAppBadgeEnabled: vi.fn(),
 }))
 
@@ -180,6 +181,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
         preferences: {
             showLabels: true,
             agent: true,
+            agentIcon: true,
             project: true,
             model: true,
             reasoning: true,
@@ -190,7 +192,7 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
             updatedAt: false,
             worktree: true,
         },
-        setPreference: vi.fn(),
+        setPreference: setSessionHeaderMetadata,
     }),
 }))
 
@@ -467,6 +469,27 @@ describe('responsive settings pages', () => {
         })
     })
 
+    it('sends hub settings saves one at a time, in edit order', async () => {
+        let resolveFirst!: (value: unknown) => void
+        updateHubSettings.mockReset()
+        updateHubSettings.mockImplementationOnce(() => new Promise((done) => { resolveFirst = done }))
+        updateHubSettings.mockResolvedValue(hubSettingsFixture)
+
+        renderPage(<SettingsGeneralPage />)
+        for (const flavor of ['codex', 'grok']) {
+            const input = await screen.findByRole('textbox', { name: `Default models: ${flavor}` })
+            fireEvent.focus(input)
+            fireEvent.change(input, { target: { value: `${flavor}-next` } })
+            fireEvent.blur(input)
+        }
+
+        // Give an unqueued second PUT the chance to start before counting.
+        await act(() => new Promise((done) => setTimeout(done, 20)))
+        expect(updateHubSettings).toHaveBeenCalledTimes(1)
+        await act(async () => { resolveFirst(hubSettingsFixture) })
+        await waitFor(() => expect(updateHubSettings).toHaveBeenLastCalledWith({ peerSpawnDefaults: { models: { grok: 'grok-next' } } }))
+    })
+
     it('renders compact display controls without dropdown popovers', () => {
         renderPage(<SettingsDisplayPage />)
         expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
@@ -479,12 +502,15 @@ describe('responsive settings pages', () => {
         fireEvent.click(appBadgeToggle)
         expect(setAppBadgeEnabled).toHaveBeenCalledWith(true)
         expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
+        expect(screen.getByRole('checkbox', { name: 'Agent icon' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Project' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Effort' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Agent icon' }))
+        expect(setSessionHeaderMetadata).toHaveBeenCalledWith('agentIcon', false)
         expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
         // Fixed session order removed — SessionListView owns list order (#2263).
         expect(screen.queryByRole('checkbox', { name: 'Fixed session order' })).not.toBeInTheDocument()
