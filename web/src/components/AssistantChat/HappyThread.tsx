@@ -349,9 +349,29 @@ function pagingAnchorId(element: HTMLElement): string {
 }
 
 /**
+ * A collapsed reasoning wrapper hides its parts with `max-h-0 overflow-hidden`
+ * and an open one can scroll them out of view, while `getBoundingClientRect`
+ * still reports their full unclipped size. Only parts inside both visible
+ * containers can say where the reader is.
+ */
+function isReasoningPartVisible(element: HTMLElement, rect: DOMRect): boolean {
+    if (!element.matches('[data-hapi-reasoning-source-id]')) return true
+    return ['.aui-reasoning-group', '[data-hapi-nested-scroll]'].every((selector) => {
+        const containerRect = element.closest(selector)?.getBoundingClientRect()
+        return !containerRect || (
+            rect.top < containerRect.bottom
+            && rect.bottom > containerRect.top
+            && rect.left < containerRect.right
+            && rect.right > containerRect.left
+        )
+    })
+}
+
+/**
  * A reply is one row named after its first loaded part, so a page that trims or
- * prepends parts of that reply renames the row. Keep every part and row on
- * screen too: they still say where the reader is.
+ * prepends parts of that reply renames the row. Keep every visible part and row
+ * on screen too: they still say where the reader is. Reasoning parts go last
+ * among the fallbacks because their panel can scroll independently of the chat.
  */
 function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
     const anchor = captureScrollAnchor(viewport)
@@ -360,20 +380,24 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
     // One message can render several parts, and a lookup finds the first.
     const seen = new Set([anchor.id])
     const fallbacks: ScrollAnchor[] = []
+    const reasoningFallbacks: ScrollAnchor[] = []
     let messageId: string | null = null
     for (const element of viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)) {
         const id = pagingAnchorId(element)
         if (seen.has(id)) continue
         seen.add(id)
         const rect = element.getBoundingClientRect()
-        if (rect.top >= viewportRect.bottom) break
-        // Rows and tool cards are not named after a stored message.
+        const isReasoning = element.hasAttribute('data-hapi-reasoning-source-id')
+        const visible = isReasoningPartVisible(element, rect)
+        if (visible && rect.top >= viewportRect.bottom) break
+        // Rows and tool cards are not named after a stored message. A hidden
+        // part still bounds how much a page may trim.
         if (rect.top <= viewportRect.top && id !== element.id && !id.startsWith('tool-call:')) messageId = id
-        if (rect.bottom > viewportRect.top) {
-            fallbacks.push({ id, topOffset: rect.top - viewportRect.top })
+        if (visible && rect.bottom > viewportRect.top) {
+            (isReasoning ? reasoningFallbacks : fallbacks).push({ id, topOffset: rect.top - viewportRect.top })
         }
     }
-    return { ...anchor, fallbacks, messageId }
+    return { ...anchor, fallbacks: [...fallbacks, ...reasoningFallbacks], messageId }
 }
 
 function capturePrependFirstCardMetrics(

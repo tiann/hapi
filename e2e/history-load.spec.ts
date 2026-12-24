@@ -771,3 +771,34 @@ test('switching sessions keeps the viewport pinned to the latest tail across col
     await assertPinnedAcrossSettling('Short-tail latest 220')
     expect(await countRequests('session-short-tail', 'before')).toBe(2)
 })
+
+// Hidden or nested-scrolled reasoning keeps its full bounding rectangle, so it
+// must not decide where the chat is restored to.
+for (const collapsed of [true, false]) {
+    test(`an older page that extends ${collapsed ? 'collapsed' : 'open'} reasoning keeps the answer below it in place`, async ({ page }) => {
+        await page.addInitScript((value) => localStorage.setItem('hapi-reasoning-collapsed', String(value)), collapsed)
+        await page.goto('/e2e-fixtures/history-load-fixture.html?splitReply=1')
+        const viewport = page.locator('.app-scroll-y')
+        await expect(page.getByText('Fixture message 1200', { exact: true })).toBeVisible()
+        await page.evaluate(() => window.__probe.holdBefore())
+
+        await viewport.dispatchEvent('pointerdown', { button: 0, pointerType: 'mouse' })
+        await page.evaluate(() => {
+            const element = document.querySelector('.app-scroll-y') as HTMLElement
+            element.scrollTop = 0
+            element.dispatchEvent(new Event('scroll'))
+        })
+        await viewport.dispatchEvent('pointerup', { button: 0, pointerType: 'mouse' })
+        await expect.poll(async () => await page.evaluate(() =>
+            window.__probe.requests.filter((request) => request.direction === 'before').length
+        )).toBe(1)
+
+        const answerTop = async () => (await page.getByText('Answer paragraph 1', { exact: true }).boundingBox())?.y ?? Number.NaN
+        const before = await answerTop()
+        await page.evaluate(() => window.__probe.releaseBefore())
+        await expect(page.getByText('Fixture message 990', { exact: true })).toBeAttached()
+        // Let the restore and late layout settle.
+        await page.waitForTimeout(500)
+        expect(await answerTop()).toBeCloseTo(before, 0)
+    })
+}

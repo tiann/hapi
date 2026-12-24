@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ComponentProps, PropsWithChildren } from 'react'
+import type { ComponentProps, PropsWithChildren, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 
@@ -32,9 +32,24 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
             Unstable_MessageById: ({ messageId }: { messageId: string }) => {
                 const parts = messageId.split(' ')
                 if (parts.length === 1) return <div id={`hapi-message-user-text:${messageId}`} data-test-message>{messageId}</div>
+                const children: ReactNode[] = []
+                for (let i = 0; i < parts.length; i += 1) {
+                    const part = parts[i]!
+                    if (!part.startsWith('collapsed-reasoning:')) {
+                        children.push(<MessagePart key={part} part={part} />)
+                        continue
+                    }
+                    const ids: string[] = []
+                    while (i < parts.length && parts[i]!.startsWith('collapsed-reasoning:')) {
+                        ids.push(parts[i]!.slice('collapsed-reasoning:'.length))
+                        i += 1
+                    }
+                    i -= 1
+                    children.push(<CollapsedReasoningGroup key={ids.join(' ')} ids={ids} />)
+                }
                 return (
                     <div id={`hapi-message-agent-text:${parts[0]}`}>
-                        {parts.map((part) => <MessagePart key={part} part={part} />)}
+                        {children}
                     </div>
                 )
             }
@@ -47,6 +62,30 @@ import { Reasoning } from '@/components/assistant-ui/reasoning'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
 
+function reasoningPart(id: string) {
+    const props = {
+        type: 'reasoning',
+        text: 'reasoning text',
+        status: { type: 'complete' },
+        sourceMessageId: id
+    } as ComponentProps<typeof Reasoning>
+    return <Reasoning {...props} />
+}
+
+/** A collapsed ReasoningGroup clips its parts with `max-h-0 overflow-hidden`. */
+function CollapsedReasoningGroup({ ids }: { ids: string[] }) {
+    return (
+        <div className="aui-reasoning-group" data-test-collapsed="true">
+            <button type="button">Reasoning</button>
+            <div className="max-h-0 overflow-hidden">
+                <div data-hapi-nested-scroll="true" className="aui-reasoning-scroll">
+                    {ids.map((id) => <div key={id}>{reasoningPart(id)}</div>)}
+                </div>
+            </div>
+        </div>
+    )
+}
+
 /**
  * Render one part of a joined reply. Text and tool parts carry the singular
  * source marker their real components emit; a `reasoning:` part renders
@@ -55,13 +94,7 @@ import type { Session } from '@/types/api'
  */
 function MessagePart({ part }: { part: string }) {
     if (part.startsWith('reasoning:')) {
-        const props = {
-            type: 'reasoning',
-            text: 'reasoning text',
-            status: { type: 'complete' },
-            sourceMessageId: part.slice('reasoning:'.length)
-        } as ComponentProps<typeof Reasoning>
-        return <Reasoning {...props} />
+        return reasoningPart(part.slice('reasoning:'.length))
     }
     return <div data-hapi-source-message-id={part} data-test-message>{part}</div>
 }
@@ -84,12 +117,43 @@ function installLayout() {
     const rect = (top: number, height: number) => ({
         top, bottom: top + height, height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON: () => ({})
     }) as DOMRect
+    // A collapsed reasoning group takes no height in the flow, yet its parts
+    // still report their full unclipped rectangles stacked from the group top.
+    const layoutOf = (viewport: HTMLElement) => {
+        const messages = [...viewport.querySelectorAll('[data-test-message]')]
+        const rects = new Map<Element, DOMRect>()
+        const hiddenCounts = new Map<Element, number>()
+        let flowIndex = 0
+        for (const message of messages) {
+            const group = message.closest('.aui-reasoning-group[data-test-collapsed="true"]')
+            if (group) {
+                const hiddenIndex = hiddenCounts.get(group) ?? 0
+                hiddenCounts.set(group, hiddenIndex + 1)
+                rects.set(message, rect((flowIndex + hiddenIndex) * ROW_HEIGHT - viewport.scrollTop, ROW_HEIGHT))
+            } else {
+                rects.set(message, rect(flowIndex * ROW_HEIGHT - viewport.scrollTop, ROW_HEIGHT))
+                flowIndex += 1
+            }
+        }
+        return { messages, rects, flowHeight: flowIndex * ROW_HEIGHT }
+    }
     HTMLElement.prototype.getBoundingClientRect = function getRect(this: HTMLElement) {
         const viewport = viewportOf(this)
         if (!viewport || viewport === this) return rect(0, VIEWPORT_HEIGHT)
-        const messages = [...viewport.querySelectorAll('[data-test-message]')]
+        const { messages, rects } = layoutOf(viewport)
+        if (this.matches('.aui-reasoning-group, [data-hapi-nested-scroll]')) {
+            const parts = [...this.querySelectorAll('[data-hapi-reasoning-source-id]')]
+                .map((part) => rects.get(part.querySelector('[data-test-message]')!))
+                .filter((part): part is DOMRect => Boolean(part))
+            if (parts.length === 0) return rect(-viewport.scrollTop, 1)
+            const top = Math.min(...parts.map((part) => part.top))
+            if (this.closest('.aui-reasoning-group')?.hasAttribute('data-test-collapsed')) {
+                return rect(top, 0)
+            }
+            return rect(top, Math.max(...parts.map((part) => part.bottom)) - top)
+        }
         const own = this.closest('.happy-thread-messages > *') ? messages.filter((message) => this.contains(message)) : []
-        if (own.length > 0) return rect(messages.indexOf(own[0]!) * ROW_HEIGHT - viewport.scrollTop, own.length * ROW_HEIGHT)
+        if (own.length > 0) return rect(rects.get(own[0]!)!.top, own.length * ROW_HEIGHT)
         return rect(-viewport.scrollTop, 1)
     }
     HTMLElement.prototype.scrollIntoView = function scrollIntoView(this: HTMLElement) {
@@ -109,7 +173,16 @@ function installViewportGeometry(viewport: HTMLElement) {
     let top = 0
     Object.defineProperties(viewport, {
         clientHeight: { configurable: true, value: VIEWPORT_HEIGHT },
-        scrollHeight: { configurable: true, get: () => messagesOf(runtime.rows).length * ROW_HEIGHT },
+        scrollHeight: {
+            configurable: true,
+            get: () => {
+                let flowIndex = 0
+                for (const message of viewport.querySelectorAll('[data-test-message]')) {
+                    if (!message.closest('.aui-reasoning-group[data-test-collapsed="true"]')) flowIndex += 1
+                }
+                return flowIndex * ROW_HEIGHT
+            }
+        },
         scrollTop: {
             configurable: true,
             get: () => top,
@@ -461,6 +534,39 @@ describe('reading a reply whose visible parts are only reasoning', () => {
         // The page trims the start of the reply, renaming its row.
         thread.update({}, [rows(6, 18).map((id) => `reasoning:${id}`).join(' '), ...rows(19, 30)])
         expect(thread.topRow()).toBe('reasoning:m14')
+    })
+})
+
+describe('reading a reply with a collapsed reasoning group', () => {
+    it('keeps the answer text in place when an older page prepends reasoning to the group and renames the row', async () => {
+        runtime.rows = [...rows(1, 18), 'collapsed-reasoning:m19 m20', ...rows(21, 25)]
+        const thread = renderThread({ outlineOpen: true })
+        let respond!: () => void
+        thread.onLoadMore.mockImplementation((onBeforeApply) => new Promise((resolve) => {
+            respond = () => {
+                onBeforeApply?.(1)
+                resolve({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 10 })
+            }
+        }))
+        thread.scrollTo(1_800)
+        const answerText = () => thread.viewport.querySelector<HTMLElement>('[data-hapi-source-message-id="m20"]')!
+        expect(answerText().getBoundingClientRect().top).toBe(0)
+
+        await act(async () => {
+            fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+            await Promise.resolve()
+        })
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+
+        // Ten older rows and one more hidden reasoning part arrive; the reply's
+        // row is named after its new first part.
+        await act(async () => { respond() })
+        thread.update({ hasMoreNewerMessages: true }, [
+            ...rows(-9, 18),
+            'collapsed-reasoning:m-9 collapsed-reasoning:m19 m20',
+            ...rows(21, 25)
+        ])
+        expect(answerText().getBoundingClientRect().top).toBe(0)
     })
 })
 
