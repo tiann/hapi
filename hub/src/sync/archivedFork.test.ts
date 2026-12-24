@@ -341,6 +341,23 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('also discards the provisional child when the source is deleted first', async () => {
+        // The source-first path: without this, the child survives with a
+        // forkedFrom reference to a session that no longer exists, visible
+        // in the session list with nothing pointing back at it.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            await f.engine.deleteSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)).toBeUndefined()
+            expect(f.engine.getSession(childId)).toBeUndefined()
+        } finally { f.engine.stop() }
+    })
+
     it('re-protects the reservation once a fresh retry makes the outcome uncertain again', async () => {
         const f = fixture()
         try {

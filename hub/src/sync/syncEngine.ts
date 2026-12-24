@@ -5613,6 +5613,13 @@ export class SyncEngine {
     async deleteSession(sessionId: string): Promise<void> {
         this.assertSessionDeletable(sessionId)
         const confirmedRejectedOwner = this.archivedForkConfirmedRejectedOwner(sessionId)
+        // Deleting the SOURCE of a confirmed-rejected reservation must also
+        // discard its provisional child - otherwise the child survives with
+        // a forkedFrom reference to a session that no longer exists, visible
+        // in the session list with nothing pointing back at it.
+        const danglingChildId = confirmedRejectedOwner === sessionId
+            ? this.sessionCache.getSession(sessionId)?.metadata?.codexArchivedFork?.childSessionId
+            : undefined
         if (confirmedRejectedOwner) {
             try {
                 const owner = this.sessionCache.getSession(confirmedRejectedOwner)
@@ -5626,6 +5633,18 @@ export class SyncEngine {
         this.automaticTitleSuggestionService.forgetSession(sessionId)
         this.releaseSessionEnumerations(sessionId)
         this.receiptService?.forgetSession(sessionId)
+        if (danglingChildId && this.sessionCache.getSession(danglingChildId)) {
+            try {
+                await this.sessionCache.deleteSession(danglingChildId)
+                this.titleTurnCompletedIds.delete(danglingChildId)
+                this.automaticTitleSuggestionService.forgetSession(danglingChildId)
+                this.releaseSessionEnumerations(danglingChildId)
+                this.receiptService?.forgetSession(danglingChildId)
+            } catch {
+                // Best-effort - the source is already gone, which is the
+                // primary action the caller requested.
+            }
+        }
     }
 
     async applySessionConfig(
