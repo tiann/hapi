@@ -1143,6 +1143,88 @@ describe('jumping to an outline entry', () => {
         expect(thread.topRow()).toBe('m17')
     })
 
+    it('keeps following new replies when a message update lands during an outline landing', async () => {
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m19')],
+            initialTargetMessageId: 'm3'
+        })
+        await settle(2_000)
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m19/ }))
+        await settle(50)
+        expect(thread.topRow()).toBe('m16')
+        thread.onViewModeChange.mockClear()
+
+        // A message update arrives while the outline landing still holds the viewport.
+        thread.update({}, rows(1, 20))
+        await settle(2_000)
+
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+        thread.update({}, rows(1, 21))
+        expect(thread.topRow()).toBe('m17')
+    })
+
+    it('keeps following new replies when a message update lands after an outline landing hold', async () => {
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m19')],
+            initialTargetMessageId: 'm3'
+        })
+        await settle(2_000)
+        fireEvent.click(thread.getByRole('button', { name: /prompt m19/ }))
+        await settle(2_000)
+
+        expect(thread.topRow()).toBe('m16')
+        thread.update({}, rows(1, 21))
+        expect(thread.topRow()).toBe('m17')
+    })
+
+    it('keeps following new replies when an update lands during an outline landing after a failed search', async () => {
+        const onLoadMessageContext = vi.fn<NonNullable<ThreadProps['onLoadMessageContext']>>().mockResolvedValue(false)
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m19')],
+            initialTargetMessageId: 'm-500',
+            onLoadMessageContext,
+            onSearchTargetDismissed
+        })
+        for (let attempt = 0; attempt < 4 && onLoadMessageContext.mock.calls.length < 4; attempt += 1) {
+            await settle(100)
+            await flush()
+        }
+        expect(onLoadMessageContext).toHaveBeenCalledTimes(4)
+        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m19/ }))
+        await settle(50)
+        expect(thread.topRow()).toBe('m16')
+        thread.onViewModeChange.mockClear()
+
+        thread.update({}, rows(1, 20))
+        await settle(2_000)
+
+        expect(thread.onViewModeChange).toHaveBeenLastCalledWith('tail')
+        thread.update({}, rows(1, 21))
+        expect(thread.topRow()).toBe('m17')
+    })
+
+    it('keeps the viewport on a finished search hit when messages change', async () => {
+        const thread = renderThread({
+            outlineOpen: true,
+            initialTargetMessageId: 'm10'
+        })
+        await settle(2_000)
+        expect(thread.topRow()).toBe('m8')
+        thread.onViewModeChange.mockClear()
+
+        thread.update({}, rows(1, 21))
+        expect(thread.topRow()).toBe('m8')
+        expect(thread.onViewModeChange).not.toHaveBeenCalledWith('tail')
+    })
+
     it('keeps the entry in place when a forward page asked for earlier arrives', async () => {
         const thread = renderThread({ outlineOpen: true, outlineItems: [item('m12')] })
         let releaseForward!: (applied: boolean) => void

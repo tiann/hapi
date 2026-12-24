@@ -2202,6 +2202,19 @@ export function HappyThread(props: {
             }
             return
         }
+        const previous = searchTargetJumpRef.current
+        if (
+            previous
+            && previous.messageId === targetMessageId
+            && previous.messageQuery === targetSearchQuery
+            && previous.requestId === props.searchRequestId
+            && (previous.phase === 'complete' || previous.phase === 'failed')
+        ) {
+            // This jump is over. An outline landing may own the viewport now,
+            // so leave the hold, its release timer and tail following alone.
+            if (!outlineJumpRef.current.active) setIsLocatingSearchTarget(false)
+            return
+        }
         const searchRequestKey = `${props.sessionId}\u0000${props.searchRequestId ?? 0}\u0000${targetSearchQuery}`
         searchTargetHistoryLockRef.current = true
         // The hold left by an earlier landing must not end this one.
@@ -2211,28 +2224,6 @@ export function HappyThread(props: {
         }
         autoScrollEnabledRef.current = false
         atBottomRef.current = false
-        const previous = searchTargetJumpRef.current
-        if (
-            previous
-            && previous.messageId === targetMessageId
-            && previous.messageQuery === targetSearchQuery
-            && previous.requestId === props.searchRequestId
-            && previous.phase === 'complete'
-        ) {
-            if (!outlineJumpRef.current.active) setIsLocatingSearchTarget(false)
-            return
-        }
-        if (
-            previous
-            && previous.messageId === targetMessageId
-            && previous.messageQuery === targetSearchQuery
-            && previous.requestId === props.searchRequestId
-            && previous.phase === 'failed'
-        ) {
-            searchTargetHistoryLockRef.current = false
-            setIsLocatingSearchTarget(false)
-            return
-        }
         if (
             props.isSyncingTail
             || props.isLoadingMoreMessages
