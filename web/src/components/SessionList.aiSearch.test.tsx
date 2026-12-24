@@ -354,6 +354,31 @@ describe('SessionList AI search', () => {
         expect(aiSearchSessions).toHaveBeenCalledTimes(2)
     })
 
+    it.each([409, 503])('sends nothing while the ranker is rechecked after a %i', async (status) => {
+        const { aiSearchSessions, getAiSearchAgents } = setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        const pressEnter = () => fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+
+        aiSearchSessions.mockRejectedValueOnce(new ApiError('rejected', status))
+        let answer!: (value: AiSearchAgentsResponse) => void
+        getAiSearchAgents.mockImplementation(() => new Promise((resolve) => { answer = resolve }))
+        pressEnter()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('Checking which ranker'))
+        expect(screen.getByTestId('session-list-ai-search-submit')).toBeDisabled()
+        pressEnter()
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+
+        answer({
+            configuredAgent: 'auto', resolvedAgent: 'pi', resolvedModel: 'other',
+            agents: [{ agent: 'pi', available: true }]
+        })
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('pi (other)'))
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+        pressEnter()
+        expect(aiSearchSessions).toHaveBeenCalledTimes(2)
+    })
+
     it('does not keep naming the old recipient when the refresh fails', async () => {
         const { aiSearchSessions, getAiSearchAgents } = setup([newest])
         enterAiQuery()

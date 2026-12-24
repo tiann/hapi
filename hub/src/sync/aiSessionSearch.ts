@@ -707,8 +707,12 @@ export async function runAiSessionSearch(
         )
     }
 
+    // Ranking can take a while, so a session may have been deleted or changed since.
+    const currentSessionsById = new Map(
+        engine.getSessionsByNamespace(options.namespace).map((session) => [session.id, session])
+    )
     const results = parsed.flatMap((entry) => {
-        const session = sessionsById.get(entry.sessionId)
+        const session = currentSessionsById.get(entry.sessionId)
         if (!session) return []
         return [{
             session,

@@ -3756,12 +3756,17 @@ export function SessionList(props: {
         staleTime: 15_000,
         retry: false
     })
-    // A failed refresh leaves the old answer in the cache, but no longer vouches for it.
-    const aiSearchDiscovery = aiSearchAgentsQuery.isError ? undefined : aiSearchAgentsQuery.data
+    // The hub rejected the named ranker and discovery has not answered since.
+    const [aiSearchRechecking, setAiSearchRechecking] = useState(false)
+    // The cache keeps the old answer through a recheck or a failed refresh, but
+    // it no longer says who would receive the history.
+    const aiSearchDiscovery = aiSearchRechecking || aiSearchAgentsQuery.isError
+        ? undefined
+        : aiSearchAgentsQuery.data
     const aiSearchDisclosure = useMemo(() => {
         const data = aiSearchDiscovery
         if (!data) {
-            return t(aiSearchAgentsQuery.isError
+            return t(aiSearchAgentsQuery.isError && !aiSearchRechecking
                 ? 'sessions.search.ai.disclosureFailed'
                 : 'sessions.search.ai.disclosureUnknown')
         }
@@ -3789,7 +3794,7 @@ export function SessionList(props: {
         return t('sessions.search.ai.disclosure', {
             target: details ? `${name} (${details})` : name
         })
-    }, [aiSearchDiscovery, aiSearchAgentsQuery.isError, machineLabelsById, t])
+    }, [aiSearchDiscovery, aiSearchAgentsQuery.isError, aiSearchRechecking, machineLabelsById, t])
     const aiSearchRanker = useMemo<AiSearchExpectedRanker | null>(() => {
         const data = aiSearchDiscovery
         if (!data?.resolvedAgent) return null
@@ -3803,6 +3808,10 @@ export function SessionList(props: {
         }
     }, [aiSearchDiscovery])
     const refetchAiSearchAgents = aiSearchAgentsQuery.refetch
+    const recheckAiSearchRanker = useCallback(() => {
+        setAiSearchRechecking(true)
+        void refetchAiSearchAgents().finally(() => setAiSearchRechecking(false))
+    }, [refetchAiSearchAgents])
 
     const runAiSearch = useCallback(() => {
         const query = aiSearchQuery
@@ -3843,17 +3852,17 @@ export function SessionList(props: {
                     // Back to the hint, which will name the new recipient.
                     setAiSearchSubmittedKey(null)
                     setAiSearchRankerChanged(true)
-                    void refetchAiSearchAgents()
+                    recheckAiSearchRanker()
                     return
                 }
                 // The named ranker may be gone, so check again before the next submit.
-                if (error instanceof ApiError && error.status === 503) void refetchAiSearchAgents()
+                if (error instanceof ApiError && error.status === 503) recheckAiSearchRanker()
                 setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
             })
             .finally(() => {
                 if (!controller.signal.aborted) setAiSearchLoading(false)
             })
-    }, [aiSearchKey, aiSearchQuery, aiSearchRanker, aiSearchTooLong, api, contentSearchSessionIds, refetchAiSearchAgents, t])
+    }, [aiSearchKey, aiSearchQuery, aiSearchRanker, aiSearchTooLong, api, contentSearchSessionIds, recheckAiSearchRanker, refetchAiSearchAgents, t])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions
@@ -5701,7 +5710,7 @@ export function SessionList(props: {
                             searchMode={searchMode}
                             onSearchModeChange={setSearchMode}
                             onSubmitAiSearch={runAiSearch}
-                            aiSearchLoading={aiSearchLoading || aiSearchAgentsQuery.isLoading}
+                            aiSearchLoading={aiSearchLoading || aiSearchRechecking || aiSearchAgentsQuery.isLoading}
                             canConfigureAiSearch={props.isHubOwner}
                             searchMatchMode={searchMatchMode}
                             onSearchMatchModeChange={setSearchMatchMode}

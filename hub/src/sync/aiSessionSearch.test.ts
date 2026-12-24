@@ -554,6 +554,21 @@ describe('hub aiSessionSearch', () => {
         expect(outcome.results[0]?.match?.messageId).toBe('m-99')
     })
 
+    it('drops a session deleted while the ranker was running', async () => {
+        let sessions = [makeSession('s-1', 'Timeout work', 1), makeSession('s-2', 'Timeout notes', 2)]
+        const engine: AiSearchEngineLike = {
+            ...singleHitEngine(async () => {
+                sessions = sessions.filter((session) => session.id !== 's-1')
+                return { ok: true, text: '{"results":[{"sessionId":"s-1"},{"sessionId":"s-2"}]}' }
+            }),
+            getSessionsByNamespace: () => sessions
+        }
+        const response = await runAiSessionSearch(engine, {
+            namespace: 'default', query: 'timeout', configuredAgent: 'claude', providerConfig: null
+        })
+        expect(response.results.map((result) => result.session.id)).toEqual(['s-2'])
+    })
+
     it('links no message when the ranker cites none', async () => {
         const outcome = await runAiSessionSearch(singleHitEngine(async () => ({
             ok: true, text: '{"results":[{"sessionId":"s-1","reason":"title"}]}'
