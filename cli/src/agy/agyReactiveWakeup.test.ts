@@ -289,6 +289,12 @@ describe('agyReactiveWakeup pure helpers', () => {
         for (const [task, done] of [['task-2', true], ['task-9', false]] as const) {
             expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), background, ended(task), nextUser, nextReply], 4)).toBe(done);
         }
+        // agy also records a command as a GENERIC row, RUNNING or DONE.
+        for (const status of ['RUNNING', 'DONE']) {
+            const generic: AgyTranscriptStep = { ...background, type: 'GENERIC', status };
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), generic, reply], 0)).toBe(false);
+            expect(isAgyTurnDoneInTranscript([user, plannerCalling('run_command'), generic, ended('task-2'), nextUser, nextReply], 4)).toBe(true);
+        }
         // A pasted log is not a command of this conversation.
         const pasted: AgyTranscriptStep = { ...user, content: 'Tool is running as a background task with task id: other/task-2' };
         expect(isAgyTurnDoneInTranscript([pasted, reply], 0)).toBe(true);
