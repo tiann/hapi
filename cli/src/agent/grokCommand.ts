@@ -33,7 +33,7 @@ export function requireGrokExecutable(command: GrokCommandAlias | 'grok' = 'grok
 
 export function grokSubprocess(executable: string) {
     if (process.platform !== 'win32' || !/\.(cmd|bat)$/i.test(executable)) {
-        return { spawn: childProcess.spawn, sync: childProcess.spawnSync }
+        return { spawn: childProcess.spawn }
     }
     // cross-spawn quotes the shim and its argv, but falls back to a bare cmd.exe.
     if (!isFullyQualifiedWindowsPath(process.env.comspec ?? '')) {
@@ -42,49 +42,97 @@ export function grokSubprocess(executable: string) {
     return crossSpawn
 }
 
-function isUnifiedGrokCli(executable: string, env: NodeJS.ProcessEnv): boolean {
+const GROK_ALIASES = ['agent', 'cursor-agent'] as const
+const unifiedByFile = new Map<string, boolean>()
+const probesByFile = new Map<string, Promise<boolean>>()
+
+/** Changes when the CLI is replaced in place. */
+function installedFileKey(executable: string): string | null {
     try {
-        const result = grokSubprocess(executable).sync(executable, ['--version'], {
-            env,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore'],
-            windowsHide: true,
-            timeout: 2_000,
-            killSignal: 'SIGKILL'
-        })
-        return !result.error && result.status === 0 && /^grok\s+2\./i.test(result.stdout.trimStart())
+        const { ino, size, mtimeMs } = statSync(executable)
+        return `${executable}:${ino}:${size}:${mtimeMs}`
     } catch {
-        return false
+        return null
     }
 }
 
-const unifiedByFile = new Map<string, boolean>()
-
-function installedFile(command: string, env: NodeJS.ProcessEnv): { executable: string; key: string } | null {
-    const executable = resolveGrokExecutable(command, env)
-    const file = executable ? statSync(executable, { throwIfNoEntry: false }) : undefined
-    return executable && file ? { executable, key: `${executable}:${file.ino}:${file.size}:${file.mtimeMs}` } : null
+/** `undefined`: the command did not answer, so the next caller asks again. */
+function probeUnifiedGrok(executable: string, env: NodeJS.ProcessEnv): Promise<boolean | undefined> {
+    return new Promise((resolve) => {
+        try {
+            const child = grokSubprocess(executable).spawn(executable, ['--version'], {
+                env,
+                stdio: ['ignore', 'pipe', 'ignore'],
+                windowsHide: true
+            })
+            const timeout = setTimeout(() => {
+                child.kill('SIGKILL')
+                resolve(undefined)
+            }, 2_000)
+            const settle = (unified: boolean | undefined) => {
+                clearTimeout(timeout)
+                resolve(unified)
+            }
+            let stdout = ''
+            child.stdout?.on('data', (chunk) => { stdout += String(chunk) })
+            child.once('error', () => settle(undefined))
+            child.once('close', (code) => settle(code === 0 && /^grok\s+2\./i.test(stdout.trimStart())))
+        } catch {
+            resolve(undefined)
+        }
+    })
 }
 
-/** Runs `command --version`, once per installed file. */
-export function classifyGrokCommand(command: string, env: NodeJS.ProcessEnv = process.env): void {
-    const file = installedFile(command, env)
-    if (file && !unifiedByFile.has(file.key)) unifiedByFile.set(file.key, isUnifiedGrokCli(file.executable, env))
+/** Runs `--version` at most once per installed file. */
+async function isUnifiedGrokCli(executable: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+    const key = installedFileKey(executable)
+    if (!key) return await probeUnifiedGrok(executable, env) === true
+    const known = unifiedByFile.get(key)
+    if (known !== undefined) return known
+    let probe = probesByFile.get(key)
+    if (!probe) {
+        probe = probeUnifiedGrok(executable, env).then((unified) => {
+            probesByFile.delete(key)
+            if (unified !== undefined) unifiedByFile.set(key, unified)
+            return unified === true
+        })
+        probesByFile.set(key, probe)
+    }
+    return await probe
 }
 
-/** Whether `command` has been classified as unified Grok Build. Never runs it. */
+/** Whether `command` was already identified as unified Grok Build. Never runs it. */
 export function isKnownUnifiedGrokCommand(command: string, env: NodeJS.ProcessEnv = process.env): boolean {
-    const file = installedFile(command, env)
-    return file !== null && unifiedByFile.get(file.key) === true
+    const executable = resolveGrokExecutable(command, env)
+    const key = executable && installedFileKey(executable)
+    return Boolean(key && unifiedByFile.get(key))
 }
 
-export function resolveNewGrokCommand(env: NodeJS.ProcessEnv = process.env):
-    { executable: string; alias?: GrokCommandAlias } | undefined {
-    const grok = resolveGrokExecutable('grok', env)
-    if (grok && isUnifiedGrokCli(grok, env)) return { executable: grok }
-    for (const alias of ['agent', 'cursor-agent'] as const) {
+/**
+ * Availability must not execute an agent, so it only reads what this found.
+ * Runs with `grok` installed too: the New Session list needs to know whether
+ * `agent` is still Cursor.
+ */
+export async function identifyGrokAliases(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+    await Promise.all(GROK_ALIASES.map(async (alias) => {
         const executable = resolveGrokExecutable(alias, env)
-        if (executable && isUnifiedGrokCli(executable, env)) return { executable, alias }
+        if (executable) await isUnifiedGrokCli(executable, env)
+    }))
+}
+
+/** Same rule as `resolveNewGrokCommand`, without running anything. */
+export function isGrokAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
+    return resolveGrokExecutable('grok', env) !== null
+        || GROK_ALIASES.some((alias) => isKnownUnifiedGrokCommand(alias, env))
+}
+
+export async function resolveNewGrokCommand(env: NodeJS.ProcessEnv = process.env):
+    Promise<{ executable: string; alias?: GrokCommandAlias } | undefined> {
+    const grok = resolveGrokExecutable('grok', env)
+    if (grok && await isUnifiedGrokCli(grok, env)) return { executable: grok }
+    for (const alias of GROK_ALIASES) {
+        const executable = resolveGrokExecutable(alias, env)
+        if (executable && await isUnifiedGrokCli(executable, env)) return { executable, alias }
     }
     return grok ? { executable: grok } : undefined
 }

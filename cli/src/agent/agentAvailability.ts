@@ -10,7 +10,7 @@ import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
-import { classifyGrokCommand, isKnownUnifiedGrokCommand, resolveGrokExecutable, resolveNewGrokCommand } from './grokCommand'
+import { isGrokAvailable, isKnownUnifiedGrokCommand } from './grokCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -95,7 +95,7 @@ export function getAgentAvailability(
     }
 
     const available = agent === 'grok'
-        ? resolveGrokExecutable(spec.command, env) ?? resolveNewGrokCommand(env)
+        ? isGrokAvailable(env)
         : hasResolvableCommand(spec, env)
     if (available) {
         return { agent, available: true }
@@ -107,11 +107,6 @@ export function getAgentAvailability(
             ? 'invalid_configuration'
             : 'not_found',
     }
-}
-
-/** Runs outside the availability RPC, which must not execute an agent. */
-export function refreshNewSessionChoices(env: LaunchEnvironment = process.env): void {
-    classifyGrokCommand(getAgentLaunchCommand('cursor', env), env)
 }
 
 /**

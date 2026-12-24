@@ -32,7 +32,7 @@ function bootstrapResult(metadata: { grokCommand?: 'agent' } = {}) {
 describe('Grok command selection', () => {
     beforeEach(() => {
         vi.resetAllMocks()
-        vi.mocked(resolveNewGrokCommand).mockReturnValue({ alias: 'agent', executable: '/opt/unified/agent' })
+        vi.mocked(resolveNewGrokCommand).mockResolvedValue({ alias: 'agent', executable: '/opt/unified/agent' })
         vi.mocked(requireGrokExecutable).mockImplementation((alias) => `/opt/grok/bin/${alias ?? 'grok'}`)
         vi.mocked(bootstrapSession).mockImplementation(async (options) =>
             bootstrapResult(options.metadataOverrides as { grokCommand?: 'agent' }))
@@ -46,7 +46,7 @@ describe('Grok command selection', () => {
     })
 
     it('reports a missing CLI before creating a HAPI session', async () => {
-        vi.mocked(resolveNewGrokCommand).mockReturnValue(undefined)
+        vi.mocked(resolveNewGrokCommand).mockResolvedValue(undefined)
         vi.mocked(requireGrokExecutable).mockImplementation(() => { throw new Error('not installed') })
 
         await expect(runGrok()).rejects.toThrow('not installed')

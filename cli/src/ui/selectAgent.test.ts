@@ -13,7 +13,8 @@ const { availabilityMock, choiceMock, renderMock, restoreMock } = vi.hoisted(() 
     restoreMock: vi.fn()
 }))
 
-vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: availabilityMock, isNewSessionChoice: choiceMock, refreshNewSessionChoices: () => {} }))
+vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: availabilityMock, isNewSessionChoice: choiceMock }))
+vi.mock('@/agent/grokCommand', () => ({ identifyGrokAliases: async () => {} }))
 vi.mock('./terminalState', () => ({ restoreTerminalState: restoreMock }))
 vi.mock('ink', async (importOriginal) => ({
     ...await importOriginal<typeof import('ink')>(),
@@ -39,6 +40,7 @@ describe('agent selection lifecycle', () => {
 
     it('lists all supported agents alphabetically and cleans up before returning the selection', async () => {
         const pending = selectAgent()
+        await vi.waitFor(() => expect(renderMock).toHaveBeenCalled())
         const props = renderMock.mock.calls[0][0].props
         expect(props.agents.map((entry) => entry.agent)).toEqual([...CREATABLE_AGENT_FLAVORS].sort())
         expect(availabilityMock).toHaveBeenCalledWith('codex', process.env, 'terminal')
@@ -66,6 +68,7 @@ describe('agent selection lifecycle', () => {
 
     it.each([0, 130] as const)('cleans up on cancellation with code %s', async (exitCode) => {
         const pending = selectAgent()
+        await vi.waitFor(() => expect(renderMock).toHaveBeenCalled())
         renderMock.mock.calls[0][0].props.onCancel(exitCode)
         expect(await pending).toEqual({ type: 'exit', exitCode })
         expect(unmount).toHaveBeenCalled()
