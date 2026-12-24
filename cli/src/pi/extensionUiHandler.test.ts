@@ -265,6 +265,21 @@ describe('PiExtensionUiHandler status and widgets', () => {
         expect(h.session.updateAgentState).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps one write waiting while the hub does not acknowledge, and sends the latest text', () => {
+        const h = createHarness();
+        const waiting: Array<(state: never) => unknown> = [];
+        h.session.updateAgentState.mockImplementation((updater: (state: never) => unknown) => { waiting.push(updater); });
+        for (let i = 0; i < 5; i++) {
+            status(h, 'p', `step ${i}`);
+            vi.advanceTimersByTime(1100);
+        }
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0]({} as never)).toEqual({ piExtensionUi: { status: { p: 'step 4' } } });
+        status(h, 'p', 'step 5');
+        vi.advanceTimersByTime(1100);
+        expect(waiting).toHaveLength(2);
+    });
+
     it('keeps long keys distinct instead of truncating, and preserves widget indentation', () => {
         const h = createHarness();
         const prefix = 'k'.repeat(64);

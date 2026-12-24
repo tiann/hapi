@@ -168,6 +168,7 @@ export class PiExtensionUiHandler {
     private readonly tombstonedIds = new Set<string>();
     private ui: PiExtensionUiState = {};
     private publishTimer: ReturnType<typeof setTimeout> | null = null;
+    private publishQueued = false;
 
     constructor(private readonly options: PiExtensionUiHandlerOptions) {
         // A new handler means a new Pi process: drop status/widgets the previous
@@ -257,8 +258,14 @@ export class PiExtensionUiHandler {
         if (this.publishTimer) return;
         this.publishTimer = setTimeout(() => {
             this.publishTimer = null;
-            const value = this.ui.status || this.ui.widgets ? this.ui : undefined;
+            // The updater runs when the state lock is free and reads the latest
+            // display then, so one waiting write is enough. More would hold up
+            // dialog requests, which share the lock.
+            if (this.publishQueued) return;
+            this.publishQueued = true;
             this.options.session.updateAgentState((currentState) => {
+                this.publishQueued = false;
+                const value = this.ui.status || this.ui.widgets ? this.ui : undefined;
                 const { piExtensionUi: _old, ...rest } = currentState;
                 return (value ? { ...rest, piExtensionUi: value } : rest) satisfies AgentState;
             });

@@ -18,7 +18,8 @@ export function PiExtensionUi(props: { state?: PiExtensionUiState | null; placem
     return (
         <div data-testid={`pi-extension-ui-${props.placement}`} className={`${props.placement === 'aboveEditor' ? 'mb-2' : 'mt-2'} flex flex-col gap-1 text-xs text-[var(--app-hint)]`}>
             {widgets.length > 0 ? (
-                <div className="flex max-h-[calc(var(--app-viewport-height,100dvh)*0.2)] flex-col gap-1 overflow-y-auto">
+                // Keep 15rem for the editor and its controls; the regions above and below share half of the rest.
+                <div className="flex max-h-[calc((var(--app-viewport-height,100dvh)-15rem)*0.25)] flex-col gap-1 overflow-y-auto">
                     {widgets.map(([key, widget]) => (
                         <div key={key} className="whitespace-pre-wrap break-words rounded-md bg-[var(--app-subtle-bg)] px-3 py-1.5 font-mono">
                             {widget.lines.join('\n')}

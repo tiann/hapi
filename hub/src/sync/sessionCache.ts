@@ -520,7 +520,7 @@ export class SessionCache {
         })()
 
         const agentState = (() => {
-            const parsed = AgentStateSchema.safeParse(stored.agentState)
+            const parsed = AgentStateSchema.safeParse(this.store.sessions.compactAnsweredRequestInputs(sessionId, stored.agentState))
             return parsed.success ? parsed.data : null
         })()
 
@@ -1525,7 +1525,9 @@ export class SessionCache {
         if (!session) return
         const current = session.backgroundTasks ?? []
         if (tasks.length === current.length && tasks.every((task, index) =>
-            task.id === current[index]?.id && task.description === current[index]?.description
+            task.id === current[index]?.id
+            && task.description === current[index]?.description
+            && task.callId === current[index]?.callId
         )) return
 
         session.backgroundTasks = tasks
@@ -4250,9 +4252,10 @@ export class SessionCache {
 
     private mergeAgentState(oldState: unknown | null, newState: unknown | null): unknown | null {
         if (oldState === null) return newState
-        if (newState === null) return oldState
+        // Display output of the old row's Pi process, which is gone.
+        const { piExtensionUi: _stale, ...oldObj } = oldState as Record<string, unknown>
+        if (newState === null) return oldObj
 
-        const oldObj = oldState as Record<string, unknown>
         const newObj = newState as Record<string, unknown>
 
         const completedRequests = {

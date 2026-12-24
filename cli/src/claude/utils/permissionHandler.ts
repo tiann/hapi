@@ -358,7 +358,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
                     signal.removeEventListener('abort', abortHandler);
                     reject(error);
                 }
-            });
+            }, undefined, { inputInTranscript: true });
 
             logger.debug(`Permission request sent for tool call ${id}: ${toolName}`);
         });

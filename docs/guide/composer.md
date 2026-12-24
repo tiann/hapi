@@ -36,7 +36,8 @@ To push a queued message into the running turn, press its **Steer** button.
 | Cursor | Yes for ACP sessions. Older stream-json Cursor sessions cannot steer. |
 | Antigravity | Yes when running over `agy acp`. The steer is folded in after any running tool call finishes. |
 | Pi | Yes |
-| Gemini, Kimi, Copilot, Grok Build, DeepSeek Harness | No — messages always queue |
+| Grok Build | Yes. Remote Steer folds the queued text into the running turn via `_x.ai/interject`. A CLI build without that method leaves the message queued. |
+| Gemini, Kimi, Copilot, DeepSeek Harness | No — messages always queue |
 
 Steer appears only while the session is active, a turn is running, and the session is controlled remotely (not from the local terminal). Scheduled messages cannot be steered.
 
