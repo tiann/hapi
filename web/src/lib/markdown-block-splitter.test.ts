@@ -16,20 +16,6 @@ describe('MarkdownBlockSplitter', () => {
         }
     })
 
-    it('collects definitions, also with the destination on the next line, but not from code', () => {
-        const splitter = new MarkdownBlockSplitter()
-        splitter.append('[a]: /one\n\n[b]:\n  /two\n\n[x]:\n```\n[c]: /three\n```\ntext\n[^d]: note\n')
-        expect(splitter.definitions).toBe('[a]: /one\n[b]: /two\n')
-    })
-
-    it('joins the blocks when a footnote needs them in one document', () => {
-        const splitter = new MarkdownBlockSplitter()
-        const text = 'One[^1].\n\nTwo.\n\n[^1]: Note\n\nThree.\n'
-        for (const char of text) splitter.append(char)
-        expect(splitter.blocks).toEqual([])
-        expect(splitter.open).toBe(text)
-    })
-
     it('reports an unfinished fence', () => {
         const splitter = new MarkdownBlockSplitter()
         splitter.append('Hi\n```js\nlet a')

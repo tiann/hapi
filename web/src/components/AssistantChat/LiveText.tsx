@@ -22,11 +22,6 @@ export function hideLiveSummaryFooter(text: string): string {
     return text
 }
 
-/** Blocks are parsed on their own, so a reference link needs its definition from another block. */
-function withDefinitions(block: string, definitions: string): string {
-    return definitions && block.includes('[') ? `${block}\n\n${definitions}` : block
-}
-
 const LiveBlock = memo(function LiveBlock({ text, className }: { text: string; className?: string }) {
     return <MarkdownRenderer content={text} className={className} />
 })
@@ -50,8 +45,8 @@ function LiveStream({ view }: { view: LiveTextView }) {
     const open = reasoning || showSummary || view.openInFence ? view.open : hideLiveSummaryFooter(view.open)
     const content = (
         <div className="flex min-w-0 flex-col gap-3">
-            {view.blocks.map((block, index) => <LiveBlock key={index} text={withDefinitions(block, view.definitions)} className={className} />)}
-            <OpenBlock text={view.openInFence ? open : withDefinitions(open, view.definitions)} inFence={view.openInFence} className={className} />
+            {view.blocks.map((block, index) => <LiveBlock key={index} text={block} className={className} />)}
+            <OpenBlock text={open} inFence={view.openInFence} className={className} />
         </div>
     )
     return reasoning

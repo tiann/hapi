@@ -18,16 +18,6 @@ describe('LiveText', () => {
         expect(hideLiveSummaryFooter(`Done.\n${footer}`).trim()).toBe('Done.')
     })
 
-    it('links a reference whose definition comes in a later block', () => {
-        const { container } = render(<I18nProvider><LiveText sessionId="r" /></I18nProvider>)
-        act(() => {
-            applyLiveText('r', { streamId: 'a', kind: 'text', offset: 0, text: 'See [setup][guide].\n\nMore.\n\n[guide]: https://example.com/setup\n' })
-            vi.advanceTimersByTime(200)
-        })
-        expect(container.querySelector('a')?.textContent).toBe('setup')
-        expect(container.textContent).not.toContain('example.com')
-    })
-
     it('leaves reasoning out of the concise view', () => {
         const { result } = renderHook(() => useConciseChatMode())
         const { container } = render(<I18nProvider><LiveText sessionId="c" /></I18nProvider>)

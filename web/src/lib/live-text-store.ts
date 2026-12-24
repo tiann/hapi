@@ -7,8 +7,6 @@ export type LiveTextView = {
     blocks: readonly string[]
     open: string
     openInFence: boolean
-    /** Link reference definitions seen so far. */
-    definitions: string
     /** The message that replaces this stream, once it has arrived. */
     completedBy: string | null
 }
@@ -54,7 +52,6 @@ function publish(): void {
             blocks: stream.markdown.blocks,
             open: stream.markdown.open,
             openInFence: stream.markdown.inFence,
-            definitions: stream.markdown.definitions,
             completedBy: stream.completedBy
         }))
         for (const listener of session.listeners) listener()
