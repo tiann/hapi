@@ -143,7 +143,7 @@ export type SessionHandlersDeps = {
      *  commands) don't leave the spinner stuck for the full grace window. */
     onMessagesConsumed?: (sessionId: string) => void
     /** Fired on CONFIRMED prompt consumption (#1717). */
-    onPromptDelivered?: (sessionId: string, deliveredAt: number) => void
+    onPromptDelivered?: (sessionId: string, deliveredAt: number, steered: boolean) => void
     /** #1717: the next turn is maintenance, so it must not clear the footer. */
     onMaintenanceTurn?: (sessionId: string) => void
 }
@@ -614,7 +614,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             && data.clearQueuedThinkingGrace !== true
             && data.maintenance !== true) {
             try {
-                onPromptDelivered?.(data.sid, confirmedAt)
+                onPromptDelivered?.(data.sid, confirmedAt, data.steered === true)
             } catch (err) {
                 console.error('onPromptDelivered failed', err)
             }
