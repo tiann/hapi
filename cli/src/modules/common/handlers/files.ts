@@ -79,7 +79,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
         path: string
         realPath?: string | null
         pending?: Promise<string | null>
-        timeout?: { canonical?: string; link?: string }
+        timeout?: { canonical?: string; hint?: string }
     }
     const roots: ReadRoot[] = [...new Set([cwd, ...extraRoots.map(root => resolve(cwd, root))])]
         .map(path => ({ path, realPath: path === cwd ? realCwd : undefined }))
@@ -92,7 +92,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     }
 
     async function probeRoot(root: ReadRoot, checkLink: boolean): Promise<string | null> {
-        let link: string | undefined
+        let hint: string | undefined
         let timeout: ReturnType<typeof setTimeout> | undefined
         const controller = new AbortController()
         let probePath = pendingOptionalOperations.get(root.path)?.canonicalRoot
@@ -102,9 +102,20 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             root.realPath = await Promise.race([
                 optionalOperation(root.path, async operation => {
                     if (checkLink) {
-                        // A direct link can identify a slow mount even if realpath stalls.
-                        // This hint affects deadlines only, never authorization.
-                        link = await readlink(root.path).catch(() => undefined)
+                        // Either lookup can stall. Keep the best available prefix for
+                        // the deadline only, never for authorization.
+                        let parent = dirname(root.path)
+                        let link: string | undefined
+                        await Promise.all([
+                            realpath(parent).then(directory => {
+                                parent = directory
+                                hint = resolve(parent, link ?? basename(root.path))
+                            }, () => {}),
+                            readlink(root.path).then(target => {
+                                link = target
+                                hint = resolve(parent, target)
+                            }, () => {})
+                        ])
                         controller.signal.throwIfAborted()
                     }
                     const canonical = await realpath(root.path)
@@ -121,7 +132,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                 })
             ])
         } catch (error) {
-            if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') root.timeout = { canonical: probePath, link }
+            if ((error as NodeJS.ErrnoException)?.code === 'ETIMEDOUT') root.timeout = { canonical: probePath, hint }
             root.realPath = null
         } finally {
             clearTimeout(timeout)
@@ -135,8 +146,7 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
     // nested mount can displace this already authorized read.
     async function matchesNestedAlias(root: ReadRoot, file: string): Promise<boolean> {
         const canonical = await resolveRoot(root, true)
-        const link = root.timeout?.link
-        const directory = canonical ?? root.timeout?.canonical ?? (link && resolve(dirname(root.path), link))
+        const directory = canonical ?? root.timeout?.canonical ?? root.timeout?.hint
         return !!directory && !contains(directory, realCwd) && contains(directory, file)
     }
 
@@ -200,9 +210,15 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
             try {
                 return await Promise.race([
                     optionalOperation(
-                        operationRoot === roots[0] ? nestedWorkspaceFile ?? candidate : operationRoot.path,
+                        operationRoot === roots[0] ? nestedWorkspaceFile ?? candidate : operationRoot.realPath ?? operationRoot.path,
                         operation => {
-                            if (operationRoot !== roots[0] && operationRoot.realPath) operation.canonicalRoot = operationRoot.realPath
+                            if (operationRoot !== roots[0] && operationRoot.realPath) {
+                                operation.canonicalRoot = operationRoot.realPath
+                                // Retries can reach the configured path before resolving it.
+                                if (!pendingOptionalOperations.has(operationRoot.path)) {
+                                    trackOptionalOperation(operationRoot.path, operation)
+                                }
+                            }
                             return probe()
                         },
                         candidateController.signal
@@ -221,9 +237,11 @@ async function readFileFromRoots(path: string, workingDirectory: string, extraRo
                                     if (!matches) return
                                     // Keep both keys busy until the original workspace I/O settles.
                                     const active = pendingOptionalOperations.get(file)
-                                    if (active?.signal === candidateController.signal && alias.realPath
-                                        && !pendingOptionalOperations.has(alias.path)) {
-                                        trackOptionalOperation(alias.path, { ...active, canonicalRoot: alias.realPath })
+                                    if (active?.signal === candidateController.signal && alias.realPath) {
+                                        active.canonicalRoot = alias.realPath
+                                        for (const key of [alias.path, alias.realPath]) {
+                                            if (!pendingOptionalOperations.has(key)) trackOptionalOperation(key, active)
+                                        }
                                     }
                                     expire()
                                 })

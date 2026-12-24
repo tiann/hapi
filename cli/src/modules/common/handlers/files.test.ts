@@ -84,7 +84,11 @@ describe('file RPC handlers', () => {
     })
 
     it.each([undefined, 1024])('keeps nested workspace priority past an unrelated stalled root with maxBytes=%s', async maxBytes => {
-        const slowRoot = join(fixtureDir, 'slow-root')
+        const other = join(fixtureDir, 'other')
+        const alias = join(fixtureDir, 'alias')
+        await mkdir(other)
+        await symlink(other, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        const slowRoot = join(alias, 'docs')
         const requested = join('docs', 'notes.md')
         const local = join(rootDir, requested)
         await mkdir(join(rootDir, 'docs'))
@@ -388,6 +392,45 @@ describe('file RPC handlers', () => {
         }
     })
 
+    it('shares a stalled content read across validated aliases until it settles', async () => {
+        const alias = join(fixtureDir, 'alias')
+        const fallback = join(fixtureDir, 'fallback')
+        await symlink(readRoot, alias, process.platform === 'win32' ? 'junction' : 'dir')
+        await mkdir(fallback)
+        const file = join(readRoot, 'notes.md')
+        await writeFile(file, 'original')
+        await writeFile(join(fallback, 'notes.md'), 'copy')
+        vi.stubEnv('HAPI_READ_ROOTS', [readRoot, alias, fallback].join(delimiter))
+        const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+        let release!: () => void
+        const blocked = new Promise<void>(resolve => { release = resolve })
+        const slowRead = vi.fn(async () => {
+            await blocked
+            return Buffer.from('original')
+        })
+        vi.mocked(readFile).mockImplementation((path, options) =>
+            String(path) === file ? slowRead() : fs.readFile(path, options))
+        vi.useFakeTimers()
+        const response = read('notes.md')
+        const expected = { success: true, content: Buffer.from('copy').toString('base64') }
+        try {
+            await vi.waitFor(() => expect(slowRead).toHaveBeenCalledOnce())
+            await vi.advanceTimersByTimeAsync(3400)
+            await vi.waitFor(() => expect(vi.mocked(readFile).mock.calls.length).toBe(2))
+            expect(slowRead).toHaveBeenCalledOnce()
+            expect(await response).toMatchObject(expected)
+            expect(await read('notes.md')).toMatchObject(expected)
+            expect(slowRead).toHaveBeenCalledOnce()
+        } finally {
+            release()
+            await response
+            await vi.advanceTimersByTimeAsync(0)
+        }
+        expect(await read('notes.md')).toMatchObject({
+            success: true, content: Buffer.from('original').toString('base64')
+        })
+    })
+
     it.each(['workspace symlink', 'nested optional root'])('bounds candidate resolution through a %s and retains pending probes', async location => {
         const nested = join(rootDir, 'nested')
         await mkdir(nested)
@@ -553,6 +596,7 @@ describe('file RPC handlers', () => {
     })
 
     it.each([
+        { location: 'symlinked parent', maxBytes: undefined },
         { location: 'unresolved alias', maxBytes: undefined },
         { location: 'direct via configured alias', maxBytes: undefined },
         { location: 'direct via configured alias', maxBytes: 1024 },
@@ -567,8 +611,10 @@ describe('file RPC handlers', () => {
         await mkdir(nested)
         await writeFile(join(nested, 'notes.md'), 'slow')
         const canonicalFile = await realpath(join(nested, 'notes.md'))
-        const configured = location.endsWith('alias') ? join(fixtureDir, 'alias') : nested
-        if (configured !== nested) await symlink(nested, configured, process.platform === 'win32' ? 'junction' : 'dir')
+        const alias = join(fixtureDir, 'alias')
+        const parentAlias = location === 'symlinked parent'
+        const configured = parentAlias ? join(alias, 'shared') : location.endsWith('alias') ? alias : nested
+        if (configured !== nested) await symlink(parentAlias ? rootDir : nested, alias, process.platform === 'win32' ? 'junction' : 'dir')
         const requested = location === 'absolute' ? join(nested, 'notes.md')
             : location === 'producing root' ? 'notes.md' : join('shared', 'notes.md')
         await mkdir(join(readRoot, 'shared'))
@@ -577,7 +623,7 @@ describe('file RPC handlers', () => {
         const fs = await vi.importActual<typeof import('fs/promises')>('fs/promises')
         let ready!: () => void
         const fallbackReady = new Promise<void>(resolve => { ready = resolve })
-        if (location === 'unresolved alias') {
+        if (parentAlias || location === 'unresolved alias') {
             vi.mocked(realpath).mockImplementation((path, options) =>
                 String(path) === configured ? new Promise(() => {}) : fs.realpath(path, options))
             vi.mocked(stat).mockImplementation(async (path, options) => {
@@ -599,7 +645,7 @@ describe('file RPC handlers', () => {
         await started
         try {
             await vi.advanceTimersByTimeAsync(5000)
-            if (location === 'unresolved alias') {
+            if (parentAlias || location === 'unresolved alias') {
                 // Both probes start at the candidate deadline. Let the healthy
                 // directory finish before expiring the stalled alias.
                 await fallbackReady
