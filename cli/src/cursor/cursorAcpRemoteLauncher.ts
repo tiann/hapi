@@ -2312,8 +2312,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         session.applyPermissionMode = (mode: PermissionMode) => this.pickerModeLock.inLock(async () => {
             const backend = this.backend;
             const acpSessionId = this.acpSessionId;
-            // ACP holds mode writes until the turn ends, past the hub's RPC timeout.
-            if (!backend || !acpSessionId || this.promptInFlight) {
+            // ACP holds mode writes until the turn and its steers end, past the hub's RPC timeout.
+            if (!backend || !acpSessionId || this.promptInFlight || this.softSteerOutstanding()) {
                 session.setPermissionMode(mode);
                 return;
             }

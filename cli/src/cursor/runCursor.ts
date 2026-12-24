@@ -110,10 +110,14 @@ export async function runCursor(opts: {
         logger.debug(`[cursor] Synced session mode: permissionMode=${currentPermissionMode}, model=${currentModel}`);
     };
 
+    // The picker already shows this mode while Cursor confirms it, so a prompt sent
+    // meanwhile is queued under it rather than under the mode being left.
+    let pendingPickerMode: { mode: PermissionMode } | null = null;
+
     session.onUserMessage((message, localId) => {
         const queuedModel = sessionWrapperRef.current?.getModel() ?? currentModel;
         const enhancedMode: EnhancedMode = {
-            permissionMode: currentPermissionMode ?? 'default',
+            permissionMode: pendingPickerMode?.mode ?? currentPermissionMode ?? 'default',
             model: queuedModel
         };
         const formattedText = formatMessageWithAttachments(message.content.text, message.content.attachments);
@@ -175,7 +179,13 @@ export async function runCursor(opts: {
             if (sessionInstance) {
                 // Throws when Cursor refuses, so the hub keeps the previous mode.
                 // currentPermissionMode follows via onPermissionModeChanged.
-                await sessionInstance.applyPermissionMode(nextPermissionMode);
+                const pending = { mode: nextPermissionMode };
+                pendingPickerMode = pending;
+                try {
+                    await sessionInstance.applyPermissionMode(nextPermissionMode);
+                } finally {
+                    if (pendingPickerMode === pending) pendingPickerMode = null;
+                }
                 sessionInstance.pushKeepAlive();
             } else {
                 currentPermissionMode = nextPermissionMode;

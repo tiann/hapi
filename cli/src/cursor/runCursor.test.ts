@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockCursorSession = vi.hoisted(() => ({
     setPermissionMode: vi.fn(),
+    applyPermissionMode: vi.fn(async (_mode: string) => {}),
     setModel: vi.fn(),
     getModel: vi.fn(() => undefined as string | undefined),
     pushKeepAlive: vi.fn(),
@@ -134,6 +135,24 @@ describe('runCursor', () => {
         expect(lifecycleMock.markCrash).toHaveBeenCalledWith(harness.loopError);
         expect(lifecycleMock.setSessionEndReason).not.toHaveBeenCalledWith('completed');
         expect(lifecycleMock.cleanupAndExit).toHaveBeenCalled();
+    });
+
+    it('queues a prompt under the picked mode while Cursor confirms it, and under the kept mode after a refusal', async () => {
+        await runCursor({ startedBy: 'runner', permissionMode: 'yolo' });
+        const onUserMessage = harness.session.onUserMessage.mock.calls[0]?.[0] as
+            (message: unknown, localId: string) => void;
+        const setConfig = harness.session.rpcHandlerManager.registerHandler.mock.calls
+            .find(([method]) => method === 'set-session-config')?.[1] as (payload: unknown) => Promise<unknown>;
+        let refuse!: (error: Error) => void;
+        mockCursorSession.applyPermissionMode.mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject; }));
+
+        const change = setConfig({ permissionMode: 'ask' });
+        onUserMessage({ content: { text: 'during' } }, 'a');
+        refuse(new Error('refused'));
+        await expect(change).rejects.toThrow('refused');
+        onUserMessage({ content: { text: 'after' } }, 'b');
+
+        expect(vi.mocked(enqueueCursorUserMessage).mock.calls.map((call) => call[2].permissionMode)).toEqual(['ask', 'yolo']);
     });
 
     it('queues user turns with the live session model after startup remap', async () => {
