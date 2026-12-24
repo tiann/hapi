@@ -357,6 +357,8 @@ type AgyTurn = {
     sawActivity: boolean;
     // HAPI ended the turn because agy never answered its finished prompt.
     stalled: boolean;
+    // Whether wakeups were rendered live when HAPI ended it; the stopped backend cannot tell anymore.
+    stalledLive: boolean;
     acknowledge: () => void;
     steers: Promise<void>[];
     // Steers agy may have taken; one put back in the queue no longer counts.
@@ -1573,6 +1575,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             usage: null,
             sawActivity: false,
             stalled: false,
+            stalledLive: false,
             // AgySession does not acknowledge on dequeue so startup failures
             // leave messages queued. A prompt counts as delivered once
             // `session/prompt` is dispatched (agy 1.5.11 suppresses
@@ -1736,7 +1739,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (!turn.aborted && !turn.stalled) {
                     this.reportTurnError(`Antigravity prompt failed: ${errorMessage(error)}`);
                 }
-                if (!turn.sawActivity && turn.steersTaken === 0) restoreIfUserTurn();
+                // The transcript shows that agy finished a stalled prompt.
+                if (!turn.sawActivity && turn.steersTaken === 0 && !turn.stalled) restoreIfUserTurn();
                 else turn.acknowledge();
             } finally {
                 stopStallWatch();
@@ -1840,8 +1844,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // so its commands can bind unambiguously to task ids for later transcript-only
         // kills or completions. A prompt turn's own commands bind only to rows after
         // its USER_INPUT (not yet flushed: left unmatched).
-        // A stalled turn's backend is already gone; its commands start at its own USER_INPUT too.
-        const live = turn.stalled || this.usesLiveWakeupRendering();
+        const live = turn.stalled ? turn.stalledLive : this.usesLiveWakeupRendering();
         let bindFrom: number | null;
         let turnSteps: AgyTranscriptStep[];
         if (idle) {
@@ -3036,6 +3039,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 message: 'Antigravity finished but did not end the turn; restarting it.'
             });
             turn.stalled = true;
+            turn.stalledLive = this.usesLiveWakeupRendering();
             this.backendLost = true;
             void this.retireBackend(backend);
         }, Math.min(this.stalledTurnMs, 5_000));
