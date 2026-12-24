@@ -9,7 +9,9 @@ import { SESSION_RECEIPTS_TABLE_SQL } from './sessionReceipts'
 /**
  * v38→v39: session receipts. Every path that builds the schema — a fresh
  * database, the step ladder, the shortcut that takes a v26 database forward —
- * has to end up with the table.
+ * has to end up with the table. Upstream's own real slot — unchanged from
+ * main, kept first so a database already at v38 via plain upstream main runs
+ * it the same way here (#1717's own schema is appended after, at v39+).
  */
 
 const tempDirs: string[] = []

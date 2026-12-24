@@ -1,10 +1,25 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { WORK_GRAPH_MAX_SUMMARY } from '@hapi/protocol'
-import type { SessionPatch, SyncEvent } from '@hapi/protocol/types'
+import type { Metadata, SessionPatch, SyncEvent } from '@hapi/protocol/types'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SessionCache } from './sessionCache'
 import { SyncEngine } from './syncEngine'
+
+// stop() before close so the 5s inactivity tick cannot outlive the store
+// and throw "Cannot use a closed database" between tests (tiann/hapi#2970).
+const liveEngines: Array<{ engine: SyncEngine; store: Store }> = []
+afterEach(() => {
+    for (const { engine, store } of liveEngines.splice(0)) {
+        engine.stop()
+        store.close()
+    }
+})
+
+function trackEngine(store: Store, engine: SyncEngine): SyncEngine {
+    liveEngines.push({ engine, store })
+    return engine
+}
 
 /**
  * Regression guard for the in-place-mutation interaction between
@@ -31,12 +46,12 @@ import { SyncEngine } from './syncEngine'
 describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
     function makeEngine(): { engine: SyncEngine; cache: SessionCache; dedupCalls: string[] } {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(
+        const engine = trackEngine(store, new SyncEngine(
             store,
             {} as never,
             new RpcRegistry(),
             { broadcast() {} } as never
-        )
+        ))
         const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
         const dedupCalls: string[] = []
         const originalDedup = cache.deduplicateByAgentSessionId.bind(cache)
@@ -104,6 +119,78 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
         expect(dedupCalls).toEqual([])
     })
 
+    it('does not trigger dedup when a Kimi id changes, including on a row without a flavor', () => {
+        const { engine, cache, dedupCalls } = makeEngine()
+
+        for (const flavor of ['kimi', undefined] as const) {
+            const created = cache.getOrCreateSession(
+                `kimi-id-change-${flavor ?? 'legacy'}`,
+                { path: '/tmp', host: 'h', machineId: 'm1', flavor, kimiSessionId: 'kimi-old' },
+                null,
+                'default'
+            )
+            engine.handleRealtimeEvent({
+                type: 'session-updated',
+                sessionId: created.id,
+                data: {
+                    metadata: {
+                        version: created.metadataVersion + 1,
+                        value: { path: '/tmp', host: 'h', machineId: 'm1', flavor, kimiSessionId: 'kimi-new' }
+                    }
+                } satisfies SessionPatch
+            })
+            expect(cache.getSession(created.id)?.metadata?.kimiSessionId).toBe('kimi-new')
+        }
+
+        // A Kimi row never enters native id dedup, so a stale id of another
+        // flavor changing on it is not a trigger either.
+        const kimi = cache.getOrCreateSession(
+            'kimi-stale-codex-change',
+            { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'kimi', kimiSessionId: 'kimi-1', codexSessionId: 'codex-old' },
+            null,
+            'default'
+        )
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: kimi.id,
+            data: {
+                metadata: {
+                    version: kimi.metadataVersion + 1,
+                    value: { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'kimi', kimiSessionId: 'kimi-1', codexSessionId: 'codex-new' }
+                }
+            } satisfies SessionPatch
+        })
+
+        expect(dedupCalls).toEqual([])
+    })
+
+    it('triggers dedup when a patch records a machine id or runtime binding without changing the native id', () => {
+        const { engine, cache, dedupCalls } = makeEngine()
+        const base = { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'thread-1' }
+        const created = cache.getOrCreateSession('codex-machine-late', base, null, 'default')
+        const withMachine = { ...base, machineId: 'm1' }
+        const patch = (version: number, value: Metadata): SyncEvent => ({
+            type: 'session-updated',
+            sessionId: created.id,
+            data: { metadata: { version, value } } satisfies SessionPatch
+        })
+
+        engine.handleRealtimeEvent(patch(created.metadataVersion + 1, withMachine))
+        expect(dedupCalls).toEqual([created.id])
+
+        const bound = {
+            ...withMachine,
+            codexRuntime: { kind: 'attached' as const, bindingId: '00000000-0000-4000-8000-000000000001', state: 'attached' as const }
+        }
+        engine.handleRealtimeEvent(patch(created.metadataVersion + 2, bound))
+        expect(dedupCalls).toEqual([created.id, created.id])
+
+        // A stale id of another flavor does not change the identity a codex row
+        // is matched by.
+        engine.handleRealtimeEvent(patch(created.metadataVersion + 3, { ...bound, claudeSessionId: 'stale' }))
+        expect(dedupCalls).toEqual([created.id, created.id])
+    })
+
     it('triggers dedup on the legacy refresh fallback path (no patch data)', () => {
         // Tighten the contract for the legacy refresh-from-DB branch:
         // a no-`data` session-updated event still needs to fire dedup
@@ -141,15 +228,67 @@ describe('SyncEngine.handleRealtimeEvent dedup-on-metadata-change', () => {
     })
 })
 
+describe('SyncEngine.handleRealtimeEvent native id dedup outcome', () => {
+    it('keeps duplicates apart when a metadata patch changes no native id', async () => {
+        const store = new Store(':memory:')
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
+        const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
+        const base = { path: '/tmp', host: 'h', machineId: 'm1', flavor: 'codex', codexSessionId: 'thread-shared' }
+        const first = cache.getOrCreateSession('name-only-1', base, null, 'default')
+        const second = cache.getOrCreateSession('name-only-2', base, null, 'default')
+
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: second.id,
+            data: {
+                metadata: {
+                    version: second.metadataVersion + 1,
+                    value: { ...base, name: 'renamed' }
+                }
+            }
+        })
+        // A name-only patch must not make either duplicate merge away. The
+        // engine starts dedup without awaiting it, so give a triggered pass
+        // time to run before asserting that nothing merged.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+
+        expect(cache.getSession(first.id)).toBeDefined()
+        expect(cache.getSession(second.id)).toBeDefined()
+    })
+
+    it('merges duplicates when a metadata patch only records the missing machine id', async () => {
+        const store = new Store(':memory:')
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
+        const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
+        const base = { path: '/tmp', host: 'h', flavor: 'codex', codexSessionId: 'thread-shared' }
+        const first = cache.getOrCreateSession('machine-late-1', { ...base, machineId: 'm1' }, null, 'default')
+        const second = cache.getOrCreateSession('machine-late-2', base, null, 'default')
+
+        engine.handleRealtimeEvent({
+            type: 'session-updated',
+            sessionId: second.id,
+            data: {
+                metadata: {
+                    version: second.metadataVersion + 1,
+                    value: { ...base, machineId: 'm1' }
+                }
+            }
+        })
+        await new Promise((resolve) => setTimeout(resolve, 50))
+
+        expect([first, second].filter((row) => cache.getSession(row.id))).toHaveLength(1)
+    })
+})
+
 describe('SyncEngine.handleRealtimeEvent notify → work-graph ingest', () => {
     function makeEngine(): { engine: SyncEngine; store: Store } {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(
+        const engine = trackEngine(store, new SyncEngine(
             store,
             {} as never,
             new RpcRegistry(),
             { broadcast() {} } as never
-        )
+        ))
         engine.setHubOwnerUserId(7)
         return { engine, store }
     }
@@ -201,6 +340,91 @@ describe('SyncEngine.handleRealtimeEvent notify → work-graph ingest', () => {
         expect(rows[0]!.ts).toBe(messageTs)
         expect(rows[0]!.provenance).toBe('AGENT_NOTIFY_SUMMARY')
         expect(rows[0]!.payloadJson).toMatchObject({ status: 'done' })
+    })
+
+    function footerEvent(
+        sessionId: string,
+        id: string,
+        seq: number,
+        createdAt: number,
+        status: string
+    ): SyncEvent {
+        return {
+            type: 'message-received',
+            sessionId,
+            message: {
+                id,
+                seq,
+                localId: null,
+                createdAt,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            message: {
+                                content: [{
+                                    type: 'text',
+                                    text: `Update.\n\nAGENT_NOTIFY_SUMMARY {"status":"${status}","summary":"s-${status}","project":"hapi"}`
+                                }]
+                            }
+                        }
+                    }
+                }
+            }
+        } as SyncEvent
+    }
+
+    it('a replayed older footer does not restore a blocker the newer one closed', () => {
+        // Through LIVE ingestion, which is the only path that supplies a `seq`
+        // — a store/cache test without one cannot see this at all.
+        //
+        // `seq` is allocated MAX(seq)+1 at insertion, so a footer Claude
+        // replays AFTER a newer one carries a HIGHER seq while being older in
+        // fact. Ordering footers against each other by seq therefore let the
+        // stale `blocked` win and put an answered session back into Blocked.
+        // Two footers share one runner clock, so between them authorship time
+        // is authoritative; seq is only for comparing a footer to a
+        // hub-stamped reply.
+        const { engine, store } = makeEngine()
+        const session = store.sessions.getOrCreateSession(
+            'notify-replay-order',
+            { path: '/tmp', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        engine.handleRealtimeEvent({ type: 'session-updated', sessionId: session.id })
+
+        const blockedAt = 1_660_000_000_000
+        // The agent reported blocked, then reported done ten seconds later.
+        engine.handleRealtimeEvent(footerEvent(session.id, 'm-1', 1, blockedAt, 'blocked'))
+        engine.handleRealtimeEvent(footerEvent(session.id, 'm-2', 2, blockedAt + 10_000, 'done'))
+        expect(store.sessions.getSession(session.id)?.lastNotifyStatus).toBe('done')
+
+        // Now the older `blocked` turn is replayed, keeping its original
+        // timestamp but landing at a higher insertion seq.
+        engine.handleRealtimeEvent(footerEvent(session.id, 'm-3', 3, blockedAt, 'blocked'))
+
+        expect(store.sessions.getSession(session.id)?.lastNotifyStatus).toBe('done')
+    })
+
+    it('still accepts a genuinely newer footer through live ingestion', () => {
+        // Positive control: the guard above must not simply freeze the footer.
+        const { engine, store } = makeEngine()
+        const session = store.sessions.getOrCreateSession(
+            'notify-replay-forward',
+            { path: '/tmp', host: 'h', flavor: 'claude' },
+            null,
+            'default'
+        )
+        engine.handleRealtimeEvent({ type: 'session-updated', sessionId: session.id })
+
+        const base = 1_660_000_000_000
+        engine.handleRealtimeEvent(footerEvent(session.id, 'f-1', 1, base, 'done'))
+        engine.handleRealtimeEvent(footerEvent(session.id, 'f-2', 2, base + 5_000, 'blocked'))
+
+        expect(store.sessions.getSession(session.id)?.lastNotifyStatus).toBe('blocked')
     })
 
     it('does not ingest when the footer is missing', () => {
@@ -334,12 +558,12 @@ describe('SyncEngine DSH native-id dedup triggers', () => {
 
     function makeEngine() {
         const store = new Store(':memory:')
-        const engine = new SyncEngine(
+        const engine = trackEngine(store, new SyncEngine(
             store,
             {} as never,
             new RpcRegistry(),
             { broadcast() {} } as never
-        )
+        ))
         const cache = (engine as unknown as { sessionCache: SessionCache }).sessionCache
         const dedupCalls: string[] = []
         const originalDedup = cache.deduplicateByAgentSessionId.bind(cache)

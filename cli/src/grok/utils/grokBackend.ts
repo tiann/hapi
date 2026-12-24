@@ -80,3 +80,12 @@ export function isGrokBuildAuxiliaryQuotaError(
         && /model_id\s*=\s*grok-build\b/i.test(message)
         && /(?:spending-limit|run out of credits|need a Grok subscription)/i.test(message)
 }
+
+/**
+ * Grok logs tool failures to stderr as `ERROR tool_error ...` lines, which can
+ * follow a call that already succeeded (#2619). Tool status reaches the chat
+ * through ACP tool updates, so these lines are log-only.
+ */
+export function isGrokToolErrorDiagnostic(value: string): boolean {
+    return /^(?:\d{4}-\d{2}-\d{2}T\S+\s+)?ERROR\s+tool_error\b/.test(stripAnsi(value).trim())
+}

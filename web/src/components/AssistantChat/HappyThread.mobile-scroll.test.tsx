@@ -1877,3 +1877,175 @@ describe('cached re-entry tail-sync indicator', () => {
         expect(queryIndicator(container)).toBeNull()
     })
 })
+
+describe('HappyThread gentle upward scroll', () => {
+    it('does not snap back to bottom when scrolling up in sub-pixel steps', () => {
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        const { container } = render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <HappyThread
+                        api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                        session={{ metadata: {} } as Session}
+                        sessionId="gentle-scroll-session"
+                        metadata={null}
+                        disabled={false}
+                        onRefresh={vi.fn()}
+                        onViewModeChange={vi.fn()}
+                        isSyncingTail={false}
+                        isCatchingUpFromCache={false}
+                        messagesWarning={null}
+                        hasMoreMessages={false}
+                        isLoadingMoreMessages={false}
+                        onLoadMore={vi.fn().mockResolvedValue({ status: 'exhausted' })}
+                        onCancelLoadMore={vi.fn()}
+                        unseenCount={0}
+                        rawMessagesCount={1}
+                        normalizedMessagesCount={1}
+                        messagesVersion={1}
+                        historyVersion={0}
+                        forceScrollToken={0}
+                        outlineOpen={false}
+                        outlineItems={[]}
+                        onOutlineOpenChange={vi.fn()}
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const viewport = container.querySelector<HTMLElement>('.chat-scroll-y')
+        expect(viewport).not.toBeNull()
+        if (!viewport) return
+
+        let currentScrollTop = 1000
+        Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 1500 })
+        Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+        Object.defineProperty(viewport, 'scrollTop', {
+            configurable: true,
+            get: () => currentScrollTop,
+            set: (val: number) => {
+                currentScrollTop = val
+            }
+        })
+
+        const scrollToSpy = vi.fn((options?: ScrollToOptions | number, y?: number) => {
+            if (typeof options === 'object' && options?.top !== undefined) {
+                currentScrollTop = Math.min(1000, options.top)
+            } else if (typeof y === 'number') {
+                currentScrollTop = Math.min(1000, y)
+            }
+        })
+        viewport.scrollTo = scrollToSpy as unknown as typeof viewport.scrollTo
+
+        // Finish initial scroll settling while pinned at bottom
+        act(() => {
+            vi.advanceTimersByTime(2_000)
+        })
+        scrollToSpy.mockClear()
+
+        // Simulate gentle 0.5px-per-frame upward trackpad scroll past MANUAL_SCROLL_EPSILON_PX (1px) and AUTO_SCROLL_RESUME_THRESHOLD_PX (48px)
+        for (let step = 0; step < 120; step += 1) {
+            currentScrollTop -= 0.5
+            act(() => {
+                viewport.dispatchEvent(new Event('scroll'))
+            })
+        }
+
+        expect(scrollToSpy).not.toHaveBeenCalled()
+        expect(currentScrollTop).toBe(940)
+    })
+
+    it('does not snap back when reversing upward in sub-pixel steps after resuming tail-follow near bottom', () => {
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        const { container } = render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <HappyThread
+                        api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                        session={{ metadata: {} } as Session}
+                        sessionId="gentle-reverse-session"
+                        metadata={null}
+                        disabled={false}
+                        onRefresh={vi.fn()}
+                        onViewModeChange={vi.fn()}
+                        isSyncingTail={false}
+                        isCatchingUpFromCache={false}
+                        messagesWarning={null}
+                        hasMoreMessages={false}
+                        isLoadingMoreMessages={false}
+                        onLoadMore={vi.fn().mockResolvedValue({ status: 'exhausted' })}
+                        onCancelLoadMore={vi.fn()}
+                        unseenCount={0}
+                        rawMessagesCount={1}
+                        normalizedMessagesCount={1}
+                        messagesVersion={1}
+                        historyVersion={0}
+                        forceScrollToken={0}
+                        outlineOpen={false}
+                        outlineItems={[]}
+                        onOutlineOpenChange={vi.fn()}
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const viewport = container.querySelector<HTMLElement>('.chat-scroll-y')
+        expect(viewport).not.toBeNull()
+        if (!viewport) return
+
+        let currentScrollTop = 1000
+        Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 1500 })
+        Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+        Object.defineProperty(viewport, 'scrollTop', {
+            configurable: true,
+            get: () => currentScrollTop,
+            set: (val: number) => {
+                currentScrollTop = val
+            }
+        })
+
+        const scrollToSpy = vi.fn((options?: ScrollToOptions | number, y?: number) => {
+            if (typeof options === 'object' && options?.top !== undefined) {
+                currentScrollTop = Math.min(1000, options.top)
+            } else if (typeof y === 'number') {
+                currentScrollTop = Math.min(1000, y)
+            }
+        })
+        viewport.scrollTo = scrollToSpy as unknown as typeof viewport.scrollTo
+
+        act(() => {
+            vi.advanceTimersByTime(2_000)
+        })
+        scrollToSpy.mockClear()
+
+        // Scroll up to 900, then scroll down to 952.5 (47.5px from bottom, within 48px threshold)
+        // so tail-follow resumes with baseline 952.5.
+        currentScrollTop = 900
+        act(() => {
+            viewport.dispatchEvent(new Event('scroll'))
+        })
+        currentScrollTop = 952.5
+        act(() => {
+            viewport.dispatchEvent(new Event('scroll'))
+        })
+        scrollToSpy.mockClear()
+
+        // Reverse upward by two 0.5px steps -> 951.5 (48.5px from bottom, 1.0px accumulated)
+        // and then continue upward; must not snap back to 1000.
+        for (let step = 0; step < 10; step += 1) {
+            currentScrollTop -= 0.5
+            act(() => {
+                viewport.dispatchEvent(new Event('scroll'))
+            })
+        }
+
+        expect(scrollToSpy).not.toHaveBeenCalled()
+        expect(currentScrollTop).toBe(947.5)
+    })
+})

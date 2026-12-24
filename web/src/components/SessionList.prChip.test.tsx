@@ -159,6 +159,8 @@ describe('SessionList PR chip', () => {
         const row = chip.closest('.session-list-row')
         expect(row).toHaveAttribute('data-quick-action-count', '2')
         const chipWrap = screen.getByTestId('session-pr-chip-wrap')
-        expect(chipWrap.style.paddingRight).toBe('calc(var(--session-row-action-span, 2rem) + 0.5rem)')
+        // Archive/unpin sit on the title line; the metadata chip must not
+        // reserve their width or todos collide with the overlay link.
+        expect(chipWrap.style.paddingRight).toBe('')
     })
 })
