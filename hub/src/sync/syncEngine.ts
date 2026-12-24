@@ -380,20 +380,11 @@ export class SyncEngine {
         getMachine: (machineId) => this.machineCache.getMachine(machineId),
         canRestart: (session) => this.canRestartOnNewBuild(session),
         restart: async (session) => {
-            for (let attempt = 1; ; attempt += 1) {
-                try {
-                    await this.archiveSession(session.id)
-                    break
-                } catch (error) {
-                    // The old process often needs about ten seconds to exit.
-                    if (attempt === 20) throw error
-                    await new Promise((resolve) => setTimeout(resolve, this.stopRetryMs))
-                }
-            }
-            const result = await this.reopenSession(session.id, session.namespace)
+            const result = await this.archiveAndReopen(session)
             if (result.type !== 'success') throw new Error(result.message)
         }
     })
+    private readonly restartTails = new Map<string, Promise<ReopenSessionResult>>()
     private readonly stopRetryMs = 3_000
     private countOpenTerminals: (sessionId: string) => number = () => 0
     private inactivityTimer: NodeJS.Timeout | null = null
@@ -3096,6 +3087,47 @@ export class SyncEngine {
         this.countOpenTerminals = count
     }
 
+    /**
+     * The operator's restart. Without `force` it answers `busy` when stopping the
+     * session would interrupt something.
+     */
+    async restartSession(session: Session, force: boolean): Promise<ReopenSessionResult | { type: 'busy' }> {
+        const running = this.restartTails.get(session.id)
+        if (running) return await running
+        if (!this.canBringBack(session)) {
+            return { type: 'error', message: 'This session cannot be restarted from here', code: 'resume_unavailable' }
+        }
+        if (!force && !this.canRestartOnNewBuild(session)) return { type: 'busy' }
+        return await this.archiveAndReopen(session)
+    }
+
+    private archiveAndReopen(session: Session): Promise<ReopenSessionResult> {
+        const running = this.restartTails.get(session.id)
+        if (running) return running
+        const restart = (async () => {
+            for (let attempt = 1; ; attempt += 1) {
+                try {
+                    await this.archiveSession(session.id)
+                    break
+                } catch (error) {
+                    // The old process often needs about ten seconds to exit.
+                    if (attempt === 20) throw error
+                    await new Promise((resolve) => setTimeout(resolve, this.stopRetryMs))
+                }
+            }
+            return await this.reopenSession(session.id, session.namespace)
+        })().finally(() => this.restartTails.delete(session.id))
+        this.restartTails.set(session.id, restart)
+        return restart
+    }
+
+    private canBringBack(session: Session): boolean {
+        const { id, metadata, namespace } = session
+        if (!session.active || (metadata?.startedBy !== 'runner' && metadata?.startedFromRunner !== true)) return false
+        return this.resolveLocalResumeTarget(id, namespace).type === 'success'
+            || this.canFreshSpawnNeverStartedSession(session, id, namespace)
+    }
+
     /** Whether stopping the session loses nothing, and it can be brought back. */
     private canRestartOnNewBuild(session: Session): boolean {
         const { id, metadata, namespace } = session
@@ -3110,8 +3142,7 @@ export class SyncEngine {
         // Its process also runs another session.
         if (metadata?.hostPid !== undefined && this.sessionCache.getSessions().some((other) => other.id !== id && other.active
             && other.metadata?.machineId === metadata.machineId && other.metadata?.hostPid === metadata.hostPid)) return false
-        return this.resolveLocalResumeTarget(id, namespace).type === 'success'
-            || this.canFreshSpawnNeverStartedSession(session, id, namespace)
+        return this.canBringBack(session)
     }
 
     /**

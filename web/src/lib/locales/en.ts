@@ -460,6 +460,11 @@ export default {
   // Session header
   'session.title': 'Files',
   'session.view.returnToChat': 'Return to conversation',
+  'session.restart.action': 'Restart',
+  'session.restart.hint': 'HAPI was upgraded. Restart this session to run the new version.',
+  'session.restart.busyTitle': 'Session is busy',
+  'session.restart.busyBody': 'Something is still running or waiting in this session. Restarting stops it; the conversation is kept.',
+  'session.restart.failed': 'Restart failed',
   'session.more': 'More actions',
   'session.sidebar.show': 'Show session list',
   'session.outline.open': 'Conversation outline',

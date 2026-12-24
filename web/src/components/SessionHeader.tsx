@@ -2,10 +2,12 @@ import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
+import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { SessionRestartButton } from '@/components/SessionRestartButton'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -330,14 +332,17 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
+    const followReopened = async (result: ReopenSessionResponse) => {
+        if (result.sessionId && result.sessionId !== session.id) {
+            retargetSharePendingTransfer(session.id, result.sessionId)
+            await onSessionReopened?.(result.sessionId)
+        }
+    }
+
     const handleReopen = async () => {
         setReopenError(null)
         try {
-            const result = await reopenSession()
-            if (result.sessionId && result.sessionId !== session.id) {
-                retargetSharePendingTransfer(session.id, result.sessionId)
-                await onSessionReopened?.(result.sessionId)
-            }
+            await followReopened(await reopenSession())
         } catch (error) {
             setReopenError(formatReopenError(error))
         }
@@ -557,6 +562,14 @@ export function SessionHeader(props: {
                             ) : null}
                         </div>
                     </div>
+
+                    <SessionRestartButton
+                        key={session.id}
+                        api={api}
+                        session={session}
+                        machine={machines.find((machine) => machine.id === session.metadata?.machineId)}
+                        onRestarted={followReopened}
+                    />
 
                     {props.onToggleFiles ? (
                         <button

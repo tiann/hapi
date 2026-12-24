@@ -404,6 +404,11 @@ export default {
   // セッションヘッダー
   'session.title': 'ファイル',
   'session.view.returnToChat': '会話に戻る',
+  'session.restart.action': '再起動',
+  'session.restart.hint': 'HAPI が更新されました。再起動すると、このセッションは新しいバージョンで動作します。',
+  'session.restart.busyTitle': 'セッションは作業中です',
+  'session.restart.busyBody': 'このセッションではまだ何かが実行中または待機中です。再起動すると停止しますが、会話は残ります。',
+  'session.restart.failed': '再起動に失敗しました',
   'session.more': 'その他の操作',
   'session.sidebar.show': 'セッション一覧を表示',
   'session.outline.open': '会話のアウトライン',

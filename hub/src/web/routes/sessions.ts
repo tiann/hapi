@@ -844,6 +844,26 @@ export function createSessionsRoutes(
         })
     })
 
+    app.post('/sessions/:id/restart', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const access = requireSessionFromParam(c, engine, { requireActive: true })
+        if (access instanceof Response) return access
+        const body = await c.req.json().catch(() => null) as { force?: unknown } | null
+        try {
+            const result = await engine.restartSession(access.session, body?.force === true)
+            if (result.type === 'busy') return c.json({ error: 'Session is busy', code: 'session_busy' }, 409)
+            if (result.type !== 'success') {
+                const code = result.type === 'error' ? result.code : undefined
+                return c.json({ error: result.message, ...(code ? { code } : {}) }, code === 'no_machine_online' ? 503 : 409)
+            }
+            return c.json({ ok: true, sessionId: result.sessionId, resumed: result.resumed })
+        } catch (error) {
+            if (error instanceof ArchiveCleanupError) return c.json({ error: error.message, code: error.code }, error.status)
+            throw error
+        }
+    })
+
     app.post('/sessions/:id/upload', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {

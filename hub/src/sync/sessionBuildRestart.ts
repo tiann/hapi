@@ -1,4 +1,4 @@
-import { MACHINE_CAPABILITIES, cliBinaryUpdatedOnDisk } from '@hapi/protocol'
+import { sessionRunsOtherBuild } from '@hapi/protocol'
 import type { Session } from '@hapi/protocol/types'
 import type { Machine } from './machineCache'
 
@@ -56,19 +56,13 @@ export class SessionBuildRestarter {
 
     /**
      * The machine whose runner started this session and now runs another build.
-     * Mtimes rather than versions, because a rebuild can keep the version. A
-     * session without one is too old to report what a restart would lose.
+     * A session that reports no build is too old to say what a restart would lose.
      */
     private outdatedOn(session: Session): Machine | null {
-        const { machineId, startedCliMtimeMs, startedBy, startedFromRunner } = session.metadata ?? {}
-        if (!session.active || !machineId || startedCliMtimeMs === undefined) return null
-        if (startedBy !== 'runner' && startedFromRunner !== true) return null
-        const machine = this.deps.getMachine(machineId)
-        const runner = machine?.metadata
+        const { metadata } = session
+        if (!session.active || !metadata?.machineId || metadata.startedCliMtimeMs === undefined) return null
+        const machine = this.deps.getMachine(metadata.machineId)
         if (!machine?.active || machine.namespace !== session.namespace) return null
-        if (!runner?.capabilities?.includes(MACHINE_CAPABILITIES.SessionBuildReport)) return null
-        // A runner that is about to be replaced itself already starts the newer binary.
-        if (typeof runner.startedCliMtimeMs !== 'number' || cliBinaryUpdatedOnDisk(runner)) return null
-        return startedCliMtimeMs === runner.startedCliMtimeMs ? null : machine
+        return sessionRunsOtherBuild(metadata, machine.metadata) ? machine : null
     }
 }

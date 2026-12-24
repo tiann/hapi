@@ -95,3 +95,18 @@ export function cliBinaryUpdatedOnDisk(metadata: {
         && Number.isFinite(installed)
         && started !== installed
 }
+
+/**
+ * True when a runner-started session still runs another build than its runner.
+ * Mtimes rather than versions, because a rebuild can keep the version. A runner
+ * that is about to be replaced itself already starts the newer binary.
+ */
+export function sessionRunsOtherBuild(
+    session: { startedCliMtimeMs?: number; startedBy?: string; startedFromRunner?: boolean } | null | undefined,
+    runner: { capabilities?: readonly string[] | null; startedCliMtimeMs?: number | null; installedCliMtimeMs?: number | null } | null | undefined
+): boolean {
+    if (session?.startedBy !== 'runner' && session?.startedFromRunner !== true) return false
+    if (!runner?.capabilities?.includes(MACHINE_CAPABILITIES.SessionBuildReport)) return false
+    if (typeof runner.startedCliMtimeMs !== 'number' || cliBinaryUpdatedOnDisk(runner)) return false
+    return session.startedCliMtimeMs !== runner.startedCliMtimeMs
+}

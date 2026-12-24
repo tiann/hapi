@@ -335,6 +335,11 @@ export default {
   // Шапка сессии
   'session.title': 'Файлы',
   'session.view.returnToChat': 'Вернуться к диалогу',
+  'session.restart.action': 'Перезапустить',
+  'session.restart.hint': 'HAPI обновлён. Перезапустите сессию, чтобы она работала на новой версии.',
+  'session.restart.busyTitle': 'Сессия занята',
+  'session.restart.busyBody': 'В этой сессии ещё что-то выполняется или ожидает. Перезапуск остановит это, переписка сохранится.',
+  'session.restart.failed': 'Не удалось перезапустить',
   'session.more': 'Дополнительные действия',
   'session.sidebar.show': 'Показать список сессий',
   'session.outline.open': 'План диалога',
