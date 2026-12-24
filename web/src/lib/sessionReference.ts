@@ -54,6 +54,9 @@ function scoreMatchedSession(session: SessionSummary, query: string): number {
 }
 
 /** Empty stubs are not reference targets, regardless of their display title. */
+/** Drag type for a sidebar session row dropped into the composer as a mention. */
+export const SESSION_MENTION_DRAG_MIME = 'application/x-hapi-session-mention'
+
 export function isMentionableSession(session: SessionSummary): boolean {
     return session.hasConversationContent === true
 }

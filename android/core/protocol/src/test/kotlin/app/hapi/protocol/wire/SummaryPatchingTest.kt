@@ -207,6 +207,28 @@ class SummaryPatchingTest {
     }
 
     @Test
+    fun `the summary projection carries the dedup identity apart from the shown id`() {
+        // A row without a flavor shows the Antigravity id but deduplicates by Cursor.
+        val mixed = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", machineId = "m1", cursorSessionId = "cu", agySessionId = "agy")
+        )
+        assertEquals("agy", mixed?.agentSessionId)
+        assertEquals(NativeIdDedupIdentity("cursorSessionId", "cu", "m1", null), mixed?.nativeIdDedup)
+        // Kimi ids are shown and resumed but never deduplicated.
+        val kimi = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", machineId = "m1", kimiSessionId = "k")
+        )
+        assertEquals("k", kimi?.agentSessionId)
+        assertNull(kimi?.nativeIdDedup)
+        // An identity-only change is not render-irrelevant: the list dedups by it.
+        val codex = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path = "/p", host = "h", flavor = "codex", machineId = "m1", codexSessionId = "cx")
+        )
+        val bound = codex?.copy(nativeIdDedup = codex.nativeIdDedup?.copy(bindingId = "binding-1"))
+        assertFalse(SummaryPatching.sameSessionSummaryMetadata(codex, bound))
+    }
+
+    @Test
     fun `agentSessionId uses only the known flavor's field, legacy chain otherwise`() {
         // Known flavor: other flavors' ids are ignored, blank collapses to null.
         val claude = SummaryPatching.toSessionSummaryMetadata(

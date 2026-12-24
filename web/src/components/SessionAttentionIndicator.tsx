@@ -49,6 +49,8 @@ export function SessionAttentionIndicator(props: {
     tooltipId: string
     target?: ReactNode
     pendingRequestId?: string
+    /** When false, row keyboard focus does not reveal this bubble. */
+    keyboardReveal?: boolean
 }) {
     const { t } = useTranslation()
     const kind = props.attention.kind
@@ -67,7 +69,7 @@ export function SessionAttentionIndicator(props: {
             side="bottom"
             align={kind === 'background' ? 'start' : 'end'}
             className="shrink-0"
-            revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+            revealOnParentFocusClass={props.keyboardReveal === false ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS}
         >
             <AttentionTooltipBody
                 attention={props.attention}
@@ -79,17 +81,27 @@ export function SessionAttentionIndicator(props: {
     )
 }
 
-function AttentionTooltipBody(props: {
+export function AttentionTooltipBody(props: {
     attention: SessionAttention
     summary: SessionSummary
     label: string
     t: (key: string, params?: Record<string, string | number>) => string
+    /**
+     * Drop the "Approve:" / "Reply to:" lead when the label already names the
+     * ask (combined keyboard bubble — vertical budget is tight).
+     */
+    compact?: boolean
 }) {
-    const { attention, summary, label, t } = props
+    const { attention, summary, label, t, compact = false } = props
     return (
         <span className="block">
             <span className="block font-medium">{label}</span>
-            <AttentionTooltipDetail attention={attention} summary={summary} t={t} />
+            <AttentionTooltipDetail
+                attention={attention}
+                summary={summary}
+                t={t}
+                omitLead={compact}
+            />
         </span>
     )
 }
@@ -98,8 +110,9 @@ function AttentionTooltipDetail(props: {
     attention: SessionAttention
     summary: SessionSummary
     t: (key: string, params?: Record<string, string | number>) => string
+    omitLead?: boolean
 }) {
-    const { attention, summary, t } = props
+    const { attention, summary, t, omitLead = false } = props
 
     if (attention.kind === 'permission' || attention.kind === 'input') {
         const wantedKind = attention.kind
@@ -122,8 +135,10 @@ function AttentionTooltipDetail(props: {
             : 'session.tooltip.input.body'
         return (
             <span className="block mt-1">
-                <span className="block text-[var(--app-hint)]">{t(bodyKey)}</span>
-                <ul className="mt-0.5 list-disc pl-4">
+                {omitLead ? null : (
+                    <span className="block text-[var(--app-hint)]">{t(bodyKey)}</span>
+                )}
+                <ul className={omitLead ? 'list-disc pl-4' : 'mt-0.5 list-disc pl-4'}>
                     {items.map(req => (
                         <li key={req.id} className="font-mono text-[11px] break-all">
                             {req.tool}

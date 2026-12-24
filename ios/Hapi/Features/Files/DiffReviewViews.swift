@@ -118,17 +118,32 @@ struct DiffReviewCommentSheet: View {
 
 // MARK: - Floating Review Drafts Bar & Summary Sheet
 
+typealias DiffReviewPromptSender = @MainActor (String) async -> (accepted: Bool, sessionId: String)
+
 /// Sticky bottom bar shown across Files and File Viewer whenever inline diff
 /// review comments are queued for the session.
 struct DiffReviewBar: View {
-    let comments: [DiffReviewComment]
-    let onSend: () -> Void
-    let onDelete: (String) -> Void
-    let onClearAll: () -> Void
+    let session: HubSession
+    let sessionId: String
+    let onSendReviewPrompt: DiffReviewPromptSender?
 
     @State private var summaryOpen = false
 
+    private var comments: [DiffReviewComment] {
+        session.diffReview.comments(forSession: sessionId)
+    }
+
+    private var isSending: Bool {
+        session.diffReview.isSending(sessionId: sessionId)
+    }
+
     var body: some View {
+        if !comments.isEmpty {
+            controls
+        }
+    }
+
+    private var controls: some View {
         HStack(spacing: 10) {
             Button {
                 summaryOpen = true
@@ -136,9 +151,16 @@ struct DiffReviewBar: View {
                 HStack(spacing: 6) {
                     Image(systemName: "text.bubble.fill")
                         .foregroundStyle(.tint)
-                    Text("\(comments.count, specifier: "%lld") review comments")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(comments.count, specifier: "%lld") review comments")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        if session.diffReview.sendFailed(sessionId: sessionId) {
+                            Text("Request failed")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
                 }
                 .padding(.vertical, 6)
                 .contentShape(Rectangle())
@@ -148,7 +170,7 @@ struct DiffReviewBar: View {
             Spacer(minLength: 8)
 
             Button {
-                onSend()
+                send()
             } label: {
                 Label("Send", systemImage: "paperplane.fill")
                     .font(.subheadline.weight(.semibold))
@@ -158,6 +180,8 @@ struct DiffReviewBar: View {
                     .background(.tint, in: Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(isSending)
+            .opacity(isSending ? 0.5 : 1)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -166,19 +190,27 @@ struct DiffReviewBar: View {
         .sheet(isPresented: $summaryOpen) {
             DiffReviewSummarySheet(
                 comments: comments,
-                onDelete: onDelete,
-                onClearAll: onClearAll,
+                isSending: isSending,
+                onDelete: { session.diffReview.delete(id: $0, sessionId: sessionId) },
+                onClearAll: { session.diffReview.clear(sessionId: sessionId) },
                 onSend: {
                     summaryOpen = false
-                    onSend()
+                    send()
                 }
             )
+        }
+    }
+
+    private func send() {
+        Task {
+            await session.sendDiffReview(sessionId: sessionId, via: onSendReviewPrompt)
         }
     }
 }
 
 private struct DiffReviewSummarySheet: View {
     let comments: [DiffReviewComment]
+    let isSending: Bool
     let onDelete: (String) -> Void
     let onClearAll: () -> Void
     let onSend: () -> Void
@@ -228,7 +260,7 @@ private struct DiffReviewSummarySheet: View {
                         onSend()
                     }
                     .fontWeight(.semibold)
-                    .disabled(comments.isEmpty)
+                    .disabled(comments.isEmpty || isSending)
                 }
             }
         }

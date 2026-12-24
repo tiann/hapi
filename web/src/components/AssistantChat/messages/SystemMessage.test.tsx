@@ -106,3 +106,13 @@ describe('common compaction information presentation', () => {
         expect(screen.getByText('Checkpoint body')).toBeInTheDocument()
     })
 })
+
+describe('Pi extension custom messages', () => {
+    it('renders a labelled card for customType messages', () => {
+        message.content = [{ type: 'text', text: 'custom body' }]
+        message.metadata.custom = { kind: 'event', event: { type: 'message', message: 'custom body', customType: 'demo' } }
+        render(<I18nProvider><HappySystemMessage /></I18nProvider>)
+        expect(screen.getByText('demo')).toBeInTheDocument()
+        expect(screen.getByText('custom body')).toBeInTheDocument()
+    })
+})

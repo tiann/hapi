@@ -34,6 +34,8 @@ jobs:
                   image-preview-back.spec.ts
                   opencode-fork-buttons.spec.ts
                   auth-network-recovery.spec.ts
+                  session-list-blocked.spec.ts
+                  session-row-density.spec.ts
                   lightbox-state.spec.ts
             # playwright.config.ts already sets `trace: 'retain-on-failure'` and
             # the html reporter on CI, but nothing collected the output, so every
@@ -88,6 +90,8 @@ jobs:
             - run: bun install --frozen-lockfile
             - run: bun typecheck
             - run: bun run test:hub
+            - name: Test the usage summary over HTTP past the Bun idle timeout
+              run: bun run hub/src/web/routes/usageHttpTimeout.fixture.ts
             - run: bun run test:shared
             - run: bun run test:relay
 

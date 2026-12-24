@@ -1,0 +1,264 @@
+{
+    "description": "Claude background command start and completion flow: launch tool_result carries background moment=start, and the follow-up tool-call-result with moment=complete replaces the launch notice with the completion summary (completed on exit 0, error on non-zero exit).",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755000000000,
+                "id": "msg-user-251",
+                "kind": "user-text",
+                "localId": null,
+                "text": "Run two background checks."
+            },
+            {
+                "createdAt": 1755000001000,
+                "id": "toolu_bg_ok",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "toolu_bg_ok",
+                    "input": {
+                        "command": "bun test",
+                        "run_in_background": true
+                    },
+                    "name": "Bash",
+                    "result": "Background command \"bun test\" completed (exit code 0)",
+                    "state": "completed"
+                }
+            },
+            {
+                "createdAt": 1755000001000,
+                "id": "toolu_bg_fail",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "toolu_bg_fail",
+                    "input": {
+                        "command": "exit 1",
+                        "run_in_background": true
+                    },
+                    "name": "Bash",
+                    "result": "Background command \"exit 1\" failed with exit code 1",
+                    "state": "error"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755000000000,
+                "id": "msg-user-251",
+                "kind": "user-text",
+                "localId": null,
+                "text": "Run two background checks."
+            },
+            {
+                "createdAt": 1755000001000,
+                "firstToolId": "toolu_bg_ok",
+                "id": "tool-group:toolu_bg_ok",
+                "kind": "tool-group",
+                "lastToolId": "toolu_bg_fail",
+                "tools": [
+                    {
+                        "createdAt": 1755000001000,
+                        "id": "toolu_bg_ok",
+                        "kind": "tool-call",
+                        "localId": null,
+                        "tool": {
+                            "id": "toolu_bg_ok",
+                            "input": {
+                                "command": "bun test",
+                                "run_in_background": true
+                            },
+                            "name": "Bash",
+                            "result": "Background command \"bun test\" completed (exit code 0)",
+                            "state": "completed"
+                        }
+                    },
+                    {
+                        "createdAt": 1755000001000,
+                        "id": "toolu_bg_fail",
+                        "kind": "tool-call",
+                        "localId": null,
+                        "tool": {
+                            "id": "toolu_bg_fail",
+                            "input": {
+                                "command": "exit 1",
+                                "run_in_background": true
+                            },
+                            "name": "Bash",
+                            "result": "Background command \"exit 1\" failed with exit code 1",
+                            "state": "error"
+                        }
+                    }
+                ]
+            }
+        ]
+    },
+    "fixtureVersion": 2,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "text": "Run two background checks.",
+                        "type": "text"
+                    },
+                    "role": "user"
+                },
+                "createdAt": 1755000000000,
+                "id": "msg-user-251",
+                "localId": null,
+                "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "id": "toolu_bg_ok",
+                                        "input": {
+                                            "command": "bun test",
+                                            "run_in_background": true
+                                        },
+                                        "name": "Bash",
+                                        "type": "tool_use"
+                                    },
+                                    {
+                                        "id": "toolu_bg_fail",
+                                        "input": {
+                                            "command": "exit 1",
+                                            "run_in_background": true
+                                        },
+                                        "name": "Bash",
+                                        "type": "tool_use"
+                                    }
+                                ],
+                                "model": "claude-sonnet-4-6",
+                                "role": "assistant"
+                            },
+                            "parentUuid": null,
+                            "timestamp": "2025-08-12T11:20:01.000Z",
+                            "type": "assistant",
+                            "uuid": "a1b2c3d4-1111-4222-8333-000000000252"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000001000,
+                "id": "msg-agent-252",
+                "localId": null,
+                "seq": 2
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "background": {
+                                            "moment": "start",
+                                            "nativeId": "b9601tdxg",
+                                            "terminal": {
+                                                "status": "running"
+                                            }
+                                        },
+                                        "content": "Command running in background with ID: b9601tdxg",
+                                        "is_error": false,
+                                        "tool_use_id": "toolu_bg_ok",
+                                        "type": "tool_result"
+                                    },
+                                    {
+                                        "background": {
+                                            "moment": "start",
+                                            "nativeId": "b7lsdhbt6",
+                                            "terminal": {
+                                                "status": "running"
+                                            }
+                                        },
+                                        "content": "Command running in background with ID: b7lsdhbt6",
+                                        "is_error": false,
+                                        "tool_use_id": "toolu_bg_fail",
+                                        "type": "tool_result"
+                                    }
+                                ],
+                                "role": "user"
+                            },
+                            "parentUuid": "a1b2c3d4-1111-4222-8333-000000000252",
+                            "timestamp": "2025-08-12T11:20:02.000Z",
+                            "type": "user",
+                            "uuid": "a1b2c3d4-1111-4222-8333-000000000253"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000002000,
+                "id": "msg-agent-253",
+                "localId": null,
+                "seq": 3
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "background": {
+                                "moment": "complete",
+                                "nativeId": "b9601tdxg",
+                                "terminal": {
+                                    "exitCode": 0,
+                                    "status": "exited"
+                                }
+                            },
+                            "callId": "toolu_bg_ok",
+                            "is_error": false,
+                            "output": "Background command \"bun test\" completed (exit code 0)",
+                            "type": "tool-call-result"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000010000,
+                "id": "msg-agent-254",
+                "localId": null,
+                "seq": 4
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "background": {
+                                "moment": "complete",
+                                "nativeId": "b7lsdhbt6",
+                                "terminal": {
+                                    "exitCode": 1,
+                                    "status": "exited"
+                                }
+                            },
+                            "callId": "toolu_bg_fail",
+                            "is_error": true,
+                            "output": "Background command \"exit 1\" failed with exit code 1",
+                            "type": "tool-call-result"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000012000,
+                "id": "msg-agent-255",
+                "localId": null,
+                "seq": 5
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "claude-background-command-lifecycle"
+}

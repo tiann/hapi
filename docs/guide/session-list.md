@@ -72,7 +72,7 @@ A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#sess
 - A member in another directory or on another machine still appears under its leader, with its own project and machine on the row.
 - The group is placed by its leader: the leader's project folder, pin, and position in the order. Member activity does not move it.
 - With **Pin in-progress sessions**, a group moves to **In progress** when its leader or any member qualifies. Members do not move there on their own.
-- Search and filters apply to members too. A matching member is shown under its leader even when the leader itself does not match, and member lists are open while a search or **Unread only** is active.
+- Search and filters apply to members too. A matching member is shown under its leader even when the leader itself does not match, and member lists are open while a search or **Unread only** is active. The member count is the number of members listed under the leader, so members the current view hides are not counted. When none are listed there, the line is plain text and counts the globally pinned members that pass the current filters. A leader whose members are all hidden, such as archived members under **Show → Active only**, has no member line.
 - Opening a member opens its list. A member you pinned globally stays in the pinned section.
 - If the leader is deleted, or hidden by the **Show** setting, its members appear as ordinary rows.
 
