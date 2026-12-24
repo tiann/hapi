@@ -2338,8 +2338,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             if (accepted) {
                 this.applyDisplayMode(mode);
                 this.maybeQueueAutoReviewSlash(mode);
-            } else if (!this.promptInFlight && this.dispatchedModeChange !== change) {
-                // A prompt sent under the picked mode must not fall back to looser approvals.
+            } else if (!this.promptInFlight && !this.softSteerOutstanding() && this.dispatchedModeChange !== change) {
+                // A prompt or steer sent under the picked mode must not fall back to looser approvals.
                 previousSetPermissionMode(previousMode);
                 throw new Error(`Cursor did not accept ${mode} mode`);
             }
