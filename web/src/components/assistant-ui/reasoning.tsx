@@ -16,6 +16,7 @@ import {
     MARKDOWN_REHYPE_PLUGINS,
     defaultComponents,
     denyOnlyTransform,
+    STREAMING_SMOOTH,
     UriConfirmProvider,
 } from '@/components/assistant-ui/markdown-text'
 
@@ -73,7 +74,7 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
-                smooth={smooth}
+                smooth={smooth && STREAMING_SMOOTH}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                 components={defaultComponents}

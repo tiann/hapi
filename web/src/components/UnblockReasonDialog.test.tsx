@@ -25,6 +25,29 @@ function renderDialog(overrides: {
 }
 
 describe('UnblockReasonDialog (#1717)', () => {
+    it('uses the paired theme button tokens and submits the trimmed reason on click', () => {
+        const onConfirm = vi.fn(() => Promise.resolve())
+        renderDialog({ onConfirm })
+
+        const confirm = screen.getByTestId('unblock-confirm')
+        expect(confirm.classList.contains('bg-[var(--app-button)]')).toBe(true)
+        expect(confirm.classList.contains('text-[var(--app-button-text)]')).toBe(true)
+        expect((confirm as HTMLButtonElement).disabled).toBe(false)
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: '  handled  ' } })
+        fireEvent.click(confirm)
+        expect(onConfirm).toHaveBeenCalledWith('handled')
+    })
+
+    it('disables the confirm button while pending', () => {
+        const onConfirm = vi.fn(() => Promise.resolve())
+        renderDialog({ onConfirm, isPending: true })
+
+        const confirm = screen.getByTestId('unblock-confirm') as HTMLButtonElement
+        expect(confirm.disabled).toBe(true)
+        fireEvent.click(confirm)
+        expect(onConfirm).not.toHaveBeenCalled()
+    })
+
     it('submits one dismissal when the keyboard shortcut is pressed twice', async () => {
         // The Confirm button disables itself while the mutation runs, but
         // Ctrl/Cmd+Enter in the textarea reaches the submit handler directly.

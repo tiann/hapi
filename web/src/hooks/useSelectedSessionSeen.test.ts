@@ -63,6 +63,7 @@ describe('rendered read receipt', () => {
         expect(getUnreadSessionCount([head])).toBe(0)
         view.current.scrollTop = 0
         act(() => view.current.dispatchEvent(new Event('scroll')))
+        await settle()
         expect(getUnreadSessionCount([head])).toBe(1)
         view.current.scrollTop = 100
         act(() => view.current.dispatchEvent(new Event('scroll')))
@@ -76,7 +77,8 @@ describe('rendered read receipt', () => {
         expect(getUnreadSessionCount([head])).toBe(0)
         unmount()
         expect(getUnreadSessionCount([head])).toBe(1)
-        expect(getSessionLastSeenAt('s')).toBe(0)
+        // Only the rendered revision is acknowledged, never the hidden one.
+        expect(getSessionLastSeenAt('s')).toBe(3)
     })
 
     it('makes progress during continuous scrolling, DOM mutations and rendered revisions', async () => {
@@ -165,6 +167,9 @@ describe('rendered read receipt', () => {
     it('keeps a pending check across streaming growth and automatic scroll correction', async () => {
         const view = viewport()
         renderHook(() => useSelectedSessionSeen('s', 3, 0, view, content))
+        await settle()
+        const notified = vi.fn()
+        window.addEventListener('hapi.sessionReadState.changed', notified)
         for (let n = 1; n <= 10; n++) {
             Object.defineProperty(view.current, 'scrollHeight', { value: 200 + n * 40 })
             content.current.textContent = String(n)
@@ -173,7 +178,32 @@ describe('rendered read receipt', () => {
             act(() => view.current.dispatchEvent(new Event('scroll')))
             await act(async () => { await vi.advanceTimersByTimeAsync(10) })
         }
+        window.removeEventListener('hapi.sessionReadState.changed', notified)
+        // Every notification renders the whole session list again.
+        expect(notified).not.toHaveBeenCalled()
         expect(getSessionLastSeenAt('s')).toBe(3)
+    })
+
+    it('gives each growth its own time to repin the tail', async () => {
+        const view = viewport()
+        renderHook(() => useSelectedSessionSeen('s', 3, 0, view, content))
+        await settle()
+        const notified = vi.fn()
+        window.addEventListener('hapi.sessionReadState.changed', notified)
+        const scrollTo = (top: number) => {
+            view.current.scrollTop = top
+            act(() => view.current.dispatchEvent(new Event('scroll')))
+        }
+        scrollTo(0)
+        await act(async () => { await vi.advanceTimersByTimeAsync(20) })
+        scrollTo(100)
+        scrollTo(0)
+        // The first check would run now, before the second growth had two frames.
+        await act(async () => { await vi.advanceTimersByTimeAsync(16) })
+        scrollTo(100)
+        await settle()
+        window.removeEventListener('hapi.sessionReadState.changed', notified)
+        expect(notified).not.toHaveBeenCalled()
     })
 
     it('finishes a mature receipt when the tail is repinned after the animation callbacks', async () => {
