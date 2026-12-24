@@ -181,7 +181,7 @@ const SEARCH_TARGET_QUERY_RETRY_DELAY_MS = 75
 const MAX_SEARCH_TARGET_QUERY_RETRIES = 80
 const MAX_SEARCH_TARGET_CONTEXT_RETRIES = 3
 const MAX_SEARCH_TARGET_RENDER_RETRIES = 120
-// Longest wait for a running load to finish, or for a loaded context to render.
+// Longest wait for applied rows or a loaded context to render.
 const OUTLINE_JUMP_WAIT_MS = MAX_SEARCH_TARGET_RENDER_RETRIES * SEARCH_TARGET_QUERY_RETRY_DELAY_MS
 // Late layout (markdown, images) moves the target after the first scroll.
 const OUTLINE_JUMP_REALIGN_DELAYS_MS = [250, 600, 1_200] as const
@@ -1417,13 +1417,14 @@ export function HappyThread(props: {
         resolve?.(result)
     }, [])
 
-    const cancelActiveHistoryLoad = useCallback((options: { includeConsumerRetry?: boolean } = {}) => {
+    const cancelActiveHistoryLoad = useCallback((options: { includeConsumer?: boolean } = {}) => {
         const state = historyLoaderRef.current
         // `awaiting-render` is pre-armed by onBeforeApply and published with an
         // immediate store notification, so browser input cannot observe the
-        // old DOM after trimming. Only network/backoff work is cancellable.
+        // old DOM after trimming. Only loading and backoff work is cancellable,
+        // and consumer-started loads are skipped unless the caller opts in.
         if (
-            (state.source === 'consumer' && !(options.includeConsumerRetry && state.phase === 'backoff'))
+            (state.source === 'consumer' && !options.includeConsumer)
             || (state.phase !== 'loading' && state.phase !== 'backoff')
         ) {
             return
@@ -2770,7 +2771,7 @@ export function HappyThread(props: {
         }
         const messageId = item.targetMessageId.replace(/^user-text:/, '')
         const findTarget = () => findConversationMessageAnchor(messageId)
-        // A load is over once the rows it brought are rendered.
+        // A load is over once already-applied rows are rendered.
         const isPageLoading = () => isLoadingMoreRef.current
             || pendingLoadPromiseRef.current !== null
             || appliedMessagesVersionRef.current !== messagesVersionRef.current
@@ -2780,7 +2781,7 @@ export function HappyThread(props: {
         // coverage or anchor restore may move it while the jump is under way.
         const wasFollowingTail = isFollowingTail()
         releaseSearchTargetHistoryLock()
-        cancelActiveHistoryLoad({ includeConsumerRetry: true })
+        cancelActiveHistoryLoad({ includeConsumer: true })
         clearInitialScrollTimers()
         initialScrollDeadlineRef.current = 0
         userCancelledInitialTailRef.current = true
@@ -2795,9 +2796,10 @@ export function HappyThread(props: {
         let wasRendered = findTarget() !== null
         if (!wasRendered || isPageLoading()) setIsLocatingSearchTarget(true)
         if (wasRendered) {
-            // A page still loading can evict an entry that is on screen now.
-            // A sync is not waited for: offline it may not settle, and one that
-            // replaces the window moves the reader wherever they are.
+            // Running requests were cancelled above; only a page already
+            // applied but not rendered can still move the entry. A sync is not
+            // waited for: offline it may not settle, and one that replaces the
+            // window moves the reader wherever they are.
             await waitUntil(() => !isPageLoading())
             wasRendered = findTarget() !== null
         }
@@ -2807,7 +2809,7 @@ export function HappyThread(props: {
             attempt += 1
         ) {
             if (!await waitUntil(isIdle)) break
-            // The page we waited for may already have brought the target in.
+            // The applied page may already have brought the target in.
             if (findTarget()) break
             onViewModeChangeRef.current('history')
             const loaded = await props.onLoadMessageContext(messageId).catch(() => false)

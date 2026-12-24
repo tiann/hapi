@@ -656,10 +656,23 @@ describe('jumping to an outline entry', () => {
         expect(thread.topRow()).toBe('m3')
     })
 
-    it.each([
-        ['evicts it', rows(-9, 10), true],
-        ['keeps it', rows(-9, 20), false]
-    ])('lands on a rendered entry after a running older load %s', async (_, loaded, evicted) => {
+    it('cancels a pending older load when landing on a rendered entry', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m14')] })
+        thread.onLoadMore.mockImplementation(() => new Promise(() => {}))
+        fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
+        await flush()
+        expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        // Longer than the realignment that follows a landing.
+        await settle(3_000)
+        expect(thread.topRow()).toBe('m14')
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+        expect(thread.onCancelLoadMore).toHaveBeenCalledTimes(1)
+        expect(thread.onLoadMessageContext).not.toHaveBeenCalled()
+    })
+
+    it('loads the context when an applied but unrendered page evicts a rendered entry', async () => {
         const thread = renderThread({ outlineOpen: true, outlineItems: [item('m14')] })
         let respond!: () => void
         thread.onLoadMore.mockImplementation((onBeforeApply) => new Promise((resolve) => {
@@ -675,16 +688,19 @@ describe('jumping to an outline entry', () => {
         fireEvent.click(thread.getByRole('button', { name: /load earlier/i }))
         await flush()
         expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
+        // The page is applied in the store, but the rows are not rendered yet.
+        act(() => { thread.onLoadMore.mock.calls[0]![0]?.(1) })
+
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
-        // Longer than the realignment that follows a landing.
         await settle(3_000)
         expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+        expect(thread.onCancelLoadMore).not.toHaveBeenCalled()
 
         await act(async () => { respond() })
-        thread.update({ hasMoreNewerMessages: evicted }, loaded)
+        thread.update({ hasMoreNewerMessages: true }, rows(-9, 10))
         await settle(200)
         await settle(3_000)
-        expect(thread.onLoadMessageContext.mock.calls).toEqual(evicted ? [['m14']] : [])
+        expect(thread.onLoadMessageContext.mock.calls).toEqual([['m14']])
         expect(thread.topRow()).toBe('m14')
         expect(thread.queryByTestId('search-target-status')).toBeNull()
     })
