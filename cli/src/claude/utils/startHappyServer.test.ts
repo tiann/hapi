@@ -1431,6 +1431,45 @@ describe('startHappyServer display_links', () => {
         expect(sendAgentMessage).not.toHaveBeenCalled()
     })
 
+    it('rejects MCP requests without the session credential before dispatch (#3091)', async () => {
+        const { readDisplayLinksToken } = await import('./displayLinksAuth')
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Auth', path: '/tmp', flavor: 'claude' }),
+            updateMetadata: vi.fn(),
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, { enableLinkPr: false })
+        stopServer = server.stop
+        const request = (headers: Record<string, string>, method = 'initialize') => fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json, text/event-stream',
+                ...headers,
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method,
+                params: method === 'initialize'
+                    ? { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'probe', version: '0' } }
+                    : {},
+            }),
+        })
+
+        expect((await request({})).status).toBe(401)
+        expect((await request({ Authorization: 'Bearer wrong' })).status).toBe(401)
+
+        const Authorization = `Bearer ${readDisplayLinksToken(TEST_SESSION_ID)}`
+        const accepted = await request({ Authorization })
+        expect(accepted.status).toBe(200)
+
+        // Knowing a live MCP session id is not enough either.
+        const mcpSessionId = accepted.headers.get('mcp-session-id')!
+        expect((await request({ 'mcp-session-id': mcpSessionId }, 'tools/list')).status).toBe(401)
+        expect((await request({ 'mcp-session-id': mcpSessionId, Authorization }, 'tools/list')).status).toBe(200)
+    })
+
     it('answers GET /display-links health before MCP dispatch (no paint, session id)', async () => {
         const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
         sendAgentMessage = vi.fn()
