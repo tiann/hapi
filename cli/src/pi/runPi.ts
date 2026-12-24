@@ -21,7 +21,7 @@ import { parsePiSpecialCommand, parseLeadingSlashName, type PiSpecialCommand } f
 import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promptQueue';
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializePiExtension, PI_PEER_TOOL_CONFIRM_TITLE, writePiPermissionModeFile } from './hapiExtension';
-import { startHappyServer } from '@/claude/utils/startHappyServer';
+import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
 import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { ListPiModelsResponse, PiCommandSummary, PiModelSummary, SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
@@ -253,11 +253,18 @@ export async function runPi(opts: {
     const permissionModeFile = join(dirname(extensionPath), `permission-mode-${process.pid}-${randomUUID()}`);
     piSession.currentPermissionMode = opts.permissionMode ?? 'default';
     await writePiPermissionModeFile(permissionModeFile, piSession.currentPermissionMode);
-    const peerMcpServer = isPeerToolsDisabled()
+    // Always refresh the dedicated shell listener so a prior peer-tools-off URL
+    // cannot strand shell callers after reopen with peer tools enabled.
+    // Peer tools off: loopback only (no unauthenticated display_image MCP).
+    // Peer tools on: loopback + HappyServer for peer MCP.
+    const peerToolsDisabled = isPeerToolsDisabled();
+    const displayLinksLoopback = await startDisplayLinksLoopback(apiSession);
+    const peerMcpServer = peerToolsDisabled
         ? null
         : await startHappyServer(apiSession, {
             enableChangeTitle: false,
-            enabledTools: ['list_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enableDisplayLinks: false,
+            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
     const transportArgs = ['--mode', 'rpc', '--extension', extensionPath];
     if (opts.resumeSessionId) {
@@ -337,6 +344,7 @@ export async function runPi(opts: {
         cleanupInitiated = true;
         steerDispatcher?.stop();
         piSession.cancelReadyGate();
+        displayLinksLoopback?.stop();
         peerMcpServer?.stop();
         await lifecycle.cleanupAndExit();
     };

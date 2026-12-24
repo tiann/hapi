@@ -11,6 +11,7 @@ import { registerLocalHandoffHandler } from '@/agent/localHandoff';
 import { createModeChangeHandler, createRunnerLifecycle, setControlledByUser } from '@/agent/runnerLifecycle';
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
+import { startDisplayLinksLoopback } from '@/claude/utils/startHappyServer';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { resolveKimiRuntimeConfig } from './utils/config';
@@ -69,6 +70,9 @@ export async function runKimi(opts: {
         ?? (startedBy === 'runner' ? 'remote' : 'local');
 
     setControlledByUser(session, startingMode);
+
+    // Session-scoped shell endpoint (local Kimi has no HappyServer bridge).
+    const displayLinksLoopback = await startDisplayLinksLoopback(session);
 
     const messageQueue = new MessageQueue2<KimiMode>((mode) => hashObject({
         permissionMode: mode.permissionMode,
@@ -203,6 +207,7 @@ export async function runKimi(opts: {
         lifecycle.markCrash(error);
         logger.debug('[kimi] Loop error:', error);
     } finally {
+        displayLinksLoopback?.stop();
         const localFailure = sessionWrapperRef.current?.localLaunchFailure;
         if (localFailure?.exitReason === 'exit') {
             lifecycle.setExitCode(1);

@@ -520,7 +520,7 @@ export class SessionCache {
         })()
 
         const agentState = (() => {
-            const parsed = AgentStateSchema.safeParse(stored.agentState)
+            const parsed = AgentStateSchema.safeParse(this.store.sessions.compactAnsweredRequestInputs(sessionId, stored.agentState))
             return parsed.success ? parsed.data : null
         })()
 
@@ -1525,7 +1525,9 @@ export class SessionCache {
         if (!session) return
         const current = session.backgroundTasks ?? []
         if (tasks.length === current.length && tasks.every((task, index) =>
-            task.id === current[index]?.id && task.description === current[index]?.description
+            task.id === current[index]?.id
+            && task.description === current[index]?.description
+            && task.callId === current[index]?.callId
         )) return
 
         session.backgroundTasks = tasks

@@ -83,7 +83,7 @@ import {
     seedNewSessionFromPeerSpawnDefaults,
     isYoloStylePermissionMode,
 } from './preferences'
-import { resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
+import { resolvePeerSpawnConfig, resolvePermissionModeForFlavor } from '@hapi/protocol/peerSpawnDefaults'
 import { SessionTypeSelector } from './SessionTypeSelector'
 import { PermissionField } from './PermissionField'
 import { CodexSessionSyncDialog } from '@/components/CodexSessionSyncDialog'
@@ -142,10 +142,10 @@ export function NewSession(props: {
             return { hasStickyAgent: false, hasStickyYolo: false }
         }
     })
-    // Hub permission mode for preferred-launch restore — read via ref so a
-    // late getHubSettings resolve does not re-run the effect and wipe edits.
-    const hubPermissionModeRef = useRef(hubPeerSpawnDefaults?.permissionMode)
-    hubPermissionModeRef.current = hubPeerSpawnDefaults?.permissionMode
+    // Hub defaults for preferred-launch restore — read via ref so a late
+    // getHubSettings resolve does not re-run the effect and wipe edits.
+    const hubPeerSpawnDefaultsRef = useRef(hubPeerSpawnDefaults)
+    hubPeerSpawnDefaultsRef.current = hubPeerSpawnDefaults
     const hubModelsRef = useRef(hubPeerSpawnDefaults?.models)
     hubModelsRef.current = hubPeerSpawnDefaults?.models
 
@@ -389,10 +389,10 @@ export function NewSession(props: {
             setAgent(seeded.agent)
         }
         const targetAgent: AgentType = applyHubAgent ? seeded.agent : agent
-        const remappedPermission = resolvePermissionModeForFlavor(
-            hubPeerSpawnDefaults.permissionMode,
-            targetAgent
-        )
+        const remappedPermission = resolvePeerSpawnConfig(
+            { agent: targetAgent },
+            hubPeerSpawnDefaults
+        ).permissionMode
         if (!editedPermissionRef.current) {
             if (usesSharedPermissionModeState(targetAgent)) {
                 setNativePermissionMode(remappedPermission)
@@ -1117,10 +1117,11 @@ export function NewSession(props: {
         }
 
         const savedLaunch = loadPreferredLaunchSettings(machineId, agent)
+        const hubDefaults = hubPeerSpawnDefaultsRef.current
         const preferred = resolvePreferredLaunchSettings(
             agent,
             savedLaunch,
-            hubPermissionModeRef.current
+            hubDefaults && resolvePeerSpawnConfig({ agent }, hubDefaults).permissionMode
         )
 
         // Model always seeds from the hub flavor default (Settings → Agents), never last-used.
@@ -1135,7 +1136,7 @@ export function NewSession(props: {
             setNativePermissionMode(preferred.permissionMode ?? resolvePermissionModeForFlavor('default', agent))
         }
         if (agent === 'grok' && !editedPermissionRef.current) {
-            const hubMode = hubPermissionModeRef.current
+            const hubMode = hubDefaults?.permissionMode
             if (
                 hubMode === 'default'
                 || hubMode === 'auto'

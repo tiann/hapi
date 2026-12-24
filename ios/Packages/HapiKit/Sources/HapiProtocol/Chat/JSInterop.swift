@@ -207,6 +207,19 @@ extension String {
         trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Port of shared `stripDisplayLinkHrefPadding`: ASCII padding only.
+    public var displayLinkHrefPaddingStripped: String {
+        let padding = CharacterSet(charactersIn: "\t\n\u{000B}\u{000C}\r ")
+        var view = Substring(self)
+        while let first = view.unicodeScalars.first, padding.contains(first) {
+            view.removeFirst()
+        }
+        while let last = view.unicodeScalars.last, padding.contains(last) {
+            view.removeLast()
+        }
+        return String(view)
+    }
+
     /// JS `String.prototype.trimEnd()`.
     var jsTrimmedEnd: String {
         var view = Substring(self)

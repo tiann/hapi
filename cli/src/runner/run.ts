@@ -34,7 +34,7 @@ import {
     wrapperHasActiveSiblingRoots,
 } from '@/runner/sharedSessionStop';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
-import { RUNNER_CAPABILITIES } from '@hapi/protocol';
+import { getRewindStopPreparation, RUNNER_CAPABILITIES } from '@hapi/protocol';
 import { monotonicTimeMs, withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 
@@ -1258,7 +1258,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (!isProcessAlive(pid)) return true;
         const flavor = pidToTrackedSession.get(pid)?.happySessionMetadataFromLocalWebhook?.flavor
           ?? persistedResumeProcesses.get(pid)?.flavor;
-        if (flavor && flavor !== 'opencode') return true;
+        if (flavor && getRewindStopPreparation(flavor) !== 'prepare-lease') return true;
         const marker = expectedMarker ?? getProcessStartMarker(pid);
         if (!marker) return false;
         try {
@@ -1458,7 +1458,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           const logicalId = tracked?.happySessionId ?? pidToConfirmedSessionId.get(pid)
             ?? persistedResumeProcesses.get(pid)?.confirmedSessionId ?? pidToRequestedSessionId.get(pid);
           const flavor = tracked?.happySessionMetadataFromLocalWebhook?.flavor;
-          if (logicalId && (!flavor || flavor === 'opencode')
+          if (logicalId && (!flavor || getRewindStopPreparation(flavor) === 'prepare-lease')
             && !await prepareSessionStop(logicalId, pid, opts?.processStartMarker)) return 'still_alive';
           // Preparation can outlive the target generation. Recheck after that
           // await before signalling a raw PID that the OS may have reused.
@@ -2325,7 +2325,10 @@ export function buildCliArgs(
   }
   if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
     args.push('--permission-mode', options.permissionMode);
-  } else if (yolo) {
+  } else if (yolo && agent !== 'pi') {
+    // The native apps keep this toggle hidden but set when the agent changes to
+    // Pi, and tell the user that YOLO is not available there. Pi's yolo has to
+    // be chosen as a permission mode.
     args.push('--yolo');
   }
   if (agent === 'cursor' && options.sessionType === 'worktree') {

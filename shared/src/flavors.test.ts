@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import {
     Flavors,
     getFlavorForNativeIdField,
+    getRewindHistoryRestore,
+    getRewindProtocol,
+    getRewindStopPreparation,
     getFlavorLabel,
     getLegacyNativeIdFieldsInDisplayOrder,
     getNativeChatStore,
@@ -64,6 +67,23 @@ describe('capability queries', () => {
     test.each(AGENT_FLAVORS)('%s: the convenience queries agree with hasCapability', (flavor) => {
         expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, 'model-change'))
         expect(supportsEffort(flavor)).toBe(hasCapability(flavor, 'effort-change'))
+    })
+})
+
+describe('rewind queries', () => {
+    test.each(UNREGISTERED)('%p declares no stop preparation and dispatches rewind natively', (flavor) => {
+        expect(getRewindProtocol(flavor)).toBe('native-rpc')
+        expect(getRewindStopPreparation(flavor)).toBeNull()
+    })
+
+    test.each(UNREGISTERED.filter((flavor) => flavor !== undefined))(
+        '%p declares no rewind history restore', (flavor) => {
+            expect(getRewindHistoryRestore(flavor)).toBeNull()
+        }
+    )
+
+    test('an absent flavor uses the Claude declaration for rewind history restore', () => {
+        expect(getRewindHistoryRestore(undefined)).toBe(getRewindHistoryRestore('claude'))
     })
 })
 

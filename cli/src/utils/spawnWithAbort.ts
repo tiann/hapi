@@ -31,6 +31,7 @@ export type SpawnWithAbortOptions = {
     shell?: SpawnOptions['shell'];
     stdio?: StdioOptions;
     windowsHide?: SpawnOptions['windowsHide'];
+    onSpawn?: (pid: number | undefined) => void;
 };
 
 export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<void> {
@@ -44,6 +45,10 @@ export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<vo
         logger.debug(`${logPrefix}${message}`, ...args);
     };
 
+    if (options.signal.aborted) {
+        return;
+    }
+
     await new Promise<void>((resolve, reject) => {
         // Note: We intentionally do NOT pass signal to spawn() because Node.js's
         // built-in abort handling only kills the direct child, not grandchildren.
@@ -56,6 +61,14 @@ export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<vo
             shell: options.shell,
             windowsHide: options.windowsHide ?? process.platform === 'win32'
         });
+
+        if (options.onSpawn) {
+            child.once('spawn', () => {
+                if (!options.signal.aborted) {
+                    options.onSpawn?.(child.pid);
+                }
+            });
+        }
 
         let abortKillTimeout: NodeJS.Timeout | null = null;
 
