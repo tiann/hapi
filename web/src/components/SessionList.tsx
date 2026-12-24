@@ -2017,8 +2017,8 @@ const CollapsiblePanelOpenContext = createContext(true)
 type QuickUnpinFocusTarget = {
     sessionId: string
     pending: boolean
-    /** The row's summary when the request settled, to tell a list that has not refreshed yet. */
-    settledSession?: SessionSummary
+    /** The list has shown the row unpinned; until then it is still in its old place. */
+    unpinned: boolean
 }
 const QuickUnpinFocusContext = createContext<{ current: QuickUnpinFocusTarget | null } | null>(null)
 const QUICK_ACTION_BUTTON_CLASS_NAME = 'flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait'
@@ -2293,8 +2293,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         return () => observer.disconnect()
     })
     const quickUnpinFocusRef = useContext(QuickUnpinFocusContext)
-    const latestSessionRef = useRef(s)
-    latestSessionRef.current = s
     const panelOpen = useContext(CollapsiblePanelOpenContext)
     const requestUnblockDialog = useContext(UnblockDialogRequestContext)
     // The dialog itself lives in `SessionList` so it outlives this row moving
@@ -2381,29 +2379,38 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const showQuickUnpin = isPinned || quickUnpinPending
     const handleQuickUnpin = async (event: MouseEvent<HTMLButtonElement>) => {
         const hadFocus = rowRef.current?.contains(document.activeElement) ?? false
+        let focusTarget: QuickUnpinFocusTarget | null = null
+        // A later unpin installs its own target, which this one must not clear.
+        const dropFocusTarget = () => {
+            if (focusTarget && quickUnpinFocusRef?.current === focusTarget) {
+                quickUnpinFocusRef.current = null
+            }
+        }
         if (event.detail === 0 && hadFocus && quickUnpinFocusRef) {
-            quickUnpinFocusRef.current = { sessionId: s.id, pending: true }
+            focusTarget = { sessionId: s.id, pending: true, unpinned: false }
+            quickUnpinFocusRef.current = focusTarget
             // Keep focus on the row button before disabling or removing the
             // unpin button drops focus to document.body.
             rowButtonRef.current?.focus({ preventScroll: true })
         }
         try {
-            await setPinMode('none')
-        } catch (error) {
-            if (quickUnpinFocusRef?.current?.sessionId === s.id) {
-                quickUnpinFocusRef.current = null
+            const { pinnedAfterRefresh } = await setPinMode('none')
+            if (focusTarget) {
+                focusTarget.pending = false
+                // Re-pinned elsewhere, or the refresh failed: stop following,
+                // so a much later unpin cannot open a section or move focus.
+                void pinnedAfterRefresh.then((pinned) => {
+                    if (pinned) dropFocusTarget()
+                })
             }
+        } catch (error) {
+            dropFocusTarget()
             addToast({
                 title: t('session.action.pinFailed'),
                 body: error instanceof Error ? error.message : t('dialog.error.default'),
                 sessionId: s.id,
                 url: `/sessions/${s.id}`
             })
-        } finally {
-            if (quickUnpinFocusRef?.current?.sessionId === s.id) {
-                quickUnpinFocusRef.current.pending = false
-                quickUnpinFocusRef.current.settledSession = latestSessionRef.current
-            }
         }
     }
 
@@ -4550,13 +4557,12 @@ export function SessionList(props: {
             return
         }
 
-        // The request can settle before the refetched list renders. Until the
-        // row changes, it is still in its old place, so keep the target.
+        // The request can settle before the refetched list renders. Keep the
+        // target until the list shows the row unpinned; if the refresh leaves
+        // it pinned, `handleQuickUnpin` drops the target instead.
         const targetSession = props.sessions.find((session) => session.id === target.sessionId)
-        const awaitingRefresh = targetSession !== undefined
-            && targetSession === target.settledSession
-            && Boolean(targetSession.pinned || targetSession.globalPinned)
-        const settled = !target.pending && !awaitingRefresh
+        if (targetSession && !targetSession.pinned && !targetSession.globalPinned) target.unpinned = true
+        const settled = !target.pending && target.unpinned
 
         if (globalPinnedSessions.some((session) => session.id === target.sessionId)) {
             if (settled) quickUnpinFocusRef.current = null
