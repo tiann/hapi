@@ -37,7 +37,8 @@ const SPECS: Record<SessionAction['type'], Spec> = {
         summary: 'Change the model of a running session',
         args: ' <model> [effort]',
         notes: [
-            'Use `default` for the agent\'s own default. Pi models are provider/model.',
+            'Use `default` for the agent\'s own default (not for Pi and Codex).',
+            'Pi models are provider/model. For Cursor, pick the model variant with the effort.',
             'Claude and Antigravity can change the effort in the same step.'
         ],
         parse: ([model, effort, ...rest]) => model && rest.length === 0 ? { type: 'set-model', model, effort } : null
@@ -45,7 +46,10 @@ const SPECS: Record<SessionAction['type'], Spec> = {
     'set-effort': {
         summary: 'Change the reasoning effort of a running session',
         args: ' <effort>',
-        notes: ['Use `default` for the agent\'s own default. The levels depend on the agent and model.'],
+        notes: [
+            'Use `default` for the agent\'s own default. The levels depend on the agent and model.',
+            'Cursor has no separate effort: use set-model with the model variant.'
+        ],
         parse: ([effort, ...rest]) => effort && rest.length === 0 ? { type: 'set-effort', effort } : null
     },
     approve: {
@@ -65,7 +69,9 @@ const SPECS: Record<SessionAction['type'], Spec> = {
 async function runSessionControl(type: SessionAction['type'], args: string[]): Promise<void> {
     const spec = SPECS[type]
     const usage = `hapi ${type} <session>${spec.args}`
-    if (args.includes('--help') || args.includes('-h')) {
+    // Everything after the session id is title text for rename.
+    const flags = type === 'rename' ? args.slice(0, 1) : args
+    if (flags.includes('--help') || flags.includes('-h')) {
         console.log(`
 ${chalk.bold(`hapi ${type}`)} - ${spec.summary}
 
@@ -77,7 +83,7 @@ ${['<session> is an id or a unique id prefix.', ...spec.notes].map((note) => `  
 `)
         return
     }
-    const flag = args.find((arg) => arg.startsWith('-'))
+    const flag = flags.find((arg) => arg.startsWith('-'))
     if (flag) throw new PingPeerError('bad_args', `unexpected flag: ${flag}`)
     const [session, ...rest] = args
     const action = session ? spec.parse(rest) : null

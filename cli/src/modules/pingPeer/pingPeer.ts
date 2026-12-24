@@ -338,7 +338,7 @@ export async function listSessions(
     return sessions as PingPeerSessionSummary[]
 }
 
-async function getSession(
+export async function getSession(
     apiUrl: string,
     jwt: string,
     sessionId: string,

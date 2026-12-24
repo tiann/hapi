@@ -2,12 +2,19 @@ import { describe, expect, it, vi } from 'vitest'
 import { controlSession, type SessionAction } from './sessionControl'
 
 const id = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
+const requests = {
+    'a/b': { tool: 'Bash', arguments: { command: 'ls' } },
+    question: { tool: 'AskUserQuestion', arguments: { questions: [{ question: 'Which one?' }] } }
+}
 
 function run(action: SessionAction, flavor = 'claude', response: { status: number; data: unknown } = { status: 200, data: { ok: true } }) {
     const request = vi.fn(async (_config: unknown) => response)
     const http = {
         post: async () => ({ status: 200, data: { token: 'jwt' } }),
-        get: async () => ({ status: 200, data: { sessions: [{ id, active: true, metadata: { name: 'worker', flavor } }] } }),
+        get: async (url: string) => {
+            const session = { id, active: true, metadata: { name: 'worker', flavor }, agentState: { requests } }
+            return { status: 200, data: url.endsWith('/api/sessions') ? { sessions: [session] } : { session } }
+        },
         request
     }
     return { request, result: controlSession('7d55ed21', action, { apiUrl: 'http://hub.test', accessToken: 'tok', http: http as never }) }
@@ -30,6 +37,17 @@ describe('controlSession', () => {
 
         await expect(result).resolves.toEqual({ sessionId: id, name: action.type === 'rename' ? action.name : 'worker' })
         expect(request).toHaveBeenCalledWith(expect.objectContaining({ method, url: `http://hub.test/api/sessions/${id}${path}`, data }))
+    })
+
+    it.each<[SessionAction, string, string]>([
+        [{ type: 'approve', requestId: 'question' }, 'claude', 'is a question'],
+        [{ type: 'set-model', model: 'default' }, 'pi', 'name one'],
+        [{ type: 'set-model', model: 'default' }, 'codex', 'name one']
+    ])('refuses %o for %s instead of reporting a false success', async (action, flavor, message) => {
+        const { request, result } = run(action, flavor)
+
+        await expect(result).rejects.toThrow(message)
+        expect(request).not.toHaveBeenCalled()
     })
 
     it('reports why the hub refused', async () => {

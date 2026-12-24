@@ -1,13 +1,14 @@
 /** The actions of the web session menu for the CLI and MCP tools. The hub decides whether each one is allowed. */
 
 import axios, { type AxiosInstance } from 'axios'
-import { usesModelReasoningEffort } from '@hapi/protocol'
+import { classifyKind, isObject, usesModelReasoningEffort } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import {
     PingPeerError,
     assertPeerToolsEnabled,
     authHeaders,
     exchangeJwt,
+    getSession,
     listSessions,
     resolveAccessToken,
     resolveApiUrl,
@@ -22,7 +23,7 @@ export type SessionAction =
     | { type: 'archive' }
     | { type: 'delete' }
     | { type: 'rename'; name: string }
-    /** `default` means the agent's own model or effort. */
+    /** `default` goes back to the agent's own model or effort. */
     | { type: 'set-model'; model: string; effort?: string }
     | { type: 'set-effort'; effort: string }
     | { type: 'approve' | 'deny'; requestId: string }
@@ -38,6 +39,9 @@ type HubRequest = { method: 'post' | 'patch' | 'delete'; path: string; data?: un
 const orDefault = (value: string): string | null => value === 'default' ? null : value
 
 function modelValue(flavor: string, model: string): string | { provider: string; modelId: string } | null {
+    if (model === 'default' && (flavor === 'pi' || flavor === 'codex')) {
+        throw new PingPeerError('bad_args', `a running ${flavor} session cannot go back to a default model; name one`)
+    }
     const slash = model.indexOf('/')
     return flavor === 'pi' && slash > 0
         ? { provider: model.slice(0, slash), modelId: model.slice(slash + 1) }
@@ -82,6 +86,14 @@ export async function controlSession(
     const http = options.http ?? axios
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const session = resolveSessionByPrefix(await listSessions(apiUrl, jwt, http), normalizeSessionIdPrefix(sessionIdPrefix))
+
+    if (action.type === 'approve') {
+        // An approval without answers dismisses the question instead of answering it.
+        const request = (await getSession(apiUrl, jwt, session.id, http)).agentState?.requests?.[action.requestId]
+        if (request && classifyKind(request.tool) === 'input' && isObject(request.arguments) && Array.isArray(request.arguments.questions)) {
+            throw new PingPeerError('bad_args', `request ${action.requestId} is a question; answer it in the web app`)
+        }
+    }
 
     // The hub treats a missing flavor as claude.
     const { method, path, data } = hubRequest(action, session.metadata?.flavor ?? 'claude')
