@@ -249,7 +249,6 @@ export default function SettingsGeneralPage() {
                             aiSearchAgentsQuery.data && aiSearchChoiceOptions.length > 1 ? (
                                 <>
                                     <SettingsChoiceGroup
-                                        hideLabel
                                         label={t('settings.general.aiSearch.agent.label')}
                                         description={t('settings.general.aiSearch.agent.desc')}
                                         value={configuredAiSearchAgent}

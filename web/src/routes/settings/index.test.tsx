@@ -473,6 +473,8 @@ describe('responsive settings pages', () => {
         })
         updateHubSettings.mockRejectedValueOnce(new Error('offline'))
         renderPage(<SettingsGeneralPage />)
+        // Where Auto sends session history has to be visible next to the choice.
+        expect(await screen.findByText(/Auto uses the hub provider if one is configured/)).toBeInTheDocument()
         const editModel = async () => {
             const input = await screen.findByTestId('ai-search-model-provider')
             fireEvent.change(input, { target: { value: 'new-model' } })
