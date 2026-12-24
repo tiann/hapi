@@ -50,22 +50,16 @@ export function resolveSessionIdleTimeoutMs(
  * irreversible.
  */
 export function hasLiveWork(session: Session): boolean {
-    return liveWorkReasons(session).length > 0
-}
-
-/** Which of the signals behind `hasLiveWork` are set. */
-export function liveWorkReasons(session: Session): Array<'thinking' | 'background-tasks' | 'request' | 'waiting'> {
-    const reasons: ReturnType<typeof liveWorkReasons> = []
-    if (session.thinking) reasons.push('thinking')
-    if ((session.backgroundTaskCount ?? 0) > 0) reasons.push('background-tasks')
+    if (session.thinking) return true
+    if ((session.backgroundTaskCount ?? 0) > 0) return true
     // A permission / input request waiting on the operator is real state the
     // agent is blocked on, not an abandoned socket.
     const requests = session.agentState?.requests
-    if (requests && Object.keys(requests).length > 0) reasons.push('request')
+    if (requests && Object.keys(requests).length > 0) return true
     // Externally blocked work distinct from turn-scoped thinking (#2020).
     const waiting = session.metadata?.waiting
-    if (waiting && typeof waiting === 'object') reasons.push('waiting')
-    return reasons
+    if (waiting && typeof waiting === 'object') return true
+    return false
 }
 
 /**

@@ -422,12 +422,6 @@ export class RpcGateway {
         }
     }
 
-    /** The connection a spawn on this machine would go through; undefined when its runner is not connected. */
-    spawnTarget(machineId: string): string | undefined {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(`${machineId}:${RPC_METHODS.SpawnHappySession}`)
-        return socketId && this.io.of('/cli').sockets.has(socketId) ? socketId : undefined
-    }
-
     async listMachineDirectory(machineId: string, path: string, includeHidden?: boolean): Promise<RpcListDirectoryResponse> {
         const result = await this.machineRpc(machineId, RPC_METHODS.ListMachineDirectory, { path, includeHidden }) as RpcListDirectoryResponse | unknown
         if (!result || typeof result !== 'object') {

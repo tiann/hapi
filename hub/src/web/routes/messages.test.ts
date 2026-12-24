@@ -72,7 +72,6 @@ function createApp(opts: {
             sessionId: 'session-1',
             session: { id: 'session-1', active: opts.active !== false }
         }),
-        getSession: () => undefined,
         sendMessage,
         getQueuedState,
         cancelQueuedMessage: async () => ({ status: 'cancelled' }),

@@ -76,7 +76,6 @@ type Harness = {
 
 function createHarness(options?: {
     sessionActive?: boolean
-    sessionMetadata?: unknown
     sessionNamespace?: string
     maxTerminalsPerSocket?: number
     maxTerminalsPerSession?: number
@@ -91,8 +90,7 @@ function createHarness(options?: {
         io: io as unknown as SocketServer,
         getSession: () => ({
             active: options?.sessionActive ?? true,
-            namespace: options?.sessionNamespace ?? 'default',
-            metadata: options?.sessionMetadata
+            namespace: options?.sessionNamespace ?? 'default'
         }),
         terminalRegistry,
         maxTerminalsPerSocket: options?.maxTerminalsPerSocket ?? 4,
@@ -132,16 +130,6 @@ describe('terminal socket handlers', () => {
             terminalId: 'terminal-1',
             message: 'Session is inactive or unavailable.'
         })
-        expect(terminalRegistry.get('terminal-1')).toBeNull()
-    })
-
-    it('opens no terminal in a session that is being restarted', () => {
-        const { terminalSocket, cliNamespace, terminalRegistry } = createHarness({
-            sessionMetadata: { buildRestart: { state: 'stopping', startedAt: 1 } }
-        })
-        connectCliSocket(cliNamespace, new FakeSocket('cli-socket-1'), 'session-1')
-        terminalSocket.trigger('terminal:create', { sessionId: 'session-1', terminalId: 'terminal-1', cols: 80, rows: 24 })
-        expect(lastEmit(terminalSocket, 'terminal:error')).toBeDefined()
         expect(terminalRegistry.get('terminal-1')).toBeNull()
     })
 
