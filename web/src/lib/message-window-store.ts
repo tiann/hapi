@@ -926,12 +926,20 @@ function headAdvancedInFlight(initial: InternalState, current: InternalState): M
     return now && (!before || comparePosition(now, before) > 0) ? now : null
 }
 
+/** A row without a seq has no position yet; it counts as past the cursor
+ *  once its invocation is newer than the cursor. */
+function isPositionPastForwardCursor(message: DecryptedMessage, cursor: MessagePosition): boolean {
+    const position = messagePosition(message)
+    return position !== null
+        ? comparePosition(position, cursor) > 0
+        : message.invokedAt != null && message.invokedAt > cursor.at
+}
+
 /**
  * A held row that just changed from queued to invoked loses its exemption
  * from the forward gap: past the cursor it is a timeline row like any other,
  * so it must leave `messages` and the next forward page brings it back at
- * its timeline position. A row without a seq has no position yet; it counts
- * as past the cursor once its invocation is newer than the cursor.
+ * its timeline position.
  */
 function consumedHeldRowPastForwardGap(
     previous: InternalState,
@@ -943,10 +951,7 @@ function consumedHeldRowPastForwardGap(
     }
     const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
     if (!cursor) return false
-    const position = messagePosition(invoked)
-    return position !== null
-        ? comparePosition(position, cursor) > 0
-        : invoked.invokedAt > cursor.at
+    return isPositionPastForwardCursor(invoked, cursor)
 }
 
 /**
@@ -1976,32 +1981,44 @@ export async function loadMessageContext(
             const preservedLocalMessages = previous.messages.filter((message) => (
                 optimisticMessage(message) || isQueuedForInvocation(message)
             ))
-            const concurrentMessages = previous.messages.filter((message) => (
-                requestBaseline.get(message.id) !== message
-            ))
-            const merged = mergeMessages(
-                mergeMessages(preservedLocalMessages, retainedRows),
-                concurrentMessages
-            )
-            const { kept } = trimPreservingQueued(merged, OLDER_LOAD_WINDOW_SIZE, 'prepend')
-            applied = true
             // The window stops well short of the head. Keep newestPosition* on
             // the head for tail sync, and track the window's own newest row
             // separately so the reader can page forward across the gap.
-            // Derive from the contiguous context rows only. `kept` also holds
-            // rows that arrived over SSE while the request was in flight, and
-            // the hub deliberately appends pending prompts to the context
-            // response out-of-band ("pending rows must not change the bounded
-            // context's pagination cursor", messageService.ts). Either would
-            // push the cursor past the window and strand the history between.
+            // Derive from the contiguous context rows only: the window also
+            // holds rows that arrived over SSE while the request was in
+            // flight, and the hub deliberately appends pending prompts to the
+            // context response out-of-band ("pending rows must not change the
+            // bounded context's pagination cursor", messageService.ts). Either
+            // would push the cursor past the window and strand the history
+            // between.
             const contiguous = retainedRows.filter((message) => (
                 !isQueuedForInvocation(message) && !optimisticMessage(message)
             ))
             const contextNewest = derivePosition(contiguous, 'newest')
-            const snapshotHead = newerPosition(
-                pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq),
-                headAdvancedInFlight(initial, previous)
-            )
+            const responseHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
+            const snapshotHead = newerPosition(responseHead, headAdvancedInFlight(initial, previous))
+            const gapCursor = contextNewest && responseHead && comparePosition(contextNewest, responseHead) < 0
+                ? contextNewest
+                : null
+            const concurrentMessages = previous.messages.filter((message) => (
+                requestBaseline.get(message.id) !== message
+            ))
+            // Rows that changed meanwhile continue a context that reaches the
+            // head of its own response. Across a gap they would be glued to
+            // the end of old history, so forward paging delivers them instead.
+            // They leave after the merge: a consumed prompt has to override
+            // its queued copy in the response first.
+            const merged = mergeMessages(
+                mergeMessages(preservedLocalMessages, retainedRows),
+                concurrentMessages
+            ).filter((message) => (
+                !gapCursor
+                || isQueuedForInvocation(message)
+                || requestBaseline.get(message.id) === message
+                || !isPositionPastForwardCursor(message, gapCursor)
+            ))
+            const { kept } = trimPreservingQueued(merged, OLDER_LOAD_WINDOW_SIZE, 'prepend')
+            applied = true
             const newerRowsMissedDuringRequest = previous.newerRowsMissed !== newerRowsMissedAtRequestStart
             return buildState(previous, {
                 messages: kept,

@@ -3418,8 +3418,10 @@ describe('search-target message context', () => {
             hasMore: false,
             nextBeforeAt: 40_000,
             nextBeforeSeq: 40,
-            snapshotHeadAt: 41_000,
-            snapshotHeadSeq: 41,
+            // The head this response reports is the target row itself; a
+            // live row 41 arrives separately over SSE.
+            snapshotHeadAt: 40_000,
+            snapshotHeadSeq: 40,
             targetMessageId: target.id
         }))
 
@@ -3430,6 +3432,169 @@ describe('search-target message context', () => {
             expect.objectContaining({ id: concurrent.id }),
             expect.objectContaining({ id: target.id })
         ]))
+    })
+
+    describe('live rows while a context far from the head loads', () => {
+        /** An ordinary latest window holding rows 30..40, with no forward gap. */
+        async function openLatestWindow(id: string) {
+            const getMessages = vi.fn(async (_id: string, _query: {
+                beforeSeq?: number | null
+                afterSeq?: number | null
+                limit?: number
+            }) => latestResponse([], { epoch: 7 }))
+            const rows = Array.from({ length: 11 }, (_, index) => makeAgentMessage({
+                id: `row-${30 + index}`,
+                seq: 30 + index,
+                at: (30 + index) * 1_000
+            }))
+            getMessages.mockResolvedValueOnce(latestResponse(rows, { epoch: 7 }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+            return { api, getMessages }
+        }
+
+        it('leaves a live row to forward paging instead of gluing it behind old history', async () => {
+            const id = sessionId('context-live-row-past-cursor')
+            const { api, getMessages } = await openLatestWindow(id)
+            const target = makeAgentMessage({ id: 'row-10', seq: 10, at: 10_000 })
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+
+            const loading = loadMessageContext(api, id, 'row-10')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-10'))
+
+            // A live row lands while the context request is in flight.
+            const live = makeAgentMessage({ id: 'row-41', seq: 41, at: 41_000 })
+            ingestIncomingMessages(id, [live])
+
+            // The context stops short of the head it reports, so the live
+            // row belongs after everything in it: forward paging delivers it.
+            stale.resolve(contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10,
+                snapshotHeadAt: 40_000,
+                snapshotHeadSeq: 40,
+                targetMessageId: 'row-10'
+            }))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['row-10'])
+            expect(state.hasMoreNewer).toBe(true)
+
+            const page = Array.from({ length: 31 }, (_, index) => makeAgentMessage({
+                id: `row-${11 + index}`,
+                seq: 11 + index,
+                at: (11 + index) * 1_000
+            }))
+            getMessages.mockResolvedValueOnce(afterResponse(page, {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 41_000,
+                nextAfterSeq: 41,
+                snapshotHeadAt: 41_000,
+                snapshotHeadSeq: 41
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toContain('row-41')
+            expect(caught.messages.at(-1)?.id).toBe('row-41')
+            expect(caught.hasMoreNewer).toBe(false)
+        })
+
+        it.each([
+            ['with its server id', 'prompt', 41],
+            ['still optimistic', 'prompt-local', null]
+        ])('leaves a prompt consumed during the request to forward paging (%s)', async (_label, heldId, heldSeq) => {
+            const id = sessionId(`context-consumed-${heldId}-past-cursor`)
+            const { api, getMessages } = await openLatestWindow(id)
+            const queued = makeUserMessage({
+                id: 'prompt',
+                localId: 'prompt-local',
+                seq: 41,
+                createdAt: 41_000,
+                invokedAt: null,
+                status: 'queued'
+            })
+            ingestIncomingMessages(id, [{ ...queued, id: heldId, seq: heldSeq }])
+            const target = makeAgentMessage({ id: 'row-10', seq: 10, at: 10_000 })
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+
+            const loading = loadMessageContext(api, id, 'row-10')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-10'))
+
+            // The prompt is consumed while the request runs; without a
+            // forward gap it stays in the window as an invoked row.
+            markMessagesConsumed(id, ['prompt-local'], 41_000)
+            expect(getMessageWindowState(id).messages.some((message) => message.id === heldId)).toBe(true)
+
+            // The hub answered before the consumption, so it lists the prompt.
+            stale.resolve(contextResponse([target, queued], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 10_000,
+                nextBeforeSeq: 10,
+                snapshotHeadAt: 40_000,
+                snapshotHeadSeq: 40,
+                targetMessageId: 'row-10'
+            }))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['row-10'])
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(afterResponse([{ ...makeUserMessage({
+                id: 'prompt',
+                localId: 'prompt-local',
+                seq: 41,
+                createdAt: 41_000,
+                invokedAt: 41_000,
+                status: 'sent'
+            }) }], {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 41_000,
+                nextAfterSeq: 41,
+                snapshotHeadAt: 41_000,
+                snapshotHeadSeq: 41
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.at(-1)?.id).toBe('prompt')
+            expect(caught.messages.at(-1)?.invokedAt).toBe(41_000)
+        })
+
+        it('keeps a live row when the context reaches the head of its own response', async () => {
+            const id = sessionId('context-live-row-at-head')
+            const { api } = await openLatestWindow(id)
+            const target = makeAgentMessage({ id: 'row-40', seq: 40, at: 40_000 })
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+
+            const loading = loadMessageContext(api, id, 'row-40')
+            await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-40'))
+
+            const live = makeAgentMessage({ id: 'row-41', seq: 41, at: 41_000 })
+            ingestIncomingMessages(id, [live])
+
+            // Nothing followed the target when the hub answered, so the live
+            // row continues the context without a gap.
+            stale.resolve(contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 40_000,
+                snapshotHeadSeq: 40,
+                targetMessageId: 'row-40'
+            }))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['row-40', 'row-41'])
+        })
     })
 
     it('accepts a resolved context target when the request uses a tool-call alias', async () => {
