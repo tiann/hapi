@@ -390,13 +390,14 @@ export class NotificationHub {
      * prompt that started it), but the hub's `thinking` flag for it is
      * reliable: the same signal its title suggestions and peer receipts use.
      * The hub also sets the flag itself while a prompt is only queued; a turn
-     * Pi never confirmed has no end to report.
+     * Pi never confirmed has no end to report. Pi is also idle for a moment
+     * between two queued prompts, which is not the end either.
      */
     private checkForPiTurnEnd(session: Session): void {
         if (session.metadata?.flavor !== 'pi') return
         const wasThinking = this.piThinking.get(session.id) === true
         this.piThinking.set(session.id, session.thinking && session.thinkingConfirmed !== false)
-        if (wasThinking && !session.thinking) {
+        if (wasThinking && !session.thinking && !this.syncEngine.hasQueuedPrompt(session.id)) {
             this.sendReadyNotification(session.id).catch((error) => {
                 console.error('[NotificationHub] Failed to send ready notification:', error)
             })

@@ -38,6 +38,11 @@ class FakeSyncEngine {
         return this.sessions.get(sessionId)
     }
 
+    queuedPrompt = false
+    hasQueuedPrompt(): boolean {
+        return this.queuedPrompt
+    }
+
     getSessions(): Session[] {
         return Array.from(this.sessions.values())
     }
@@ -199,11 +204,23 @@ describe('NotificationHub', () => {
         await sleep(5)
         expect(channel.readySessions).toHaveLength(1)
 
+        // Idle between two queued prompts: only the last one sends the push.
+        update({ ...pi, thinking: true })
+        engine.queuedPrompt = true
+        update({ ...pi, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+        engine.queuedPrompt = false
+        update({ ...pi, thinking: true })
+        update({ ...pi, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(2)
+
         // Other flavors post a `ready` row instead; their thinking flag alone sends nothing.
         update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: true })
         update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: false })
         await sleep(5)
-        expect(channel.readySessions).toHaveLength(1)
+        expect(channel.readySessions).toHaveLength(2)
 
         hub.stop()
     })
