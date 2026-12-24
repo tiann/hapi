@@ -6926,6 +6926,20 @@ export class SyncEngine {
             // above already captured archiveSnapshot while the row was archived.
             const liveBeforeSpawn = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
                 ?? this.sessionCache.refreshSession(access.sessionId)
+            // Plain (non-Pi, non-PTY) resumes have no attempt row of their own
+            // to carry this - capture it here so a confirmed non-start can
+            // restore it below, instead of leaving the row inactive and no
+            // longer archived after a rejection that never happens to a
+            // live, successfully-resumed session.
+            const archiveSnapshotBeforeClear = (!requiresPiNativeReady && resumedStartingMode !== 'pty'
+                && liveBeforeSpawn?.metadata?.lifecycleState === 'archived')
+                ? {
+                    lifecycleState: liveBeforeSpawn.metadata.lifecycleState,
+                    lifecycleStateSince: liveBeforeSpawn.metadata.lifecycleStateSince,
+                    archivedBy: liveBeforeSpawn.metadata.archivedBy,
+                    archiveReason: liveBeforeSpawn.metadata.archiveReason,
+                }
+                : undefined
             if (liveBeforeSpawn?.metadata?.lifecycleState === 'archived') {
                 try {
                     await this.sessionCache.clearSessionArchiveMetadata(access.sessionId)
@@ -6969,6 +6983,23 @@ export class SyncEngine {
                 const message = spawnResult.workspaceMissing
                     ? `${spawnResult.message} Resume again once it exists, or archive this session if you cannot restore it.`
                     : spawnResult.message
+                // A confirmed non-start (e.g. the missing-workspace approval
+                // gate) never activated this row - restore the archive
+                // metadata cleared above rather than leaving it inactive and
+                // no longer archived. Only ever restores what this attempt
+                // itself cleared; a still-active row (handed off, raced by
+                // another resume) must not be overwritten.
+                if (spawnResult.childStarted === false && archiveSnapshotBeforeClear) {
+                    const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
+                        ?? this.sessionCache.refreshSession(access.sessionId)
+                    if (!current?.active) {
+                        try {
+                            await this.sessionCache.restoreSessionArchiveMetadata(access.sessionId, archiveSnapshotBeforeClear)
+                        } catch {
+                            // Swallow restore failures - the resume error is the more important signal.
+                        }
+                    }
+                }
                 if (flavor === 'codex' && resumeToken) {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
                     else return { type: 'error', message, code: 'resume_failed', rollbackSafe: false }

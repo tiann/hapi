@@ -134,6 +134,39 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         expect(capturedApprovedNewDirectoryCreation).toBeUndefined()
     })
 
+    it('restores archive metadata when a plain /resume is rejected for a missing workspace', async () => {
+        // #1911 M1 clears archived lifecycle immediately before spawn so the
+        // CLI is not refused - fine for a resume that goes on to succeed,
+        // but a confirmed non-start (this PR's own new missing-workspace
+        // rejection) never activates the row. Without a restore, the
+        // session is left inactive AND no longer archived - neither resumed
+        // nor archived. Pi/PTY resumes carry their own attempt-row snapshot
+        // and reconciliation; this is the plain path, which has none.
+        const sessionId = insertSession('claude-archived-workspace-gone', {
+            path: '/tmp/already-resumed-before',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            claudeSessionId: 'native-thread-1',
+            lifecycleState: 'archived',
+            archivedBy: 'user',
+            archiveReason: 'manual',
+            lifecycleStateSince: 1700000000000
+        }).id
+        installFakeRunner(sessionId)
+        ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+            async () => ({ type: 'error', message: 'workspace missing', childStarted: false, workspaceMissing: true })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result.type).toBe('error')
+        const after = engine.getSession(sessionId)
+        expect(after?.active).toBe(false)
+        expect(after?.metadata?.lifecycleState).toBe('archived')
+        expect(after?.metadata?.archivedBy).toBe('user')
+        expect(after?.metadata?.archiveReason).toBe('manual')
+    })
+
     it('tells the user to resume or archive, not retry a fork, when the workspace is gone', async () => {
         // The gateway's missing-workspace message is caller-specific past
         // its shared diagnostic text. A resumed session has no "fork" to
