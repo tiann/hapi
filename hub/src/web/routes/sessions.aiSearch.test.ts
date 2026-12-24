@@ -6,7 +6,6 @@ import { Hono } from 'hono'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol'
 import { createConfiguration, resetConfigurationForTests } from '../../configuration'
 import { __resetSettingsReadCacheForTests, getSettingsFile, readSettingsOrThrowCached } from '../../config/settings'
-import { AI_SEARCH_RATE_LIMIT } from '../../sync/aiSearchLimiter'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -158,22 +157,6 @@ describe('AI session search routes', () => {
             expect(response.status).toBe(200)
             expect((await response.json() as { agent: string }).agent).toBe('pi')
             expect(providerRequests).toBe(0)
-        })
-
-        it('returns 429 without a model call once a namespace is over its limit', async () => {
-            writeSettings('{}')
-            const app = createApp()
-            const send = () => app.request('/api/sessions/ai-search', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query: 'needle' })
-            })
-            for (let i = 0; i < AI_SEARCH_RATE_LIMIT; i += 1) expect((await send()).status).toBe(200)
-
-            const refused = await send()
-            expect(refused.status).toBe(429)
-            expect((await refused.json() as { code: string }).code).toBe('rate_limited')
-            expect(providerRequests).toBe(AI_SEARCH_RATE_LIMIT)
         })
 
         it('contacts no ranker while settings cannot be read', async () => {

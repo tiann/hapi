@@ -235,15 +235,6 @@ describe('SessionList AI search', () => {
         expect(aiSearchSessions).toHaveBeenCalledTimes(1)
     })
 
-    it('explains a search refused by the rate limit', async () => {
-        const { aiSearchSessions } = setup([newest])
-        enterAiQuery()
-        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
-        aiSearchSessions.mockRejectedValueOnce(new ApiError('limited', 429))
-        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
-        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Too many AI searches'))
-    })
-
     it('says the provider settings are incomplete', async () => {
         const { getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockResolvedValue({

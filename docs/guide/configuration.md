@@ -174,10 +174,6 @@ refused while `settings.json` cannot be read. The web app names the recipient,
 including the runner machine or provider host, before you submit. Provider
 redirects are not followed, so set the base URL to the final address.
 
-Each namespace can start 30 searches every 10 minutes and run 2 at a time. One
-ranker handles at most 4 at a time across the hub. Searches over a limit are
-refused with HTTP 429.
-
 The `pi` ranker runs without extensions, so its model list in Settings leaves
 out models that Pi extensions add.
 

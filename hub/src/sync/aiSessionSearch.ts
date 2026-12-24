@@ -1,4 +1,3 @@
-import type { AiSearchLimiter } from './aiSearchLimiter'
 import { createHash } from 'node:crypto'
 import {
     AI_SEARCH_AGENTS,
@@ -179,7 +178,6 @@ const PER_KEYWORD_CONTENT_LIMIT = 20
 export type AiSessionSearchErrorCode =
     | 'ranker_changed'
     | 'settings_unreadable'
-    | 'rate_limited'
     | 'unavailable'
     | 'timeout'
     | 'failed'
@@ -188,7 +186,7 @@ export class AiSessionSearchError extends Error {
     constructor(
         readonly code: AiSessionSearchErrorCode,
         message: string,
-        readonly status: 409 | 429 | 502 | 503 | 504
+        readonly status: 409 | 502 | 503 | 504
     ) {
         super(message)
         this.name = 'AiSessionSearchError'
@@ -523,7 +521,6 @@ export async function runAiSessionSearch(
         expectedRanker?: AiSearchExpectedRanker
         timeoutMs?: number
         signal?: AbortSignal
-        limiter?: AiSearchLimiter
         env?: TitleProviderEnvironment
         providerConfig?: AiSearchProviderConfig | 'invalid' | null
         providerFetch?: AiSearchProviderFetch
@@ -623,126 +620,115 @@ export async function runAiSessionSearch(
         }
     }
 
-    const slot = options.limiter?.acquire(
+    const candidates = buildAiSearchCandidates(
+        engine,
         options.namespace,
-        `${targetMachineId}:${targetAgent}:${targetEntry?.endpointId ?? ''}`
+        allSessions,
+        query,
+        scopedSessionIds
     )
-    if (slot?.ok === false) {
-        throw new AiSessionSearchError('rate_limited', slot.error, 429)
-    }
-    try {
-        const candidates = buildAiSearchCandidates(
-            engine,
-            options.namespace,
-            allSessions,
-            query,
-            scopedSessionIds
-        )
 
-        if (candidates.candidateSessions.length === 0 && candidates.contentMatches.length === 0) {
-            return {
-                query,
-                agent: targetAgent,
-                model: targetModel ?? null,
-                machineId: targetMachineId,
-                keywords: candidates.keywords,
-                candidateCount: 0,
-                contentMatchCount: 0,
-                results: []
-            }
-        }
-
-        // Only rows that fit the runner's prompt limit are sent, so only their IDs
-        // are accepted back.
-        const packed = packAiSearchPrompt({
-            query,
-            limit,
-            sessions: candidates.candidateSessions,
-            contentMatches: candidates.contentMatches
-        })
-        const prompt = packed.prompt
-        const allowedSessionIds = new Set(packed.sessions.map((session) => session.id))
-        const allowedMessageIdsBySession = new Map<string, Set<string>>()
-        for (const match of packed.contentMatches) {
-            allowedSessionIds.add(match.sessionId)
-            const messageIds = allowedMessageIdsBySession.get(match.sessionId) ?? new Set<string>()
-            messageIds.add(match.messageId)
-            allowedMessageIdsBySession.set(match.sessionId, messageIds)
-        }
-        const timeoutMs = options.timeoutMs ?? AI_SEARCH_DEFAULT_TIMEOUT_MS
-        const rpcResult = targetAgent === AI_SEARCH_PROVIDER_AGENT
-            ? await runAiSearchViaProvider(providerConfig!, prompt, {
-                model: targetModel,
-                // Unset lets HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS take effect.
-                timeoutMs: options.timeoutMs,
-                signal: options.signal,
-                fetchImpl: options.providerFetch
-            })
-            : await engine.runAiSearchPrompt(
-                options.namespace,
-                targetMachineId,
-                {
-                    agent: targetAgent,
-                    ...(targetModel ? { model: targetModel } : {}),
-                    prompt,
-                    timeoutMs
-                },
-                timeoutMs + 5_000,
-                options.signal
-            )
-
-        if (!rpcResult.ok || !rpcResult.text) {
-            const code = rpcResult.code ?? 'failed'
-            const status = code === 'unavailable' ? 503 : code === 'timeout' ? 504 : 502
-            throw new AiSessionSearchError(
-                code,
-                rpcResult.error || `AI search agent "${targetAgent}" failed`,
-                status
-            )
-        }
-
-        const parsed = parseAiSearchModelResponse(
-            rpcResult.text,
-            allowedSessionIds,
-            allowedMessageIdsBySession,
-            limit
-        )
-        if (parsed === null) {
-            const preview = rpcResult.text.replace(/\s+/g, ' ').trim().slice(0, 200)
-            throw new AiSessionSearchError(
-                'failed',
-                preview
-                    ? `AI search agent "${targetAgent}" returned invalid JSON: ${preview}`
-                    : `AI search agent "${targetAgent}" returned invalid JSON`,
-                502
-            )
-        }
-
-        const results = parsed.flatMap((entry) => {
-            const session = sessionsById.get(entry.sessionId)
-            if (!session) return []
-            return [{
-                session,
-                score: entry.score,
-                reason: entry.reason,
-                // Only a message the ranker cited; a keyword hit is not its evidence.
-                match: entry.messageId
-                    ? candidates.matchesByKey.get(`${entry.sessionId}:${entry.messageId}`) ?? null
-                    : null
-            }]
-        })
-
+    if (candidates.candidateSessions.length === 0 && candidates.contentMatches.length === 0) {
         return {
             query,
             agent: targetAgent,
             model: targetModel ?? null,
             machineId: targetMachineId,
             keywords: candidates.keywords,
-            candidateCount: packed.sessions.length,
-            contentMatchCount: packed.contentMatches.length,
-            results
+            candidateCount: 0,
+            contentMatchCount: 0,
+            results: []
         }
-    } finally {
-        slot?.release()
+    }
+
+    // Only rows that fit the runner's prompt limit are sent, so only their IDs
+    // are accepted back.
+    const packed = packAiSearchPrompt({
+        query,
+        limit,
+        sessions: candidates.candidateSessions,
+        contentMatches: candidates.contentMatches
+    })
+    const prompt = packed.prompt
+    const allowedSessionIds = new Set(packed.sessions.map((session) => session.id))
+    const allowedMessageIdsBySession = new Map<string, Set<string>>()
+    for (const match of packed.contentMatches) {
+        allowedSessionIds.add(match.sessionId)
+        const messageIds = allowedMessageIdsBySession.get(match.sessionId) ?? new Set<string>()
+        messageIds.add(match.messageId)
+        allowedMessageIdsBySession.set(match.sessionId, messageIds)
+    }
+    const timeoutMs = options.timeoutMs ?? AI_SEARCH_DEFAULT_TIMEOUT_MS
+    const rpcResult = targetAgent === AI_SEARCH_PROVIDER_AGENT
+        ? await runAiSearchViaProvider(providerConfig!, prompt, {
+            model: targetModel,
+            // Unset lets HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS take effect.
+            timeoutMs: options.timeoutMs,
+            signal: options.signal,
+            fetchImpl: options.providerFetch
+        })
+        : await engine.runAiSearchPrompt(
+            options.namespace,
+            targetMachineId,
+            {
+                agent: targetAgent,
+                ...(targetModel ? { model: targetModel } : {}),
+                prompt,
+                timeoutMs
+            },
+            timeoutMs + 5_000,
+            options.signal
+        )
+
+    if (!rpcResult.ok || !rpcResult.text) {
+        const code = rpcResult.code ?? 'failed'
+        const status = code === 'unavailable' ? 503 : code === 'timeout' ? 504 : 502
+        throw new AiSessionSearchError(
+            code,
+            rpcResult.error || `AI search agent "${targetAgent}" failed`,
+            status
+        )
+    }
+
+    const parsed = parseAiSearchModelResponse(
+        rpcResult.text,
+        allowedSessionIds,
+        allowedMessageIdsBySession,
+        limit
+    )
+    if (parsed === null) {
+        const preview = rpcResult.text.replace(/\s+/g, ' ').trim().slice(0, 200)
+        throw new AiSessionSearchError(
+            'failed',
+            preview
+                ? `AI search agent "${targetAgent}" returned invalid JSON: ${preview}`
+                : `AI search agent "${targetAgent}" returned invalid JSON`,
+            502
+        )
+    }
+
+    const results = parsed.flatMap((entry) => {
+        const session = sessionsById.get(entry.sessionId)
+        if (!session) return []
+        return [{
+            session,
+            score: entry.score,
+            reason: entry.reason,
+            // Only a message the ranker cited; a keyword hit is not its evidence.
+            match: entry.messageId
+                ? candidates.matchesByKey.get(`${entry.sessionId}:${entry.messageId}`) ?? null
+                : null
+        }]
+    })
+
+    return {
+        query,
+        agent: targetAgent,
+        model: targetModel ?? null,
+        machineId: targetMachineId,
+        keywords: candidates.keywords,
+        candidateCount: packed.sessions.length,
+        contentMatchCount: packed.contentMatches.length,
+        results
     }
 }

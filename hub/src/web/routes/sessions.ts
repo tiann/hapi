@@ -51,7 +51,6 @@ import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
-import { AiSearchLimiter } from '../../sync/aiSearchLimiter'
 import { bodyLimit } from 'hono/body-limit'
 import type { SyncEngine, Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
@@ -538,8 +537,6 @@ export function createSessionsRoutes(
         }
     )
 
-    const aiSearchLimiter = new AiSearchLimiter()
-
     // Falling back to Auto here could send history to a recipient other than the
     // ranker the operator chose, so unreadable settings refuse the search.
     // Read from disk: the cache can still serve an earlier choice.
@@ -619,8 +616,7 @@ export function createSessionsRoutes(
                     configuredAgent: config.agent,
                     configuredModels: config.models,
                     expectedRanker: parsed.data.expectedRanker,
-                    signal: c.req.raw.signal,
-                    limiter: aiSearchLimiter
+                    signal: c.req.raw.signal
                 })
                 const matchedIds = outcome.results.map((item) => item.session.id)
                 const scheduledCounts = engine.getFutureScheduledMessageCounts(matchedIds)

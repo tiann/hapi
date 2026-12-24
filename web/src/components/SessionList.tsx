@@ -3830,10 +3830,6 @@ export function SessionList(props: {
                     void refetchAiSearchAgents()
                     return
                 }
-                if (error instanceof ApiError && error.status === 429) {
-                    setAiSearchError(t('sessions.search.ai.rateLimited'))
-                    return
-                }
                 setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
             })
             .finally(() => {

@@ -139,7 +139,6 @@ export default {
   'sessions.search.ai.via': '由 {agent} 排序',
   'sessions.search.ai.hintBody': '你可以输入关键词，也可以直接描述记得的内容。结果会链接到匹配的消息。',
   'sessions.search.ai.tooLong': '描述太长（{count} 个字符），请缩短到 {max} 个字符以内再搜索。',
-  'sessions.search.ai.rateLimited': 'AI 搜索过于频繁。请等正在进行的搜索结束，或过几分钟再试。',
   'sessions.search.ai.disclosure': '提交后，候选会话的标题、摘要和消息片段会发送给 {target}。',
   'sessions.search.ai.disclosureUnknown': '正在确认由哪个排序模型接收历史内容...',
   'sessions.search.ai.disclosureFailed': '无法确认由哪个排序模型接收历史内容，按回车重试。',
