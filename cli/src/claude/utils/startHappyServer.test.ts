@@ -1740,6 +1740,8 @@ describe('startHappyServer default tool budget', () => {
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()
         expect(names).toEqual([
+            // Finds past sessions by meaning, which search_peers' keywords cannot.
+            'ai_search_sessions',
             'change_title',
             'display_image',
             'display_media',
