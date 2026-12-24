@@ -34,7 +34,9 @@ it.each(['pending trailing scan', 'idle watcher'])('forwards the silent append o
             return Object.assign(() => {}, { verifyIdentity: vi.fn() });
         });
         vi.mocked(createKimiWireLocator).mockImplementation(({ onLocated }) => ({
-            ready: Promise.resolve(),
+            prepare: async () => {},
+            start: () => {},
+            stop: () => {},
             cleanup: async () => { onLocated(located); }
         }));
         run.mockImplementation(async () => {

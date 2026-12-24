@@ -1,9 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchThroughAuthProxy, openAuthProxySignIn } from './authProxy'
+import { AuthProxyRedirectError, buildAuthProxyReauthUrl, fetchCredentialThroughAuthProxy, fetchThroughAuthProxy, isCleartextOrigin, openAuthProxySignIn } from './authProxy'
 
 function opaqueRedirect(): Response {
     return { type: 'opaqueredirect', status: 0, ok: false } as Response
 }
+
+describe('isCleartextOrigin', () => {
+    it('is false for HTTPS, on any host', () => {
+        expect(isCleartextOrigin(new URL('https://192.168.1.50:3006/'))).toBe(false)
+    })
+
+    it('is false for plain HTTP on loopback -- that traffic never leaves the machine', () => {
+        expect(isCleartextOrigin(new URL('http://localhost:3006/'))).toBe(false)
+        expect(isCleartextOrigin(new URL('http://127.0.0.1:3006/'))).toBe(false)
+        expect(isCleartextOrigin(new URL('http://[::1]:3006/'))).toBe(false)
+    })
+
+    it('is true for plain HTTP on a non-loopback host -- the documented cleartext-LAN case', () => {
+        expect(isCleartextOrigin(new URL('http://192.168.1.50:3006/'))).toBe(true)
+    })
+})
 
 describe('fetchThroughAuthProxy', () => {
     let originalFetch: typeof globalThis.fetch
@@ -83,6 +99,61 @@ describe('fetchThroughAuthProxy', () => {
         fetchMock.mockRejectedValueOnce(failure)
 
         await expect(fetchThroughAuthProxy('/api/auth')).rejects.toBe(failure)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('fetchCredentialThroughAuthProxy', () => {
+    let originalFetch: typeof globalThis.fetch
+    let fetchMock: ReturnType<typeof vi.fn>
+
+    beforeEach(() => {
+        originalFetch = globalThis.fetch
+        fetchMock = vi.fn()
+        globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch
+    })
+
+    afterEach(() => {
+        globalThis.fetch = originalFetch
+    })
+
+    it('returns a normal response as is, same as fetchThroughAuthProxy', async () => {
+        const response = { type: 'basic', status: 200, ok: true } as Response
+        fetchMock.mockResolvedValueOnce(response)
+
+        await expect(fetchCredentialThroughAuthProxy('/api/settings/github-credential')).resolves.toBe(response)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'manual' })
+    })
+
+    it('refuses outright on an intercepted redirect, never attempting the retry -- even when the retry would otherwise have succeeded', async () => {
+        // Unlike fetchThroughAuthProxy, there is no body-presence check and
+        // no opt-out: routing a call through THIS function is itself the
+        // declaration that the body carries a credential GitHub (not HAPI)
+        // controls, which HAPI cannot revoke if leaked. Queuing a response
+        // for the retry anyway (rather than leaving it unconfigured) proves
+        // this is a deliberate, unconditional refusal, not a retry that
+        // merely happens to fail on its own.
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true } as Response)
+
+        const init: RequestInit = { method: 'PUT', body: JSON.stringify({ token: 'github_pat_secret', expectedRevision: 0 }) }
+        const error = await fetchCredentialThroughAuthProxy('https://h.example/api/settings/github-credential', init).catch((e) => e)
+
+        expect(error).toBeInstanceOf(AuthProxyRedirectError)
+        expect(error.hubOrigin).toBe('https://h.example')
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses outright even for a bodyless request (DELETE/recheck) -- the refusal is unconditional, not gated on body presence', async () => {
+        fetchMock
+            .mockResolvedValueOnce(opaqueRedirect())
+            .mockResolvedValueOnce({ type: 'basic', status: 200, ok: true } as Response)
+
+        const error = await fetchCredentialThroughAuthProxy('https://h.example/api/settings/github-credential', { method: 'DELETE' }).catch((e) => e)
+
+        expect(error).toBeInstanceOf(AuthProxyRedirectError)
         expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 })

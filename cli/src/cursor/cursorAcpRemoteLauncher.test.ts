@@ -3417,6 +3417,25 @@ describe('cursorAcpRemoteLauncher', () => {
         await selfTurn('Complete answer.');
         expect(readies()).toBe(before + 2);
 
+        // Partial text followed by a typed stderr failure is not one either, although the prompt already failed.
+        await handler('_x.ai/queue/changed')({ sessionId: 's', entries: [], runningPromptId: 'remote-turn-1' });
+        harness.lastPromptOnUpdate?.({ type: 'text', text: 'Half an answer' });
+        harness.stderrErrorHandler?.({ type: 'rate_limit', message: 'rate limited', raw: 'status 429 ratelimitexceeded' });
+        await handler('_x.ai/session_notification')({ sessionId: 's', update: { sessionUpdate: 'turn_completed' } });
+        expect(readies()).toBe(before + 2);
+
+        // A late done footer of the turn before is flushed at the wakeup's start: it is not the
+        // wakeup's speech, and it silences what the wakeup says itself.
+        backend.flushPendingMessageBuffersInOrder.mockImplementationOnce(async (after?: () => unknown) => {
+            harness.lastPromptOnUpdate?.({
+                type: 'text',
+                text: 'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"a","project":"hapi","status":"done","summary":"Topic closed"}'
+            });
+            return after?.();
+        });
+        await selfTurn('Redundant summary.');
+        expect(readies()).toBe(before + 2);
+
         session.queue.close();
         await launched;
     });

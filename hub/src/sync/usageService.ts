@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import type { UsageSummaryBucket, UsageSummaryResponse } from '@hapi/protocol/apiTypes'
 import type { StoredMessage, StoredSession } from '../store'
 import type { UsageEvent } from '../store/usage'
@@ -247,54 +248,134 @@ function parseUsageEvent(session: StoredSession, message: StoredMessage): UsageE
     return null
 }
 
-function collectUsageEvents(store: Store, sessions: StoredSession[]): void {
-    const scanStates = store.usage.getScanStates(sessions.map((session) => session.id))
-    for (const session of sessions) {
-        const messageEpoch = store.messages.getMessageEpoch(session.id)
-        const scanState = scanStates.get(session.id)
-        const replaceEvents = !scanState || scanState.messageEpoch !== messageEpoch
-        const afterSeq = replaceEvents ? 0 : scanState.lastSeq
-        const messages = store.messages.getMessagesAfterSeq(session.id, afterSeq)
-        const events = new Map<string, UsageEvent>()
-        let indexedModels: Map<string, string> | null = null
-        const getIndexedModel = (sourceKey: string): string | null => {
-            if (indexedModels === null) {
-                indexedModels = new Map(
-                    store.usage.getEvents([session.id])
-                        .filter((event): event is UsageEvent & { model: string } => event.model !== null)
-                        .map((event) => [event.sourceKey, event.model])
-                )
+const USAGE_SCAN_PAGE_SIZE = 64
+
+async function collectUsageEvents(store: Store, namespace: string): Promise<void> {
+    const sessionIds = store.sessions.getSessionsByNamespace(namespace).map(session => session.id)
+    for (const sessionId of sessionIds) {
+        // A preceding transcript can take time to scan. Read the fallback
+        // model with this transcript's epoch and sequence, rather than earlier.
+        let session = store.sessions.getSessionByNamespace(sessionId, namespace)
+        const scanState = store.usage.getScanStates([sessionId]).get(sessionId)
+        while (session) {
+            const messageEpoch = store.messages.getMessageEpoch(session.id)
+            const rewriteEpoch = store.messages.getMessageRewriteEpoch(session.id, messageEpoch)
+            const replaceEvents = !scanState || scanState.messageEpoch !== messageEpoch
+            const afterSeq = replaceEvents ? 0 : scanState.lastSeq
+            const throughSeq = store.messages.getMaxSeq(session.id)
+            if (!replaceEvents && afterSeq >= throughSeq) break
+            const events = new Map<string, UsageEvent>()
+            const fallbackModel = sessionModel(session)
+            let lastSeq = afterSeq
+            while (lastSeq < throughSeq) {
+                const messages = store.messages.getMessagesPage(session.id, lastSeq, USAGE_SCAN_PAGE_SIZE)
+                const firstMessage = messages[0]
+                if (!firstMessage || firstMessage.seq > throughSeq) break
+                for (const message of messages) {
+                    if (message.seq > throughSeq) break
+                    lastSeq = message.seq
+                    const event = parseUsageEvent(session, message)
+                    if (!event) continue
+                    const existingEvent = events.get(event.sourceKey)
+                    const explicitModel = event.model
+                    event.model = explicitModel
+                        ?? existingEvent?.model
+                        ?? store.usage.getEventModel(session.id, event.sourceKey)
+                        ?? fallbackModel
+                    if (event.kind === 'delta' || !existingEvent) {
+                        events.set(event.sourceKey, event)
+                    } else if (explicitModel !== null) {
+                        // A replay may add model metadata missing from the original snapshot.
+                        existingEvent.model = explicitModel
+                    }
+                }
+                if (lastSeq === throughSeq) break
+                await yieldToEventLoop()
+                const currentEpoch = store.messages.getMessageEpoch(session.id)
+                if (store.messages.getMessageRewriteEpoch(session.id, currentEpoch) !== rewriteEpoch) break
             }
-            return indexedModels.get(sourceKey) ?? null
-        }
-        const fallbackModel = sessionModel(session)
-        for (const message of messages) {
-            const event = parseUsageEvent(session, message)
-            if (!event) continue
-            const existingEvent = events.get(event.sourceKey)
-            const explicitModel = event.model
-            event.model = explicitModel
-                ?? existingEvent?.model
-                ?? getIndexedModel(event.sourceKey)
-                ?? fallbackModel
-            if (event.kind === 'delta' || !existingEvent) {
-                events.set(event.sourceKey, event)
-            } else if (explicitModel !== null) {
-                // A replay may add model metadata missing from the original snapshot.
-                existingEvent.model = explicitModel
+
+            // Rewinds and merges can change the transcript while the scan yields.
+            // Publish the rows and cursor together, only for the epoch we scanned.
+            const currentSession = store.sessions.getSessionByNamespace(session.id, namespace)
+            const currentEpoch = store.messages.getMessageEpoch(session.id)
+            if (store.messages.getMessageRewriteEpoch(session.id, currentEpoch) !== rewriteEpoch) {
+                session = currentSession
+                continue
             }
+            if (currentSession && (lastSeq > afterSeq || replaceEvents)) {
+                store.usage.recordScan(session.id, currentEpoch, lastSeq, [...events.values()], replaceEvents)
+            }
+            break
         }
-        const lastSeq = messages.at(-1)?.seq ?? afterSeq
-        if (messages.length > 0 || replaceEvents) {
-            store.usage.recordScan(
-                session.id,
-                messageEpoch,
-                lastSeq,
-                Array.from(events.values()),
-                replaceEvents
-            )
+        await yieldToEventLoop()
+    }
+}
+
+const usageScans = new WeakMap<Store, Map<string, Promise<void>>>()
+
+function refreshUsageIndex(store: Store, namespace: string): Promise<void> {
+    let activeScans = usageScans.get(store)
+    if (!activeScans) {
+        activeScans = new Map()
+        usageScans.set(store, activeScans)
+    }
+    const activeScan = activeScans.get(namespace)
+    if (activeScan) return activeScan
+
+    const scans = activeScans
+    const scan = collectUsageEvents(store, namespace).finally(() => scans.delete(namespace))
+    activeScans.set(namespace, scan)
+    return scan
+}
+
+type UsageScanTarget = {
+    rewriteEpoch: number
+    throughSeq: number
+}
+
+function snapshotUsageTarget(store: Store, sessionId: string): UsageScanTarget {
+    return {
+        rewriteEpoch: store.messages.getMessageRewriteEpoch(sessionId, store.messages.getMessageEpoch(sessionId)),
+        throughSeq: store.messages.getMaxSeq(sessionId)
+    }
+}
+
+function usageIndexCoversTargets(store: Store, namespace: string, targets: Map<string, UsageScanTarget>): boolean {
+    const scanStates = store.usage.getScanStates([...targets.keys()])
+    let transcriptChanged = false
+    let covered = true
+    for (const [sessionId, target] of targets) {
+        const messageEpoch = store.messages.getMessageEpoch(sessionId)
+        const rewriteEpoch = store.messages.getMessageRewriteEpoch(sessionId, messageEpoch)
+        if (target.rewriteEpoch !== rewriteEpoch) {
+            // A rewrite replaces the sequence range this request needs.
+            // Ordinary appends do not extend the original target.
+            target.rewriteEpoch = rewriteEpoch
+            target.throughSeq = store.messages.getMaxSeq(sessionId)
+            transcriptChanged = true
+        }
+        const indexed = scanStates.get(sessionId)
+        if (indexed?.messageEpoch === messageEpoch && indexed.lastSeq >= target.throughSeq) continue
+        if (!store.sessions.getSessionByNamespace(sessionId, namespace)) {
+            targets.delete(sessionId)
+            transcriptChanged = true
+            continue
+        }
+        covered = false
+    }
+
+    if (transcriptChanged) {
+        // A merge can move history to a newly created session before the
+        // source is deleted or its redirect is recorded.
+        for (const { id } of store.sessions.getSessionsByNamespace(namespace)) {
+            if (targets.has(id)) continue
+            targets.set(id, snapshotUsageTarget(store, id))
+            covered = false
         }
     }
+
+    return covered
 }
 
 type Totals = Omit<UsageSummaryBucket, 'key'>
@@ -362,23 +443,26 @@ function dayKey(timestamp: number, formatter: Intl.DateTimeFormat): string {
     return `${year}-${month}-${day}`
 }
 
-export function getUsageSummary(
+export async function getUsageSummary(
     store: Store,
     namespace: string,
     range: string | undefined,
     timeZone: string = 'UTC'
-): UsageSummaryResponse {
-    const sessions = store.sessions.getSessionsByNamespace(namespace)
-    // This is intentionally lazy. Existing HAPI databases have no usage table;
-    // the first dashboard request backfills history, while later requests only
-    // update the idempotent event rows.
-    collectUsageEvents(store, sessions)
+): Promise<UsageSummaryResponse> {
+    // Existing databases backfill lazily. Concurrent range or time-zone
+    // requests share that work because they all use the same per-session index.
+    const targets = new Map(store.sessions.getSessionsByNamespace(namespace).map(({ id }) => (
+        [id, snapshotUsageTarget(store, id)] as const
+    )))
+    do {
+        await refreshUsageIndex(store, namespace)
+        // A shared scan may have started before this request, or a transcript
+        // may have been rewritten after its rows were committed.
+    } while (!usageIndexCoversTargets(store, namespace, targets))
 
     const now = Date.now()
     const days = range === '30d' ? 30 : range === 'all' ? null : 7
     const from = days === null ? null : now - days * 24 * 60 * 60 * 1000
-    const sessionIds = new Set(sessions.map((session) => session.id))
-    const events = store.usage.getEvents(Array.from(sessionIds))
     const isInRange = (event: UsageEvent) => (from === null || event.createdAt >= from) && event.createdAt <= now
 
     const totals = emptyTotals()
@@ -390,7 +474,7 @@ export function getUsageSummary(
     const cumulativeFingerprints = new Set<string>()
     const dayFormatter = createDayFormatter(timeZone)
 
-    for (const event of events) {
+    for (const event of store.usage.iterateCurrentEvents(namespace)) {
         let inputTokens = event.inputTokens
         let outputTokens = event.outputTokens
         let cacheReadTokens = event.cacheReadTokens
