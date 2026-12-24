@@ -2951,6 +2951,183 @@ describe('paging evicted newer rows back into ordinary history', () => {
         })
     })
 
+    describe('a consumed prompt and a late response', () => {
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const promptEcho: DecryptedMessage = { ...prompt(), invokedAt: 1_601_000, status: 'sent' }
+        const optimisticPrompt = () => makeUserMessage({
+            id: 'prompt-local',
+            localId: 'prompt-local',
+            seq: null,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const forwardPage = () => afterResponse([promptEcho], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 1_601_000,
+            nextAfterSeq: 1_601,
+            snapshotHeadAt: 1_601_000,
+            snapshotHeadSeq: 1_601
+        })
+
+        /** A context window with a forward gap; the head sits 60 rows above it. */
+        const gapContext = (extra: DecryptedMessage[]) => contextResponse([target, ...extra], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        })
+
+        /** A gap window whose held prompt waits past the forward cursor. */
+        async function openGapWindowWithHeldPrompt(id: string, getMessages: ApiClient['getMessages']) {
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => gapContext([]))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+            ingestIncomingMessages(id, [prompt()])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            return api
+        }
+
+        it('does not bring a consumed prompt back as queued with a stale context response', async () => {
+            const id = sessionId('consumed-prompt-stale-context')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+            const loading = loadMessageContext(api, id, 'target')
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            // The response was requested before the consumption and still
+            // lists the prompt as queued; the remembered invoked version takes
+            // its place and the forward gap keeps it out of the window.
+            stale.resolve(gapContext([prompt()]))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+
+            // The next forward page, requested after the consumption, brings
+            // the invoked prompt back at its timeline position.
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            expect(caught.messages.at(-1)?.invokedAt).toBe(1_601_000)
+            expect(caught.hasMoreNewer).toBe(false)
+        })
+
+        it('does not bring a consumed prompt back as queued when its echo arrived over SSE', async () => {
+            const id = sessionId('consumed-prompt-echo-stale-context')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+            const loading = loadMessageContext(api, id, 'target')
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+
+            // The consumed event was missed; the invoked echo arrives while
+            // the context request is still in flight.
+            ingestIncomingMessages(id, [promptEcho])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            stale.resolve(gapContext([prompt()]))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            expect(caught.messages.at(-1)?.invokedAt).toBe(1_601_000)
+        })
+
+        it('ends a latest-page replacement with exactly one invoked copy of the consumed prompt', async () => {
+            const id = sessionId('consumed-prompt-latest-page')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+
+            // The context window still requires a latest reset, so the tail
+            // sync replaces it; the gap survives until the response lands.
+            const latest = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await latest.promise)
+            const syncing = syncTailMessages(api, id)
+            await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(1))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            latest.resolve(latestResponse([target, prompt()], { epoch: 7 }))
+            await syncing
+            const state = getMessageWindowState(id)
+            const copies = state.messages.filter((message) => message.id === 'prompt' || message.localId === 'prompt-local')
+            expect(copies).toHaveLength(1)
+            expect(copies[0]?.invokedAt).toBe(1_601_000)
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+        })
+
+        it('keeps a prompt queued when a context load requested after the consumption lists it as queued', async () => {
+            const id = sessionId('consumed-prompt-authoritative-context')
+            const getMessages = vi.fn()
+            const api = await openGapWindowWithHeldPrompt(id, getMessages)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+            // A request that starts after the consumption is authoritative.
+            api.getMessageContext = vi.fn(async () => gapContext([prompt()]))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            expect(state.messages.at(-1)?.status).toBe('queued')
+            expect(state.messages.at(-1)?.invokedAt).toBeNull()
+        })
+
+        it('matches a consumed optimistic prompt through its localId when the response uses the server id', async () => {
+            const id = sessionId('consumed-prompt-localid-match')
+            const getMessages = vi.fn()
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => gapContext([]))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            ingestIncomingMessages(id, [optimisticPrompt()])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'prompt-local'])
+
+            const stale = deferred<MessageContextResponse>()
+            api.getMessageContext = vi.fn(async () => await stale.promise)
+            const loading = loadMessageContext(api, id, 'target')
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            // The queued copy in the response carries the server id; only the
+            // localId matches the remembered optimistic row. Without the
+            // match the queued copy would stay in the window.
+            stale.resolve(gapContext([prompt()]))
+            expect(await loading).toBe(true)
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+        })
+    })
+
     it('checks for rows missed during a disconnect once a locked window has caught up', async () => {
         const id = sessionId('locked-window-missed-rows')
         const { api, server } = await openAndLoadOlder(id, 0)
