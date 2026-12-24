@@ -1752,6 +1752,13 @@ export function SessionListSearch(props: {
             ? ScopeAiIcon
             : ScopeMetadataIcon
 
+    // Safari does not focus a clicked button, so pressing one blurs the field
+    // to nothing and the bar collapses before the click arrives. Keep the field
+    // focused for the press; keyboard activation is unaffected.
+    const keepFieldFocused = (event: MouseEvent) => {
+        if (document.activeElement === inputRef.current) event.preventDefault()
+    }
+
     const renderSearchScope = () => canSearchContent ? (
         <>
             <button
@@ -1759,6 +1766,7 @@ export function SessionListSearch(props: {
                 type="button"
                 data-testid="session-list-search-scope"
                 data-search-scope={searchMode}
+                onMouseDown={keepFieldFocused}
                 onClick={() => {
                     if (otherSearchMode === 'ai') {
                         aiSearchFue.engage()
@@ -2040,6 +2048,7 @@ export function SessionListSearch(props: {
                         type="button"
                         data-testid="session-list-ai-search-submit"
                         disabled={props.aiSearchLoading || props.value.trim().length > AI_SEARCH_MAX_QUERY_CHARACTERS}
+                        onMouseDown={keepFieldFocused}
                         onClick={() => props.onSubmitAiSearch?.()}
                         className="flex min-h-[48px] min-w-[44px] shrink-0 items-center justify-center border-l border-[var(--app-border)] text-[var(--app-link)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset"
                         title={t('sessions.search.ai.submit')}

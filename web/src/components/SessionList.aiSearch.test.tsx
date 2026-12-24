@@ -104,6 +104,27 @@ describe('SessionList AI search', () => {
         }))
     })
 
+    it('switches scope and submits from a focused field when a click does not move focus', async () => {
+        // Safari: unless the press is prevented, the field blurs with no new focus target.
+        const safariClick = (testId: string) => {
+            const input = screen.getByRole('searchbox')
+            input.focus()
+            const button = screen.getByTestId(testId)
+            if (fireEvent.mouseDown(button)) fireEvent.blur(input, { relatedTarget: null })
+            if (button.isConnected) fireEvent.click(button)
+        }
+        const { aiSearchSessions } = setup([newest])
+        fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+        safariClick('session-list-search-scope')
+        safariClick('session-list-search-scope')
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'race' } })
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        safariClick('session-list-ai-search-submit')
+
+        expect(screen.getByRole('searchbox')).toBeInTheDocument()
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+    })
+
     it('names the title provider as recipient before anything is submitted', async () => {
         const { aiSearchSessions } = setup([newest], true)
         enterAiQuery()
