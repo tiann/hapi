@@ -39,7 +39,8 @@ export function AiSearchModelSettings(props: {
     const piModels = usePiModelsForMachine({
         api: props.api,
         machineId,
-        enabled: Boolean(activeAgent === 'pi' && machineId)
+        enabled: Boolean(activeAgent === 'pi' && machineId),
+        isolated: true
     })
 
     if (!activeAgent) {

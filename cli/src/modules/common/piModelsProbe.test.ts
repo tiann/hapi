@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
-import { homedir } from 'node:os'
-import { parse } from 'node:path'
+import { existsSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join, parse } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { spawnMock, killMock } = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ vi.mock('../../utils/process', () => ({
 }))
 
 import { _resetPiModelsCacheForTests, listPiModelsForMachine } from './piModels'
+import { PI_AI_SEARCH_ISOLATION_ARGS } from '../aiSessionSearch/piIsolation'
 
 const PROBE_RPC_ID = 'hapi-machine-models-probe'
 
@@ -124,6 +126,30 @@ describe('runPiModelsProbe spawn', () => {
         const args = spawnMock.mock.calls[0]?.[1] as string[]
         expect(args).not.toContain('--no-extensions')
         expect(args).toEqual(expect.arrayContaining(['--mode', 'rpc', '--no-session']))
+    })
+
+    it('probes the AI search catalog isolated, apart from the normal one', async () => {
+        killMock.mockResolvedValue(true)
+        const normal = listPiModelsForMachine()
+        child.emitModelsResponse([{ id: 'm1', provider: 'p1' }, { id: 'ext', provider: 'extension' }])
+        await normal
+
+        child = new FakeChild()
+        const isolated = listPiModelsForMachine({ isolated: true })
+        await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2))
+        const [, args, options] = spawnMock.mock.calls[1] as [string, string[], { cwd: string }]
+        expect(args).toEqual(['--mode', 'rpc', ...PI_AI_SEARCH_ISOLATION_ARGS])
+        expect(args).toContain('--no-extensions')
+        expect(options.cwd.startsWith(join(tmpdir(), 'hapi-ai-search-'))).toBe(true)
+        expect(existsSync(options.cwd)).toBe(true)
+        child.emitModelsResponse([{ id: 'm1', provider: 'p1' }])
+
+        expect((await isolated).availableModels).toEqual([{ provider: 'p1', modelId: 'm1' }])
+        expect(existsSync(options.cwd)).toBe(false)
+        // Each catalog keeps its own cache entry.
+        expect((await listPiModelsForMachine()).availableModels).toHaveLength(2)
+        expect((await listPiModelsForMachine({ isolated: true })).availableModels).toHaveLength(1)
+        expect(spawnMock).toHaveBeenCalledTimes(2)
     })
 })
 

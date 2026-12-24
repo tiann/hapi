@@ -892,8 +892,12 @@ export class RpcGateway {
         return await this.machineRpc(machineId, RPC_METHODS.ListAgyModels, params, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListAgyModelsResponse
     }
 
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListPiModelsForMachine, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListPiModelsResponse
+    async listPiModelsForMachine(
+        machineId: string,
+        options: { isolated?: boolean } = {}
+    ): Promise<RpcListPiModelsResponse> {
+        const request = options.isolated ? { isolated: true } : {}
+        return await this.machineRpc(machineId, RPC_METHODS.ListPiModelsForMachine, request, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListPiModelsResponse
     }
 
     async listPiModelsForSession(sessionId: string): Promise<RpcListPiModelsResponse> {

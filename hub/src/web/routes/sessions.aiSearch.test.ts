@@ -1,0 +1,162 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Hono } from 'hono'
+import { createConfiguration, resetConfigurationForTests } from '../../configuration'
+import { __resetSettingsReadCacheForTests, getSettingsFile } from '../../config/settings'
+import type { SyncEngine } from '../../sync/syncEngine'
+import type { WebAppEnv } from '../middleware/auth'
+import { createSessionsRoutes } from './sessions'
+
+let homeDir = ''
+const savedEnv = { ...process.env }
+
+beforeAll(async () => {
+    homeDir = mkdtempSync(join(tmpdir(), 'hapi-ai-search-routes-'))
+    process.env.HAPI_HOME = homeDir
+    resetConfigurationForTests()
+    await createConfiguration()
+})
+
+afterAll(() => {
+    if (savedEnv.HAPI_HOME === undefined) delete process.env.HAPI_HOME
+    else process.env.HAPI_HOME = savedEnv.HAPI_HOME
+    resetConfigurationForTests(homeDir)
+    rmSync(homeDir, { recursive: true, force: true })
+})
+
+describe('AI session search routes', () => {
+    it('accepts a large AI-search scope, bounds the request size, and lifts the idle timeout', async () => {
+        const engine = {
+            getSessionsByNamespace: () => [],
+            getMachinesByNamespace: () => [],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [] }),
+            getFutureScheduledMessageCounts: () => new Map(),
+            getNextScheduledAtBySessionIds: () => new Map(),
+            getPrimaryAttachedJobsBySessionIds: () => new Map(),
+            allocateAttachedJobVersion: () => Date.now()
+        } as unknown as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+        const lifted: Request[] = []
+        const search = (count: number) => app.request('/api/sessions/ai-search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                query: 'needle',
+                agent: 'claude',
+                sessionIds: Array.from({ length: count }, (_, index) => `session-${index}`)
+            })
+        }, { disableRequestIdleTimeout: (request: Request) => { lifted.push(request) } })
+
+        // Past validation: no ranker is connected in this fixture.
+        expect((await search(20_000)).status).toBe(503)
+        expect(lifted).toHaveLength(1)
+        expect((await search(300_000)).status).toBe(413)
+        expect(lifted).toHaveLength(1)
+    })
+
+    describe('settings', () => {
+        const PROVIDER_ENV = {
+            HAPI_AI_SEARCH_PROVIDER_BASE_URL: 'https://provider.example/v1',
+            HAPI_AI_SEARCH_PROVIDER_API_KEY: 'key',
+            HAPI_AI_SEARCH_PROVIDER_MODEL: 'model'
+        }
+        const realFetch = globalThis.fetch
+        let providerRequests = 0
+        let runnerCalls = 0
+
+        beforeEach(() => {
+            Object.assign(process.env, PROVIDER_ENV)
+            providerRequests = 0
+            runnerCalls = 0
+            globalThis.fetch = (async () => {
+                providerRequests += 1
+                return Response.json({ choices: [{ message: { content: '{"results":[]}' } }] })
+            }) as unknown as typeof fetch
+        })
+
+        afterEach(() => {
+            for (const key of Object.keys(PROVIDER_ENV)) {
+                if (savedEnv[key] === undefined) delete process.env[key]
+                else process.env[key] = savedEnv[key]
+            }
+            globalThis.fetch = realFetch
+            rmSync(getSettingsFile(homeDir), { force: true })
+            __resetSettingsReadCacheForTests()
+        })
+
+        function createApp() {
+            const session = {
+                id: 'session-1', namespace: 'default', seq: 1, createdAt: 1, updatedAt: 1,
+                active: false, activeAt: 1, metadata: { path: '/tmp/needle', host: 'localhost' }, metadataVersion: 1,
+                agentState: null, agentStateVersion: 1, thinking: false, thinkingAt: 1
+            }
+            const engine = {
+                getSessionsByNamespace: () => [session],
+                getMachinesByNamespace: () => [{ id: 'machine-1', active: true, metadata: { host: 'localhost' } }],
+                searchSessionContent: () => [],
+                getAgentAvailability: async () => {
+                    runnerCalls += 1
+                    return { agents: [{ agent: 'pi', available: true }] }
+                },
+                runAiSearchPrompt: async () => {
+                    runnerCalls += 1
+                    return { ok: true, text: '{"results":[]}' }
+                },
+                getFutureScheduledMessageCounts: () => new Map(),
+                getNextScheduledAtBySessionIds: () => new Map(),
+                getPrimaryAttachedJobsBySessionIds: () => new Map(),
+                allocateAttachedJobVersion: () => 1
+            } as unknown as SyncEngine
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => {
+                c.set('namespace', 'default')
+                await next()
+            })
+            app.route('/api', createSessionsRoutes(() => engine))
+            return app
+        }
+
+        function writeSettings(text: string) {
+            writeFileSync(getSettingsFile(homeDir), text)
+            __resetSettingsReadCacheForTests()
+        }
+
+        const search = (body: object) => createApp().request('/api/sessions/ai-search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: 'needle', ...body })
+        })
+
+        it('sends to the provider under Auto when settings are readable', async () => {
+            writeSettings('{}')
+            expect((await search({})).status).toBe(200)
+            expect(providerRequests).toBe(1)
+        })
+
+        it('contacts no ranker while settings cannot be read', async () => {
+            writeSettings('{"aiSearchAgent":"pi",')
+
+            for (const response of [
+                await createApp().request('/api/sessions/ai-search/agents'),
+                await createApp().request('/api/sessions/ai-search/agents?rankerOnly=1'),
+                await search({}),
+                await search({ agent: 'pi' })
+            ]) {
+                expect(response.status).toBe(503)
+                const body = await response.json() as { code: string; error: string }
+                expect(body.code).toBe('settings_unreadable')
+                expect(body.error).not.toContain(homeDir)
+            }
+            expect(providerRequests).toBe(0)
+            expect(runnerCalls).toBe(0)
+        })
+    })
+})

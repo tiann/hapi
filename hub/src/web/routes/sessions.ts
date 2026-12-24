@@ -537,6 +537,8 @@ export function createSessionsRoutes(
         }
     )
 
+    // Falling back to Auto here could send history to a recipient other than the
+    // ranker the operator chose, so unreadable settings refuse the search.
     const readConfiguredAiSearchConfig = async () => {
         try {
             const settings = await readSettingsOrThrowCached(getSettingsFile(getConfiguration().dataDir))
@@ -545,10 +547,11 @@ export function createSessionsRoutes(
                 models: settings.aiSearchModels ?? {}
             }
         } catch {
-            return {
-                agent: 'auto' as const,
-                models: {}
-            }
+            throw new AiSessionSearchError(
+                'settings_unreadable',
+                'AI search is off because the hub settings file cannot be read. Fix settings.json and try again.',
+                503
+            )
         }
     }
 
@@ -557,12 +560,18 @@ export function createSessionsRoutes(
         if (engine instanceof Response) {
             return engine
         }
-        const config = await readConfiguredAiSearchConfig()
-        const response = await resolveAiSearchAgents(engine, c.get('namespace'), config.agent, config.models, {
-            rankerOnly: c.req.query('rankerOnly') === '1'
-        })
         c.header('Cache-Control', 'no-store')
-        return c.json(response)
+        try {
+            const config = await readConfiguredAiSearchConfig()
+            return c.json(await resolveAiSearchAgents(engine, c.get('namespace'), config.agent, config.models, {
+                rankerOnly: c.req.query('rankerOnly') === '1'
+            }))
+        } catch (error) {
+            if (error instanceof AiSessionSearchError) {
+                return c.json({ error: error.message, code: error.code }, error.status)
+            }
+            throw error
+        }
     })
 
     app.post(
@@ -596,9 +605,9 @@ export function createSessionsRoutes(
             c.env?.disableRequestIdleTimeout?.(c.req.raw)
 
             const namespace = c.get('namespace')
-            const config = await readConfiguredAiSearchConfig()
-            const configuredAgent = parsed.data.agent ?? config.agent
             try {
+                const config = await readConfiguredAiSearchConfig()
+                const configuredAgent = parsed.data.agent ?? config.agent
                 const outcome = await runAiSessionSearch(engine, {
                     namespace,
                     query: parsed.data.query,

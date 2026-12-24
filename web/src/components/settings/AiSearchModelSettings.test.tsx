@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { AiSearchModelSettings } from './AiSearchModelSettings'
 
@@ -37,6 +38,17 @@ describe('AiSearchModelSettings', () => {
         expect(screen.getByTestId('ai-search-model-pi')).toBeInTheDocument()
         expect(screen.queryByTestId('ai-search-model-claude')).not.toBeInTheDocument()
         expect(screen.getByTestId('ai-search-model-pi')).toHaveValue('openai/gpt-5-mini')
+    })
+
+    it('lists the Pi models the isolated ranker can use', async () => {
+        const getMachinePiModels = vi.fn(async () => ({
+            success: true,
+            availableModels: [{ provider: 'openai', modelId: 'gpt-5-mini' }]
+        }))
+        renderPicker({ api: { getMachinePiModels } as unknown as ApiClient, models: {} })
+
+        expect(await screen.findByRole('option', { name: 'openai/gpt-5-mini' })).toBeInTheDocument()
+        expect(getMachinePiModels).toHaveBeenCalledWith('m1', { isolated: true })
     })
 
     it('overrides and clears the hub provider model', () => {

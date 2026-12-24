@@ -1,7 +1,4 @@
 import type { ChildProcess } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import spawn from 'cross-spawn'
 import {
     AI_SEARCH_CLI_AGENTS,
@@ -16,6 +13,7 @@ import { getAgentAvailability } from '@/agent/agentAvailability'
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { killProcessByChildProcess } from '@/utils/process'
+import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS } from './piIsolation'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
 
@@ -51,10 +49,7 @@ export async function buildAiSearchInvocation(
     }
 
     const normalizedModel = normalizeAiSearchModel(model)
-    const cwd = await mkdtemp(join(tmpdir(), 'hapi-ai-search-'))
-    const cleanup = async () => {
-        await rm(cwd, { recursive: true, force: true }).catch(() => {})
-    }
+    const { cwd, cleanup } = await createAiSearchWorkspace()
 
     try {
         if (agent === 'claude') {
@@ -102,13 +97,7 @@ export async function buildAiSearchInvocation(
             cwd,
             args: [
                 '--print',
-                '--no-session',
-                '--no-tools',
-                '--no-extensions',
-                '--no-skills',
-                '--no-prompt-templates',
-                '--no-themes',
-                '--no-context-files',
+                ...PI_AI_SEARCH_ISOLATION_ARGS,
                 '--mode', 'text',
                 ...(normalizedModel ? ['--model', normalizedModel] : [])
             ],

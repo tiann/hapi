@@ -6,8 +6,12 @@ import type { PiModelSummary, PiModelsResponse } from '@hapi/protocol/apiTypes'
 import { parsePiModels } from '../../pi/schemas'
 import { killProcessByChildProcess } from '../../utils/process'
 import { getErrorMessage } from './rpcResponses'
+import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS } from '../aiSessionSearch/piIsolation'
 
-export type ListPiModelsForMachineRequest = Record<string, never>
+export type ListPiModelsForMachineRequest = {
+    /** List only what the isolated AI search ranker can load. */
+    isolated?: boolean
+}
 
 export type ListPiModelsForMachineResponse = PiModelsResponse
 
@@ -52,6 +56,9 @@ const PI_PROBE_ARGS = [
     '--no-prompt-templates',
     '--no-tools',
 ] as const
+
+/** AI search runs Pi without extensions, so its catalog must not list theirs. */
+const PI_ISOLATED_PROBE_ARGS = ['--mode', 'rpc', ...PI_AI_SEARCH_ISOLATION_ARGS] as const
 
 const PROBE_RPC_ID = 'hapi-machine-models-probe'
 
@@ -119,13 +126,11 @@ export function resolveProbeCwd(): string {
     return cwd === parse(cwd).root ? homedir() : cwd
 }
 
-function runPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
+function runPiModelsProbe(args: readonly string[], cwd: string): Promise<ListPiModelsForMachineResponse> {
     return new Promise((resolve, reject) => {
-        const child = spawn(getAgentLaunchCommand('pi'), [...PI_PROBE_ARGS], {
+        const child = spawn(getAgentLaunchCommand('pi'), [...args], {
             env: process.env,
-            // Probe from the runner's cwd, falling back to home at a
-            // filesystem root (see resolveProbeCwd).
-            cwd: resolveProbeCwd(),
+            cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
             windowsHide: process.platform === 'win32',
@@ -227,34 +232,49 @@ function runPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
     })
 }
 
+async function runIsolatedPiModelsProbe(): Promise<ListPiModelsForMachineResponse> {
+    const { cwd, cleanup } = await createAiSearchWorkspace()
+    try {
+        return await runPiModelsProbe(PI_ISOLATED_PROBE_ARGS, cwd)
+    } finally {
+        await cleanup()
+    }
+}
+
 /** Clear the module-level probe cache and in-flight map between tests. */
 export function _resetPiModelsCacheForTests(): void {
     cache.clear()
     inflight.clear()
 }
 
-export async function listPiModelsForMachine(): Promise<ListPiModelsForMachineResponse> {
+export async function listPiModelsForMachine(
+    request: ListPiModelsForMachineRequest = {}
+): Promise<ListPiModelsForMachineResponse> {
+    const isolated = request.isolated === true
+    const key = isolated ? 'isolated' : 'default'
     const now = Date.now()
-    const cached = cache.get('default')
+    const cached = cache.get(key)
     if (cached && cached.expiresAt > now) {
         return cached.response
     }
 
-    const existing = inflight.get('default')
+    const existing = inflight.get(key)
     if (existing) {
         return existing
     }
 
-    const pending = runPiModelsProbe()
+    // The default probe runs in the runner's cwd, falling back to home at a
+    // filesystem root (see resolveProbeCwd).
+    const pending = (isolated ? runIsolatedPiModelsProbe() : runPiModelsProbe(PI_PROBE_ARGS, resolveProbeCwd()))
         .then((response) => {
-            cache.set('default', { expiresAt: now + CACHE_TTL_MS, response })
-            inflight.delete('default')
+            cache.set(key, { expiresAt: now + CACHE_TTL_MS, response })
+            inflight.delete(key)
             return response
         })
         .catch((error) => {
-            inflight.delete('default')
+            inflight.delete(key)
             throw new Error(getErrorMessage(error, 'Failed to list Pi models'))
         })
-    inflight.set('default', pending)
+    inflight.set(key, pending)
     return pending
 }

@@ -8068,10 +8068,13 @@ export class SyncEngine {
         ) as RpcListAgyModelsResponse
     }
 
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
+    async listPiModelsForMachine(
+        machineId: string,
+        options: { isolated?: boolean } = {}
+    ): Promise<RpcListPiModelsResponse> {
         return await this.modelListCache.get(
-            `${machineId}|pi-models`,
-            () => this.rpcGateway.listPiModelsForMachine(machineId),
+            `${machineId}|pi-models${options.isolated ? '|isolated' : ''}`,
+            () => this.rpcGateway.listPiModelsForMachine(machineId, options),
             SyncEngine.modelListCacheable
         ) as RpcListPiModelsResponse
     }

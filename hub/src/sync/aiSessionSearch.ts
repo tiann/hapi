@@ -177,6 +177,7 @@ const PER_KEYWORD_CONTENT_LIMIT = 20
 
 export type AiSessionSearchErrorCode =
     | 'ranker_changed'
+    | 'settings_unreadable'
     | 'unavailable'
     | 'timeout'
     | 'failed'

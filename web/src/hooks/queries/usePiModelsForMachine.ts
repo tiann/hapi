@@ -6,6 +6,8 @@ export function usePiModelsForMachine(args: {
     api: ApiClient | null
     machineId?: string | null
     enabled?: boolean
+    /** List only the models AI search can use (no extension models). */
+    isolated?: boolean
 }): {
     availableModels: PiModelSummary[]
     currentModelId: string | null
@@ -13,17 +15,18 @@ export function usePiModelsForMachine(args: {
     error: string | null
 } {
     const { api, machineId } = args
+    const isolated = args.isolated === true
     const enabled = Boolean(args.enabled && api && machineId)
 
     const query = useQuery({
         queryKey: machineId
-            ? queryKeys.machinePiModels(machineId)
+            ? (isolated ? queryKeys.machineIsolatedPiModels(machineId) : queryKeys.machinePiModels(machineId))
             : ['machine-pi-models', 'unknown'] as const,
         queryFn: async () => {
             if (!api || !machineId) {
                 throw new Error('Pi models target unavailable')
             }
-            return await api.getMachinePiModels(machineId)
+            return await api.getMachinePiModels(machineId, { isolated })
         },
         enabled,
         staleTime: 60_000,

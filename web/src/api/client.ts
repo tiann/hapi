@@ -1564,9 +1564,10 @@ export class ApiClient {
         )
     }
 
-    async getMachinePiModels(machineId: string): Promise<PiModelsResponse> {
+    /** `isolated` lists only the models AI search can use (no extension models). */
+    async getMachinePiModels(machineId: string, options: { isolated?: boolean } = {}): Promise<PiModelsResponse> {
         return await this.request<PiModelsResponse>(
-            `/api/machines/${encodeURIComponent(machineId)}/pi-models`
+            `/api/machines/${encodeURIComponent(machineId)}/pi-models${options.isolated ? '?isolated=1' : ''}`
         )
     }
 

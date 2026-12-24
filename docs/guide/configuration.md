@@ -168,9 +168,13 @@ Each search sends the titles, summaries, and message snippets of candidate
 sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` base URL, API key,
 and model are all unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`
 connection. If only some are set, or the URL is invalid, the hub provider and
-**Auto** refuse to search instead of using another ranker. The web app names the recipient, including the runner machine or
-provider host, before you submit. Provider redirects are not followed, so set
-the base URL to the final address.
+**Auto** refuse to search instead of using another ranker. AI search is also
+refused while `settings.json` cannot be read. The web app names the recipient,
+including the runner machine or provider host, before you submit. Provider
+redirects are not followed, so set the base URL to the final address.
+
+The `pi` ranker runs without extensions, so its model list in Settings leaves
+out models that Pi extensions add.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
