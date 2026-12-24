@@ -973,6 +973,7 @@ describe('jumping to an outline entry', () => {
         expect(thread.onLoadMore).toHaveBeenCalledTimes(1)
         // The page is applied in the store, but the rows are not rendered yet.
         act(() => { thread.onLoadMore.mock.calls[0]![0]?.(1) })
+        thread.update({ messagesVersion: 2 })
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
         await settle(3_000)
@@ -1233,14 +1234,47 @@ describe('jumping to an outline entry', () => {
         thread.update({ hasMoreNewerMessages: true })
         thread.scrollTo(1_500)
         expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        // The running forward page keeps the store busy.
+        thread.update({ isLoadingMoreMessages: true })
 
-        fireEvent.click(thread.getByRole('button', { name: /prompt m12/ }))
-        await settle(2_000)
-        expect(thread.topRow()).toBe('m12')
-        // The page appends newer rows and trims ten older ones.
-        thread.update({}, rows(11, 40))
-        await act(async () => { releaseForward(true) })
-        expect(thread.topRow()).toBe('m12')
+        const scrolls: ScrollIntoViewOptions[] = []
+        const scrollIntoView = HTMLElement.prototype.scrollIntoView
+        HTMLElement.prototype.scrollIntoView = function capture(this: HTMLElement, options?: ScrollIntoViewOptions) {
+            if (options) scrolls.push(options)
+            return scrollIntoView.call(this, options)
+        }
+        try {
+            fireEvent.click(thread.getByRole('button', { name: /prompt m12/ }))
+            await settle(2_000)
+            expect(thread.topRow()).toBe('m12')
+            expect(thread.queryByTestId('search-target-status')).toBeNull()
+            expect(scrolls.at(-1)?.behavior).toBe('auto')
+
+            // The page appends newer rows and trims ten older ones.
+            thread.update({}, rows(11, 40))
+            await act(async () => { releaseForward(true) })
+            expect(thread.topRow()).toBe('m12')
+        } finally {
+            HTMLElement.prototype.scrollIntoView = scrollIntoView
+        }
+    })
+
+    it('keeps smooth scrolling for a rendered entry without a forward page', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m3')] })
+        const scrolls: ScrollIntoViewOptions[] = []
+        const scrollIntoView = HTMLElement.prototype.scrollIntoView
+        HTMLElement.prototype.scrollIntoView = function capture(this: HTMLElement, options?: ScrollIntoViewOptions) {
+            if (options) scrolls.push(options)
+            return scrollIntoView.call(this, options)
+        }
+        try {
+            fireEvent.click(thread.getByRole('button', { name: /prompt m3/ }))
+            await settle(2_000)
+            expect(thread.topRow()).toBe('m3')
+            expect(scrolls.at(-1)?.behavior).toBe('smooth')
+        } finally {
+            HTMLElement.prototype.scrollIntoView = scrollIntoView
+        }
     })
 
     it('gives way to a search jump', async () => {

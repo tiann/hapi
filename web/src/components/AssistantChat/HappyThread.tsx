@@ -2878,13 +2878,16 @@ export function HappyThread(props: {
         props.onOutlineOpenChange(false)
 
         let wasRendered = findTarget() !== null
-        if (!wasRendered || isPageLoading()) setIsLocatingSearchTarget(true)
+        if (!wasRendered || appliedMessagesVersionRef.current !== messagesVersionRef.current) {
+            setIsLocatingSearchTarget(true)
+        }
         if (wasRendered) {
-            // Running requests were cancelled above; only a page already
-            // applied but not rendered can still move the entry. A sync is not
-            // waited for: offline it may not settle, and one that replaces the
+            // Only rows already applied to the store can still move the
+            // entry: running pages were cancelled above, and a forward page
+            // still in flight must not hold the jump. A sync is not waited
+            // for: offline it may not settle, and one that replaces the
             // window moves the reader wherever they are.
-            await waitUntil(() => !isPageLoading())
+            await waitUntil(() => appliedMessagesVersionRef.current === messagesVersionRef.current)
             wasRendered = findTarget() !== null
         }
         for (
@@ -2919,7 +2922,13 @@ export function HappyThread(props: {
             return
         }
         onViewModeChangeRef.current('history')
-        const align = () => findTarget()?.scrollIntoView({ block: 'start', behavior: wasRendered ? 'smooth' : 'auto' })
+        // A smooth scroll has not moved yet while a forward page is still
+        // loading, so the anchor captured right after aligning would hold the
+        // place the reader left; land instantly instead.
+        const align = () => findTarget()?.scrollIntoView({
+            block: 'start',
+            behavior: wasRendered && !loadingNewerRef.current ? 'smooth' : 'auto'
+        })
         // Realignment timers left by a dismissed search jump would pull the
         // reader back to the search hit.
         clearSearchTargetScrollTimers()
