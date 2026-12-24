@@ -9,7 +9,7 @@ import { registerCliHandlers } from './index'
 describe('rpc-register namespace access', () => {
     let store: Store
     let gateway: RpcGateway
-    let connect: (id: string, namespace: string) => (event: string, data: unknown) => void
+    let connect: (id: string, namespace: string, auth: { sessionId?: string; machineId?: string }) => (event: string, data: unknown) => void
 
     beforeEach(() => {
         store = new Store(':memory:')
@@ -17,12 +17,12 @@ describe('rpc-register namespace access', () => {
         const registry = new RpcRegistry()
         const io = { of: () => ({ sockets }) } as unknown as Server
         gateway = new RpcGateway(io, registry)
-        connect = (id, namespace) => {
+        connect = (id, namespace, auth) => {
             const handlers = new Map<string, (data: unknown) => void>()
             const socket = {
                 id,
                 data: { namespace },
-                handshake: { auth: {} },
+                handshake: { auth },
                 on: (event: string, handler: (data: unknown) => void) => handlers.set(event, handler),
                 join: () => {},
                 emit: () => {},
@@ -48,8 +48,9 @@ describe('rpc-register namespace access', () => {
     it('ignores a registration for a session or machine of another namespace', async () => {
         const session = store.sessions.getOrCreateSession('tag', null, null, 'a')
         store.machines.getOrCreateMachine('machine-a', null, null, 'a')
-        const owner = connect('socket-a', 'a')
-        const intruder = connect('socket-b', 'b')
+        const auth = { sessionId: session.id, machineId: 'machine-a' }
+        const owner = connect('socket-a', 'a', auth)
+        const intruder = connect('socket-b', 'b', auth)
         const methods = [`${session.id}:readFile`, 'machine-a:workspace-read-file']
 
         for (const method of methods) intruder('rpc-register', { method })
@@ -69,14 +70,14 @@ describe('rpc-register namespace access', () => {
         store.sessions.getOrCreateSession('tag', null, null, 'b', undefined, undefined, undefined, machineId)
         const method = `${machineId}:workspace-read-file`
 
-        connect('socket-a', 'a')('rpc-register', { method })
-        connect('socket-b', 'b')('rpc-register', { method })
+        connect('socket-a', 'a', { machineId })('rpc-register', { method })
+        connect('socket-b', 'b', { sessionId: machineId, machineId })('rpc-register', { method })
         expect(await readMachine(machineId)).toBe('socket-a')
     })
 
     it('stops routing to a socket whose session was deleted and its id reused by another namespace', async () => {
         const session = store.sessions.getOrCreateSession('tag', null, null, 'a')
-        connect('socket-a', 'a')('rpc-register', { method: `${session.id}:readFile` })
+        connect('socket-a', 'a', { sessionId: session.id })('rpc-register', { method: `${session.id}:readFile` })
         expect(await readSession(session.id)).toBe('socket-a')
 
         store.sessions.deleteSession(session.id, 'a')
@@ -85,12 +86,14 @@ describe('rpc-register namespace access', () => {
     })
 
     it('lets a reconnected socket of the same namespace take over', async () => {
-        store.machines.getOrCreateMachine('machine-a', null, null, 'a')
-        const method = 'machine-a:workspace-read-file'
-        const old = connect('socket-old', 'a')
+        // The hub accepts any machine id, also one with the method separator in it.
+        const machineId = 'host:a'
+        store.machines.getOrCreateMachine(machineId, null, null, 'a')
+        const method = `${machineId}:workspace-read-file`
+        const old = connect('socket-old', 'a', { machineId })
         old('rpc-register', { method })
-        connect('socket-new', 'a')('rpc-register', { method })
+        connect('socket-new', 'a', { machineId })('rpc-register', { method })
         old('rpc-unregister', { method })
-        expect(await readMachine('machine-a')).toBe('socket-new')
+        expect(await readMachine(machineId)).toBe('socket-new')
     })
 })
