@@ -430,7 +430,9 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
 - **OpenCode** (`hapi opencode`) — the open-source OpenCode agent over ACP (`opencode acp`). Remote sessions support **Steer**; on OpenCode v2, steered messages are delivered at the next step boundary, and HAPI can fork and rewind the conversation through OpenCode's native history. Remote sessions on Windows with OpenCode v2 support `/compact` and show upstream retry status in the chat. Local OpenCode sessions can be imported into HAPI ([Import local sessions](./import-local-sessions.md)). [opencode.ai](https://opencode.ai)
 - **Antigravity** (`hapi agy`) — Google's Antigravity CLI (`agy`) over ACP
   (`agy acp`, added in agy 1.5.0; older agy releases are not supported). If
-  `agy acp` fails to start, the session reports the error and ends.
+  `agy acp` fails to start, the session reports the error and ends. If agy is
+  signed out, the session stays open: sign in, then send another message to
+  retry.
 
   **Experimental:** HAPI makes agy usable, but Antigravity/agy itself has
   protocol and runtime limitations that can affect reliability and usability.
