@@ -80,7 +80,7 @@ function createSession(sessionId: string | null = null, closeQueue = true) {
         queue,
         sessionId: sessionId as string | null,
         onSessionFound: vi.fn(),
-        getPermissionMode: (): string | undefined => 'default',
+        getPermissionMode: vi.fn((): string | undefined => 'default'),
         onThinkingChange: vi.fn(),
         sendAgentMessage: vi.fn(),
         sendSessionEvent: vi.fn(),
@@ -160,6 +160,33 @@ describe('MuseaiRemoteLauncher', () => {
         const launcher = new MuseaiRemoteLauncher(session as never, {})
         await launcher.launch()
         expect(harness.permissionOptions?.autoApproveOnce).toBe(true)
+    })
+
+    it('requires manual approval for execute/edit/unclassified requests in Read Only, not just title-text matches', async () => {
+        // Regression: museai-acp's run_shell request titles the request
+        // "Run: <raw command>" (kind: 'execute') with no write-related word
+        // in the title at all — the shared bridge's Read Only heuristic
+        // only inspects title text for hints like "write"/"edit"/"create",
+        // so a destructive shell command auto-approved silently. Force
+        // manual approval by kind instead of trusting the title for the
+        // request shapes this adapter can't title safely.
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        await launcher.launch()
+        const requiresUser = harness.permissionOptions?.requiresUser as
+            ((request: { kind?: string }) => boolean) | undefined
+        expect(requiresUser).toBeTypeOf('function')
+
+        vi.mocked(session.getPermissionMode).mockReturnValue('read-only')
+        expect(requiresUser!({ kind: 'execute' })).toBe(true)
+        expect(requiresUser!({ kind: 'edit' })).toBe(true)
+        expect(requiresUser!({ kind: 'other' })).toBe(true)
+        expect(requiresUser!({ kind: 'read' })).toBe(false)
+        expect(requiresUser!({ kind: 'search' })).toBe(false)
+        expect(requiresUser!({ kind: 'fetch' })).toBe(false)
+
+        vi.mocked(session.getPermissionMode).mockReturnValue('yolo')
+        expect(requiresUser!({ kind: 'execute' })).toBe(false)
     })
 
     it('publishes a mode pushed through onModeUpdate for the active session only', async () => {

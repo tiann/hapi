@@ -836,6 +836,21 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                 // so the next request for that tool re-enters HAPI's own
                 // mode-driven auto-approval rather than bypass it forever.
                 autoApproveOnce: true,
+                // museai-acp titles run_shell requests "Run: <raw command>"
+                // (kind: 'execute') with no write-related word anywhere in
+                // the title — the shared bridge's Read Only heuristic only
+                // inspects title text for hints like "write"/"edit", so a
+                // destructive shell command auto-approves silently. Force
+                // manual approval by kind instead of trusting the title for
+                // the request shapes this adapter can't title safely:
+                // execute, edit, and anything unclassified (not positively
+                // known read-only-safe) in Read Only mode specifically —
+                // every other mode keeps the normal mode-driven flow.
+                requiresUser: (request) => {
+                    if (this.session.getPermissionMode() !== 'read-only') return false
+                    const readOnlySafeKinds = new Set(['read', 'search', 'fetch', 'think'])
+                    return !readOnlySafeKinds.has(request.kind ?? '')
+                },
                 // Permission 'abort' decisions cancel through the backend
                 // directly and never enter handleAbort: arm the implicit-end
                 // detector for that cancel, mirroring handleAbort.
