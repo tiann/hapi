@@ -95,6 +95,7 @@ export class LiveTextPublisher {
             if (stream.kind === 'text' && stream.text.trim()) {
                 unfinished.push({ streamId, text: stream.text })
                 this.streams.delete(streamId)
+                this.pendingEnds.delete(streamId)
             } else {
                 this.discard(streamId)
             }

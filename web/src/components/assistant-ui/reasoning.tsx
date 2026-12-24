@@ -118,6 +118,7 @@ export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, 
     const appliedCollapsedRef = useRef(reasoningCollapsed)
     const scrollRef = useRef<HTMLDivElement | null>(null)
     const followLatestRef = useRef(true)
+    const lastScrollTopRef = useRef(0)
     const pointerActiveRef = useRef(false)
     const pointerCleanupRef = useRef<(() => void) | null>(null)
     const followSyncFrameRef = useRef<number | null>(null)
@@ -144,6 +145,7 @@ export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, 
         const scroll = scrollRef.current
         if (!scroll || !isOpen || !isStreaming || !followLatestRef.current) return
         scroll.scrollTop = scroll.scrollHeight
+        lastScrollTopRef.current = scroll.scrollTop
     })
 
     const handleToggle = () => {
@@ -159,13 +161,22 @@ export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, 
         const scroll = scrollRef.current
         if (!scroll) return
         const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 8
-        const followLatest = atBottom && !pointerActiveRef.current
+        const movedUp = scroll.scrollTop < lastScrollTopRef.current
+        // Text that arrived since the scroll also leaves a gap. Only a reader
+        // who moves up stops following.
+        const followLatest = !pointerActiveRef.current
+            && (atBottom || (isStreaming && followLatestRef.current && !movedUp))
+        if (followLatest && !atBottom) scroll.scrollTop = scroll.scrollHeight
+        lastScrollTopRef.current = scroll.scrollTop
         followLatestRef.current = followLatest
         chatContext?.onNestedScrollFollowChange?.(followLatest)
-    }, [chatContext])
+    }, [chatContext, isStreaming])
 
     const handleScroll = (event: UIEvent<HTMLDivElement>) => {
-        if (consumeCodeWrapScroll(event.currentTarget)) return
+        if (consumeCodeWrapScroll(event.currentTarget)) {
+            lastScrollTopRef.current = event.currentTarget.scrollTop
+            return
+        }
         syncNestedFollow()
     }
 
