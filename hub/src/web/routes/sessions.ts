@@ -586,6 +586,13 @@ export function createSessionsRoutes(
             if (!parsed.success) {
                 return c.json({ error: 'Invalid AI search request' }, 400)
             }
+            const sessionIds = parsed.data.sessionIds
+            if (sessionIds && serializeContentSearchSessionIds(sessionIds) === null) {
+                return c.json({ error: 'sessionIds too large' }, 400)
+            }
+            // Ranking sends no bytes until the model answers, which can take
+            // longer than the server's idle timeout.
+            c.env?.disableRequestIdleTimeout?.(c.req.raw)
 
             const namespace = c.get('namespace')
             const config = await readConfiguredAiSearchConfig()
@@ -595,7 +602,7 @@ export function createSessionsRoutes(
                     namespace,
                     query: parsed.data.query,
                     limit: parsed.data.limit,
-                    sessionIds: parsed.data.sessionIds,
+                    sessionIds,
                     configuredAgent,
                     configuredModels: config.models,
                     model: parsed.data.model,

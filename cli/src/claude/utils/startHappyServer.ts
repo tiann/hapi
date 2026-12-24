@@ -24,6 +24,11 @@ import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
 import { aiSearchSessions, formatAiSearchSessionsResult } from "@/modules/aiSessionSearch/aiSearchSessions";
+import {
+    AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
+    AI_SEARCH_SESSIONS_TOOL_TITLE,
+    aiSearchSessionsInputSchema,
+} from "@/modules/aiSessionSearch/aiSearchSessionsMcp";
 import { resolveSkill } from "@/modules/common/skills";
 import {
     SESSION_NAME_MAX_LENGTH,
@@ -373,7 +378,8 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
+ * `inspect_peer`, `spawn_peer`, and `ai_search_sessions` off the auto-allow
+ * list so they still prompt.
  * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword inventory).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
@@ -596,15 +602,6 @@ function createHapiMcpServer(
         ),
         limit: z.number().int().min(1).max(100).optional().describe(
             'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
-        ),
-    });
-
-    const aiSearchSessionsInputSchema: z.ZodTypeAny = z.object({
-        query: z.string().trim().min(1).max(500).describe(
-            'Natural-language description or keywords for finding historical HAPI sessions across metadata and indexed message content.'
-        ),
-        limit: z.number().int().min(1).max(50).optional().describe(
-            'Max sessions to return (default 15, max 50).'
         ),
     });
 
@@ -1193,8 +1190,8 @@ function createHapiMcpServer(
         });
 
         registerTool('ai_search_sessions', {
-            description: 'Use single-turn AI ranking over historical HAPI sessions (metadata plus FTS5 message content index) to find sessions matching a natural-language query. Returns ranked session IDs with short match reasons and relevant message snippets.',
-            title: 'AI Search Sessions',
+            description: AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
+            title: AI_SEARCH_SESSIONS_TOOL_TITLE,
             inputSchema: aiSearchSessionsInputSchema,
         }, async (args: { query: string; limit?: number }) => {
             logger.debug('[hapiMCP] ai_search_sessions');

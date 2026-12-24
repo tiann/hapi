@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import spawn from 'cross-spawn'
 import {
     AI_SEARCH_CLI_AGENTS,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
@@ -14,6 +15,7 @@ import {
 import { getAgentAvailability } from '@/agent/agentAvailability'
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
+import { killProcessByChildProcess } from '@/utils/process'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
 
@@ -32,7 +34,8 @@ export type AiSearchCommandInvocation = {
     command: string
     args: string[]
     cwd: string
-    stdinText?: string
+    /** Candidate history always travels over stdin, never in argv. */
+    stdinText: string
     cleanup?: () => Promise<void>
 }
 
@@ -71,6 +74,10 @@ export async function buildAiSearchInvocation(
                     '--no-session-persistence',
                     '--tools', '',
                     '--strict-mcp-config',
+                    // Hooks are separate from tools and MCP: without this a user
+                    // UserPromptSubmit hook would receive the history excerpts.
+                    '--setting-sources', 'user',
+                    '--settings', JSON.stringify({ disableAllHooks: true }),
                     '--output-format', 'text',
                     ...(normalizedModel ? ['--model', normalizedModel] : [])
                 ],
@@ -79,7 +86,9 @@ export async function buildAiSearchInvocation(
             }
         }
 
-        // pi: --no-tools disables all built-in and extension tools; ephemeral isolated cwd.
+        // pi: --no-tools disables all built-in and extension tools; ephemeral
+        // isolated cwd. Print mode reads a piped prompt from stdin, which keeps
+        // it clear of the Windows command-line length limit.
         const rawCommand = getAgentLaunchCommand('pi', env)
         const command = resolveExecutable(rawCommand, {
             pathValue: env.PATH,
@@ -101,9 +110,9 @@ export async function buildAiSearchInvocation(
                 '--no-themes',
                 '--no-context-files',
                 '--mode', 'text',
-                ...(normalizedModel ? ['--model', normalizedModel] : []),
-                prompt
+                ...(normalizedModel ? ['--model', normalizedModel] : [])
             ],
+            stdinText: prompt,
             cleanup
         }
     } catch (error) {
@@ -162,6 +171,7 @@ export async function runAiSearchPrompt(
         }
     }
 
+    // cross-spawn also launches npm `.cmd` shims on Windows without a raw shell.
     const spawnImpl = deps.spawnImpl ?? ((cmd, args, opts) => spawn(cmd, args, opts))
 
     try {
@@ -187,7 +197,17 @@ export async function runAiSearchPrompt(
 
             const timer = setTimeout(() => {
                 timedOut = true
-                child.kill('SIGKILL')
+                // A Windows shim runs the CLI under cmd.exe, so stop the whole
+                // tree. Settle even if something in it refuses to exit.
+                const stopped = child.pid
+                    ? killProcessByChildProcess(child, true).catch(() => false)
+                    : Promise.resolve(child.kill('SIGKILL'))
+                void stopped.then(() => finish(() => resolve({
+                    exitCode: null,
+                    stdout: '',
+                    stderr: '',
+                    timedOut
+                })))
             }, timeoutMs)
 
             const finish = (cb: () => void) => {
@@ -226,14 +246,10 @@ export async function runAiSearchPrompt(
                 }))
             })
 
-            if (invocation.stdinText !== undefined && child.stdin) {
-                child.stdin.on('error', () => {
-                    // Process may exit early before consuming stdin.
-                })
-                child.stdin.end(invocation.stdinText, 'utf8')
-            } else {
-                child.stdin?.end()
-            }
+            child.stdin?.on('error', () => {
+                // Process may exit early before consuming stdin.
+            })
+            child.stdin?.end(invocation.stdinText, 'utf8')
         })
 
         if (outcome.timedOut) {
@@ -246,8 +262,10 @@ export async function runAiSearchPrompt(
 
         const text = stripTerminalOutput(outcome.stdout)
 
-        if (outcome.exitCode !== 0 && !text) {
-            const detail = stripTerminalOutput(outcome.stderr).slice(0, 300)
+        // CLIs may print API errors (quota, auth) on stdout, so never treat a
+        // failed run's output as a ranking.
+        if (outcome.exitCode !== 0) {
+            const detail = (stripTerminalOutput(outcome.stderr) || text).slice(0, 300)
             return {
                 ok: false,
                 code: 'failed',

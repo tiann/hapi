@@ -75,6 +75,11 @@ describe('runAiSearchPrompt', () => {
             expect(toolsIdx).toBeGreaterThanOrEqual(0)
             expect(invocation.args[toolsIdx + 1]).toBe('')
             expect(invocation.args.slice(-2)).toEqual(['--model', 'sonnet'])
+            // A user UserPromptSubmit hook would otherwise receive the prompt.
+            expect(invocation.args[invocation.args.indexOf('--setting-sources') + 1]).toBe('user')
+            expect(JSON.parse(invocation.args[invocation.args.indexOf('--settings') + 1]!)).toEqual({ disableAllHooks: true })
+            expect(invocation.args).not.toContain('find my pr')
+            expect(invocation.stdinText).toBe('find my pr')
             expect(invocation.cwd).toContain('hapi-ai-search-')
         } finally {
             await invocation.cleanup?.()
@@ -93,7 +98,9 @@ describe('runAiSearchPrompt', () => {
             expect(invocation.args).toContain('--no-context-files')
             const modelIdx = invocation.args.indexOf('--model')
             expect(invocation.args[modelIdx + 1]).toBe('openai/gpt-5-mini')
-            expect(invocation.args[invocation.args.length - 1]).toBe('find my pr')
+            // Windows caps a command line at 32,767 characters.
+            expect(invocation.args).not.toContain('find my pr')
+            expect(invocation.stdinText).toBe('find my pr')
             expect(invocation.cwd).toContain('hapi-ai-search-')
         } finally {
             await invocation.cleanup?.()
@@ -142,7 +149,8 @@ describe('runAiSearchPrompt', () => {
                 buildInvocation: async () => ({
                     command: '/usr/bin/pi',
                     cwd: '/tmp/hapi-ai-search-test',
-                    args: ['--print', '--no-tools', 'hello']
+                    args: ['--print', '--no-tools'],
+                    stdinText: 'hello'
                 }),
                 spawnImpl: () => makeFakeChild({ exitCode: 1, stderr: 'auth required' })
             }
@@ -152,5 +160,49 @@ describe('runAiSearchPrompt', () => {
             code: 'failed',
             error: 'auth required'
         })
+    })
+
+    it('surfaces an API error printed on stdout by a failed CLI', async () => {
+        const result = await runAiSearchPrompt(
+            { agent: 'claude', prompt: 'hello' },
+            {
+                checkAvailability: () => ({ agent: 'claude', available: true }),
+                buildInvocation: async () => ({ command: 'claude', cwd: '/tmp', args: [], stdinText: 'hello' }),
+                spawnImpl: () => makeFakeChild({ exitCode: 1, stdout: 'API Error: 402 quota exhausted' })
+            }
+        )
+        expect(result).toEqual({ ok: false, code: 'failed', error: 'API Error: 402 quota exhausted' })
+    })
+
+    it('delivers a prompt larger than the Windows command-line limit to a real child over stdin', async () => {
+        const prompt = '历史'.repeat(40_000)
+        const result = await runAiSearchPrompt(
+            { agent: 'pi', prompt },
+            {
+                checkAvailability: () => ({ agent: 'pi', available: true }),
+                buildInvocation: async () => ({
+                    command: process.execPath,
+                    cwd: process.cwd(),
+                    args: ['-e', "let n='';process.stdin.setEncoding('utf8').on('data',d=>n+=d).on('end',()=>console.log(n.length))"],
+                    stdinText: prompt
+                })
+            }
+        )
+        expect(result).toEqual({ ok: true, text: String(prompt.length) })
+    })
+
+    it('reports a timeout and stops the child', async () => {
+        const child = makeFakeChild({})
+        child.stdin!.removeAllListeners('finish')
+        const result = await runAiSearchPrompt(
+            { agent: 'pi', prompt: 'hello', timeoutMs: 1_000 },
+            {
+                checkAvailability: () => ({ agent: 'pi', available: true }),
+                buildInvocation: async () => ({ command: 'pi', cwd: '/tmp', args: [], stdinText: 'hello' }),
+                spawnImpl: () => child
+            }
+        )
+        expect(result).toMatchObject({ ok: false, code: 'timeout' })
+        expect(child.kill).toHaveBeenCalledWith('SIGKILL')
     })
 })

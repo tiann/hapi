@@ -61,6 +61,8 @@ export const AiSearchAgentStatusSchema = z.object({
     available: z.boolean(),
     machineId: z.string().optional(),
     model: z.string().optional(),
+    /** Provider only: search falls back to the hub's title provider. */
+    usesTitleProvider: z.boolean().optional(),
     reason: z.string().optional()
 })
 export type AiSearchAgentStatus = z.infer<typeof AiSearchAgentStatusSchema>
@@ -93,7 +95,8 @@ export type RunAiSearchPromptResponse = z.infer<typeof RunAiSearchPromptResponse
 export const AiSessionSearchRequestSchema = z.object({
     query: z.string().trim().min(1).max(AI_SEARCH_MAX_QUERY_CHARACTERS),
     limit: z.number().int().min(1).max(AI_SEARCH_MAX_LIMIT).optional(),
-    sessionIds: z.array(z.string().min(1)).max(500).optional(),
+    /** Bounded by serialized size in the hub route, like content search. */
+    sessionIds: z.array(z.string().min(1)).optional(),
     agent: AiSearchAgentSettingSchema.optional(),
     model: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional()
 })

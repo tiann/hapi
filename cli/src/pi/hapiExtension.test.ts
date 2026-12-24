@@ -129,6 +129,11 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__list_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__search_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__spawn_peer' }));
+        expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__ai_search_sessions' }));
+        expect(harness.registeredTools.get('mcp__hapi__ai_search_sessions')?.parameters?.query).toMatchObject({
+            minLength: 1,
+            maxLength: 500,
+        });
         // Parity with MCP zod .max(256) so Pi advertises the limit before the forward.
         expect(harness.registeredTools.get('mcp__hapi__search_peers')?.parameters?.query).toMatchObject({
             minLength: 1,
@@ -171,6 +176,7 @@ describe('pi peer MCP integration', () => {
         'mcp__hapi__inspect_peer',
         'mcp__hapi__ping_peer',
         'mcp__hapi__spawn_peer',
+        'mcp__hapi__ai_search_sessions',
     ])('requires confirmation for %s', async (toolName) => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         const harness = loadExtension();

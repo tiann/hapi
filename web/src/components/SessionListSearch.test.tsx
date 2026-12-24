@@ -69,6 +69,17 @@ describe('SessionListSearch content scope', () => {
         expect(onSubmitAiSearch).toHaveBeenCalledTimes(2)
     })
 
+    it.each([
+        ['isComposing', { isComposing: true }],
+        ['keyCode 229', { keyCode: 229 }]
+    ])('does not submit AI search while an IME is composing (%s)', (_label, init) => {
+        const onSubmitAiSearch = vi.fn()
+        renderSearch({ searchMode: 'ai', value: '超时', onSubmitAiSearch })
+
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter', ...init })
+        expect(onSubmitAiSearch).not.toHaveBeenCalled()
+    })
+
     it('names the real scopes instead of Default/Content chrome labels', () => {
         renderSearch()
 

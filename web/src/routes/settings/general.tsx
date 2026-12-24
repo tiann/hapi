@@ -5,7 +5,7 @@ import {
     getPermissionModesForFlavor,
     getPermissionModeLabel,
     type AgentFlavor,
-    type AiSearchAgent,
+    type AiSearchAgentSetting,
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
@@ -92,19 +92,28 @@ export default function SettingsGeneralPage() {
     const aiSearchAgents = aiSearchAgentsQuery.data?.agents ?? []
     const aiSearchAvailableAgents = aiSearchAgents.filter((entry) => entry.available)
     const aiSearchResolvedAgent = aiSearchAgentsQuery.data?.resolvedAgent ?? null
-    const aiSearchAnyAvailable = aiSearchAvailableAgents.length > 0
-    const aiSearchChoiceOptions: Array<{ value: AiSearchAgent; label: string }> =
-        aiSearchAvailableAgents.map((entry) => ({ value: entry.agent, label: entry.agent }))
-    const configuredAiSearchAgent = hubSettingsQuery.data?.aiSearchAgent
-    const selectedAiSearchAgent: AiSearchAgent | null =
-        configuredAiSearchAgent && configuredAiSearchAgent !== 'auto'
-            ? configuredAiSearchAgent
-            : (aiSearchResolvedAgent ?? aiSearchAvailableAgents[0]?.agent ?? null)
-    const aiSearchColumns: 2 | 3 | 4 = aiSearchChoiceOptions.length === 4
+    const configuredAiSearchAgent: AiSearchAgentSetting = hubSettingsQuery.data?.aiSearchAgent ?? 'auto'
+    const aiSearchChoiceOptions: Array<{ value: AiSearchAgentSetting; label: string }> = [
+        {
+            value: 'auto',
+            label: configuredAiSearchAgent === 'auto' && aiSearchResolvedAgent
+                ? t('settings.general.aiSearch.agent.autoResolved', { agent: aiSearchResolvedAgent })
+                : t('settings.general.aiSearch.agent.auto')
+        },
+        ...aiSearchAvailableAgents.map((entry) => ({ value: entry.agent, label: entry.agent }))
+    ]
+    // Keep a disconnected pin visible, so it is clear why search is unavailable.
+    if (!aiSearchChoiceOptions.some((option) => option.value === configuredAiSearchAgent)) {
+        aiSearchChoiceOptions.push({
+            value: configuredAiSearchAgent,
+            label: t('settings.general.aiSearch.agent.unavailable', { agent: configuredAiSearchAgent })
+        })
+    }
+    const aiSearchColumns: 2 | 3 | 4 = aiSearchChoiceOptions.length >= 4
         ? 4
-        : aiSearchChoiceOptions.length <= 2
-            ? 2
-            : 3
+        : aiSearchChoiceOptions.length === 3
+            ? 3
+            : 2
     const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
@@ -226,25 +235,25 @@ export default function SettingsGeneralPage() {
                         description={t('settings.general.aiSearch.description')}
                     >
                         {hubSettingsQuery.data ? (
-                            aiSearchChoiceOptions.length > 0 && selectedAiSearchAgent ? (
+                            aiSearchAgentsQuery.data && aiSearchChoiceOptions.length > 1 ? (
                                 <>
                                     <SettingsChoiceGroup
                                         hideLabel
                                         label={t('settings.general.aiSearch.agent.label')}
                                         description={t('settings.general.aiSearch.agent.desc')}
-                                        value={selectedAiSearchAgent}
+                                        value={configuredAiSearchAgent}
                                         options={aiSearchChoiceOptions}
                                         columns={aiSearchColumns}
                                         onChange={(value) => {
                                             if (hubSettingsMutation.isPending) return
                                             hubSettingsMutation.mutate({
-                                                aiSearchAgent: value as AiSearchAgent
+                                                aiSearchAgent: value
                                             })
                                         }}
                                     />
                                     <AiSearchModelSettings
                                         api={api}
-                                        configuredAgent={selectedAiSearchAgent}
+                                        configuredAgent={configuredAiSearchAgent}
                                         resolvedAgent={aiSearchResolvedAgent}
                                         agents={aiSearchAgents}
                                         models={hubSettingsQuery.data.aiSearchModels ?? {}}
@@ -260,9 +269,7 @@ export default function SettingsGeneralPage() {
                                 <div className="px-3 py-3 text-sm text-[var(--app-hint)]">
                                     {aiSearchAgentsQuery.isLoading
                                         ? t('settings.general.aiSearch.model.loading')
-                                        : aiSearchAnyAvailable
-                                            ? t('settings.general.aiSearch.agent.desc')
-                                            : t('settings.general.aiSearch.agent.noneAvailable')}
+                                        : t('settings.general.aiSearch.agent.noneAvailable')}
                                 </div>
                             )
                         ) : null}

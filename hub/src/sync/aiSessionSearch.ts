@@ -33,6 +33,8 @@ import {
 
 export type AiSearchProviderConfig = OpenAICompatibleTitleProviderConfig & {
     reasoningEffort?: string
+    /** True when no dedicated search provider is set and the title provider is reused. */
+    usesTitleProvider?: boolean
 }
 
 type AiSearchProviderFetch = (
@@ -63,7 +65,8 @@ export function readAiSearchProviderConfig(
         timeoutMs: Number.isSafeInteger(timeoutRaw) && timeoutRaw > 0
             ? timeoutRaw
             : AI_SEARCH_DEFAULT_TIMEOUT_MS,
-        ...(reasoningEffort ? { reasoningEffort } : {})
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(dedicated ? {} : { usesTitleProvider: true })
     }
 }
 
@@ -241,7 +244,8 @@ export async function resolveAiSearchAgents(
         ? {
             agent: AI_SEARCH_PROVIDER_AGENT,
             available: true,
-            model: models.provider ?? providerConfig.model
+            model: models.provider ?? providerConfig.model,
+            ...(providerConfig.usesTitleProvider ? { usesTitleProvider: true } : {})
         }
         : {
             agent: AI_SEARCH_PROVIDER_AGENT,
@@ -540,7 +544,8 @@ export async function runAiSessionSearch(
     const rpcResult = targetAgent === AI_SEARCH_PROVIDER_AGENT
         ? await runAiSearchViaProvider(providerConfig!, prompt, {
             model: targetModel,
-            timeoutMs,
+            // Unset lets HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS take effect.
+            timeoutMs: options.timeoutMs,
             signal: options.signal,
             fetchImpl: options.providerFetch
         })

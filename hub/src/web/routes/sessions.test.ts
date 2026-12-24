@@ -2765,6 +2765,41 @@ describe('sessions routes', () => {
         expect(receivedSessionIds).toEqual(sessions.map((session) => session.id))
     })
 
+    it('accepts an AI-search scope above 500 sessions, bounds it by size, and lifts the idle timeout', async () => {
+        const engine = {
+            getSessionsByNamespace: () => [],
+            getMachinesByNamespace: () => [],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [] }),
+            getFutureScheduledMessageCounts: () => new Map(),
+            getNextScheduledAtBySessionIds: () => new Map(),
+            getPrimaryAttachedJobsBySessionIds: () => new Map(),
+            allocateAttachedJobVersion: () => Date.now()
+        } as unknown as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine))
+        const lifted: Request[] = []
+        const search = (count: number) => app.request('/api/sessions/ai-search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                query: 'needle',
+                agent: 'claude',
+                sessionIds: Array.from({ length: count }, (_, index) => `session-${index}`)
+            })
+        }, { disableRequestIdleTimeout: (request: Request) => { lifted.push(request) } })
+
+        // Past validation: no ranker is connected in this fixture.
+        expect((await search(501)).status).not.toBe(400)
+        expect(lifted).toHaveLength(1)
+        expect([400, 413]).toContain((await search(20_000)).status)
+        expect(lifted).toHaveLength(1)
+    })
+
     it('rejects an oversized content-search body before JSON parsing', async () => {
         const engine = {
             getSessionsByNamespace: () => [],

@@ -12,7 +12,7 @@ type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 const harness = vi.hoisted(() => ({
     tools: new Map<string, ToolHandler>(),
     configs: new Map<string, Record<string, unknown>>(),
-    callTool: vi.fn(async (_request: unknown) => ({
+    callTool: vi.fn(async (_request: unknown, ..._rest: unknown[]) => ({
         content: [{ type: 'text', text: 'forwarded' }],
         isError: false
     }))
@@ -37,8 +37,8 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
     Client: class {
         async connect(): Promise<void> {}
 
-        async callTool(request: unknown): Promise<unknown> {
-            return harness.callTool(request)
+        async callTool(request: unknown, ...rest: unknown[]): Promise<unknown> {
+            return harness.callTool(request, ...rest)
         }
     }
 }))
@@ -728,6 +728,7 @@ setInterval(() => {}, 1000)
 
         // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
+            'ai_search_sessions',
             'change_title',
             'display_image',
             'display_media',
@@ -846,6 +847,23 @@ setInterval(() => {}, 1000)
         ])
     })
 
+    it('forwards ai_search_sessions to the HTTP MCP server', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'change_title,ai_search_sessions'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['change_title', 'ai_search_sessions'])
+        await harness.tools.get('ai_search_sessions')!({ query: 'timeout race', limit: 5 })
+        expect(harness.callTool).toHaveBeenCalledWith(
+            { name: 'ai_search_sessions', arguments: { query: 'timeout race', limit: 5 } },
+            undefined,
+            { timeout: 120_000 }
+        )
+    })
+
     it('registers search_peers when included in --tools', async () => {
         await runHappyMcpStdioBridge([
             '--url',
@@ -868,7 +886,7 @@ setInterval(() => {}, 1000)
                 '--url',
                 'http://127.0.0.1:43006',
                 '--tools',
-                'change_title,list_peers,search_peers,ping_peer,inspect_peer,spawn_peer'
+                'change_title,list_peers,search_peers,ai_search_sessions,ping_peer,inspect_peer,spawn_peer'
             ])
 
             expect([...harness.tools.keys()]).toEqual(['change_title'])
@@ -895,6 +913,7 @@ setInterval(() => {}, 1000)
             'inspect_peer',
             'list_peers',
             'search_peers',
+            'ai_search_sessions',
         ])
 
         harness.tools.clear()

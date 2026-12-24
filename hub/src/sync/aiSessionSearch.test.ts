@@ -155,6 +155,76 @@ describe('hub aiSessionSearch', () => {
         expect(outcome.results[0]?.session.id).toBe('s-old')
     })
 
+    it('applies the configured provider timeout', async () => {
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [] }),
+            runAiSearchPrompt: mock()
+        }
+        const startedAt = Date.now()
+        await expect(runAiSessionSearch(engine, {
+            namespace: 'default',
+            query: 'timeout',
+            configuredAgent: 'provider',
+            providerConfig: { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast', timeoutMs: 20 },
+            providerFetch: (_input, init) => new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+            })
+        })).rejects.toBeInstanceOf(AiSessionSearchError)
+        expect(Date.now() - startedAt).toBeLessThan(2_000)
+    })
+
+    it('reports when the hub provider is the reused title provider', async () => {
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [],
+            getSessionsByNamespace: () => [],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [] }),
+            runAiSearchPrompt: mock()
+        }
+        const title = {
+            HAPI_TITLE_PROVIDER_BASE_URL: 'https://title.example/v1',
+            HAPI_TITLE_PROVIDER_API_KEY: 'k1',
+            HAPI_TITLE_PROVIDER_MODEL: 'gpt-title'
+        }
+        const reused = await resolveAiSearchAgents(engine, 'default', 'auto', {}, {
+            providerConfig: readAiSearchProviderConfig(title)
+        })
+        expect(reused.agents[0]).toMatchObject({ agent: 'provider', usesTitleProvider: true })
+
+        const dedicated = await resolveAiSearchAgents(engine, 'default', 'auto', {}, {
+            providerConfig: readAiSearchProviderConfig({
+                ...title,
+                HAPI_AI_SEARCH_PROVIDER_BASE_URL: 'https://search.example/v1',
+                HAPI_AI_SEARCH_PROVIDER_API_KEY: 'k2',
+                HAPI_AI_SEARCH_PROVIDER_MODEL: 'gpt-search'
+            })
+        })
+        expect(dedicated.agents[0]).not.toHaveProperty('usesTitleProvider')
+    })
+
+    it('keeps an explicit empty scope empty', async () => {
+        const providerFetch = mock(async () => new Response('{}'))
+        const outcome = await runAiSessionSearch({
+            getMachinesByNamespace: () => [],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [] }),
+            runAiSearchPrompt: mock()
+        }, {
+            namespace: 'default',
+            query: 'timeout',
+            sessionIds: [],
+            configuredAgent: 'provider',
+            providerConfig: { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast' },
+            providerFetch
+        })
+        expect(outcome.results).toEqual([])
+        expect(providerFetch).not.toHaveBeenCalled()
+    })
+
     it('runs single-turn AI search via zero-tool CLI when configured', async () => {
         const sessions = [
             makeSession('s-old', 'Fix AGY timeout race', 100),

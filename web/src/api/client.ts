@@ -661,7 +661,7 @@ export class ApiClient {
             signal?: AbortSignal
         } = {}
     ): Promise<AiSessionSearchResponse> {
-        return await this.request<AiSessionSearchResponse>(
+        const search = (sessionIds?: readonly string[]) => this.request<AiSessionSearchResponse>(
             '/api/sessions/ai-search',
             {
                 method: 'POST',
@@ -669,11 +669,27 @@ export class ApiClient {
                 body: JSON.stringify({
                     query: query.trim(),
                     ...(options.limit !== undefined ? { limit: options.limit } : {}),
-                    ...(options.sessionIds !== undefined ? { sessionIds: [...new Set(options.sessionIds)] } : {}),
+                    ...(sessionIds !== undefined ? { sessionIds } : {}),
                     ...(options.agent !== undefined ? { agent: options.agent } : {})
                 })
             }
         )
+        if (options.sessionIds === undefined) return await search()
+
+        // Same byte-bounded scope contract as content search. Only a scope of
+        // several thousand sessions needs more than one ranking request.
+        const chunks = chunkContentSearchSessionIds([...new Set(options.sessionIds)])
+        if (chunks.length <= 1) return await search(chunks[0] ?? [])
+        const responses = await Promise.all(chunks.map(search))
+        const results = responses
+            .flatMap(response => response.results)
+            .sort((a, b) => b.score - a.score)
+        return {
+            ...responses[0]!,
+            candidateCount: responses.reduce((sum, response) => sum + response.candidateCount, 0),
+            contentMatchCount: responses.reduce((sum, response) => sum + response.contentMatchCount, 0),
+            results: options.limit === undefined ? results : results.slice(0, options.limit)
+        }
     }
 
     async searchSessionContentMatches(

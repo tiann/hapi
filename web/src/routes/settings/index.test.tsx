@@ -44,6 +44,7 @@ const updateHubSettings = vi.fn().mockResolvedValue({
     ...hubSettingsFixture,
     sessionSummaryContract: true
 })
+const getAiSearchAgents = vi.fn().mockRejectedValue(new Error('unavailable'))
 const getUsageSummary = vi.fn().mockResolvedValue({
     range: { from: null, to: null },
     totals: {
@@ -249,6 +250,7 @@ vi.mock('@/lib/app-context', () => ({
         api: {
             getHubSettings,
             updateHubSettings,
+            getAiSearchAgents,
             getUsageSummary,
             getUsageQuotas,
             getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
@@ -441,6 +443,21 @@ describe('responsive settings pages', () => {
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
         expect(screen.getByText('选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。')).toBeInTheDocument()
+    })
+
+    it('restores automatic AI-search ranker selection after a disconnected pin', async () => {
+        getHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchAgent: 'pi' })
+        updateHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchAgent: 'auto' })
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'pi', resolvedAgent: null,
+            agents: [{ agent: 'provider', available: false }, { agent: 'claude', available: false }, { agent: 'pi', available: false }]
+        })
+        renderPage(<SettingsGeneralPage />)
+
+        const pinned = await screen.findByRole('radio', { name: 'pi (unavailable)' })
+        expect(pinned).toHaveAttribute('aria-checked', 'true')
+        fireEvent.click(within(pinned.closest<HTMLElement>('[role="radiogroup"]')!).getByRole('radio', { name: 'Auto' }))
+        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ aiSearchAgent: 'auto' }))
     })
 
     it('explains and keeps summary generation separate from chat display', async () => {

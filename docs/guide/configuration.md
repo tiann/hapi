@@ -152,6 +152,27 @@ before.
 | `HAPI_TITLE_SUGGESTION_RATE_LIMIT` | `5` | Suggestions per session per window. |
 | `HAPI_TITLE_SUGGESTION_RATE_WINDOW_MS` | `600000` | Rate-limit window. |
 
+### AI session search
+
+AI search in the web session list, and the `ai_search_sessions` tool for
+agents, make one model call to rank sessions. The ranker is chosen in
+**Settings → General**: the hub provider below, or the `claude` or `pi` CLI on
+a connected runner, run without tools. **Auto** uses the hub provider when one
+is configured, then the first available CLI.
+
+Each search sends the titles, summaries, and message snippets of candidate
+sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` connection
+variables are unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`
+connection. The web app names the recipient before you submit.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HAPI_AI_SEARCH_PROVIDER_BASE_URL` | title provider | OpenAI-compatible Chat Completions base URL. |
+| `HAPI_AI_SEARCH_PROVIDER_API_KEY` | title provider | API key for that provider. |
+| `HAPI_AI_SEARCH_PROVIDER_MODEL` | title provider | Model id. |
+| `HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS` | `45000` | Request timeout. |
+| `HAPI_AI_SEARCH_PROVIDER_REASONING_EFFORT` | unset | Sent as `reasoning_effort` (for example `low`) for reasoning models. |
+
 ### Translating input to English
 
 When a translation provider is configured, the hub can translate each prompt
@@ -253,7 +274,7 @@ machine that connects to a hub.
 | `HAPI_HTTP_MCP_URL` | – | – | Target for `hapi mcp` when `--url` is not given. |
 | `HAPI_WAIT_ACTIVE_SECS` | – | `60` | Default `--wait` for `hapi spawn-peer`. |
 | `HAPI_SESSION_SUMMARY_CONTRACT` | – | Hub setting | Overrides `sessionSummaryContract` for sessions started by this process. `0`, `false`, `off` or `no` disables; any other non-empty value enables. |
-| `HAPI_DISABLE_PEER_TOOLS` | – | – | `1`, `true` or `yes` removes the peer tools (`list_peers`, `search_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents and makes the peer CLI commands fail. Usually set on the runner. See [Installation](./installation.md#disabling-peer-tools-on-a-runner). |
+| `HAPI_DISABLE_PEER_TOOLS` | – | – | `1`, `true` or `yes` removes the peer tools (`list_peers`, `search_peers`, `ai_search_sessions`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents and makes the peer CLI commands fail. Usually set on the runner. See [Installation](./installation.md#disabling-peer-tools-on-a-runner). |
 | `HAPI_TERMINAL_SHELL` | PowerShell 7, Windows PowerShell, then `cmd.exe` | Windows only: shell for web terminals. On macOS and Linux, web terminals use `$SHELL`, falling back to `/bin/zsh` (macOS) or `/bin/bash`. |
 | `HAPI_EXPERIMENTAL` | – | – | Reserved flag (`true`, `1`, `yes`); no current feature depends on it. |
 | `DEBUG` | – | – | Any value enables verbose logs and stack traces. |

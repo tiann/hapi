@@ -110,6 +110,18 @@ describe('resolveToolAutoApprovalDecision inspect_peer', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision ai_search_sessions', () => {
+    it.each([
+        'ai_search_sessions',
+        'mcp__hapi__ai_search_sessions',
+        'hapi_ai_search_sessions',
+        'AI Search Sessions'
+    ])('does not auto-approve %s in default or read-only mode', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision('read-only', toolName, 'call-1')).toBeNull()
+    })
+})
+
 describe('resolveToolAutoApprovalDecision list_peers', () => {
     it.each([
         'list_peers',

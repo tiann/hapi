@@ -12,12 +12,14 @@ import {
     rankSessionGroupsBySearchRelevance,
     sessionMatchesQuery,
     sortSessionsBySearchRelevance,
+    type SessionSearchScoreIndex,
 } from '@/lib/sessionListSearch'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useMutationState } from '@tanstack/react-query'
+import { useMutationState, useQuery } from '@tanstack/react-query'
+import { queryKeys } from '@/lib/query-keys'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -2008,6 +2010,9 @@ export function SessionListSearch(props: {
                     value={props.value}
                     onChange={(event) => props.onChange(event.target.value)}
                     onKeyDown={(event) => {
+                        // Enter that commits an IME candidate must not submit.
+                        // Safari reports that keydown only through keyCode 229.
+                        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                         if (searchMode === 'ai' && event.key === 'Enter') {
                             event.preventDefault()
                             props.onSubmitAiSearch?.()
@@ -3447,6 +3452,18 @@ export function SessionList(props: {
         },
         [allSessions, aiSearchActive, aiSearchHasSubmittedCurrent, aiSearchResponse, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
     )
+    // The ranker's response order, expressed as the list's relevance index so
+    // rows, sections, and project groups all follow it.
+    const aiSearchScoreIndex = useMemo<SessionSearchScoreIndex | null>(() => {
+        if (!aiSearchHasSubmittedCurrent || !aiSearchResponse) return null
+        const { results } = aiSearchResponse
+        return {
+            scores: new Map(results.map((result, index) => [result.session.id, results.length - index])),
+            matchedIds: new Set(results.map(result => result.session.id))
+        }
+    }, [aiSearchHasSubmittedCurrent, aiSearchResponse])
+    const relevanceScoreIndex = aiSearchScoreIndex ?? searchScoreIndex
+    const orderedByQuery = hasTextQuery || aiSearchScoreIndex !== null
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
         if (aiSearchActive && aiSearchHasSubmittedCurrent) {
@@ -3704,19 +3721,51 @@ export function SessionList(props: {
         aiSearchAbortRef.current?.abort()
     }, [])
 
+    // Resolved before submit so the hint can name who receives the history.
+    const aiSearchAgentsQuery = useQuery({
+        queryKey: queryKeys.aiSearchAgents,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getAiSearchAgents()
+        },
+        enabled: Boolean(api) && searchMode === 'ai',
+        staleTime: 15_000,
+        retry: false
+    })
+    const aiSearchDisclosure = useMemo(() => {
+        const data = aiSearchAgentsQuery.data
+        if (!data) return t('sessions.search.ai.disclosureUnknown')
+        if (!data.resolvedAgent) return t('sessions.search.ai.unavailable')
+        const status = data.agents.find(entry => entry.agent === data.resolvedAgent)
+        const name = data.resolvedAgent !== 'provider'
+            ? data.resolvedAgent
+            : status?.usesTitleProvider
+                ? t('sessions.search.ai.titleProvider')
+                : t('sessions.search.ai.searchProvider')
+        return t('sessions.search.ai.disclosure', {
+            target: data.resolvedModel ? `${name} (${data.resolvedModel})` : name
+        })
+    }, [aiSearchAgentsQuery.data, t])
+
     const runAiSearch = useCallback(() => {
         const query = normalizedQuery
         if (!api || !query) return
         aiSearchAbortRef.current?.abort()
-        const controller = new AbortController()
-        aiSearchAbortRef.current = controller
-        setAiSearchLoading(true)
+        aiSearchAbortRef.current = null
         setAiSearchError(null)
         setAiSearchResponse(null)
         setAiSearchSubmittedQuery(query)
+        // Filters that leave nothing to search must not widen to every session.
+        if (contentSearchSessionIds.length === 0) {
+            setAiSearchLoading(false)
+            return
+        }
+        const controller = new AbortController()
+        aiSearchAbortRef.current = controller
+        setAiSearchLoading(true)
         void api.aiSearchSessions(query, {
             limit: 20,
-            sessionIds: contentSearchSessionIds.length > 0 ? contentSearchSessionIds : undefined,
+            sessionIds: contentSearchSessionIds,
             signal: controller.signal
         })
             .then((response) => {
@@ -3840,21 +3889,21 @@ export function SessionList(props: {
     )
     // Search ranks a leader, and through it its folder, by its best member.
     const rowSearchScoreIndex = useMemo(() => {
-        if (!searchScoreIndex || groupMembersByLeader.size === 0) return searchScoreIndex
-        const scores = new Map(searchScoreIndex.scores)
+        if (!relevanceScoreIndex || groupMembersByLeader.size === 0) return relevanceScoreIndex
+        const scores = new Map(relevanceScoreIndex.scores)
         for (const [leaderId, members] of groupMembersByLeader) {
             const best = Math.max(scores.get(leaderId) ?? 0, ...members.map(member => scores.get(member.id) ?? 0))
             if (best > 0) scores.set(leaderId, best)
         }
-        return { ...searchScoreIndex, scores }
-    }, [searchScoreIndex, groupMembersByLeader])
+        return { ...relevanceScoreIndex, scores }
+    }, [relevanceScoreIndex, groupMembersByLeader])
     const globalPinnedSessions = useMemo(() => {
         const pinned = topLevelSessions.filter((session) => Boolean(session.globalPinned))
-        if (rowSearchScoreIndex && hasTextQuery) {
+        if (rowSearchScoreIndex && orderedByQuery) {
             return sortSessionsBySearchRelevance(pinned, rowSearchScoreIndex)
         }
         return [...pinned].sort(attentionSectionComparator)
-    }, [topLevelSessions, rowSearchScoreIndex, hasTextQuery, attentionSectionComparator])
+    }, [topLevelSessions, rowSearchScoreIndex, orderedByQuery, attentionSectionComparator])
     // Fleet-wide count, deliberately computed BEFORE search / time / unread /
     // machine narrowing: the pill exists to tell the operator how much blocked
     // work exists, and a count that silently shrank behind a filter would be
@@ -3885,11 +3934,11 @@ export function SessionList(props: {
         // given, so a recently touched path-only match outranked an older
         // exact title match — and outside search it silently overrode the
         // operator's configured list order too.
-        if (searchScoreIndex && hasTextQuery) {
-            return sortSessionsBySearchRelevance(blocked, searchScoreIndex)
+        if (relevanceScoreIndex && orderedByQuery) {
+            return sortSessionsBySearchRelevance(blocked, relevanceScoreIndex)
         }
         return [...blocked].sort(attentionSectionComparator)
-    }, [machineFilteredSessions, searchScoreIndex, hasTextQuery, attentionSectionComparator])
+    }, [machineFilteredSessions, relevanceScoreIndex, orderedByQuery, attentionSectionComparator])
     // Globally pinned blockers stay in Pinned rather than moving to Blocked,
     // so their collapsed rows are attributed to THAT header (#1717).
     const pinnedBlockedIds = useMemo(() => {
@@ -3905,7 +3954,7 @@ export function SessionList(props: {
 
     const runningSessions = useMemo(() => {
         const byRelevanceOrRecent = (a: SessionSummary, b: SessionSummary) => {
-            if (rowSearchScoreIndex && hasTextQuery) {
+            if (rowSearchScoreIndex && orderedByQuery) {
                 return compareSessionsBySearchRelevance(a, b, rowSearchScoreIndex)
             }
             return listComparator(a, b)
@@ -3918,11 +3967,11 @@ export function SessionList(props: {
         // pushes the leader into a bucket, never a member directly.
         const candidates = topLevelSessions.filter(session => !blockedSectionIds.has(session.id))
         return bucketRunningGroups(candidates, groupMembersByLeader, effectivePinInProgressMode, byRelevanceOrRecent, api?.hubClock?.now())
-    }, [api, listClockTick, topLevelSessions, groupMembersByLeader, blockedSectionIds, effectivePinInProgressMode, rowSearchScoreIndex, hasTextQuery, listComparator])
+    }, [api, listClockTick, topLevelSessions, groupMembersByLeader, blockedSectionIds, effectivePinInProgressMode, rowSearchScoreIndex, orderedByQuery, listComparator])
     // Stopped rows show their stop time only where the list orders them by it:
     // Active first, and no text query (which orders rows by relevance or, for
     // project rows in either search mode, by the legacy comparator).
-    const stoppedTimeShown = listView.activeFirst && !hasTextQuery
+    const stoppedTimeShown = listView.activeFirst && !orderedByQuery
     const runningSessionTotal = runningSessions.jobs.length
         + runningSessions.working.length
         + runningSessions.pending.length
@@ -3946,14 +3995,14 @@ export function SessionList(props: {
                 )),
                 // Search keeps its own contract: relevance first, then the stable
                 // last-message order for ties, whatever the list view says.
-                hasTextQuery ? undefined : listView
+                orderedByQuery ? undefined : listView
             )
-            if (rowSearchScoreIndex && hasTextQuery) {
+            if (rowSearchScoreIndex && orderedByQuery) {
                 return rankSessionGroupsBySearchRelevance(grouped, rowSearchScoreIndex)
             }
             return grouped
         },
-        [runningSessions, topLevelSessions, blockedSectionIds, rowSearchScoreIndex, hasTextQuery, listView]
+        [runningSessions, topLevelSessions, blockedSectionIds, rowSearchScoreIndex, orderedByQuery, listView]
     )
     // Directory groups whose rows all floated to the pinned sections still
     // render an action-only header so copy-path / new-session-in-directory
@@ -4484,8 +4533,8 @@ export function SessionList(props: {
                         {[...members].sort((a, b) => {
                             // Project pins lead, as they do among ordinary project rows.
                             if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
-                            return searchScoreIndex && hasTextQuery
-                                ? compareSessionsBySearchRelevance(a, b, searchScoreIndex)
+                            return relevanceScoreIndex && orderedByQuery
+                                ? compareSessionsBySearchRelevance(a, b, relevanceScoreIndex)
                                 : listComparator(a, b)
                         }).map((member) => {
                             // A member working somewhere else says where.
@@ -5899,6 +5948,12 @@ export function SessionList(props: {
                                         </div>
                                         <p className="text-xs leading-relaxed text-[var(--app-hint)]">
                                             {t('sessions.search.ai.hintBody')}
+                                        </p>
+                                        <p
+                                            data-testid="ai-search-disclosure"
+                                            className="text-xs leading-relaxed text-[var(--app-hint)]"
+                                        >
+                                            {aiSearchDisclosure}
                                         </p>
                                         <a
                                             href="/settings/general#ai-search"

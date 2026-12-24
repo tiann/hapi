@@ -257,7 +257,7 @@ export async function runPi(opts: {
         : await startHappyServer(apiSession, {
             enableChangeTitle: false,
             enableDisplayLinks: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
+            enabledTools: ['list_peers', 'search_peers', 'ai_search_sessions', 'ping_peer', 'inspect_peer', 'spawn_peer'],
         });
     const transportArgs = ['--mode', 'rpc', '--extension', extensionPath];
     if (opts.resumeSessionId) {

@@ -15,6 +15,12 @@ import {
     PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
+import {
+    AI_SEARCH_SESSIONS_LIMIT_DESCRIPTION,
+    AI_SEARCH_SESSIONS_QUERY_DESCRIPTION,
+    AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
+    AI_SEARCH_SESSIONS_TOOL_TITLE,
+} from '@/modules/aiSessionSearch/aiSearchSessionsMcp';
 import packageJson from '../../package.json';
 import { PI_DISPLAY_IMAGE_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 
@@ -46,12 +52,14 @@ const PEER_TOOL_NAMES = Object.freeze({
     ping: 'mcp__hapi__ping_peer',
     spawn: 'mcp__hapi__spawn_peer',
     list: 'mcp__hapi__list_peers',
-    search: 'mcp__hapi__search_peers'
+    search: 'mcp__hapi__search_peers',
+    aiSearch: 'mcp__hapi__ai_search_sessions'
 });
 const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
-    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?'
+    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?',
+    [PEER_TOOL_NAMES.aiSearch]: 'Search historical HAPI sessions with AI? Matching excerpts are sent to the ranking model and returned to this agent.'
 });
 const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
@@ -288,6 +296,19 @@ export default function hapiPiExtension(pi) {
             }),
             async execute(_toolCallId, params, third, _fourth, fifth) {
                 return await executePeerTool('search_peers', params, extractSignal(third, fifth));
+            }
+        });
+
+        piInstance.registerTool({
+            name: PEER_TOOL_NAMES.aiSearch,
+            label: ${JSON.stringify(AI_SEARCH_SESSIONS_TOOL_TITLE)},
+            description: ${JSON.stringify(AI_SEARCH_SESSIONS_TOOL_DESCRIPTION)},
+            parameters: Type.Object({
+                query: Type.String({ minLength: 1, maxLength: 500, description: ${JSON.stringify(AI_SEARCH_SESSIONS_QUERY_DESCRIPTION)} }),
+                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: ${JSON.stringify(AI_SEARCH_SESSIONS_LIMIT_DESCRIPTION)} }))
+            }),
+            async execute(_toolCallId, params, third, _fourth, fifth) {
+                return await executePeerTool('ai_search_sessions', params, extractSignal(third, fifth));
             }
         });
 

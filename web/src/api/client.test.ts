@@ -642,6 +642,43 @@ describe('ApiClient session content search', () => {
         }
     })
 
+    it('chunks oversized AI-search scopes and merges results by score', async () => {
+        const requests: string[][] = []
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+            const { sessionIds } = JSON.parse(String(init?.body)) as { sessionIds: string[] }
+            requests.push(sessionIds)
+            const rank = requests.length
+            return new Response(JSON.stringify({
+                query: 'cache', agent: 'provider', machineId: 'hub', keywords: [],
+                candidateCount: 10, contentMatchCount: 1,
+                results: [{ session: { id: `hit-${rank}` }, score: rank / 10, reason: 'match' }]
+            }), { status: 200 })
+        })
+        try {
+            const sessionIds = Array.from({ length: 7_000 }, (_, index) => `session-${index}-${'x'.repeat(32)}`)
+            const response = await new ApiClient('test-token').aiSearchSessions('cache', { limit: 1, sessionIds })
+
+            expect(requests.length).toBeGreaterThan(1)
+            expect(requests.flat()).toEqual(sessionIds)
+            expect(response.results.map(result => result.session.id)).toEqual([`hit-${requests.length}`])
+            expect(response.candidateCount).toBe(10 * requests.length)
+        } finally {
+            fetchMock.mockRestore()
+        }
+    })
+
+    it('keeps an empty AI-search scope explicit', async () => {
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(JSON.stringify({ results: [] }), { status: 200 })
+        )
+        try {
+            await new ApiClient('test-token').aiSearchSessions('cache', { sessionIds: [] })
+            expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ query: 'cache', sessionIds: [] })
+        } finally {
+            fetchMock.mockRestore()
+        }
+    })
+
     it('requests an encoded message context endpoint', async () => {
         const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
             new Response(JSON.stringify(null), { status: 200 })
