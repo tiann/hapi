@@ -46,6 +46,13 @@ describe('controlSession', () => {
         expect(request).not.toHaveBeenCalled()
     })
 
+    it.each<SessionAction>([{ type: 'set-effort', effort: 'hgh' }, { type: 'set-model', model: 'opus', effort: 'hgh' }])('refuses the misspelled effort of %o for Claude', async (action) => {
+        const { request, result } = run(action)
+
+        await expect(result).rejects.toThrow("unknown effort 'hgh'; use low, medium, high, xhigh, max")
+        expect(request).not.toHaveBeenCalled()
+    })
+
     it('reports why the hub refused', async () => {
         const { result } = run({ type: 'delete' }, 'claude', { status: 409, data: { error: 'Archive it first.' } })
 
