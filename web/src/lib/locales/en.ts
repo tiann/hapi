@@ -143,6 +143,7 @@ export default {
   'sessions.search.ai.disclosureUnknown': 'Checking which ranker will receive the history...',
   'sessions.search.ai.disclosureFailed': 'Could not check which ranker will receive the history. Press Enter to try again.',
   'sessions.search.ai.rankerChanged': 'The ranker changed, so nothing was sent. Check the recipient below, then press Enter again.',
+  'sessions.search.ai.misconfigured': 'The AI search provider settings on the hub are incomplete, so nothing will be sent. Check HAPI_AI_SEARCH_PROVIDER_*.',
   'sessions.search.ai.unavailable': 'No AI search ranker is available right now.',
   'sessions.search.ai.titleProvider': "the hub's title provider",
   'sessions.search.ai.searchProvider': "the hub's AI search provider",

@@ -143,6 +143,7 @@ export default {
   'sessions.search.ai.disclosureUnknown': '正在确认由哪个排序模型接收历史内容...',
   'sessions.search.ai.disclosureFailed': '无法确认由哪个排序模型接收历史内容，按回车重试。',
   'sessions.search.ai.rankerChanged': '排序模型已变更，本次没有发送任何内容。请确认下方的接收方后再按回车。',
+  'sessions.search.ai.misconfigured': 'Hub 上的 AI 搜索服务配置不完整，不会发送任何内容。请检查 HAPI_AI_SEARCH_PROVIDER_*。',
   'sessions.search.ai.unavailable': '当前没有可用的 AI 搜索排序模型。',
   'sessions.search.ai.titleProvider': 'Hub 的标题生成服务',
   'sessions.search.ai.searchProvider': 'Hub 的 AI 搜索服务',

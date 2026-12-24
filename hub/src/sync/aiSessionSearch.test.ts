@@ -317,6 +317,42 @@ describe('hub aiSessionSearch', () => {
         expect(providerFetch).toHaveBeenCalledTimes(1)
     })
 
+    it('sends history nowhere when the dedicated provider is only partly configured', async () => {
+        const title = {
+            HAPI_TITLE_PROVIDER_BASE_URL: 'https://title.example/v1',
+            HAPI_TITLE_PROVIDER_API_KEY: 'k1',
+            HAPI_TITLE_PROVIDER_MODEL: 'gpt-title'
+        }
+        const local = { HAPI_AI_SEARCH_PROVIDER_BASE_URL: 'http://localhost:1234/v1', HAPI_AI_SEARCH_PROVIDER_MODEL: 'm' }
+        const providerFetch = mock(async () => new Response('{}'))
+        const runAiSearchPrompt = mock(async () => ({ ok: true, text: '{"results":[]}' }))
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [makeMachine('m1')],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [{ agent: 'claude', available: true }] }),
+            runAiSearchPrompt
+        }
+        const search = (env: Record<string, string>, configuredAgent: 'auto' | 'provider' | 'claude') =>
+            runAiSessionSearch(engine, { namespace: 'default', query: 'timeout', env, configuredAgent, providerFetch })
+
+        for (const env of [
+            { ...title, ...local },
+            { ...title, ...local, HAPI_AI_SEARCH_PROVIDER_API_KEY: 'k', HAPI_AI_SEARCH_PROVIDER_BASE_URL: 'localhost' }
+        ]) {
+            await expect(search(env, 'auto')).rejects.toThrow('misconfigured')
+            await expect(search(env, 'provider')).rejects.toThrow('misconfigured')
+        }
+        expect(providerFetch).not.toHaveBeenCalled()
+        expect(runAiSearchPrompt).not.toHaveBeenCalled()
+        expect(await resolveAiSearchAgents(engine, 'default', 'auto', {}, { env: { ...title, ...local }, rankerOnly: true }))
+            .toMatchObject({ resolvedAgent: null, agents: [{ agent: 'provider', available: false, reason: 'misconfigured' }] })
+
+        // A CLI the user picked does not depend on the provider.
+        await search({ ...title, ...local }, 'claude')
+        expect(runAiSearchPrompt).toHaveBeenCalledTimes(1)
+    })
+
     it('does not wait for runners when the hub provider ranks', async () => {
         const getAgentAvailability = mock(() => new Promise<never>(() => {}))
         const engine: AiSearchEngineLike = {
@@ -364,7 +400,8 @@ describe('hub aiSessionSearch', () => {
             HAPI_AI_SEARCH_PROVIDER_API_KEY: 'k',
             HAPI_AI_SEARCH_PROVIDER_MODEL: 'm',
             HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS: '900000'
-        })?.timeoutMs).toBeLessThan(AI_SEARCH_CLIENT_TIMEOUT_MS)
+        })).toHaveProperty('timeoutMs', 240_000)
+        expect(240_000).toBeLessThan(AI_SEARCH_CLIENT_TIMEOUT_MS)
     })
 
     it('reports a timeout when the provider stalls after its headers', async () => {

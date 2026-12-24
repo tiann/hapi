@@ -128,6 +128,7 @@ export default {
   'sessions.search.ai.disclosureUnknown': '履歴の送信先モデルを確認しています...',
   'sessions.search.ai.disclosureFailed': '履歴の送信先モデルを確認できませんでした。Enter で再試行します。',
   'sessions.search.ai.rankerChanged': '送信先モデルが変わったため、何も送信していません。下の送信先を確認し、もう一度 Enter を押してください。',
+  'sessions.search.ai.misconfigured': 'ハブの AI 検索プロバイダー設定が不完全なため、何も送信されません。HAPI_AI_SEARCH_PROVIDER_* を確認してください。',
   'sessions.search.ai.unavailable': '現在利用できる AI 検索モデルがありません。',
   'sessions.search.ai.titleProvider': 'Hub のタイトル生成プロバイダー',
   'sessions.search.ai.searchProvider': 'Hub の AI 検索プロバイダー',

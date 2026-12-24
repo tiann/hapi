@@ -5,6 +5,7 @@ import {
     AI_SEARCH_DEFAULT_LIMIT,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
     AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS,
+    AI_SEARCH_PROVIDER_MISCONFIGURED,
     AI_SEARCH_PROVIDER_AGENT,
     MACHINE_CAPABILITIES,
     packAiSearchPrompt,
@@ -47,18 +48,22 @@ type AiSearchProviderFetch = (
 
 /**
  * Read optional OpenAI-compatible text-only inference configuration for AI
- * session search. Dedicated `HAPI_AI_SEARCH_PROVIDER_*` settings win;
- * otherwise reuse `HAPI_TITLE_PROVIDER_*` so hubs with one endpoint need no
- * extra env vars.
+ * session search. Dedicated `HAPI_AI_SEARCH_PROVIDER_*` settings win; with
+ * none of them set, reuse `HAPI_TITLE_PROVIDER_*` so hubs with one endpoint
+ * need no extra env vars. A partial or malformed dedicated connection is
+ * `'invalid'`: falling back would send history somewhere the operator did not
+ * choose.
  */
 export function readAiSearchProviderConfig(
     env: TitleProviderEnvironment = process.env
-): AiSearchProviderConfig | null {
-    const dedicated = readTitleProviderConfig({
+): AiSearchProviderConfig | 'invalid' | null {
+    const connection = {
         HAPI_TITLE_PROVIDER_BASE_URL: env.HAPI_AI_SEARCH_PROVIDER_BASE_URL,
         HAPI_TITLE_PROVIDER_API_KEY: env.HAPI_AI_SEARCH_PROVIDER_API_KEY,
         HAPI_TITLE_PROVIDER_MODEL: env.HAPI_AI_SEARCH_PROVIDER_MODEL
-    })
+    }
+    const dedicated = readTitleProviderConfig(connection)
+    if (!dedicated && Object.values(connection).some((value) => value?.trim())) return 'invalid'
     const config = dedicated ?? readTitleProviderConfig(env)
     if (!config) return null
     const timeoutRaw = Number(env.HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS)
@@ -259,7 +264,7 @@ export async function resolveAiSearchAgents(
     configuredModels: AiSearchModels = {},
     options: {
         env?: TitleProviderEnvironment
-        providerConfig?: AiSearchProviderConfig | null
+        providerConfig?: AiSearchProviderConfig | 'invalid' | null
         /** Tried first, so a disclosed runner is kept while it can still rank. */
         preferredMachineId?: string
         /** Resolve only the ranker a search would use, probing no more than that needs. */
@@ -267,9 +272,10 @@ export async function resolveAiSearchAgents(
     } = {}
 ): Promise<AiSearchAgentsResponse> {
     const models = normalizeAiSearchModels(configuredModels)
-    const providerConfig = options.providerConfig === undefined
+    const providerSetting = options.providerConfig === undefined
         ? readAiSearchProviderConfig(options.env)
         : options.providerConfig
+    const providerConfig = providerSetting === 'invalid' ? null : providerSetting
     const machines = engine.getMachinesByNamespace(namespace)
         .filter((machine) =>
             machine.active
@@ -293,7 +299,7 @@ export async function resolveAiSearchAgents(
         : {
             agent: AI_SEARCH_PROVIDER_AGENT,
             available: false,
-            reason: 'not_configured'
+            reason: providerSetting === 'invalid' ? AI_SEARCH_PROVIDER_MISCONFIGURED : 'not_configured'
         })
     for (const agent of AI_SEARCH_CLI_AGENTS) {
         statusByAgent.set(agent, {
@@ -304,10 +310,11 @@ export async function resolveAiSearchAgents(
         })
     }
 
-    // Auto takes the provider if there is one, then the first available CLI.
+    // Auto takes the provider if there is one, then the first available CLI. A
+    // broken provider stops there, since a CLI may send history elsewhere.
     const preferredAgent = configuredAgent !== 'auto'
         ? configuredAgent
-        : providerConfig ? AI_SEARCH_PROVIDER_AGENT : AI_SEARCH_CLI_AGENTS[0]
+        : providerSetting ? AI_SEARCH_PROVIDER_AGENT : AI_SEARCH_CLI_AGENTS[0]
     const isSettled = () => options.rankerOnly
         ? preferredAgent === AI_SEARCH_PROVIDER_AGENT || statusByAgent.get(preferredAgent)?.available === true
         : AI_SEARCH_CLI_AGENTS.every((agent) => statusByAgent.get(agent)?.available)
@@ -347,7 +354,7 @@ export async function resolveAiSearchAgents(
     const agents = AI_SEARCH_AGENTS.map((agent) => statusByAgent.get(agent)!)
     const firstAvailable = agents.find((entry) => entry.available)?.agent ?? null
     const resolvedAgent = configuredAgent === 'auto'
-        ? firstAvailable
+        ? (providerSetting === 'invalid' ? null : firstAvailable)
         : (statusByAgent.get(configuredAgent)?.available ? configuredAgent : null)
     const resolvedModel = resolvedAgent
         ? (resolvedAgent === AI_SEARCH_PROVIDER_AGENT
@@ -361,8 +368,8 @@ export async function resolveAiSearchAgents(
         resolvedModel,
         models,
         // Agents left unprobed have no known status to report.
-        agents: options.rankerOnly && resolvedAgent
-            ? agents.filter((entry) => entry.agent === resolvedAgent)
+        agents: options.rankerOnly && isSettled()
+            ? agents.filter((entry) => entry.agent === (resolvedAgent ?? preferredAgent))
             : agents
     }
 }
@@ -521,7 +528,7 @@ export async function runAiSessionSearch(
         timeoutMs?: number
         signal?: AbortSignal
         env?: TitleProviderEnvironment
-        providerConfig?: AiSearchProviderConfig | null
+        providerConfig?: AiSearchProviderConfig | 'invalid' | null
         providerFetch?: AiSearchProviderFetch
     }
 ): Promise<{
@@ -543,9 +550,10 @@ export async function runAiSessionSearch(
     const limit = options.limit ?? AI_SEARCH_DEFAULT_LIMIT
     const configuredAgent = options.configuredAgent ?? 'auto'
     const configuredModels = normalizeAiSearchModels(options.configuredModels)
-    const providerConfig = options.providerConfig === undefined
+    const providerSetting = options.providerConfig === undefined
         ? readAiSearchProviderConfig(options.env)
         : options.providerConfig
+    const providerConfig = providerSetting === 'invalid' ? null : providerSetting
     const availability = await resolveAiSearchAgents(
         engine,
         options.namespace,
@@ -553,7 +561,7 @@ export async function runAiSessionSearch(
         configuredModels,
         {
             env: options.env,
-            providerConfig,
+            providerConfig: providerSetting,
             preferredMachineId: options.expectedRanker?.machineId,
             rankerOnly: true
         }
@@ -572,7 +580,9 @@ export async function runAiSessionSearch(
         : targetEntry?.machineId
 
     if (!targetAgent || !targetMachineId || (targetAgent === AI_SEARCH_PROVIDER_AGENT && !providerConfig)) {
-        const detail = configuredAgent === 'auto'
+        const detail = providerSetting === 'invalid' && (configuredAgent === 'auto' || configuredAgent === AI_SEARCH_PROVIDER_AGENT)
+            ? 'The AI search provider is misconfigured. Set HAPI_AI_SEARCH_PROVIDER_BASE_URL, _API_KEY, and _MODEL together on the hub, or unset all three.'
+            : configuredAgent === 'auto'
             ? `No text-only hub provider or zero-tool CLI agent (${AI_SEARCH_CLI_AGENTS.join(', ')}) is available for AI search`
             : `Configured AI search ranker "${configuredAgent}" is not available`
         throw new AiSessionSearchError('unavailable', detail, 503)

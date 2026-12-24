@@ -4,7 +4,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { AiSessionSearchResponse, SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import { ApiError, type ApiClient } from '@/api/client'
-import type { AiSearchExpectedRanker } from '@hapi/protocol'
+import { AI_SEARCH_PROVIDER_MISCONFIGURED, type AiSearchExpectedRanker } from '@hapi/protocol'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
@@ -3313,8 +3313,10 @@ export function SessionList(props: {
     const aiSearchActive = searchMode === 'ai' && normalizedQuery.length > 0
     // A result answers one query over one set of filters. Session IDs are left
     // out so that new or updated sessions do not discard it.
+    // The ranker sees the query as typed: case can tell identifiers apart.
+    const aiSearchQuery = searchQuery.trim()
     const aiSearchKey = JSON.stringify([
-        normalizedQuery, machineFilter, timeRange?.start, timeRange?.end, listView.status, listView.unreadOnly,
+        aiSearchQuery, machineFilter, timeRange?.start, timeRange?.end, listView.status, listView.unreadOnly,
         showActiveOnly, showWorkingOnly, showScratchlistOnly, showBlockedOnly
     ])
     const aiSearchHasSubmittedCurrent = aiSearchActive && aiSearchSubmittedKey === aiSearchKey
@@ -3744,7 +3746,11 @@ export function SessionList(props: {
                 ? 'sessions.search.ai.disclosureFailed'
                 : 'sessions.search.ai.disclosureUnknown')
         }
-        if (!data.resolvedAgent) return t('sessions.search.ai.unavailable')
+        if (!data.resolvedAgent) {
+            return t(data.agents.some(entry => entry.reason === AI_SEARCH_PROVIDER_MISCONFIGURED)
+                ? 'sessions.search.ai.misconfigured'
+                : 'sessions.search.ai.unavailable')
+        }
         const status = data.agents.find(entry => entry.agent === data.resolvedAgent)
         const name = data.resolvedAgent !== 'provider'
             ? data.resolvedAgent
@@ -3780,7 +3786,7 @@ export function SessionList(props: {
     const refetchAiSearchAgents = aiSearchAgentsQuery.refetch
 
     const runAiSearch = useCallback(() => {
-        const query = normalizedQuery
+        const query = aiSearchQuery
         if (!api || !query) return
         // Nothing is sent until the hint has named the recipient.
         if (!aiSearchRanker) {
@@ -3826,7 +3832,7 @@ export function SessionList(props: {
             .finally(() => {
                 if (!controller.signal.aborted) setAiSearchLoading(false)
             })
-    }, [aiSearchKey, aiSearchRanker, api, contentSearchSessionIds, normalizedQuery, refetchAiSearchAgents, t])
+    }, [aiSearchKey, aiSearchQuery, aiSearchRanker, api, contentSearchSessionIds, refetchAiSearchAgents, t])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions

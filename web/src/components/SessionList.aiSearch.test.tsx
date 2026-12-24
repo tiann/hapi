@@ -195,6 +195,30 @@ describe('SessionList AI search', () => {
         expect(aiSearchSessions).toHaveBeenCalledTimes(1)
     })
 
+    it('sends the query as typed and drops results after a case-only edit', async () => {
+        const { aiSearchSessions } = setup([newest])
+        enterAiQuery()
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: ' UserID ' } })
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        fireEvent.keyDown(input, { key: 'Enter' })
+        await waitFor(() => expect(screen.getByTestId('ai-search-results')).toBeInTheDocument())
+        expect(aiSearchSessions).toHaveBeenLastCalledWith('UserID', expect.anything())
+
+        fireEvent.change(input, { target: { value: 'userId' } })
+        expect(screen.queryByTestId('ai-search-results')).not.toBeInTheDocument()
+    })
+
+    it('says the provider settings are incomplete', async () => {
+        const { getAiSearchAgents } = setup([newest])
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: null, resolvedModel: null,
+            agents: [{ agent: 'provider', available: false, reason: 'misconfigured' }]
+        })
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('nothing will be sent'))
+    })
+
     it('does not submit until the recipient is known', async () => {
         const { aiSearchSessions, getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockImplementation(() => new Promise(() => {}))

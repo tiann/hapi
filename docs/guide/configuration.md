@@ -165,9 +165,10 @@ messages contain words from the query come first, then recent ones. An older
 session that shares no words with the query may be missed.
 
 Each search sends the titles, summaries, and message snippets of candidate
-sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` connection
-variables are unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`
-connection. The web app names the recipient, including the runner machine or
+sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` base URL, API key,
+and model are all unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`
+connection. If only some are set, or the URL is invalid, the hub provider and
+**Auto** refuse to search instead of using another ranker. The web app names the recipient, including the runner machine or
 provider host, before you submit. Provider redirects are not followed, so set
 the base URL to the final address.
 

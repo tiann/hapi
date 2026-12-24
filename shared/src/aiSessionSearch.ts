@@ -20,6 +20,9 @@ export type AiSearchAgent = z.infer<typeof AiSearchAgentSchema>
 export const AiSearchAgentSettingSchema = z.enum(['auto', ...AI_SEARCH_AGENTS])
 export type AiSearchAgentSetting = z.infer<typeof AiSearchAgentSettingSchema>
 
+/** Provider status reason when its dedicated connection settings are incomplete or malformed. */
+export const AI_SEARCH_PROVIDER_MISCONFIGURED = 'misconfigured'
+
 export const AI_SEARCH_DEFAULT_LIMIT = 15
 export const AI_SEARCH_MAX_LIMIT = 50
 export const AI_SEARCH_MAX_QUERY_CHARACTERS = 500
