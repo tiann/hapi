@@ -9,7 +9,8 @@ const harness = vi.hoisted(() => ({
     setModeError: null as Error | null,
     modeOption: null as { currentValue?: string } | null,
     modeState: null as { availableModeIds: string[]; currentModeId: string | null } | null,
-    supportsLoad: false
+    supportsLoad: false,
+    permissionOptions: null as Record<string, unknown> | null
 }))
 
 vi.mock('./utils/museaiAcpBackend', () => ({
@@ -53,6 +54,9 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
 
 vi.mock('@/modules/common/permission/AcpPermissionHandler', () => ({
     AcpPermissionHandler: class {
+        constructor(_client: unknown, _backend: unknown, _getMode: unknown, options?: Record<string, unknown>) {
+            harness.permissionOptions = options ?? null
+        }
         async cancelAll(): Promise<void> {}
     }
 }))
@@ -95,6 +99,7 @@ describe('MuseaiRemoteLauncher', () => {
         harness.modeOption = null
         harness.modeState = null
         harness.supportsLoad = false
+        harness.permissionOptions = null
     })
 
     it('publishes the explicitly-requested mode, not a hardcoded cloud_muse, when setMode fails on a fresh local_coding launch', async () => {
@@ -142,5 +147,18 @@ describe('MuseaiRemoteLauncher', () => {
         expect(harness.setModeCalls).toEqual([])
         expect(session.setOperatingMode).toHaveBeenCalledWith('local_coding')
         expect(session.setOperatingMode).not.toHaveBeenCalledWith('cloud_muse')
+    })
+
+    it('wires autoApproveOnce so a YOLO grant does not survive a permission downgrade', async () => {
+        // Regression: museai-acp remembers an allow_always grant server-side
+        // and skips later permission requests for that tool even after HAPI
+        // switches from yolo to default — the same adapter-side grant-memory
+        // risk the shared bridge's autoApproveOnce flag exists to close
+        // (already wired for agy; dsh's own adapter doesn't have this risk,
+        // so it correctly omits the flag).
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        await launcher.launch()
+        expect(harness.permissionOptions?.autoApproveOnce).toBe(true)
     })
 })

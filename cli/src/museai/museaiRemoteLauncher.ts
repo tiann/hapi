@@ -814,6 +814,14 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
             // MUSEAI_APPROVAL_MODE reaches the server sandbox.
             () => this.session.getPermissionMode(),
             {
+                // museai-acp remembers an allow_always grant server-side and
+                // skips later permission requests for that tool even after
+                // HAPI switches from yolo to default — unlike dsh's adapter,
+                // which has no such grant memory. autoApproveOnce converts
+                // the yolo-session grant into a one-time approval instead,
+                // so the next request for that tool re-enters HAPI's own
+                // mode-driven auto-approval rather than bypass it forever.
+                autoApproveOnce: true,
                 // Permission 'abort' decisions cancel through the backend
                 // directly and never enter handleAbort: arm the implicit-end
                 // detector for that cancel, mirroring handleAbort.
