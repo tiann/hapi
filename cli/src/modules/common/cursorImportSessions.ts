@@ -552,6 +552,10 @@ export async function prepareCursorImportOnDisk(options: {
     let sourceStorePath: string
     let resolvedWorkspacePath: string | null = options.workspacePath ?? null
     if (existsSync(acpStorePath)) {
+        // The hub never adopts an existing copy on resume, so do not make it wait for a probe.
+        if (options.minBlobCount !== undefined) {
+            return failure('target_already_exists', `~/.cursor/acp-sessions/${options.uuid}/ already exists`)
+        }
         sourceFormat = 'acp'
         sourceStorePath = acpStorePath
         if (!resolvedWorkspacePath) {

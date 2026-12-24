@@ -35,6 +35,14 @@ describe('prepareCursorImportOnDisk history floor', () => {
         expect(output.copied).toBe(false)
     })
 
+    it('refuses a resume-time upgrade at once when an ACP copy exists', () => {
+        const runner = RUNNER.replace("'.cursor', 'chats', 'abc123', uuid", "'.cursor', 'acp-sessions', uuid").replace('minBlobCount: 100', 'minBlobCount: 0')
+        const result = spawnSync('bun', ['-e', runner], { cwd: import.meta.dirname, encoding: 'utf-8' })
+        if (result.status !== 0) throw new Error(result.stderr)
+        const output = JSON.parse(result.stdout.trim().split('\n').filter(Boolean).pop() ?? '{}')
+        expect(output.out).toMatchObject({ success: false, reason: 'target_already_exists' })
+    })
+
     it('refuses a legacy store whose blobs cannot be counted', () => {
         const runner = RUNNER.replace('CREATE TABLE blobs', 'CREATE TABLE other').replace(/^.*INSERT INTO blobs.*$/m, '')
         const result = spawnSync('bun', ['-e', runner], { cwd: import.meta.dirname, encoding: 'utf-8' })
