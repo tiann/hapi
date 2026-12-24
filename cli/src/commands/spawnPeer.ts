@@ -58,7 +58,7 @@ ${chalk.bold('Options:')}
   --effort LEVEL          Effort override (flavor-dependent; e.g. claude high)
   --session-type TYPE     simple | worktree (default: simple; worktree creates a new tree from PATH,
                           which must be a git repository)
-  --permission-mode MODE  Optional; omit = hub/stock default (yolo). Pass to tighten or when named; not cloned from parent.
+  --permission-mode MODE  Optional; omit = hub/stock default (yolo; Pi: default). Pass to tighten or when named; not cloned from parent.
                           yolo selects the agent's own auto-approve mode; always omit the mode for dsh.
                           Other modes differ per agent
   --wait SECONDS          Active/verify timeout (default 60, or HAPI_WAIT_ACTIVE_SECS)
