@@ -32,6 +32,7 @@ import {
     applyCursorAcpMode,
     applyCursorAcpModel,
     isCursorAutoReviewMode,
+    isSameCursorAcpMode,
     resolveCursorModeAfterPlanApproval,
     wireIdForCursorSessionState
 } from './utils/cursorModeConfig';
@@ -2314,14 +2315,15 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         session.applyPermissionMode = async (mode: PermissionMode) => {
             const backend = this.backend;
             const acpSessionId = this.acpSessionId;
+            const previousMode = session.getPermissionMode() as PermissionMode;
             // ACP holds mode writes until the turn and its steers end, past the hub's RPC timeout.
-            if (!backend || !acpSessionId || this.promptInFlight || this.softSteerOutstanding()
+            // Without a change of Cursor's own mode there is nothing to refuse, so leaving YOLO always works.
+            if (isSameCursorAcpMode(previousMode, mode) || !backend || !acpSessionId || this.promptInFlight || this.softSteerOutstanding()
                 || this.acpRelaunchPromise || this.pickerModePending) {
                 session.setPermissionMode(mode);
                 return;
             }
             // Recorded before Cursor answers, so prompts and approvals meanwhile follow the picked mode.
-            const previousMode = session.getPermissionMode() as PermissionMode;
             const change = ++this.modeChanges;
             previousSetPermissionMode(mode);
             this.pickerModePending = true;

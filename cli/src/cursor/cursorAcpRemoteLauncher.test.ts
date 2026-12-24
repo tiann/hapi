@@ -3925,6 +3925,14 @@ describe('cursorAcpRemoteLauncher', () => {
         await expect(refused).rejects.toThrow('Cursor did not accept plan mode');
         expect(session.getPermissionMode()).toBe('default');
 
+        // YOLO and Default are the same native mode, so Cursor cannot keep YOLO on.
+        await session.applyPermissionMode('yolo');
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockRejectedValueOnce(new Error('rejected'));
+        await session.applyPermissionMode('default');
+        expect(session.getPermissionMode()).toBe('default');
+        await vi.waitFor(() => expect(backend.setMode).toHaveBeenCalledTimes(2));
+
         // Two clients pick the same mode: the first is refused, the second is accepted.
         backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
         backend.setMode.mockRejectedValueOnce(new Error('rejected'));

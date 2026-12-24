@@ -27,6 +27,14 @@ export function resolveCursorModeAfterPlanApproval(
     return mode;
 }
 
+/** YOLO, Default and Auto-review differ only in HAPI's approvals, not in Cursor's own mode. */
+export function isSameCursorAcpMode(
+    a: PermissionModeOf<typeof Flavors.cursor> | undefined,
+    b: PermissionModeOf<typeof Flavors.cursor> | undefined
+): boolean {
+    return toCursorAcpMode(a) === toCursorAcpMode(b);
+}
+
 /** True when HAPI permission mode should spawn/toggle Cursor Auto-review. */
 export function isCursorAutoReviewMode(mode: PermissionModeOf<typeof Flavors.cursor> | undefined): boolean {
     return mode === 'autoReview';
