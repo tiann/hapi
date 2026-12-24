@@ -759,7 +759,7 @@ describe('jumping to an outline entry', () => {
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
         await flush()
-        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500', expect.objectContaining({ isCurrent: expect.any(Function) }))
         expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
 
         // A live update while the context is loading must not release the jump.
@@ -844,7 +844,7 @@ describe('jumping to an outline entry', () => {
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
         await flush()
-        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500', expect.objectContaining({ isCurrent: expect.any(Function) }))
         thread.update({ isLoadingMoreMessages: true })
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
@@ -871,7 +871,7 @@ describe('jumping to an outline entry', () => {
         thread.onLoadMessageContext.mockImplementationOnce(() => new Promise((resolve) => { searchContextLoaded = resolve }))
         thread.update({ initialTargetMessageId: 'm-500' })
         await flush()
-        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500', expect.objectContaining({ isCurrent: expect.any(Function) }))
         thread.update({ isLoadingMoreMessages: true })
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
@@ -905,7 +905,7 @@ describe('jumping to an outline entry', () => {
         thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
         thread.update({ initialTargetMessageId: 'm-500' })
         await flush()
-        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500', expect.objectContaining({ isCurrent: expect.any(Function) }))
         expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m-600/ }))
@@ -916,7 +916,7 @@ describe('jumping to an outline entry', () => {
         thread.update({ isLoadingMoreMessages: true })
         await settle(200)
         expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(2)
-        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-600')
+        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-600', expect.objectContaining({ isCurrent: expect.any(Function) }))
         expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
 
         // Once the entry's context is rendered, the locating status clears.
@@ -936,7 +936,7 @@ describe('jumping to an outline entry', () => {
             onSearchTargetDismissed
         })
         await settle(2_000)
-        expect(thread.onLoadMessageContext).toHaveBeenCalledWith('m3')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledWith('m3', expect.objectContaining({ isCurrent: expect.any(Function) }))
         expect(thread.queryByTestId('search-target-status')).toBeNull()
 
         fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
@@ -983,7 +983,7 @@ describe('jumping to an outline entry', () => {
         thread.update({ hasMoreNewerMessages: true }, rows(-9, 10))
         await settle(200)
         await settle(3_000)
-        expect(thread.onLoadMessageContext.mock.calls).toEqual([['m14']])
+        expect(thread.onLoadMessageContext.mock.calls).toEqual([['m14', expect.objectContaining({ isCurrent: expect.any(Function) })]])
         expect(thread.topRow()).toBe('m14')
         expect(thread.queryByTestId('search-target-status')).toBeNull()
     })
@@ -1037,7 +1037,7 @@ describe('jumping to an outline entry', () => {
 
         thread.update({}, rows(-520, -480))
         await settle(200)
-        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m14')
+        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m14', expect.objectContaining({ isCurrent: expect.any(Function) }))
         thread.update({}, rows(8, 28))
         await act(async () => { finish[1]!(true) })
         await settle(10_000)
@@ -1101,7 +1101,7 @@ describe('jumping to an outline entry', () => {
 
         thread.update({}, rows(-3, 20))
         await settle(200)
-        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-5')
+        expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-5', expect.objectContaining({ isCurrent: expect.any(Function) }))
 
         // The entry's context still holds the search hit further down.
         thread.update({}, rows(-25, 15))
@@ -1255,7 +1255,10 @@ describe('jumping to an outline entry', () => {
         await act(async () => { finish[0]!(false) })
         await act(async () => { finish[1]!(true) })
         await settle(10_000)
-        expect(thread.onLoadMessageContext.mock.calls).toEqual([['m-500'], ['m10']])
+        expect(thread.onLoadMessageContext.mock.calls).toEqual([
+            ['m-500', expect.objectContaining({ isCurrent: expect.any(Function) })],
+            ['m10', expect.objectContaining({ isCurrent: expect.any(Function) })]
+        ])
         expect(thread.topRow()).toBe('m8')
     })
 
@@ -1301,6 +1304,71 @@ describe('jumping to an outline entry', () => {
         await settle(20_000)
         expect(thread.onViewModeChange).not.toHaveBeenCalled()
     })
+
+    it('marks an outline context load stale when another entry is clicked', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500'), item('m14')] })
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        const options = thread.onLoadMessageContext.mock.calls[0]![1]
+        expect(options?.isCurrent?.()).toBe(true)
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        expect(options?.isCurrent?.()).toBe(false)
+        await settle(200)
+        await act(async () => { contextLoaded(true) })
+        await settle(200)
+        expect(thread.topRow()).toBe('m14')
+    })
+
+    it('marks an outline context load stale when the latest-message button is used', async () => {
+        const onJumpToTail = vi.fn()
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500')], onJumpToTail })
+        thread.scrollTo(700)
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        const options = thread.onLoadMessageContext.mock.calls[0]![1]
+        expect(options?.isCurrent?.()).toBe(true)
+
+        fireEvent.click(thread.getByRole('button', { name: /scroll to bottom/i }))
+        await flush()
+        expect(options?.isCurrent?.()).toBe(false)
+        await act(async () => { contextLoaded(false) })
+        await settle(3_000)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+    })
+
+    it('marks a search context load stale when an outline click ends the search', async () => {
+        const onInitialTargetConsumed = vi.fn()
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m14')],
+            onInitialTargetConsumed,
+            onSearchTargetDismissed
+        })
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+        thread.update({ initialTargetMessageId: 'm-500' })
+
+        await flush()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+        const options = thread.onLoadMessageContext.mock.calls[0]![1]
+        expect(options?.isCurrent?.()).toBe(true)
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        expect(options?.isCurrent?.()).toBe(false)
+        await settle(200)
+        await act(async () => { contextLoaded(false) })
+        await settle(3_000)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+        expect(thread.topRow()).toBe('m14')
+    })
 })
 
 describe('jumping to a search hit while a forward page is in flight', () => {
@@ -1329,7 +1397,7 @@ describe('jumping to a search hit while a forward page is in flight', () => {
         // A search-target jump starts while the page is in flight.
         thread.update({ initialTargetMessageId: 'm2' })
         await flush()
-        expect(thread.onLoadMessageContext).toHaveBeenCalledWith('m2')
+        expect(thread.onLoadMessageContext).toHaveBeenCalledWith('m2', expect.objectContaining({ isCurrent: expect.any(Function) }))
 
         // The search context replaces the window; the reader's previous row
         // survives inside it, ten rows further down.

@@ -1777,8 +1777,10 @@ export async function fetchOlderMessages(
 export async function loadMessageContext(
     api: ApiClient,
     sessionId: string,
-    messageId: string
+    messageId: string,
+    options: { isCurrent?: () => boolean } = {}
 ): Promise<boolean> {
+    const isCurrent = options.isCurrent ?? (() => true)
     // HappyThread may call this from a child layout effect. Yield to the next
     // task so the parent useMessages layout effect can register the initial
     // tail sync before we inspect the window and start a competing context
@@ -1791,6 +1793,9 @@ export async function loadMessageContext(
             await waitForTailSyncDrain(sessionId, activeTailSync, activeTailSync.running)
         }
         initial = getState(sessionId)
+    }
+    if (!isCurrent()) {
+        return false
     }
     if (initial.isSyncingTail || initial.isLoadingMore) {
         return false
@@ -1814,6 +1819,9 @@ export async function loadMessageContext(
         if (!response) {
             updateState(sessionId, (previous) => {
                 if (previous.olderGeneration !== generation) return previous
+                if (!isCurrent()) {
+                    return buildState(previous, { isLoadingMore: false })
+                }
                 return buildState(previous, {
                     // The cached window may predate appends or a rewind. Force
                     // the next tail sync to replace it instead of leaving a
@@ -1830,6 +1838,9 @@ export async function loadMessageContext(
         if (!retained.some((message) => message.id === response.targetMessageId)) {
             updateState(sessionId, (previous) => {
                 if (previous.olderGeneration !== generation) return previous
+                if (!isCurrent()) {
+                    return buildState(previous, { isLoadingMore: false })
+                }
                 return buildState(previous, {
                     requiresLatestReset: previous.messages.length > 0 || previous.requiresLatestReset,
                     isLoadingMore: false,
@@ -1842,6 +1853,9 @@ export async function loadMessageContext(
         let applied = false
         updateState(sessionId, (previous) => {
             if (previous.olderGeneration !== generation) return previous
+            if (!isCurrent()) {
+                return buildState(previous, { isLoadingMore: false })
+            }
 
             const preservedLocalMessages = previous.messages.filter((message) => (
                 optimisticMessage(message) || isQueuedForInvocation(message)
@@ -1901,6 +1915,9 @@ export async function loadMessageContext(
         }
         updateState(sessionId, (previous) => {
             if (previous.olderGeneration !== generation) return previous
+            if (!isCurrent()) {
+                return buildState(previous, { isLoadingMore: false })
+            }
             return buildState(previous, {
                 isLoadingMore: false,
                 warning: error instanceof Error ? error.message : 'Failed to load the searched message'

@@ -67,7 +67,7 @@ export function useMessages(
     tailRevision: number
     loadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
     loadNewer: (resolvePreserveMessageId?: () => string | null) => Promise<NewerLoadOutcome>
-    loadMessageContext: (messageId: string) => Promise<boolean>
+    loadMessageContext: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     cancelLoadMore: () => void
     refetch: () => Promise<void>
     setViewMode: (mode: MessageViewMode) => void
@@ -145,9 +145,12 @@ export function useMessages(
         }
     }, [sessionId])
 
-    const loadMessageContextForSession = useCallback(async (messageId: string) => {
+    const loadMessageContextForSession = useCallback(async (
+        messageId: string,
+        loadOptions?: { isCurrent?: () => boolean }
+    ) => {
         if (!api || !sessionId) return false
-        const loaded = await loadMessageContext(api, sessionId, messageId)
+        const loaded = await loadMessageContext(api, sessionId, messageId, loadOptions)
         // Background resyncs would replace the context with the latest page.
         // Returning to the tail or leaving the session releases the lock.
         if (loaded && mountedSessionRef.current === sessionId) {

@@ -906,7 +906,7 @@ export function HappyThread(props: {
     initialTargetMessageQuery?: string
     targetHighlightKind?: 'search' | 'pending-request'
     searchRequestId?: number
-    onLoadMessageContext?: (messageId: string) => Promise<boolean>
+    onLoadMessageContext?: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     onInitialTargetConsumed?: () => void
     onSearchTargetDismissed?: () => void
 }) {
@@ -2398,7 +2398,9 @@ export function HappyThread(props: {
         jump.phase = 'loading'
         setIsLocatingSearchTarget(true)
         const searchRequestId = props.searchRequestId
-        void props.onLoadMessageContext(targetMessageId).then((loaded) => {
+        void props.onLoadMessageContext(targetMessageId, {
+            isCurrent: () => searchTargetJumpRef.current === jump && jump.phase === 'loading'
+        }).then((loaded) => {
             const current = searchTargetJumpRef.current
             if (!current || current.messageId !== targetMessageId || current.requestId !== searchRequestId) return
             // An outline selection ends this jump by marking it complete; its
@@ -2886,7 +2888,7 @@ export function HappyThread(props: {
             // The applied page may already have brought the target in.
             if (findTarget()) break
             onViewModeChangeRef.current('history')
-            const loaded = await props.onLoadMessageContext(messageId).catch(() => false)
+            const loaded = await props.onLoadMessageContext(messageId, { isCurrent }).catch(() => false)
             if (!isCurrent()) return
             if (loaded) {
                 await waitUntil(() => findTarget() !== null)

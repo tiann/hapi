@@ -3179,6 +3179,149 @@ describe('search-target message context', () => {
             viewMode: 'tail'
         })
     })
+
+    it('drops a context load whose isCurrent turns false while it waits for a tail sync', async () => {
+        const id = sessionId('search-context-replaced-during-tail-wait')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const tailResponse = deferred<MessagesResponse>()
+        const getMessages = vi.fn(async () => await tailResponse.promise)
+        const getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        const api = createApi(getMessages, getMessageContext)
+
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(true))
+        let current = true
+        const loading = loadMessageContext(api, id, 'target', { isCurrent: () => current })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        current = false
+        tailResponse.resolve(latestResponse([latest], { epoch: 7 }))
+        await syncing
+        const afterSync = getMessageWindowState(id)
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageContext).not.toHaveBeenCalled()
+        expect(getMessageWindowState(id).messages).toEqual(afterSync.messages)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the window when its context load is replaced while the request is pending', async () => {
+        const id = sessionId('search-context-replaced-during-request')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const before = makeAgentMessage({ id: 'before', seq: 39, at: 39_000 })
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const pending = deferred<MessageContextResponse>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+        expect(beforeState.requiresLatestReset).toBe(false)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'target', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'target'))
+        current = false
+        pending.resolve(contextResponse([before, target], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 39_000,
+            nextBeforeSeq: 39,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the reset boundary when a missing-target response belongs to a replaced load', async () => {
+        const id = sessionId('search-context-replaced-missing-target')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const pending = deferred<MessageContextResponse | null>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+        expect(beforeState.requiresLatestReset).toBe(false)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'missing', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'missing'))
+        current = false
+        pending.resolve(contextResponse([latest], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 100_000,
+            nextBeforeSeq: 100,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'missing'
+        }))
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the reset boundary and warning clear for a replaced null response', async () => {
+        const id = sessionId('search-context-replaced-null-response')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const pending = deferred<MessageContextResponse | null>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+        expect(beforeState.requiresLatestReset).toBe(false)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'missing', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'missing'))
+        current = false
+        pending.resolve(null)
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
+
+    it('keeps the warning clear when a replaced context request fails', async () => {
+        const id = sessionId('search-context-replaced-error')
+        const latest = makeAgentMessage({ id: 'latest', seq: 100, at: 100_000 })
+        const pending = deferred<MessageContextResponse | null>()
+        const getMessageContext = vi.fn(async () => await pending.promise)
+        const api = createApi(vi.fn(async () => latestResponse([latest], { epoch: 7 })), getMessageContext)
+        await syncTailMessages(api, id)
+        const beforeState = getMessageWindowState(id)
+
+        let current = true
+        const loading = loadMessageContext(api, id, 'target', { isCurrent: () => current })
+        await vi.waitFor(() => expect(getMessageContext).toHaveBeenCalledWith(id, 'target'))
+        current = false
+        pending.reject(new Error('offline'))
+
+        await expect(loading).resolves.toBe(false)
+        expect(getMessageWindowState(id).messages).toEqual(beforeState.messages)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).warning).toBeNull()
+    })
 })
 
 describe('optimistic and queued-message operations', () => {
