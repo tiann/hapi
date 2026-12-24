@@ -235,46 +235,10 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
         if (wasStored) {
+            // No live event: clients would merge this older row into whatever
+            // range is open. The epoch bump refreshes it on their next sync.
             if (localId && legacyGeneratedImageId) {
-                const reconciled = store.messages.reconcileLegacyGeneratedImageMessage(
-                    sid,
-                    localId,
-                    content,
-                    legacyGeneratedImageId
-                )
-                if (reconciled) {
-                    const update = {
-                        id: randomUUID(),
-                        seq: reconciled.seq,
-                        createdAt: Date.now(),
-                        body: {
-                            t: 'new-message' as const,
-                            sid,
-                            message: {
-                                id: reconciled.id,
-                                seq: reconciled.seq,
-                                createdAt: reconciled.createdAt,
-                                localId: reconciled.localId,
-                                content: reconciled.content
-                            }
-                        }
-                    }
-                    socket.to(`session:${sid}`).emit('update', update)
-                    onWebappEvent?.({
-                        type: 'message-received',
-                        sessionId: sid,
-                        message: {
-                            id: reconciled.id,
-                            seq: reconciled.seq,
-                            localId: reconciled.localId,
-                            content: reconciled.content,
-                            createdAt: reconciled.createdAt,
-                            receivedAt: reconciled.receivedAt,
-                            invokedAt: reconciled.invokedAt,
-                            ...(reconciled.contentRevision ? { contentRevision: reconciled.contentRevision } : {})
-                        }
-                    })
-                }
+                store.messages.reconcileLegacyGeneratedImageMessage(sid, localId, content, legacyGeneratedImageId)
             }
             return
         }
@@ -679,6 +643,24 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // The row is held for Retry/Cancel; nothing can confirm the steer anymore.
         forgetSteerSentAt(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
+    })
+
+    socket.on('generated-image-id', (
+        data: { sid: string; localId: string },
+        ack?: (response: { ok: true; imageId: string | null } | { ok: false }) => void
+    ) => {
+        if (typeof ack !== 'function') return
+        if (!data || typeof data.sid !== 'string' || typeof data.localId !== 'string') {
+            ack({ ok: false })
+            return
+        }
+        const sessionAccess = resolveSessionAccess(data.sid)
+        if (!sessionAccess.ok) {
+            emitAccessError('session', data.sid, sessionAccess.reason)
+            ack({ ok: false })
+            return
+        }
+        ack({ ok: true, imageId: store.messages.getGeneratedImageId(data.sid, data.localId) })
     })
 
     socket.on('messages-steer-state', (

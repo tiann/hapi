@@ -19,6 +19,19 @@ import {
 } from '@/modules/common/generatedImages';
 import { configuration } from '@/configuration';
 
+/** Stores image rows the way the hub does: first write wins, legacy IDs migrate by compare-and-swap. */
+function imageHub(sessionId: string, rows = new Map<string, string>()) {
+    const send = vi.fn((body: any, localId: string, options?: { legacyGeneratedImageId?: string }) => {
+        const stored = rows.get(localId);
+        if (stored === undefined || stored === options?.legacyGeneratedImageId) rows.set(localId, body.imageId);
+    });
+    const session = {
+        sessionId, getMetadata: () => ({}), sendAgentMessage: send,
+        getStoredGeneratedImageId: async (localId: string) => rows.get(localId) ?? null
+    } as unknown as ApiSessionClient;
+    return { rows, send, session };
+}
+
 describe('shared history projection', () => {
     it('folds backlog and repeated reconnects into one metadata write while preserving fork points', async () => {
         let metadata: Metadata = { path: '/tmp', host: 'fixture' };
@@ -130,8 +143,7 @@ describe('shared history projection', () => {
             configuration._setCliApiToken('shared-projection-test');
             resetGeneratedMediaSessionForTesting();
             setGeneratedMediaSession('first-session');
-            const send = vi.fn();
-            const session = { sessionId: 'first-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { send, session } = imageHub('first-session');
             const projection = new SharedCodexProjection(session, 'thread', async () => {});
             setGeneratedMediaSession('second-session');
             const path = join(directory, 'image.png');
@@ -169,10 +181,11 @@ describe('shared history projection', () => {
             const path = join(directory, 'shot.png');
             await writeFile(path, originalBytes);
 
-            const send = vi.fn();
-            const session = { sessionId: 'upgrade-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { rows, send, session } = imageHub('upgrade-session');
             const projection = new SharedCodexProjection(session, 'thread-1', async () => {});
             const item = { type: 'imageView', id: 'view-legacy', path };
+            const rowId = 'codex:thread-1:turn-1:view-legacy:viewed_image';
+            rows.set(rowId, createHash('sha256').update('thread-1:turn-1:view-legacy:viewed_image').digest('hex'));
             await projection.history({ turns: [{ id: 'turn-1', status: 'completed', items: [item] }] });
 
             const key = 'turn-1:view-legacy:viewed_image';
@@ -185,22 +198,24 @@ describe('shared history projection', () => {
             expect(await resolveGeneratedImage(legacyId, 'upgrade-session')).toBeNull();
             expect((await resolveGeneratedImage(expectedContentId, 'upgrade-session'))?.content).toEqual(originalBytes);
 
-            // Simulate cache eviction and source file edit; replay must not overwrite either ID.
+            expect(rows.get(rowId)).toBe(expectedContentId);
+
+            // Cache loss plus an edited source: the hub keeps its ID, so nothing new is admitted.
             await flushGeneratedImageDiskWritesForTesting();
             clearGeneratedImages();
-            resetGeneratedImageMemoryCacheForTesting();
             await writeFile(path, changedBytes);
             projection.reset();
             send.mockClear();
-
             await projection.history({ turns: [{ id: 'turn-1', status: 'completed', items: [item] }] });
             const changedContentId = createHash('sha256').update(legacyId).update(changedBytes).digest('hex');
-            expect(changedContentId).not.toBe(expectedContentId);
-            expect(send.mock.calls[0]?.[0]).toMatchObject({ type: 'generated-image', imageId: changedContentId });
-            expect(send.mock.calls[0]?.[2]).toEqual({ legacyGeneratedImageId: legacyId });
-            expect(await resolveGeneratedImage(legacyId, 'upgrade-session')).toBeNull();
-            expect(await resolveGeneratedImage(expectedContentId, 'upgrade-session')).toBeNull();
-            expect((await resolveGeneratedImage(changedContentId, 'upgrade-session'))?.content).toEqual(changedBytes);
+            expect(send).not.toHaveBeenCalled();
+            expect(await resolveGeneratedImage(changedContentId, 'upgrade-session')).toBeNull();
+
+            // The original bytes can still be restored under the published ID.
+            await writeFile(path, originalBytes);
+            await projection.history({ turns: [{ id: 'turn-1', status: 'completed', items: [item] }] });
+            expect(send.mock.calls[0]?.[0]).toMatchObject({ imageId: expectedContentId });
+            expect((await resolveGeneratedImage(expectedContentId, 'upgrade-session'))?.content).toEqual(originalBytes);
         } finally {
             clearGeneratedImages();
             await flushGeneratedImageDiskWritesForTesting();
@@ -227,8 +242,7 @@ describe('shared history projection', () => {
             await writeFile(path, pngBytes);
             await writeFile(blockedCacheFile, 'not-a-directory');
 
-            const send = vi.fn();
-            const session = { sessionId: 'persist-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { send, session } = imageHub('persist-session');
             const projection = new SharedCodexProjection(session, 'thread-persist', async () => {});
             const item = { type: 'imageView', id: 'view-persist', path };
             const key = 'turn-1:view-persist:viewed_image';
@@ -276,8 +290,7 @@ describe('shared history projection', () => {
             const path = join(directory, 'live.png');
             await writeFile(path, originalBytes);
 
-            const send = vi.fn();
-            const session = { sessionId: 'replay-pin-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { rows, send, session } = imageHub('replay-pin-session');
             const projection = new SharedCodexProjection(session, 'thread-pin', async () => {});
             const item = { type: 'imageView', id: 'view-pin', path };
             const key = 'turn-1:view-pin:viewed_image';
@@ -304,8 +317,7 @@ describe('shared history projection', () => {
             // Simulate process restart (empty memory cache + brand new projection) with rewritten source file.
             await flushGeneratedImageDiskWritesForTesting();
             resetGeneratedImageMemoryCacheForTesting();
-            const restartedSend = vi.fn();
-            const restartedSession = { sessionId: 'replay-pin-session', getMetadata: () => ({}), sendAgentMessage: restartedSend } as unknown as ApiSessionClient;
+            const { send: restartedSend, session: restartedSession } = imageHub('replay-pin-session', rows);
             const restartedProjection = new SharedCodexProjection(restartedSession, 'thread-pin', async () => {});
             for (let i = 10; i <= 12; i++) {
                 const updated = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 100 + i]);
@@ -343,8 +355,7 @@ describe('shared history projection', () => {
             const originalBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
             const path = join(directory, 'shot.png');
             await writeFile(path, originalBytes);
-            const send = vi.fn();
-            const session = { sessionId: 'evicted-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { send, session } = imageHub('evicted-session');
             const history = { turns: [{ id: 'turn-1', status: 'completed', items: [{ type: 'imageView', id: 'view-1', path }] }] };
             const cacheDir = join(directory, 'generated-media');
             const snapshots = async () => (await readdir(cacheDir)).filter(name => name.endsWith('.bin'));
@@ -354,14 +365,11 @@ describe('shared history projection', () => {
             const published = await snapshots();
             expect(published).toHaveLength(1);
 
-            // Disk pruning evicts the snapshot but leaves its small ref; the CLI then restarts.
-            const evict = async () => {
-                for (const name of await readdir(cacheDir)) {
-                    if (/\.(?:bin|json)$/.test(name)) await rm(join(cacheDir, name));
-                }
-                resetGeneratedImageMemoryCacheForTesting();
-            };
-            await evict();
+            // Disk pruning evicts the snapshot; the CLI then restarts.
+            for (const name of await readdir(cacheDir)) {
+                if (/\.(?:bin|json)$/.test(name)) await rm(join(cacheDir, name));
+            }
+            resetGeneratedImageMemoryCacheForTesting();
             await writeFile(path, Buffer.concat([originalBytes, Buffer.from([2])]));
             send.mockClear();
             const restarted = new SharedCodexProjection(session, 'thread', async () => {});
@@ -399,8 +407,10 @@ describe('shared history projection', () => {
             const blocked = join(directory, 'blocked');
             await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
             await writeFile(blocked, 'not-a-directory');
-            const send = vi.fn();
-            const session = { sessionId: 'retry-session', getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { rows, send, session } = imageHub('retry-session');
+            const rowId = 'codex:thread:turn-1:view-1:viewed_image';
+            const legacyId = createHash('sha256').update('thread:turn-1:view-1:viewed_image').digest('hex');
+            rows.set(rowId, legacyId);
             const projection = new SharedCodexProjection(session, 'thread', async () => {});
             const history = { turns: [{ id: 'turn-1', status: 'completed', items: [{ type: 'imageView', id: 'view-1', path }] }] };
 
@@ -417,9 +427,8 @@ describe('shared history projection', () => {
             expect(send).toHaveBeenCalledTimes(2);
             expect(send.mock.calls[1]?.[0]).toEqual(send.mock.calls[0]?.[0]);
             expect(send.mock.calls[1]?.[1]).toBe(send.mock.calls[0]?.[1]);
-            expect(send.mock.calls[1]?.[2]).toEqual({
-                legacyGeneratedImageId: createHash('sha256').update('thread:turn-1:view-1:viewed_image').digest('hex')
-            });
+            expect(send.mock.calls[1]?.[2]).toEqual({ legacyGeneratedImageId: legacyId });
+            expect(rows.get(rowId)).toBe(send.mock.calls[0]?.[0]?.imageId);
             resetGeneratedImageMemoryCacheForTesting();
             expect(await resolveGeneratedImage(send.mock.calls[1]?.[0]?.imageId, 'retry-session')).not.toBeNull();
 
@@ -597,8 +606,7 @@ describe('shared history projection', () => {
         try {
             const path = join(dir, 'shot.png');
             await writeFile(path, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
-            const send = vi.fn();
-            const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
+            const { send, session } = imageHub('view-session');
             const projection = new SharedCodexProjection(session, 'thread', async () => {});
             const item = { id: 'exec-view', type: 'imageView', path };
             await projection.notification('item/started', { threadId: 'thread', turnId: 'turn', item });

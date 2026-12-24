@@ -360,6 +360,14 @@ function extractGeneratedImageLocation(value: unknown): GeneratedImageLocation |
     return null
 }
 
+/** The image ID a stored generated-image row references; null when there is no such row. */
+export function getGeneratedImageId(db: Database, sessionId: string, localId: string): string | null {
+    const row = prepareCached(db,
+        'SELECT content FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+    ).get(sessionId, localId) as Pick<DbMessageRow, 'content'> | undefined
+    return row ? extractGeneratedImageLocation(decodeMessageContent(row.content))?.imageId ?? null : null
+}
+
 /**
  * Reconcile a pre-PR Codex generated-image transcript row whose stored imageId
  * is still the legacy memory-only ID (`sha256(threadId:key)`), updating only

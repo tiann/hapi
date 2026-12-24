@@ -6,8 +6,6 @@ import type { Metadata } from '@/api/types';
 import { normalizeSessionDisplayTitle } from '@/agent/sessionDisplayRename';
 import {
     ensureGeneratedImagePersisted,
-    readPublishedGeneratedImageId,
-    recordPublishedGeneratedImageRef,
     registerGeneratedImageFromPath,
     resolveGeneratedImage,
 } from '@/modules/common/generatedImages';
@@ -177,10 +175,10 @@ export class SharedCodexProjection {
         if (this.emitted.has(args.key) && !unpersistedId) return;
         const sessionId = this.session.sessionId;
         const legacyId = createHash('sha256').update(`${this.threadId}:${args.key}`).digest('hex');
-        const recordedId = await readPublishedGeneratedImageId(legacyId, sessionId);
+        const storedId = await this.session.getStoredGeneratedImageId(`codex:${this.threadId}:${args.key}`);
         // The hub never rebinds a published content-addressed ID, so changed
         // source bytes could only waste cache space other images still need.
-        const publishedId = recordedId ?? unpersistedId;
+        const publishedId = storedId && storedId !== legacyId ? storedId : unpersistedId;
         const image = (publishedId ? await resolveGeneratedImage(publishedId, sessionId) : null)
             ?? await registerGeneratedImageFromPath({
                 path: args.path,
@@ -193,7 +191,6 @@ export class SharedCodexProjection {
         if (!image) return;
         const shouldMigrate = image.id !== legacyId;
         const persisted = shouldMigrate && await ensureGeneratedImagePersisted(image.id, sessionId);
-        if (persisted && !recordedId) await recordPublishedGeneratedImageRef(legacyId, image.id, sessionId);
         if (shouldMigrate && !persisted) {
             this.unpersistedImages.set(args.key, image.id);
             if (this.emitted.has(args.key)) return;

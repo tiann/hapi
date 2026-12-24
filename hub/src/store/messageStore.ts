@@ -8,6 +8,7 @@ import type { StoredMessage } from './types'
 import {
     addMessage,
     upsertToolCallMessage,
+    getGeneratedImageId,
     reconcileLegacyGeneratedImageMessage,
     getLiveToolWork,
     syncNativeQueuedMessage,
@@ -103,6 +104,10 @@ export class MessageStore {
 
     upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
         return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    }
+
+    getGeneratedImageId(sessionId: string, localId: string): string | null {
+        return getGeneratedImageId(this.db, sessionId, localId)
     }
 
     reconcileLegacyGeneratedImageMessage(

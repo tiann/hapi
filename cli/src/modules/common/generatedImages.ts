@@ -77,9 +77,6 @@ const MAX_GENERATED_IMAGE_COUNT = 100
 const MAX_GENERATED_IMAGE_DISK_COUNT = 200
 const MAX_GENERATED_IMAGE_DISK_BYTES = 256 * 1024 * 1024
 const MAX_GENERATED_IMAGE_META_BYTES = 64 * 1024
-// Refs are ~200 bytes and must outlive the snapshots they pin.
-const MAX_GENERATED_IMAGE_REF_COUNT = 4_096
-const MAX_GENERATED_IMAGE_REF_BYTES = 4 * 1024
 const MAX_PENDING_SNAPSHOT_COUNT = 32
 const MAX_PENDING_SNAPSHOT_BYTES = MAX_GENERATED_IMAGE_TOTAL_BYTES
 const DEFAULT_DISK_WRITE_FLUSH_TIMEOUT_MS = 2_000
@@ -91,12 +88,6 @@ type PersistedGeneratedImageMeta = {
     fileName: string
     mimeType: string
     createdAt: number
-}
-
-type PersistedGeneratedImageRef = {
-    legacyId: string
-    imageId: string
-    updatedAt: number
 }
 
 /** Decode inline media base64 only after a cheap length gate (avoids huge Buffer allocations). */
@@ -273,12 +264,15 @@ export async function createGeneratedMediaCachePathMatcher(): Promise<(targetPat
 async function ensurePrivateCacheDir(cacheDir: string): Promise<void> {
     await mkdir(cacheDir, { recursive: true, mode: 0o700 })
     if (process.platform !== 'win32') await chmod(cacheDir, 0o700)
-    const markerPath = join(cacheDir, GENERATED_MEDIA_CACHE_MARKER)
-    try {
-        await writeFile(markerPath, 'hapi-generated-media-cache\n', { flag: 'wx', mode: 0o600 })
-        if (process.platform !== 'win32') await chmod(markerPath, 0o600)
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    // The ignore rule keeps a cache inside a Git worktree out of commits.
+    for (const [name, content] of [[GENERATED_MEDIA_CACHE_MARKER, 'hapi-generated-media-cache\n'], ['.gitignore', '*\n']]) {
+        const path = join(cacheDir, name)
+        try {
+            await writeFile(path, content, { flag: 'wx', mode: 0o600 })
+            if (process.platform !== 'win32') await chmod(path, 0o600)
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
     }
 }
 
@@ -298,12 +292,11 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
     if (generation !== cacheGeneration) return
     const entries = await readdir(cacheDir, { withFileTypes: true }).catch(() => [])
     const snapshots: Array<{ key: string; binPath: string; metaPath: string; size: number; mtimeMs: number }> = []
-    const refPaths: string[] = []
     let totalBytes = 0
 
     for (const entry of entries) {
         if (!entry.isFile()) continue
-        const temporary = /^[a-f0-9]{64}\.(?:bin|json|ref)\.(\d+)\.\d+\.tmp$/.exec(entry.name)
+        const temporary = /^[a-f0-9]{64}\.(?:bin|json)\.(\d+)\.\d+\.tmp$/.exec(entry.name)
         if (temporary) {
             let active = true
             try {
@@ -312,10 +305,6 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
                 active = (error as NodeJS.ErrnoException).code !== 'ESRCH'
             }
             if (!active) await rm(join(cacheDir, entry.name), { force: true }).catch(() => undefined)
-            continue
-        }
-        if (/^[a-f0-9]{64}\.ref$/.test(entry.name)) {
-            refPaths.push(join(cacheDir, entry.name))
             continue
         }
         if (!/^[a-f0-9]{64}\.bin$/.test(entry.name)) continue
@@ -342,24 +331,6 @@ async function pruneDiskCache(cacheDir: string, generation: number): Promise<voi
             writtenDiskFilePaths.delete(snap.metaPath)
             remainingCount -= 1
             totalBytes -= snap.size
-        }
-    }
-
-    if (refPaths.length > MAX_GENERATED_IMAGE_REF_COUNT) {
-        const refs = await Promise.all(refPaths.map(async (refPath) => ({
-            refPath,
-            mtimeMs: (await stat(refPath).catch(() => null))?.mtimeMs ?? 0,
-        })))
-        refs.sort((a, b) => a.mtimeMs - b.mtimeMs)
-        let remainingRefs = refs.length
-        for (const ref of refs) {
-            if (generation !== cacheGeneration) return
-            if (remainingRefs <= MAX_GENERATED_IMAGE_REF_COUNT) {
-                break
-            }
-            await rm(ref.refPath, { force: true }).catch(() => undefined)
-            writtenDiskFilePaths.delete(ref.refPath)
-            remainingRefs -= 1
         }
     }
 }
@@ -780,74 +751,6 @@ export async function ensureGeneratedImagePersisted(
     if (!cached) return false
     scheduleSnapshotWrite(cached, key, sessionId)
     return isPersisted()
-}
-
-function scopedPublishedRefKey(
-    legacyId: string,
-    sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId,
-): string {
-    return scopedMediaKey(`published-ref:${legacyId}`, sessionId)
-}
-
-export async function recordPublishedGeneratedImageRef(
-    legacyId: string,
-    imageId: string,
-    sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId,
-): Promise<boolean> {
-    if (!sessionId || !configuration.cliApiToken || !legacyId || !imageId) return false
-    const generation = cacheGeneration
-    const cacheDir = resolveGeneratedMediaCacheDir()
-    const refPath = join(cacheDir, `${scopedPublishedRefKey(legacyId, sessionId)}.ref`)
-    const payload: PersistedGeneratedImageRef = {
-        legacyId,
-        imageId,
-        updatedAt: Date.now(),
-    }
-    let succeeded = false
-    const task = diskWriteQueue.then(async () => {
-        if (generation !== cacheGeneration) return
-        await ensurePrivateCacheDir(cacheDir)
-        if (generation !== cacheGeneration) return
-        writtenDiskFilePaths.add(refPath)
-        await writeFileAtomic(refPath, JSON.stringify(payload))
-        if (generation !== cacheGeneration) {
-            await rm(refPath, { force: true }).catch(() => undefined)
-            writtenDiskFilePaths.delete(refPath)
-            return
-        }
-        await pruneDiskCache(cacheDir, generation)
-        succeeded = true
-    }).catch(() => undefined)
-    diskWriteQueue = task
-    await task
-    return succeeded
-}
-
-/** The image ID already published for a transcript item, whether or not its snapshot survives. */
-export async function readPublishedGeneratedImageId(
-    legacyId: string,
-    sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId,
-): Promise<string | null> {
-    if (!sessionId || !configuration.cliApiToken) return null
-    const refPath = join(resolveGeneratedMediaCacheDir(), `${scopedPublishedRefKey(legacyId, sessionId)}.ref`)
-    try {
-        const refBytes = await readBoundedRegularFile(refPath, MAX_GENERATED_IMAGE_REF_BYTES)
-        const parsed = JSON.parse(refBytes.toString('utf8')) as Partial<PersistedGeneratedImageRef>
-        if (
-            !parsed
-            || parsed.legacyId !== legacyId
-            || typeof parsed.imageId !== 'string'
-            || parsed.imageId.length === 0
-            || typeof parsed.updatedAt !== 'number'
-        ) {
-            return null
-        }
-        const now = new Date()
-        await utimes(refPath, now, now).catch(() => undefined)
-        return parsed.imageId
-    } catch {
-        return null
-    }
 }
 
 export async function resolveGeneratedImage(id: string, sessionId = hasMultipleMediaSessions ? undefined : generatedMediaSessionId): Promise<GeneratedImageMetadata | null> {

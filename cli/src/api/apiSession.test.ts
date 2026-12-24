@@ -49,7 +49,9 @@ vi.mock('socket.io-client', () => ({
                 listener(...args)
             }
         }
+        let connections = 0
         const triggerConnect = () => {
+            connections += 1
             state.connected = true
             state.trigger('connect')
         }
@@ -60,6 +62,9 @@ vi.mock('socket.io-client', () => ({
         const socket = {
             get connected() {
                 return state.connected
+            },
+            get id() {
+                return state.connected ? `socket-${connections}` : undefined
             },
             on: (event: string, listener: (...args: any[]) => void) => {
                 const listeners = state.listeners.get(event) ?? []
@@ -2202,6 +2207,38 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
         socket.triggerConnect()
         expect(await client.flushMetadata(5_000)).toBe(true)
         expect(emitCalls).toBe(0)
+        client.close()
+    })
+
+    it('looks up stored image IDs and stops asking a hub that does not answer until it reconnects', async () => {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({
+            namespace: 'default',
+            metadata: { path: '/tmp', host: 'h', flavor: 'codex' },
+            metadataVersion: 1
+        }))
+        const socket = socketHarness.sockets[0]!
+        let response: unknown = { ok: true, imageId: 'stored-id' }
+        let lookups = 0
+        socket.emitWithAckImpl = async (event) => {
+            if (event !== 'generated-image-id') return {}
+            lookups += 1
+            if (response instanceof Error) throw response
+            return response
+        }
+
+        expect(await client.getStoredGeneratedImageId('row')).toBe('stored-id')
+        response = { ok: true, imageId: null }
+        expect(await client.getStoredGeneratedImageId('row')).toBeNull()
+        response = new Error('operation has timed out')
+        expect(await client.getStoredGeneratedImageId('row')).toBeUndefined()
+        expect(await client.getStoredGeneratedImageId('row')).toBeUndefined()
+        expect(lookups).toBe(3)
+
+        response = { ok: true, imageId: 'stored-id' }
+        socket.triggerConnect()
+        expect(await client.getStoredGeneratedImageId('row')).toBe('stored-id')
         client.close()
     })
 

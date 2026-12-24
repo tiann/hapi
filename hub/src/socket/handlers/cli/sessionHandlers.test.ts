@@ -1370,8 +1370,18 @@ describe('legacy Codex generated-image reconciliation', () => {
             expect(store.messages.getMessageEpoch(session.id)).toBeGreaterThan(epochBefore)
             expect(store.sessions.getSession(session.id)?.contentRevision).toBe(contentRevisionBefore)
             expect(onAgentProgress.mock.calls.length).toBe(progressCallsBefore)
-            expect(events.filter((event) => event.type === 'message-received')).toHaveLength(2)
-            expect(socket.roomEvents.filter((event) => event.event === 'update')).toHaveLength(2)
+            // The epoch bump refreshes clients; a live event would insert the old row into any open range.
+            expect(events).toHaveLength(0)
+            expect(socket.roomEvents).toHaveLength(0)
+
+            const lookup = (localId: string) => {
+                const ack = mock((_response: unknown) => {})
+                socket.trigger('generated-image-id', { sid: session.id, localId }, ack)
+                return ack.mock.calls[0]?.[0]
+            }
+            expect(lookup(rootLocalId)).toEqual({ ok: true, imageId: contentId1 })
+            expect(lookup(childLocalId)).toEqual({ ok: true, imageId: contentId1 })
+            expect(lookup('missing')).toEqual({ ok: true, imageId: null })
 
             // Subsequent replay after cache eviction + source modification must NOT rebind contentId1 to contentId2.
             events.length = 0
@@ -1394,6 +1404,26 @@ describe('legacy Codex generated-image reconciliation', () => {
             expect((afterSecondReplay[1]!.content as { content: { data: { message: { imageId: string } } } }).content.data.message.imageId).toBe(contentId1)
             expect(events).toHaveLength(0)
             expect(socket.roomEvents).toHaveLength(0)
+        } finally {
+            store.close()
+        }
+    })
+
+    it('does not reveal stored image IDs without session access', () => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession('image-lookup', { path: '/tmp', host: 'h' }, null, 'default')
+            const socket = new FakeSocket()
+            const emitAccessError = mock(() => {})
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store,
+                resolveSessionAccess: () => ({ ok: false, reason: 'access-denied' }),
+                emitAccessError,
+            })
+            const ack = mock((_response: unknown) => {})
+            socket.trigger('generated-image-id', { sid: session.id, localId: 'any' }, ack)
+            expect(ack).toHaveBeenCalledWith({ ok: false })
+            expect(emitAccessError).toHaveBeenCalledTimes(1)
         } finally {
             store.close()
         }
