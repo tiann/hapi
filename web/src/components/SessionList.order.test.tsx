@@ -78,7 +78,7 @@ function renderSessions(rows: Array<{ id: string; path: string; active: boolean;
             </ToastProvider>
         </QueryClientProvider>
     )
-    return () => screen.queryAllByRole('button', { name: /Row \w+/ }).map(row => row.textContent?.match(/Row ([a-zA-Z]+)/)?.[1])
+    return () => screen.queryAllByRole('button', { name: /Row \w+/ }).map(row => row.textContent?.match(/Row ([a-zA-Z]+)/)?.[1]?.replace(/stopped$/, ''))
 }
 
 const MIXED_ROWS = [

@@ -78,7 +78,7 @@ export const PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION =
 export const PEER_REPLY_VIA_PARAM_DESCRIPTION =
     'Where the peer\'s reply is awaited when it finishes its turn. ' +
     '"hub": the hub posts the reply into this session (any agent flavor; survives restarts; needs HAPI_SESSION_ID). ' +
-    '"caller": this session\'s hapi process watches the peer and posts the reply (same as waitForReply; only for agents that report a turn\'s end). ' +
+    '"caller": this session\'s hapi process watches the peer and posts the reply (same as waitForReply; for a peer whose agent does not report a turn\'s end, such as Pi, the hub waits instead). ' +
     'Overrides waitForReply. End your turn after calling; do not poll.'
 
 /** Zod `.describe` for list_peers `includeInactive`. */

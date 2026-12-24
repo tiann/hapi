@@ -193,6 +193,12 @@ describe('NotificationHub', () => {
         await sleep(5)
         expect(channel.readySessions).toHaveLength(1)
 
+        // A queued prompt Pi never started: the hub's own flag expires and sends nothing.
+        update({ ...pi, thinking: true, thinkingConfirmed: false })
+        update({ ...pi, thinking: false, thinkingConfirmed: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+
         // Other flavors post a `ready` row instead; their thinking flag alone sends nothing.
         update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: true })
         update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: false })

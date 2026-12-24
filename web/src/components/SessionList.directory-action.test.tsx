@@ -124,7 +124,11 @@ describe('SessionList directory action', () => {
             />
         )
 
-        fireEvent.click(screen.getByRole('button', { name: 'New session in this directory' }))
+        const newSessionButton = screen.getByRole('button', { name: 'New session in this directory' })
+        // Touch devices have no hover, so the hover-reveal must not be the base state.
+        expect(newSessionButton).toHaveClass('opacity-70')
+        expect(newSessionButton).not.toHaveClass('opacity-0')
+        fireEvent.click(newSessionButton)
 
         expect(onNewSessionInDirectory).toHaveBeenCalledWith({
             machineId: 'machine-1',
@@ -1846,6 +1850,30 @@ describe('SessionList collapse behavior', () => {
         expect(screen.queryByRole('button', { name: /Task 3/ })).toBeNull()
         expect(screen.queryByRole('button', { name: 'Collapse 2' })).toBeNull()
         expect(screen.getByRole('button', { name: 'Expand 2' })).toBeInTheDocument()
+    })
+
+    it('keeps Collapse after expanding a partial batch before an unread tail', async () => {
+        localStorage.setItem('hapi-session-preview-limit', '8')
+        const sessions = Array.from({ length: 17 }, (_, index) => makeSession({
+            id: `session-${index + 1}`,
+            updatedAt: 100 - index,
+            createdAt: 100 - index,
+            active: true,
+            readState: index >= 9 ? { readRevision: 0, manualUnread: true, version: 0 } : undefined,
+            metadata: { path: '/work/hapi', name: `Row ${index + 1}`, flavor: 'pi' },
+        }))
+
+        render(renderSessionList(sessions, null))
+        expect(screen.getByTitle('/work/hapi')).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.queryByRole('button', { name: /Row 9\b/ })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Expand 1' }))
+        await waitFor(() => expect(screen.getByRole('button', { name: /Row 9\b/ })).toBeInTheDocument())
+        expect(screen.queryByRole('button', { name: /Expand/ })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse 1' }))
+        expect(screen.queryByRole('button', { name: /Row 9\b/ })).toBeNull()
+        expect(screen.getByRole('button', { name: /Row 17\b/ })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Expand 1' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Collapse/ })).toBeNull()
     })
 
     it('does not offer a no-op collapse when required sessions exceed the preview limit', () => {

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState, Metadata } from '@/api/types';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
+import { registerSkillsHandlers } from '@/modules/common/handlers/skills';
+import * as skills from '@/modules/common/skills';
 import { SharedCodexRoot, latestCompletedForkCutoff, type RootHost } from './root';
 import { codexPlanProposalId } from './plan';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -32,6 +34,7 @@ vi.mock('../codexAppServerClient', () => ({
         async connect() {}
         async initialize() { this.initialized = true; }
         isInitialized() { return this.initialized; }
+        listSkills = vi.fn<CodexAppServerClient['listSkills']>();
         async disconnect() { this.initialized = false; }
         async request(method: string, params: Record<string, unknown> = {}) {
             if (method === 'thread/read' || method === 'thread/resume') return { ...this.settings, thread: structuredClone(this.thread) };
@@ -103,6 +106,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         sendUserMessage() {}, emitMessagesConsumed: consumed, emitSteerIndeterminate: uncertain, syncNativeQueuedMessage() {},
         sendSessionDeath() {}, async flush() {}, async flushMetadata() { return opts?.metadataFlushed ?? true; }, close() {}
     } as unknown as ApiSessionClient;
+    registerSkillsHandlers(session.rpcHandlerManager, directory);
     const end = opts?.end ?? (async () => { throw new Error('Unexpected root archive'); });
     const root = new SharedCodexRoot({ session, sessionInfo: { agentState: state }, workingDirectory: directory } as SessionBootstrapResult, {
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
@@ -159,6 +163,127 @@ it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
     f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
     await f.drain();
     expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
+});
+
+describe('shared Codex skills', () => {
+    const plugin = { name: 'tools:review', description: 'Review code', enabled: true, scope: 'user',
+        path: '/plugins/cache/tools/1.0/codex/skills/review/SKILL.md' };
+    const local = { name: 'local-test-skill', description: 'Local' };
+    const summary = { name: plugin.name, description: plugin.description };
+
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('uses the activated directory for both skill sources on an early picker request', async () => {
+        const f = await fixture();
+        const cwd = join(f.metadata().path, 'activated');
+        vi.spyOn(skills, 'listSkills').mockImplementation(async dir => dir === cwd ? [local] : [{ name: 'wrong-dir' }]);
+        const list = vi.mocked(f.root.client.listSkills).mockResolvedValue({ data: [{ cwd, skills: [
+            plugin, { ...plugin, path: '/duplicate/SKILL.md' }, { ...plugin, name: 'tools:disabled', enabled: false }
+        ] }] });
+        // The composer can request skills before the session-ready event.
+        const response = f.rpc.get(RPC_METHODS.ListSkills)!({ flavor: 'codex' });
+        f.root.acceptSettings({ model: 'mock', cwd });
+        await f.root.activate();
+        expect(await response).toEqual({ success: true, skills: [local, summary] });
+        expect(list).toHaveBeenCalledWith(expect.objectContaining({ cwds: [cwd] }));
+        expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps local skills when native listing fails and respects disabled matches after recovery', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.mocked(f.root.client.listSkills).mockRejectedValueOnce(new Error('unavailable'))
+            .mockResolvedValue({ data: [{ cwd, skills: [{ ...plugin, name: 'local-test-skill', enabled: false }] }] });
+        await f.root.activate();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        expect(await list({})).toEqual({ success: true, skills: [local] });
+        expect(await list({})).toEqual({ success: true, skills: [] });
+    });
+
+    it('returns local skills before the Hub deadline if Codex stalls', async () => {
+        const f = await fixture({ attached: true });
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.mocked(f.root.client.listSkills).mockImplementation(() => new Promise(() => {}));
+        await f.root.activate();
+        vi.useFakeTimers();
+        const result = f.rpc.get(RPC_METHODS.ListSkills)!({});
+        await vi.advanceTimersByTimeAsync(7_999);
+        expect(await Promise.race([result, Promise.resolve('pending')])).toEqual({ success: true, skills: [local] });
+    });
+
+    it('retains enabled and disabled names across failures until a successful empty inventory', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.mocked(f.root.client.listSkills)
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [plugin, { ...plugin, name: local.name, enabled: false }] }] })
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [], errors: ['unavailable'] }] })
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [] }] })
+            .mockRejectedValue(new Error('offline'));
+        await f.root.activate();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        const expected = { success: true, skills: [summary] };
+        expect(await list({})).toEqual(expected);
+        expect(await list({})).toEqual(expected);
+        expect(await list({})).toEqual(expected);
+        expect(await list({})).toEqual({ success: true, skills: [local] });
+        expect(await list({})).toEqual({ success: true, skills: [local] });
+    });
+
+    it('isolates local scan errors and never falls back to another working directory', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockRejectedValue(new Error('invalid manifest'));
+        vi.mocked(f.root.client.listSkills).mockResolvedValueOnce({ data: [{ cwd, skills: [plugin] }] })
+            .mockRejectedValue(new Error('offline'));
+        await f.root.activate();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        expect(await list({})).toEqual({ success: true, skills: [summary] });
+        f.root.acceptSettings({ model: 'mock', cwd: join(cwd, 'other') });
+        expect(await list({})).toEqual({ success: false, error: expect.any(String) });
+    });
+
+    it('does not start a native request after the picker timed out waiting for activation', async () => {
+        const f = await fixture();
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.useFakeTimers();
+        const result = f.rpc.get(RPC_METHODS.ListSkills)!({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await result).toEqual({ success: true, skills: [local] });
+        await f.root.activate();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.root.client.listSkills).not.toHaveBeenCalled();
+    });
+
+    it('uses late native results without letting an older response overwrite a newer one', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([]);
+        type Response = Awaited<ReturnType<CodexAppServerClient['listSkills']>>;
+        let finish!: (result: Response) => void;
+        const slow = () => new Promise<Response>(resolve => { finish = resolve; });
+        vi.mocked(f.root.client.listSkills).mockImplementationOnce(slow)
+            .mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(slow)
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [] }] }).mockRejectedValue(new Error('offline'));
+        await f.root.activate();
+        vi.useFakeTimers();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        const first = list({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await first).toEqual({ success: true, skills: [] });
+        finish({ data: [{ cwd, skills: [plugin] }] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await list({})).toEqual({ success: true, skills: [summary] });
+        const second = list({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await second).toEqual({ success: true, skills: [summary] });
+        expect(await list({})).toEqual({ success: true, skills: [] });
+        finish({ data: [{ cwd, skills: [plugin] }] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await list({})).toEqual({ success: true, skills: [] });
+    });
 });
 
 describe('shared root startup collaboration mode', () => {
@@ -1498,4 +1623,51 @@ it('splits queued user messages across a settings-changing slash command', async
     expect(texts[0]).not.toContain('done');
     expect(texts[0]).toContain('hello');
     expect(texts[1]).toContain('done');
+});
+
+describe('prompt hook block', () => {
+    const reason = 'Codex plan allowance at or below 1%. Wait for the limit to reset.';
+    const run = (status: string, eventName = 'userPromptSubmit') => ({
+        id: 'user-prompt-submit:0:/hooks.json', eventName, handlerType: 'command', executionMode: 'sync', scope: 'turn',
+        status, statusMessage: 'Checking Codex quota', entries: status === 'blocked' ? [{ kind: 'feedback', text: reason }] : []
+    });
+    /** The observed Codex 0.177.3 order for a queued prompt its hook discards. */
+    async function blockedTurn(f: Awaited<ReturnType<typeof fixture>>, hook: ReturnType<typeof run>) {
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        const turn = { id: 't1', status: 'inProgress', items: [] };
+        f.native.notify('turn/started', { threadId: 'thread', turn });
+        f.native.notify('hook/completed', { threadId: 'thread', turnId: 't1', run: hook });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { ...turn, status: 'completed' } });
+        await f.drain();
+    }
+
+    it('shows the hook reason as a session notice and keeps the vanished input unresolved', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('A', 'local-a');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['local-a']?.state).toBe('queued'));
+        await blockedTurn(f, run('blocked'));
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+        // No native evidence ties the turn to this submission: never a guessed outcome.
+        expect((await f.ledger()).entries['local-a'].state).toBe('unknown');
+        expect(f.consumed).not.toHaveBeenCalled();
+    });
+
+    it('reports only the feedback entry, not warnings or context that precede it', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        await blockedTurn(f, { ...run('blocked'), entries: [
+            { kind: 'warning', text: 'w'.repeat(2_000) }, { kind: 'context', text: 'extra context' }, { kind: 'feedback', text: reason }
+        ] });
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+    });
+
+    it.each([['an allowed prompt', run('completed')], ['a block from another hook event', run('blocked', 'stop')]])(
+        'posts nothing for %s', async (_, hook) => {
+            const f = await fixture();
+            await f.root.activate();
+            await blockedTurn(f, hook);
+            expect(f.events.mock.calls.map(([event]) => event).filter(event => String(event.message ?? '').includes('prompt hook'))).toEqual([]);
+        });
 });

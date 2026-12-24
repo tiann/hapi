@@ -58,6 +58,9 @@ public final class DiffReviewStore {
     private let defaults: UserDefaults
     private let storageKey: String
     private var bySession: [String: [DiffReviewComment]] = [:]
+    private var sending: Set<String> = []
+    private var failed: Set<String> = []
+    private var replacements: [String: String] = [:]
 
     public init(scope: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -65,8 +68,25 @@ public final class DiffReviewStore {
         self.bySession = Self.load(from: defaults, key: storageKey)
     }
 
+    /// A viewer still on the source route can edit drafts after a resume.
+    public func currentSessionId(for sessionId: String) -> String {
+        var current = sessionId
+        while let replacement = replacements[current] {
+            current = replacement
+        }
+        return current
+    }
+
+    public func isSending(sessionId: String) -> Bool {
+        sending.contains(currentSessionId(for: sessionId))
+    }
+
+    public func sendFailed(sessionId: String) -> Bool {
+        failed.contains(currentSessionId(for: sessionId))
+    }
+
     public func comments(forSession sessionId: String) -> [DiffReviewComment] {
-        bySession[sessionId] ?? []
+        bySession[currentSessionId(for: sessionId)] ?? []
     }
 
     public func comments(forSession sessionId: String, path: String, staged: Bool) -> [DiffReviewComment] {
@@ -92,10 +112,13 @@ public final class DiffReviewStore {
     /// Insert or replace the comment on `(path, staged, lineNumber, lineKind)`.
     /// A blank comment deletes any existing entry for that line.
     public func upsert(_ draft: DiffReviewComment, sessionId: String) {
+        let target = currentSessionId(for: sessionId)
         let trimmed = draft.comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        var list = bySession[sessionId] ?? []
-        let existingIndex = list.firstIndex {
-            $0.path == draft.path
+        var list = bySession[target] ?? []
+        // A stale editor can share a line with a different draft on the replacement.
+        let existingIndex = list.firstIndex { $0.id == draft.id } ?? list.firstIndex {
+            target == sessionId
+                && $0.path == draft.path
                 && $0.staged == draft.staged
                 && $0.lineNumber == draft.lineNumber
                 && $0.lineKind == draft.lineKind
@@ -114,18 +137,20 @@ public final class DiffReviewStore {
             }
         }
         if list.isEmpty {
-            bySession.removeValue(forKey: sessionId)
+            bySession.removeValue(forKey: target)
         } else {
-            bySession[sessionId] = list
+            bySession[target] = list
         }
         save()
     }
 
     public func delete(id: String, sessionId: String) {
+        let sessionId = currentSessionId(for: sessionId)
         guard var list = bySession[sessionId] else { return }
         list.removeAll { $0.id == id }
         if list.isEmpty {
             bySession.removeValue(forKey: sessionId)
+            failed.remove(sessionId)
         } else {
             bySession[sessionId] = list
         }
@@ -133,7 +158,37 @@ public final class DiffReviewStore {
     }
 
     public func clear(sessionId: String) {
+        let sessionId = currentSessionId(for: sessionId)
+        failed.remove(sessionId)
         guard bySession.removeValue(forKey: sessionId) != nil else { return }
+        save()
+    }
+
+    public func send(
+        sessionId: String,
+        deliver: @MainActor (_ prompt: String, _ sessionId: String) async -> (accepted: Bool, sessionId: String)
+    ) async {
+        let source = currentSessionId(for: sessionId)
+        let snapshot = comments(forSession: source)
+        guard !snapshot.isEmpty, sending.insert(source).inserted else { return }
+        failed.remove(source)
+        defer { sending.remove(source) }
+
+        let result = await deliver(Self.formatReviewPrompt(snapshot), source)
+        let target = currentSessionId(for: result.sessionId)
+        var remaining = bySession.removeValue(forKey: source) ?? []
+        if result.accepted {
+            remaining.removeAll { snapshot.contains($0) }
+        }
+        if target != source {
+            replacements[source] = target
+        }
+        if !remaining.isEmpty {
+            bySession[target, default: []].append(contentsOf: remaining)
+        }
+        if !result.accepted, !comments(forSession: target).isEmpty {
+            failed.insert(target)
+        }
         save()
     }
 

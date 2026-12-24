@@ -1,6 +1,22 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SpawnPeerError } from '@/modules/spawnPeer/spawnPeer'
-import { handleSpawnPeerCommand, parseSpawnPeerArgs } from './spawnPeer'
+import { handleSpawnPeerCommand, parseSpawnPeerArgs, spawnPeerCommand } from './spawnPeer'
+
+const hubMock = vi.hoisted(() => ({
+    post: vi.fn(),
+    get: vi.fn()
+}))
+
+vi.mock('axios', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('axios')>()
+    return { ...actual, default: Object.assign(Object.create(actual.default), hubMock) }
+})
+vi.mock('@/ui/tokenInit', () => ({ initializeToken: vi.fn(async () => undefined) }))
+vi.mock('@/persistence', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/persistence')>()),
+    readSettings: vi.fn(async () => ({ machineId: 'machine-local' }))
+}))
+vi.mock('@/api/auth', () => ({ getAuthToken: () => 'tok' }))
 
 describe('parseSpawnPeerArgs', () => {
     it('parses --dir, --name, and positional message', () => {
@@ -80,5 +96,40 @@ describe('handleSpawnPeerCommand', () => {
             '--name', 'n'.repeat(256),
             'do the work'
         ])).rejects.toMatchObject({ code: 'bad_args' })
+    })
+})
+
+describe('spawnPeerCommand exit status', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+        hubMock.post.mockReset()
+        hubMock.get.mockReset()
+    })
+
+    it('keeps exit status 1 when the spawn POST times out and the runner diagnostic is unavailable', async () => {
+        hubMock.post.mockImplementation(async (url: string) => {
+            if (url.endsWith('/api/auth')) {
+                return { status: 200, data: { token: 'jwt' } }
+            }
+            throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' })
+        })
+        hubMock.get.mockImplementation(async (url: string) => {
+            if (url.endsWith('/api/hub-settings')) {
+                return { status: 200, data: { peerSpawnDefaults: { agent: 'claude', permissionMode: 'default', models: {} } } }
+            }
+            throw new Error('diagnostic lookup failed')
+        })
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        vi.spyOn(console, 'log').mockImplementation(() => undefined)
+        const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+
+        await expect(spawnPeerCommand.run({
+            commandArgs: ['--dir', '/tmp', '--machine', '11111111-1111-4111-8111-111111111111', '--name', 'Peer', 'do the work']
+        } as never)).rejects.toThrow('process.exit:1')
+
+        expect(exit).toHaveBeenCalledWith(1)
+        expect(stderr.mock.calls.flat().join(' ')).toContain('timeout of 60000ms exceeded')
     })
 })

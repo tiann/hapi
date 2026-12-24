@@ -224,6 +224,13 @@ export class ApiSessionClient extends EventEmitter {
     private hasConnectedOnce = false
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
+    /**
+     * Set once session-end is sent. The hub marks a session active on every
+     * session-alive, so nothing may send one afterwards: not a late heartbeat,
+     * and not the reconnect handler, which runs right after socket.io flushes
+     * a session-end buffered while offline.
+     */
+    private sessionEnded = false
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
@@ -330,6 +337,7 @@ if (isReconnect) {
                 if (this.state === 'active' && this.allowReconnect) this.emit('connected')
             })
             this.hasConnectedOnce = true
+            if (this.sessionEnded) return
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
                 time: Date.now(),
@@ -338,8 +346,12 @@ if (isReconnect) {
             })
         })
 
-        this.socket.on('rpc-request', async (data: { method: string; params: string }, callback: (response: string) => void) => {
+        this.socket.on('rpc-request', async (data: { method: string; params: string; requestId?: string }, callback: (response: string) => void) => {
             callback(await this.rpcHandlerManager.handleRequest(data))
+        })
+
+        this.socket.on('rpc-cancel', ({ requestId }) => {
+            this.rpcHandlerManager.cancelRequest(requestId)
         })
 
         this.socket.on('disconnect', (reason) => {
@@ -1263,6 +1275,8 @@ if (isReconnect) {
     } | {
         type: 'message'
         message: string
+        /** Pi extension custom message: web renders a labelled card; older web shows plain text. */
+        customType?: string
     } | {
         type: 'error'
         message: string
@@ -1400,7 +1414,7 @@ if (isReconnect) {
         }
     ): void {
         this.latestKeepAlive = { thinking, mode, ...(runtime ?? {}) }
-        if (this.state !== 'active' || !this.socket.connected) {
+        if (this.sessionEnded || this.state !== 'active' || !this.socket.connected) {
             return
         }
         this.socket.volatile.emit('session-alive', {
@@ -1486,6 +1500,7 @@ if (isReconnect) {
             if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
+        this.sessionEnded = true
         this.emitOrQueue(() => {
             this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
         })

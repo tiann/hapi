@@ -1,3 +1,4 @@
+import { getNativeIdFields, getNativeSessionIdField, type NativeSessionIdField } from '@hapi/protocol'
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
@@ -9,6 +10,7 @@ import type { StoredSession, VersionedUpdateResult } from './types'
 import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import { removeMessageContentSearchForSession } from './messageContentSearch'
+import { findStoredClaudeToolUseIds, invalidateClaudeToolUseScans } from './messages'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
 
 function runInTransaction<T>(db: Database, operation: () => T): T {
@@ -72,19 +74,7 @@ const PARSE_IDENTITY_FIELDS = ['path', 'host'] as const
 
 const ROUTING_FIELDS = ['flavor', 'machineId'] as const
 
-const SIMPLE_RESUME_TOKENS = [
-    'claudeSessionId',
-    'codexSessionId',
-    'geminiSessionId',
-    'opencodeSessionId',
-    'grokSessionId',
-    'cursorSessionId',
-    'kimiSessionId',
-    'copilotSessionId',
-    'piSessionId',
-    'dshSessionId',
-    'agySessionId'
-] as const
+const SIMPLE_RESUME_TOKENS: readonly NativeSessionIdField[] = getNativeIdFields()
 
 // Hub-owned metadata that must survive sparse CLI metadata replacements.
 // `null` remains the explicit-clear sentinel handled by carryForwardIfMissing.
@@ -141,10 +131,11 @@ function preserveCursorProtocolPair(
     next: Record<string, unknown>,
     merged: Record<string, unknown> | null
 ): Record<string, unknown> | null {
-    // If next explicitly sets cursorSessionId, the protocol is tied to
-    // the new id — never carry over the prior protocol. The next write
-    // can include its own cursorSessionProtocol if it knows the protocol.
-    if (next.cursorSessionId !== undefined) {
+    // If next explicitly sets the declared cursor id field, the protocol is
+    // tied to the new id. Never carry over the prior protocol; the next
+    // write can include its own cursorSessionProtocol if it knows it.
+    const cursorIdField = getNativeSessionIdField('cursor')
+    if (next[cursorIdField] !== undefined) {
         return merged
     }
     // Otherwise next is silent on the id (and possibly the protocol);
@@ -380,7 +371,8 @@ export function getOrCreateSession(
     }
 
     const metadataJson = JSON.stringify(preserveSessionTitle(null, metadata))
-    const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
+    const compactedAgentState = compactAnsweredRequestInputs(db, id, agentState)
+    const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
 
     prepareCached(db, `
         INSERT INTO sessions (
@@ -533,7 +525,8 @@ export function adoptPreallocatedSession(
             existing.metadata,
             mergeSessionMetadata(existing.metadata, adoptSanitized),
         ))
-        const agentStateJson = agentState === null || agentState === undefined ? null : JSON.stringify(agentState)
+        const compactedAgentState = compactAnsweredRequestInputs(db, id, agentState)
+        const agentStateJson = compactedAgentState === null || compactedAgentState === undefined ? null : JSON.stringify(compactedAgentState)
         const stubTag = machineSpawnPreallocTag(id)
 
         // CAS on the stub tag — concurrent adopt / metadata release cannot win a race.
@@ -699,11 +692,11 @@ export function updateSessionAgentState(
     namespace: string
 ): VersionedUpdateResult<unknown | null> {
     const now = Date.now()
-    const normalized = agentState ?? null
     const prior = prepareCached(db, 'SELECT agent_state FROM sessions WHERE id = ? AND namespace = ?')
         .get(id, namespace) as { agent_state: string | null } | undefined
+    const normalized = compactAnsweredRequestInputs(db, id, agentState ?? null)
 
-    return updateVersionedField({
+    const result = updateVersionedField({
         db,
         table: 'sessions',
         id,
@@ -723,6 +716,40 @@ export function updateSessionAgentState(
             touch_updated_at: hasNewAgentStateRequest(safeJsonParse(prior?.agent_state ?? null), normalized) ? 1 : 0
         }
     })
+    if (result.result === 'version-mismatch') {
+        return { ...result, value: compactAnsweredRequestInputs(db, id, result.value) }
+    }
+    return result
+}
+
+function canCompactAnsweredInput(entry: unknown): boolean {
+    return isPlainObject(entry) && entry.tool === 'AskUserQuestion' && entry.inputInTranscript === true
+}
+
+// Only the producer that matched the request to a transcript tool call may mark it;
+// only marked AskUserQuestion inputs whose call message is stored here are cleared.
+// Preserve the arguments key as null for schema compatibility.
+export function compactAnsweredRequestInputs(db: Database, sessionId: string, agentState: unknown): unknown {
+    if (!isPlainObject(agentState) || !isPlainObject(agentState.completedRequests)) return agentState
+    const completed = agentState.completedRequests
+    const candidateToolCallIds = new Map<string, string>()
+    for (const [requestKey, entry] of Object.entries(completed)) {
+        if (!isPlainObject(entry) || entry.arguments == null || !canCompactAnsweredInput(entry)) continue
+        const toolCallId = typeof entry.toolCallId === 'string' && entry.toolCallId.length > 0
+            ? entry.toolCallId
+            : requestKey
+        candidateToolCallIds.set(requestKey, toolCallId)
+    }
+    if (candidateToolCallIds.size === 0) return agentState
+    const storedToolCallIds = findStoredClaudeToolUseIds(db, sessionId, new Set(candidateToolCallIds.values()))
+    if (storedToolCallIds.size === 0) return agentState
+    const compacted = Object.fromEntries(Object.entries(completed).map(([requestKey, entry]) => [
+        requestKey,
+        storedToolCallIds.has(candidateToolCallIds.get(requestKey) ?? '')
+            ? { ...(entry as Record<string, unknown>), arguments: null }
+            : entry
+    ]))
+    return { ...agentState, completedRequests: compacted }
 }
 
 // Routine agent-state snapshots (usage, controlledByUser, request
@@ -1294,6 +1321,7 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
             'DELETE FROM sessions WHERE id = ? AND namespace = ?'
         ).run(id, namespace)
         if (result.changes > 0) {
+            invalidateClaudeToolUseScans(db, id)
             // Per-socket access memos stamp the epoch they were filled under;
             // bumping makes their next event re-resolve instead of serving a
             // grant for a row that no longer exists.
