@@ -75,6 +75,17 @@ describe('rpc-register namespace access', () => {
         expect(await readMachine(machineId)).toBe('socket-a')
     })
 
+    it('does not let a machine whose id is a prefix of a foreign machine id receive its RPCs', async () => {
+        // The hub accepts any machine id, also one with the method separator in it.
+        store.machines.getOrCreateMachine('host:a', null, null, 'a')
+        store.machines.getOrCreateMachine('host', null, null, 'b')
+        const method = 'host:a:workspace-read-file'
+
+        connect('socket-a', 'a', { machineId: 'host:a' })('rpc-register', { method })
+        connect('socket-b', 'b', { machineId: 'host' })('rpc-register', { method })
+        expect(await readMachine('host:a')).toBe('socket-a')
+    })
+
     it('stops routing to a socket whose session was deleted and its id reused by another namespace', async () => {
         const session = store.sessions.getOrCreateSession('tag', null, null, 'a')
         connect('socket-a', 'a', { sessionId: session.id })('rpc-register', { method: `${session.id}:readFile` })
@@ -86,7 +97,6 @@ describe('rpc-register namespace access', () => {
     })
 
     it('lets a reconnected socket of the same namespace take over', async () => {
-        // The hub accepts any machine id, also one with the method separator in it.
         const machineId = 'host:a'
         store.machines.getOrCreateMachine(machineId, null, null, 'a')
         const method = `${machineId}:workspace-read-file`
