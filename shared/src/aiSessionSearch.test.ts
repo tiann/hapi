@@ -75,6 +75,16 @@ describe('aiSessionSearch shared helpers', () => {
     })
 
     it('returns null on non-JSON responses', () => {
+        // A reason may quote a fence, with or without an outer one.
+        const quoted = JSON.stringify({
+            results: [{ sessionId: 'sess-1', score: 0.9, reason: 'ran ```json {"a":1}``` there' }]
+        })
+        for (const reply of [quoted, `Here you go:\n${quoted}`, '```json\n' + quoted + '\n```']) {
+            expect(parseAiSearchModelResponse(reply, new Set(['sess-1']), new Map(), 5)?.[0]?.sessionId).toBe('sess-1')
+        }
+        // Braces in the surrounding prose still leave the fenced block usable.
+        const prose = 'For {query}:\n```json\n{"results":[{"sessionId":"sess-1"}]}\n```\nSee {above}.'
+        expect(parseAiSearchModelResponse(prose, new Set(['sess-1']), new Map(), 5)).toHaveLength(1)
         expect(parseAiSearchModelResponse('no json here', new Set(['sess-1']), new Map(), 5)).toBeNull()
     })
 

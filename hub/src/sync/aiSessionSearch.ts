@@ -524,7 +524,6 @@ export async function runAiSessionSearch(
         sessionIds?: readonly string[]
         configuredAgent?: AiSearchAgentSetting
         configuredModels?: AiSearchModels
-        model?: string
         expectedRanker?: AiSearchExpectedRanker
         timeoutMs?: number
         signal?: AbortSignal
@@ -572,8 +571,7 @@ export async function runAiSessionSearch(
         ? availability.agents.find((entry) => entry.agent === targetAgent)
         : undefined
     const targetModel = targetAgent
-        ? (normalizeAiSearchModel(options.model)
-            ?? configuredModels[targetAgent]
+        ? (configuredModels[targetAgent]
             ?? (targetAgent === AI_SEARCH_PROVIDER_AGENT ? providerConfig?.model : undefined))
         : undefined
     const targetMachineId = targetAgent === AI_SEARCH_PROVIDER_AGENT

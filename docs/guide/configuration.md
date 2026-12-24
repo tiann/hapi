@@ -155,10 +155,11 @@ before.
 ### AI session search
 
 AI search in the web session list, and the `ai_search_sessions` tool for
-agents, make one model call to rank sessions. The ranker is chosen in
-**Settings → General**: the hub provider below, or the `claude` or `pi` CLI on
-a connected runner, run without tools. **Auto** uses the hub provider when one
-is configured, then the first available CLI.
+agents, make one model call to rank sessions. The hub owner chooses the ranker
+in **Settings → General**, and requests cannot override it: the hub provider
+below, or the `claude` or `pi` CLI on a connected runner, run without tools.
+**Auto** uses the hub provider when one is configured, then the first available
+CLI.
 
 The ranker sees a shortlist, not your whole history: sessions whose details or
 messages contain words from the query come first, then recent ones. An older

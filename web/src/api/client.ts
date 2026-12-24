@@ -49,7 +49,6 @@ import type {
     SessionTitleSuggestionResponse,
     ScratchlistSessionIdsResponse,
     SessionsResponse,
-    AiSearchAgentSetting,
     AiSearchAgentsResponse,
     AiSessionSearchResponse,
     SessionContentSearchResponse
@@ -658,7 +657,6 @@ export class ApiClient {
         options: {
             limit?: number
             sessionIds?: readonly string[]
-            agent?: AiSearchAgentSetting
             expectedRanker?: AiSearchExpectedRanker
             signal?: AbortSignal
         } = {}
@@ -673,7 +671,6 @@ export class ApiClient {
                     query: query.trim(),
                     ...(options.limit !== undefined ? { limit: options.limit } : {}),
                     ...(options.sessionIds !== undefined ? { sessionIds: [...new Set(options.sessionIds)] } : {}),
-                    ...(options.agent !== undefined ? { agent: options.agent } : {}),
                     ...(options.expectedRanker !== undefined ? { expectedRanker: options.expectedRanker } : {})
                 })
             }

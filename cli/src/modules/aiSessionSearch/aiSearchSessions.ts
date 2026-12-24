@@ -1,5 +1,5 @@
 import axios, { type AxiosInstance } from 'axios'
-import { AI_SEARCH_CLIENT_TIMEOUT_MS, type AiSearchAgentSetting } from '@hapi/protocol'
+import { AI_SEARCH_CLIENT_TIMEOUT_MS } from '@hapi/protocol'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import {
     authHeaders,
@@ -44,7 +44,6 @@ export type AiSearchSessionsResponse = {
 export type AiSearchSessionsOptions = {
     query: string
     limit?: number
-    agent?: AiSearchAgentSetting
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
@@ -76,8 +75,7 @@ export async function aiSearchSessions(
         `${apiUrl}/api/sessions/ai-search`,
         {
             query,
-            ...(options.limit !== undefined ? { limit: options.limit } : {}),
-            ...(options.agent !== undefined ? { agent: options.agent } : {})
+            ...(options.limit !== undefined ? { limit: options.limit } : {})
         },
         {
             headers: {

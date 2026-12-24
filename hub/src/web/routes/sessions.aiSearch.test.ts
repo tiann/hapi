@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol'
 import { createConfiguration, resetConfigurationForTests } from '../../configuration'
-import { __resetSettingsReadCacheForTests, getSettingsFile } from '../../config/settings'
+import { __resetSettingsReadCacheForTests, getSettingsFile, readSettingsOrThrowCached } from '../../config/settings'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -50,7 +51,6 @@ describe('AI session search routes', () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 query: 'needle',
-                agent: 'claude',
                 sessionIds: Array.from({ length: count }, (_, index) => `session-${index}`)
             })
         }, { disableRequestIdleTimeout: (request: Request) => { lifted.push(request) } })
@@ -100,7 +100,13 @@ describe('AI session search routes', () => {
             }
             const engine = {
                 getSessionsByNamespace: () => [session],
-                getMachinesByNamespace: () => [{ id: 'machine-1', active: true, metadata: { host: 'localhost' } }],
+                getMachinesByNamespace: () => [{
+                    id: 'machine-1', active: true,
+                    metadata: {
+                        host: 'localhost',
+                        capabilities: [MACHINE_CAPABILITIES.AiSessionSearch, MACHINE_CAPABILITIES.AgentAvailability]
+                    }
+                }],
                 searchSessionContent: () => [],
                 getAgentAvailability: async () => {
                     runnerCalls += 1
@@ -126,7 +132,6 @@ describe('AI session search routes', () => {
 
         function writeSettings(text: string) {
             writeFileSync(getSettingsFile(homeDir), text)
-            __resetSettingsReadCacheForTests()
         }
 
         const search = (body: object) => createApp().request('/api/sessions/ai-search', {
@@ -141,14 +146,32 @@ describe('AI session search routes', () => {
             expect(providerRequests).toBe(1)
         })
 
+        it('ranks with the saved ranker and refuses a request that names another', async () => {
+            writeSettings('{"aiSearchAgent":"pi"}')
+
+            expect((await search({ agent: 'provider' })).status).toBe(400)
+            expect((await search({ model: 'expensive' })).status).toBe(400)
+            expect(runnerCalls).toBe(0)
+
+            const response = await search({})
+            expect(response.status).toBe(200)
+            expect((await response.json() as { agent: string }).agent).toBe('pi')
+            expect(providerRequests).toBe(0)
+        })
+
         it('contacts no ranker while settings cannot be read', async () => {
+            // Warm every reader first: a cached snapshot must not authorize a search.
+            writeSettings('{}')
+            await readSettingsOrThrowCached(getSettingsFile(homeDir))
+            expect((await createApp().request('/api/sessions/ai-search/agents')).status).toBe(200)
+            expect(runnerCalls).toBeGreaterThan(0)
+            runnerCalls = 0
             writeSettings('{"aiSearchAgent":"pi",')
 
             for (const response of [
                 await createApp().request('/api/sessions/ai-search/agents'),
                 await createApp().request('/api/sessions/ai-search/agents?rankerOnly=1'),
-                await search({}),
-                await search({ agent: 'pi' })
+                await search({})
             ]) {
                 expect(response.status).toBe(503)
                 const body = await response.json() as { code: string; error: string }

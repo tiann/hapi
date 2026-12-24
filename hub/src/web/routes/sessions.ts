@@ -63,7 +63,7 @@ import {
     resolveAiSearchAgents,
     runAiSessionSearch
 } from '../../sync/aiSessionSearch'
-import { getSettingsFile, readSettingsOrThrowCached } from '../../config/settings'
+import { getSettingsFile, readSettingsOrThrow } from '../../config/settings'
 import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import {
     MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES,
@@ -539,9 +539,10 @@ export function createSessionsRoutes(
 
     // Falling back to Auto here could send history to a recipient other than the
     // ranker the operator chose, so unreadable settings refuse the search.
+    // Read from disk: the cache can still serve an earlier choice.
     const readConfiguredAiSearchConfig = async () => {
         try {
-            const settings = await readSettingsOrThrowCached(getSettingsFile(getConfiguration().dataDir))
+            const settings = await readSettingsOrThrow(getSettingsFile(getConfiguration().dataDir))
             return {
                 agent: settings.aiSearchAgent ?? 'auto',
                 models: settings.aiSearchModels ?? {}
@@ -607,15 +608,13 @@ export function createSessionsRoutes(
             const namespace = c.get('namespace')
             try {
                 const config = await readConfiguredAiSearchConfig()
-                const configuredAgent = parsed.data.agent ?? config.agent
                 const outcome = await runAiSessionSearch(engine, {
                     namespace,
                     query: parsed.data.query,
                     limit: parsed.data.limit,
                     sessionIds: parsed.data.sessionIds,
-                    configuredAgent,
+                    configuredAgent: config.agent,
                     configuredModels: config.models,
-                    model: parsed.data.model,
                     expectedRanker: parsed.data.expectedRanker,
                     signal: c.req.raw.signal
                 })

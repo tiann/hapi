@@ -118,13 +118,15 @@ export const AiSearchExpectedRankerSchema = z.object({
 })
 export type AiSearchExpectedRanker = z.infer<typeof AiSearchExpectedRankerSchema>
 
-export const AiSessionSearchRequestSchema = z.object({
+/**
+ * The ranker always comes from the hub owner's settings. Strict, so a request
+ * that names another ranker or model is refused rather than sent elsewhere.
+ */
+export const AiSessionSearchRequestSchema = z.strictObject({
     query: z.string().trim().min(1).max(AI_SEARCH_MAX_QUERY_CHARACTERS),
     limit: z.number().int().min(1).max(AI_SEARCH_MAX_LIMIT).optional(),
     /** Bounded by the hub route's request size limit. */
     sessionIds: z.array(z.string().min(1)).optional(),
-    agent: AiSearchAgentSettingSchema.optional(),
-    model: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional(),
     /** When set, the hub refuses to send history to any other ranker (409). */
     expectedRanker: AiSearchExpectedRankerSchema.optional()
 })
@@ -337,22 +339,18 @@ export function buildAiSearchPrompt(input: AiSearchPromptInput): string {
     ].join('\n')
 }
 
-function extractJsonObjectText(raw: string): string | null {
-    const trimmed = raw.trim()
-    if (!trimmed) return null
-
-    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-    const candidate = fenced?.[1]?.trim() ?? trimmed
-    if (candidate.startsWith('{') && candidate.endsWith('}')) {
-        return candidate
+/**
+ * Where the JSON object may sit in a ranker's reply, most literal first. A
+ * reason can quote a code fence, so unwrapping fences is the last resort.
+ */
+function jsonObjectCandidates(raw: string): string[] {
+    const braced = (text: string) => {
+        const start = text.indexOf('{')
+        const end = text.lastIndexOf('}')
+        return start >= 0 && end > start ? text.slice(start, end + 1) : ''
     }
-
-    const start = candidate.indexOf('{')
-    const end = candidate.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-        return candidate.slice(start, end + 1)
-    }
-    return null
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? ''
+    return [raw.trim(), braced(raw), braced(fenced)].filter(Boolean)
 }
 
 const RawAiSearchModelOutputSchema = z.object({
@@ -374,22 +372,23 @@ export function parseAiSearchModelResponse(
     allowedMessageIdsBySession: ReadonlyMap<string, ReadonlySet<string>>,
     maxResults: number
 ): ParsedAiSearchResult[] | null {
-    const jsonText = extractJsonObjectText(raw)
-    if (!jsonText) return null
-
-    let parsedJson: unknown
-    try {
-        parsedJson = JSON.parse(jsonText)
-    } catch {
-        return null
+    let rows: z.infer<typeof RawAiSearchModelOutputSchema>['results'] | null = null
+    for (const jsonText of jsonObjectCandidates(raw)) {
+        try {
+            const parsed = RawAiSearchModelOutputSchema.safeParse(JSON.parse(jsonText))
+            if (parsed.success) {
+                rows = parsed.data.results
+                break
+            }
+        } catch {
+            // Not JSON; try the next candidate.
+        }
     }
-
-    const parsed = RawAiSearchModelOutputSchema.safeParse(parsedJson)
-    if (!parsed.success) return null
+    if (!rows) return null
 
     const seen = new Set<string>()
     const output: ParsedAiSearchResult[] = []
-    for (const item of parsed.data.results) {
+    for (const item of rows) {
         if (output.length >= maxResults) break
         const sessionId = item.sessionId.trim()
         if (!allowedSessionIds.has(sessionId) || seen.has(sessionId)) continue
