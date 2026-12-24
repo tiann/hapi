@@ -1670,12 +1670,24 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             const { session, queue, client } = makeSession();
             const first = new FakeAgyBackend();
             first.promptScripts.push(async (onUpdate) => {
+                const args = { CommandLine: 'sleep 1' };
+                onUpdate({
+                    type: 'tool_call', id: 'bg', name: 'sleep 1', input: args, status: 'in_progress',
+                    kind: 'execute', nativeName: 'run_command', nativeArgs: args
+                });
                 onUpdate({ type: 'text', text: 'final answer' });
                 const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
                 mkdirSync(logsDir, { recursive: true });
                 writeFileSync(join(logsDir, 'transcript.jsonl'), [
                     { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
-                    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
+                    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args }] },
+                    { step_index: 2, source: 'MODEL', type: 'RUN_COMMAND', status: 'RUNNING', content: 'Tool is running as a background task with task id: agy-conv-new/task-2' },
+                    // The command ends in the same turn, and agy reports that only here.
+                    {
+                        step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE',
+                        content: '<SYSTEM_MESSAGE>\n[Message] sender=system content=Task id "agy-conv-new/task-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>'
+                    },
+                    { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
                 ].map((step) => `${JSON.stringify(step)}\n`).join(''));
                 // agy never answers session/prompt; only stopping it ends the request.
                 await new Promise<void>((_resolve, reject) => {
@@ -1700,6 +1712,9 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             });
             expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
             expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'question' });
+            expect(client.sendAgentMessage.mock.calls.map(([message]) => message)).toContainEqual(
+                expect.objectContaining({ type: 'tool-call-result', callId: 'bg', output: expect.objectContaining({ exit_code: 0 }) })
+            );
 
             queue.push('next', REVIEW, 'b');
             await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
@@ -1723,6 +1738,7 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             );
             const args = { CommandLine: 'sleep 30', WaitMsBeforeAsync: 5000 };
             const first = new FakeAgyBackend();
+            let reply = (_text: string) => {};
             first.promptScripts.push(async (onUpdate) => {
                 onUpdate({
                     type: 'tool_call', id: 'bg', name: 'sleep 30', input: args, status: 'in_progress',
@@ -1736,7 +1752,8 @@ describe('AgyAcpRemoteLauncher Stop', () => {
                 onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
             });
             first.promptScripts.push(async (onUpdate) => {
-                onUpdate({ type: 'text', text: 'final answer' });
+                reply = (text) => onUpdate({ type: 'text', text });
+                reply('final answer');
                 record(
                     { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
                     { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
@@ -1757,11 +1774,13 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             record({
                 step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE',
                 content: '<SYSTEM_MESSAGE>\n[Message] sender=system content=Task id "agy-conv-new/task-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>'
-            }, { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' });
+            }, { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'command done' });
+            reply('command done');
             await vi.waitFor(() => expect(first.disconnected).toBe(true));
-            expect(vi.mocked(client.sendAgentMessage).mock.calls.map(([message]) => message)).toContainEqual(
+            queue.push('after', REVIEW, 'c');
+            await vi.waitFor(() => expect(client.sendAgentMessage.mock.calls.map(([message]) => message)).toContainEqual(
                 expect.objectContaining({ type: 'tool-call-result', callId: 'bg', output: expect.objectContaining({ exit_code: 0 }) })
-            );
+            ));
             queue.close();
             await run;
         } finally {

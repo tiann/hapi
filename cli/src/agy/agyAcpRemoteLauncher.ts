@@ -1747,11 +1747,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // during this wait extend it.
             await this.waitForSteers(turn);
             this.flushDeferredLiveCommandCalls(turn, true);
-            if (!turn.aborted && !this.backendLost) {
+            // A stalled turn finished in the transcript, so it is reconciled like an answered one.
+            const finished = !turn.aborted && (!this.backendLost || turn.stalled);
+            if (finished) {
                 this.syncTurnTranscriptCursor(turn, turnStartStepIndex, internalWakeup ? commandWindowAfterStepIndex : undefined);
             }
             this.closeBackgroundCommands(turn, commandWindowAfterStepIndex, false, internalWakeup);
-            if (!turn.aborted && !this.backendLost) {
+            if (finished) {
                 this.reconcileRetainedAmbiguousCompletions(turn, true);
                 this.settleTranscriptBackgroundCommands(this.lastTranscriptStepIndex);
                 if (this.retainedAmbiguousCompletions.length === 0) {
@@ -1825,7 +1827,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         internal = false,
         idleWakeupSteps?: AgyTranscriptStep[]
     ): void {
-        if (this.backendLost || (!idle && (turn.aborted || turn.stopReason !== 'end_turn'))) return;
+        if (turn.stalled ? turn.aborted : this.backendLost || (!idle && (turn.aborted || turn.stopReason !== 'end_turn'))) return;
         const openIds = [...turn.openCommands].sort((a, b) => {
             const ordA = turn.commandCallIds.indexOf(a);
             const ordB = turn.commandCallIds.indexOf(b);
@@ -3013,12 +3015,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // Until agy has the prompt, the transcript still ends in the previous reply.
             if (turn.sentAt === null) return false;
             if (Date.now() - Math.max(turn.sentAt, backend.getLastSessionUpdateAt()) < this.stalledTurnMs) return false;
-            if (turn.openCommands.size > 0 || turn.steers.length > 0) return false;
+            if (turn.steers.length > 0) return false;
             if (this.permissionHandler?.hasPendingRequests() || !backend.isPromptRequestInFlight()) return false;
-            if (!isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex)) return false;
-            // agy can record the end of a background command only in the transcript.
-            this.settleTranscriptBackgroundCommands();
-            return this.backgroundCommands.length === 0;
+            // Commands are judged by the transcript alone: agy may record their end only there.
+            return isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex);
         };
         const timer = setInterval(() => {
             try {

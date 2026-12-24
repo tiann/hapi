@@ -516,14 +516,15 @@ export function isAgyTurnDoneInTranscript(steps: AgyTranscriptStep[], turnStartS
     if (last.tool_calls?.length) return false;
     // Not a wakeup reply written before agy recorded this prompt.
     if (!turnSteps.some((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT')) return false;
-    // agy leaves the row of a background command RUNNING after reporting its end.
-    const commandEnded = (step: AgyTranscriptStep): boolean => {
+    // The row of a background command says nothing about its end; agy reports that in its own row.
+    const ended = (step: AgyTranscriptStep): boolean => {
         const taskId = extractAgyBackgroundTaskId(step.content);
-        return taskId !== undefined && steps.some((other) => other.type === 'SYSTEM_MESSAGE'
+        if (taskId === undefined) return step.status !== 'RUNNING';
+        return steps.some((other) => other.type === 'SYSTEM_MESSAGE'
             && parseCompletedBackgroundTasks(other.content, taskId.slice(0, taskId.lastIndexOf('/')))
                 .some((task) => task.taskId === taskId));
     };
-    return steps.every((step) => (step.status !== 'RUNNING' || commandEnded(step))
+    return steps.every((step) => ended(step)
         && !step.tool_calls?.some((call) => AGY_PROMPT_HOLDING_TOOLS.has(call.name)));
 }
 
