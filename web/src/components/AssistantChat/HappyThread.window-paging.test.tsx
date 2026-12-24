@@ -35,17 +35,26 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
                 const children: ReactNode[] = []
                 for (let i = 0; i < parts.length; i += 1) {
                     const part = parts[i]!
-                    if (!part.startsWith('collapsed-reasoning:')) {
+                    const openPanel = part.match(/^open-reasoning@(\d+):/)
+                    if (!part.startsWith('collapsed-reasoning:') && !openPanel) {
                         children.push(<MessagePart key={part} part={part} />)
                         continue
                     }
+                    const prefix = openPanel ? openPanel[0]! : 'collapsed-reasoning:'
                     const ids: string[] = []
-                    while (i < parts.length && parts[i]!.startsWith('collapsed-reasoning:')) {
-                        ids.push(parts[i]!.slice('collapsed-reasoning:'.length))
+                    while (i < parts.length && parts[i]!.startsWith(prefix)) {
+                        ids.push(parts[i]!.slice(prefix.length))
                         i += 1
                     }
                     i -= 1
-                    children.push(<CollapsedReasoningGroup key={ids.join(' ')} ids={ids} />)
+                    children.push(
+                        <ReasoningGroup
+                            key={ids.join(' ')}
+                            ids={ids}
+                            collapsed={!openPanel}
+                            scrollOffset={openPanel ? Number(openPanel[1]) : undefined}
+                        />
+                    )
                 }
                 return (
                     <div id={`hapi-message-agent-text:${parts[0]}`}>
@@ -72,12 +81,24 @@ function reasoningPart(id: string) {
     return <Reasoning {...props} />
 }
 
-/** A collapsed ReasoningGroup clips its parts with `max-h-0 overflow-hidden`. */
-function CollapsedReasoningGroup({ ids }: { ids: string[] }) {
+/**
+ * A collapsed ReasoningGroup clips its parts with `max-h-0 overflow-hidden`.
+ * An open one exposes a nested scroller whose content is offset by
+ * `scrollOffset`, so inner parts can be scrolled above the panel's top.
+ */
+function ReasoningGroup({ ids, collapsed, scrollOffset }: {
+    ids: string[]
+    collapsed: boolean
+    scrollOffset?: number
+}) {
     return (
-        <div className="aui-reasoning-group" data-test-collapsed="true">
+        <div
+            className="aui-reasoning-group"
+            data-test-collapsed={collapsed ? 'true' : undefined}
+            data-test-panel-scroll={scrollOffset}
+        >
             <button type="button">Reasoning</button>
-            <div className="max-h-0 overflow-hidden">
+            <div className={collapsed ? 'max-h-0 overflow-hidden' : undefined}>
                 <div data-hapi-nested-scroll="true" className="aui-reasoning-scroll">
                     {ids.map((id) => <div key={id}>{reasoningPart(id)}</div>)}
                 </div>
@@ -100,6 +121,7 @@ function MessagePart({ part }: { part: string }) {
 }
 
 const ROW_HEIGHT = 100
+const PANEL_HEIGHT = 200
 const VIEWPORT_HEIGHT = 500
 const originals = {
     scrollTo: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo'),
@@ -122,9 +144,24 @@ function installLayout() {
     const layoutOf = (viewport: HTMLElement) => {
         const messages = [...viewport.querySelectorAll('[data-test-message]')]
         const rects = new Map<Element, DOMRect>()
+        const panels = new Map<Element, number>()
         const hiddenCounts = new Map<Element, number>()
         let flowIndex = 0
         for (const message of messages) {
+            const panel = message.closest('.aui-reasoning-group[data-test-panel-scroll]')
+            if (panel) {
+                let panelTop = panels.get(panel)
+                if (panelTop === undefined) {
+                    panelTop = flowIndex * ROW_HEIGHT - viewport.scrollTop
+                    panels.set(panel, panelTop)
+                    flowIndex += PANEL_HEIGHT / ROW_HEIGHT
+                }
+                const hiddenIndex = hiddenCounts.get(panel) ?? 0
+                hiddenCounts.set(panel, hiddenIndex + 1)
+                const scrollOffset = Number(panel.getAttribute('data-test-panel-scroll'))
+                rects.set(message, rect(panelTop + hiddenIndex * ROW_HEIGHT - scrollOffset, ROW_HEIGHT))
+                continue
+            }
             const group = message.closest('.aui-reasoning-group[data-test-collapsed="true"]')
             if (group) {
                 const hiddenIndex = hiddenCounts.get(group) ?? 0
@@ -135,13 +172,16 @@ function installLayout() {
                 flowIndex += 1
             }
         }
-        return { messages, rects, flowHeight: flowIndex * ROW_HEIGHT }
+        return { messages, rects, panels, flowHeight: flowIndex * ROW_HEIGHT }
     }
     HTMLElement.prototype.getBoundingClientRect = function getRect(this: HTMLElement) {
         const viewport = viewportOf(this)
         if (!viewport || viewport === this) return rect(0, VIEWPORT_HEIGHT)
-        const { messages, rects } = layoutOf(viewport)
+        const { messages, rects, panels } = layoutOf(viewport)
         if (this.matches('.aui-reasoning-group, [data-hapi-nested-scroll]')) {
+            const panel = this.closest('.aui-reasoning-group[data-test-panel-scroll]')
+            const panelTop = panel ? panels.get(panel) : undefined
+            if (panelTop !== undefined) return rect(panelTop, PANEL_HEIGHT)
             const parts = [...this.querySelectorAll('[data-hapi-reasoning-source-id]')]
                 .map((part) => rects.get(part.querySelector('[data-test-message]')!))
                 .filter((part): part is DOMRect => Boolean(part))
@@ -177,8 +217,17 @@ function installViewportGeometry(viewport: HTMLElement) {
             configurable: true,
             get: () => {
                 let flowIndex = 0
+                const countedPanels = new Set<Element>()
                 for (const message of viewport.querySelectorAll('[data-test-message]')) {
-                    if (!message.closest('.aui-reasoning-group[data-test-collapsed="true"]')) flowIndex += 1
+                    const panel = message.closest('.aui-reasoning-group[data-test-panel-scroll]')
+                    if (panel) {
+                        if (!countedPanels.has(panel)) {
+                            countedPanels.add(panel)
+                            flowIndex += PANEL_HEIGHT / ROW_HEIGHT
+                        }
+                    } else if (!message.closest('.aui-reasoning-group[data-test-collapsed="true"]')) {
+                        flowIndex += 1
+                    }
                 }
                 return flowIndex * ROW_HEIGHT
             }
@@ -430,6 +479,36 @@ describe('forward paging bookkeeping', () => {
         // The store keeps every row from this message on, so the first part of
         // a long reply would let the window grow with each page.
         expect(thread.onLoadNewer.mock.lastCall![0]!()).toBe('m16')
+    })
+
+    it('keeps the visible text ahead of reasoning scrolled out of sight in an open panel', () => {
+        runtime.rows = [[
+            ...rows(1, 16),
+            ...rows(17, 20).map((id) => `open-reasoning@150:${id}`)
+        ].join(' '), ...rows(21, 30)]
+        const thread = renderThread({ hasMoreNewerMessages: true })
+        thread.scrollTo(700)
+        thread.scrollTo(2_300)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        thread.scrollTo(1_550)
+        // The panel starts below the viewport top; parts scrolled above its
+        // inner scroller must not replace the text the reader is on.
+        expect(thread.onLoadNewer.mock.lastCall![0]!()).toBe('m16')
+    })
+
+    it('still uses a part of the panel when the panel starts above the viewport top', () => {
+        runtime.rows = [[
+            ...rows(1, 16),
+            ...rows(17, 20).map((id) => `open-reasoning@100:${id}`)
+        ].join(' '), ...rows(21, 30)]
+        const thread = renderThread({ hasMoreNewerMessages: true })
+        thread.scrollTo(700)
+        thread.scrollTo(2_300)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        thread.scrollTo(1_650)
+        // The panel itself crosses the viewport top, so a part of the panel
+        // still bounds the trim rather than an earlier message.
+        expect(thread.onLoadNewer.mock.lastCall![0]!()).toBe('m18')
     })
 
     it('stops following when the loaded rows end before the latest message', () => {

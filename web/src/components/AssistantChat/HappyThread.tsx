@@ -352,19 +352,28 @@ function pagingAnchorId(element: HTMLElement): string {
  * A collapsed reasoning wrapper hides its parts with `max-h-0 overflow-hidden`
  * and an open one can scroll them out of view, while `getBoundingClientRect`
  * still reports their full unclipped size. Only parts inside both visible
- * containers can say where the reader is.
+ * containers can say where the reader is, and a part scrolled above its panel
+ * must be clipped to the panel's top so it cannot displace the visible text as
+ * the trim boundary.
  */
-function isReasoningPartVisible(element: HTMLElement, rect: DOMRect): boolean {
-    if (!element.matches('[data-hapi-reasoning-source-id]')) return true
-    return ['.aui-reasoning-group', '[data-hapi-nested-scroll]'].every((selector) => {
+function reasoningPartClipping(
+    element: HTMLElement,
+    rect: DOMRect
+): { visible: boolean; clippedTop: number } {
+    let clippedTop = rect.top
+    let visible = true
+    for (const selector of ['.aui-reasoning-group', '[data-hapi-nested-scroll]']) {
         const containerRect = element.closest(selector)?.getBoundingClientRect()
-        return !containerRect || (
+        if (!containerRect) continue
+        clippedTop = Math.max(clippedTop, containerRect.top)
+        if (visible && !(
             rect.top < containerRect.bottom
             && rect.bottom > containerRect.top
             && rect.left < containerRect.right
             && rect.right > containerRect.left
-        )
-    })
+        )) visible = false
+    }
+    return { visible, clippedTop }
 }
 
 /**
@@ -388,11 +397,15 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
         seen.add(id)
         const rect = element.getBoundingClientRect()
         const isReasoning = element.hasAttribute('data-hapi-reasoning-source-id')
-        const visible = isReasoningPartVisible(element, rect)
+        const { visible, clippedTop } = isReasoning
+            ? reasoningPartClipping(element, rect)
+            : { visible: true, clippedTop: rect.top }
         if (visible && rect.top >= viewportRect.bottom) break
         // Rows and tool cards are not named after a stored message. A hidden
-        // part still bounds how much a page may trim.
-        if (rect.top <= viewportRect.top && id !== element.id && !id.startsWith('tool-call:')) messageId = id
+        // part still bounds how much a page may trim, but a reasoning part is
+        // clipped by its panel so parts scrolled out of sight inside a panel
+        // below the viewport cannot replace the text being read.
+        if (clippedTop <= viewportRect.top && id !== element.id && !id.startsWith('tool-call:')) messageId = id
         if (visible && rect.bottom > viewportRect.top) {
             (isReasoning ? reasoningFallbacks : fallbacks).push({ id, topOffset: rect.top - viewportRect.top })
         }
