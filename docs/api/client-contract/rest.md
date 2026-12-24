@@ -78,6 +78,7 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 |---|---|---|
 | `POST /api/sessions/:id/resume` | `{permissionMode?}` (`ResumeSessionRequestSchema`) | `{type: 'success', sessionId}` |
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
+| `POST /api/sessions/:id/restart` | `{force?: boolean}` | Archives and reopens an active runner-started session, so that it runs the runner's build. Same success body as `reopen`. 409 `session_busy` when that would interrupt something; repeat with `force: true` to do it anyway |
 | `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
 | `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
 | `DELETE /api/sessions/:id` | — | `{ok: true}`; 409 while active (archive first) |

@@ -460,6 +460,11 @@ export default {
   // Session header
   'session.title': '文件',
   'session.view.returnToChat': '返回会话',
+  'session.restart.action': '重启',
+  'session.restart.hint': 'HAPI 已升级。重启此会话即可运行新版本。',
+  'session.restart.busyTitle': '会话正忙',
+  'session.restart.busyBody': '此会话中仍有内容在运行或等待。重启会将其停止，对话会保留。',
+  'session.restart.failed': '重启失败',
   'session.more': '更多操作',
   'session.sidebar.show': '显示会话列表',
   'session.outline.open': '会话大纲',

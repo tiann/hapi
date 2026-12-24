@@ -39,6 +39,8 @@ export const MACHINE_CAPABILITIES = {
     WorkspaceFileAccess: 'workspace-file-access',
     /** Normalized local-session import transcripts via ListLocalSessions. */
     LocalSessionImport: 'local-session-import',
+    /** Sessions this runner starts report the build they run (`metadata.startedCliMtimeMs`). */
+    SessionBuildReport: 'session-build-report',
 } as const
 
 export type MachineCapability =
@@ -54,6 +56,7 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.UsageQuery,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
     MACHINE_CAPABILITIES.LocalSessionImport,
+    MACHINE_CAPABILITIES.SessionBuildReport,
 ]
 
 /**
@@ -91,4 +94,19 @@ export function cliBinaryUpdatedOnDisk(metadata: {
         && Number.isFinite(started)
         && Number.isFinite(installed)
         && started !== installed
+}
+
+/**
+ * True when a runner-started session still runs another build than its runner.
+ * Mtimes rather than versions, because a rebuild can keep the version. A runner
+ * that is about to be replaced itself already starts the newer binary.
+ */
+export function sessionRunsOtherBuild(
+    session: { startedCliMtimeMs?: number; startedBy?: string; startedFromRunner?: boolean } | null | undefined,
+    runner: { capabilities?: readonly string[] | null; startedCliMtimeMs?: number | null; installedCliMtimeMs?: number | null } | null | undefined
+): boolean {
+    if (session?.startedBy !== 'runner' && session?.startedFromRunner !== true) return false
+    if (!runner?.capabilities?.includes(MACHINE_CAPABILITIES.SessionBuildReport)) return false
+    if (typeof runner.startedCliMtimeMs !== 'number' || cliBinaryUpdatedOnDisk(runner)) return false
+    return session.startedCliMtimeMs !== runner.startedCliMtimeMs
 }

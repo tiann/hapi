@@ -1228,6 +1228,14 @@ export class ApiClient {
         )
     }
 
+    /** Throws `session_busy` when a restart would interrupt something and `force` is false. */
+    async restartSession(sessionId: string, force: boolean): Promise<ReopenSessionResponse> {
+        return await this.request<ReopenSessionResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/restart`,
+            { method: 'POST', body: JSON.stringify({ force }) }
+        )
+    }
+
     /**
      * Migrate a legacy stream-json Cursor session to ACP. See tiann/hapi#824.
      *

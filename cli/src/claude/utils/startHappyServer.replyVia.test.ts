@@ -27,7 +27,8 @@ function sessionClient(): ApiSessionClient {
         getMetadata: () => ({ name: 'Home', path: '/home/me/project', flavor: 'claude' }),
         updateMetadata: vi.fn(),
         sendAgentMessage: vi.fn(),
-        sendClaudeSessionMessage: vi.fn()
+        sendClaudeSessionMessage: vi.fn(),
+        trackPeerReplyWait: (wait: Promise<unknown>) => wait
     } as unknown as ApiSessionClient
 }
 
