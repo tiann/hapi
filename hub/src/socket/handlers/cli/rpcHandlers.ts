@@ -13,24 +13,30 @@ const rpcUnregisterSchema = z.object({
 
 export type RpcHandlersDeps = {
     rpcRegistry: RpcRegistry
+    /** Session and machine the socket connected for, from its handshake. */
+    sessionId: string | null
+    machineId: string | null
     resolveSessionAccess: (sessionId: string) => AccessResult<unknown>
     resolveMachineAccess: (machineId: string) => AccessResult<unknown>
 }
 
 export function registerRpcHandlers(socket: CliSocketWithData, deps: RpcHandlersDeps): void {
-    const { rpcRegistry, resolveSessionAccess, resolveMachineAccess } = deps
+    const { rpcRegistry, sessionId, machineId, resolveSessionAccess, resolveMachineAccess } = deps
 
     socket.on('rpc-register', (data: unknown) => {
         const parsed = rpcRegisterSchema.safeParse(data)
         if (!parsed.success) {
             return
         }
-        // Methods are `<sessionId>:<name>` or `<machineId>:<name>`. The CLI connects
-        // only after the hub has the row, so an unknown target is refused too.
+        // The CLI prefixes its methods with the id it connected for, and connects only
+        // after the hub has the row, so an unknown target is refused too.
         const { method } = parsed.data
-        const targetId = method.split(':', 1)[0]
-        rpcRegistry.register(socket, rpcKey('session', method), () => resolveSessionAccess(targetId).ok)
-        rpcRegistry.register(socket, rpcKey('machine', method), () => resolveMachineAccess(targetId).ok)
+        if (sessionId && method.startsWith(`${sessionId}:`)) {
+            rpcRegistry.register(socket, rpcKey('session', method), () => resolveSessionAccess(sessionId).ok)
+        }
+        if (machineId && method.startsWith(`${machineId}:`)) {
+            rpcRegistry.register(socket, rpcKey('machine', method), () => resolveMachineAccess(machineId).ok)
+        }
     })
 
     socket.on('rpc-unregister', (data: unknown) => {
