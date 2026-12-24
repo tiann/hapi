@@ -367,6 +367,24 @@ describe('hub aiSessionSearch', () => {
         })?.timeoutMs).toBeLessThan(AI_SEARCH_CLIENT_TIMEOUT_MS)
     })
 
+    it('reports a timeout when the provider stalls after its headers', async () => {
+        const provider = Bun.serve({
+            port: 0,
+            fetch: () => new Response(new ReadableStream({
+                start: (stream) => stream.enqueue(new TextEncoder().encode('{'))
+            }))
+        })
+        try {
+            expect(await runAiSearchViaProvider(
+                { baseUrl: `http://127.0.0.1:${provider.port}/v1`, apiKey: 'k', model: 'gpt-fast' },
+                'session history',
+                { timeoutMs: 100 }
+            )).toMatchObject({ ok: false, code: 'timeout' })
+        } finally {
+            await provider.stop(true)
+        }
+    })
+
     it('does not follow a provider redirect to another host', async () => {
         let leaked = 0
         const other = Bun.serve({ port: 0, fetch: () => { leaked += 1; return new Response('{}') } })

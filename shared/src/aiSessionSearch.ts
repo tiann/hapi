@@ -32,6 +32,8 @@ export const AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS = 240_000
  * under the 5 minutes at which fetch implementations drop an idle response.
  */
 export const AI_SEARCH_CLIENT_TIMEOUT_MS = AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS + 45_000
+/** MCP deadline for the tool call: the client wait plus signing in to the hub. */
+export const AI_SEARCH_TOOL_TIMEOUT_MS = AI_SEARCH_CLIENT_TIMEOUT_MS + 10_000
 export const AI_SEARCH_MAX_TIMEOUT_MS = 90_000
 export const AI_SEARCH_MAX_PROMPT_CHARACTERS = 80_000
 export const AI_SEARCH_MAX_MODEL_CHARACTERS = 128

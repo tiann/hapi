@@ -21,6 +21,7 @@ import {
     AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
     AI_SEARCH_SESSIONS_TOOL_TITLE,
 } from '@/modules/aiSessionSearch/aiSearchSessionsMcp';
+import { AI_SEARCH_TOOL_TIMEOUT_MS } from '@hapi/protocol';
 import packageJson from '../../package.json';
 import { PI_DISPLAY_IMAGE_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 
@@ -88,7 +89,9 @@ export default function hapiPiExtension(pi) {
                 pi.registerMcpServer(MCP_SERVER_NAME, {
                     url: mcpUrl,
                     exposure: 'direct',
-                    description: 'HAPI peer-session tools for this HAPI session'
+                    description: 'HAPI peer-session tools for this HAPI session',
+                    // Seconds. Pi's default of 60 is shorter than an AI search may take.
+                    timeout: ${AI_SEARCH_TOOL_TIMEOUT_MS / 1000}
                 });
                 peerToolsAvailable = true;
             } catch (error) {

@@ -41,11 +41,11 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLab
         agents: [{ agent: 'provider', available: true, endpointId: 'e1', endpointHost: 'llm.example', ...(usesTitleProvider ? { usesTitleProvider } : {}) }]
     }))
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
+    const list = (shown: SessionSummary[]) => (
         <QueryClientProvider client={queryClient}>
             <ToastProvider><I18nProvider>
                 <SessionList
-                    sessions={sessions}
+                    sessions={shown}
                     machineLabelsById={machineLabelsById}
                     selectedSessionId={null}
                     onSelect={vi.fn()}
@@ -58,7 +58,9 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLab
             </I18nProvider></ToastProvider>
         </QueryClientProvider>
     )
-    return { aiSearchSessions, getAiSearchAgents, queryClient }
+    const { rerender } = render(list(sessions))
+    const showSessions = (shown: SessionSummary[]) => rerender(list(shown))
+    return { aiSearchSessions, getAiSearchAgents, queryClient, showSessions }
 }
 
 function enterAiQuery() {
@@ -164,6 +166,33 @@ describe('SessionList AI search', () => {
         expect(screen.queryByText('No matching sessions found')).not.toBeInTheDocument()
         fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
         expect(aiSearchSessions).toHaveBeenLastCalledWith('race', expect.objectContaining({ sessionIds: ['middle'] }))
+    })
+
+    it('drops a hit whose session was deleted', async () => {
+        const { showSessions } = setup([newest, middle, oldest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        await waitFor(() => expect(screen.getByText('Newest work')).toBeInTheDocument())
+
+        showSessions([middle, oldest])
+
+        expect(screen.queryByText('Newest work')).not.toBeInTheDocument()
+        expect(screen.getByText('Oldest work')).toBeInTheDocument()
+    })
+
+    it('submits once while Enter is held or a search is running', async () => {
+        const { aiSearchSessions } = setup([newest])
+        aiSearchSessions.mockImplementation(() => new Promise(() => {}))
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        const input = screen.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'Enter', repeat: true })
+        expect(aiSearchSessions).not.toHaveBeenCalled()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyDown(input, { key: 'Enter', repeat: true })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        expect(aiSearchSessions).toHaveBeenCalledTimes(1)
     })
 
     it('does not submit until the recipient is known', async () => {

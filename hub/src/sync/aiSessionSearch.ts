@@ -126,7 +126,11 @@ export async function runAiSearchViaProvider(
                 error: 'AI search provider redirected the request. Set its base URL to the final address.'
             }
         }
-        const body: unknown = await response.json().catch(() => null)
+        const body: unknown = await response.json().catch((error: unknown) => {
+            // The deadline or a cancel also ends a stalled body.
+            if (controller.signal.aborted) throw error
+            return null
+        })
         if (!response.ok) {
             return {
                 ok: false,

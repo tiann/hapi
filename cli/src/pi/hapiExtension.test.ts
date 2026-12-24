@@ -102,6 +102,7 @@ describe('pi peer MCP integration', () => {
             url: 'http://127.0.0.1:12345/',
             exposure: 'direct',
             description: 'HAPI peer-session tools for this HAPI session',
+            timeout: 295,
         });
         expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);

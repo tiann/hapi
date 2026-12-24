@@ -2016,7 +2016,8 @@ export function SessionListSearch(props: {
                         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                         if (searchMode === 'ai' && event.key === 'Enter') {
                             event.preventDefault()
-                            props.onSubmitAiSearch?.()
+                            // A held key must not start one paid search per repeat.
+                            if (!event.repeat && !props.aiSearchLoading) props.onSubmitAiSearch?.()
                         }
                     }}
                     placeholder={searchMode === 'content'
@@ -3426,8 +3427,9 @@ export function SessionList(props: {
                 return unreadFiltered.filter(session => sessionMatchesTimeRange(session, timeRange, filterExemptId))
             }
             if (aiSearchActive) {
-                const results = (aiSearchHasSubmittedCurrent ? (aiSearchResponse?.results ?? []) : []).map(
-                    (result) => sessionsById.get(result.session.id) ?? result.session
+                // Every hit came from this list, so one that is gone was deleted.
+                const results = (aiSearchHasSubmittedCurrent ? (aiSearchResponse?.results ?? []) : []).flatMap(
+                    (result) => sessionsById.get(result.session.id) ?? []
                 )
                 const prepared = prepareSidebarSessions(results, filterExemptId)
                 const byStatus = filterSessionsForListStatus(prepared, listView.status, filterExemptId)
