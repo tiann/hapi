@@ -59,6 +59,13 @@ export async function runMuseai(opts: {
     // flavors' runX.ts entry points (dsh, claude, opencode, ...) still have
     // this exposure via the same flavor-blind bootstrapExistingSession; that
     // shared gap is declined and tracked in #3063, not fixed here.
+    //
+    // KNOWN GAP (tiann/hapi#3088, declined on #3033 after review): this
+    // preflight checks flavor and native-id ownership but not machine or
+    // handoff — a terminal `--existing-session-id` reopen skips all six of
+    // `prepareLocalResume`'s checks (resume.ts:320), which only `hapi
+    // resume`/`hapi claude --resume` apply. Shared across every flavor's
+    // runX.ts identically; not a museai-only patch.
     if (opts.existingSessionId) {
         const preflightApi = await ApiClient.create()
         const preflightMetadata = (await preflightApi.getSession(opts.existingSessionId)).metadata
