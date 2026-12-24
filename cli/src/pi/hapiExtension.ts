@@ -132,12 +132,29 @@ export default function hapiPiExtension(pi) {
         let cachedMcpSessionId = null;
 
         async function callMcpTool(toolName, args, signal) {
+            let stopWatchingAbort = () => {};
             async function doCall(sessionId) {
                 const headers = {
                     'Content-Type': 'application/json',
                     'Accept': 'application/json, text/event-stream'
                 };
                 if (sessionId) headers['mcp-session-id'] = sessionId;
+                const requestId = 1 + Math.floor(Math.random() * 100000);
+                // Dropping the connection does not cancel an MCP request.
+                const onAbort = () => {
+                    fetch(serverUrl, {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({
+                            jsonrpc: '2.0',
+                            method: 'notifications/cancelled',
+                            params: { requestId, reason: 'Canceled by user' }
+                        })
+                    }).catch(() => {});
+                };
+                stopWatchingAbort();
+                signal?.addEventListener('abort', onAbort, { once: true });
+                stopWatchingAbort = () => signal?.removeEventListener('abort', onAbort);
                 return await fetch(serverUrl, {
                     method: 'POST',
                     headers,
@@ -148,7 +165,7 @@ export default function hapiPiExtension(pi) {
                             name: toolName,
                             arguments: args || {}
                         },
-                        id: Math.floor(Math.random() * 100000)
+                        id: requestId
                     }),
                     signal
                 });
@@ -196,6 +213,7 @@ export default function hapiPiExtension(pi) {
             }
 
             const text = await res.text();
+            stopWatchingAbort();
             let data = null;
             for (const line of text.split('\\n')) {
                 if (line.startsWith('data: ')) {

@@ -1193,13 +1193,14 @@ function createHapiMcpServer(
             description: AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
             title: AI_SEARCH_SESSIONS_TOOL_TITLE,
             inputSchema: aiSearchSessionsInputSchema,
-        }, async (args: { query: string; limit?: number }) => {
+        }, async (args: { query: string; limit?: number }, extra: { signal: AbortSignal }) => {
             logger.debug('[hapiMCP] ai_search_sessions');
             try {
                 const limit = args.limit ?? 15;
                 const response = await aiSearchSessions({
                     query: args.query,
                     limit: Math.min(50, limit + 1),
+                    signal: extra.signal,
                 });
                 return {
                     content: [

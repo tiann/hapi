@@ -3748,11 +3748,20 @@ export function SessionList(props: {
             : status?.usesTitleProvider
                 ? t('sessions.search.ai.titleProvider')
                 : t('sessions.search.ai.searchProvider')
-        const details = [status?.endpointHost, data.resolvedModel].filter(Boolean).join(' · ')
+        // The same CLI and model can run on several machines, so name the machine,
+        // adding its ID when the label is missing or shared.
+        const machineId = status?.machineId
+        const machineLabel = machineId ? machineLabelsById[machineId] : undefined
+        const labelIsShared = Object.entries(machineLabelsById)
+            .some(([id, label]) => id !== machineId && label === machineLabel)
+        const machine = machineId && (machineLabel && !labelIsShared
+            ? machineLabel
+            : [machineLabel, machineId.slice(0, 8)].filter(Boolean).join(' '))
+        const details = [status?.endpointHost, machine, data.resolvedModel].filter(Boolean).join(' · ')
         return t('sessions.search.ai.disclosure', {
             target: details ? `${name} (${details})` : name
         })
-    }, [aiSearchAgentsQuery.data, aiSearchAgentsQuery.isError, t])
+    }, [aiSearchAgentsQuery.data, aiSearchAgentsQuery.isError, machineLabelsById, t])
     const aiSearchRanker = useMemo<AiSearchExpectedRanker | null>(() => {
         const data = aiSearchAgentsQuery.data
         if (!data?.resolvedAgent) return null

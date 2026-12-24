@@ -278,6 +278,33 @@ describe('pi peer MCP integration', () => {
         expect(fetchMock).toHaveBeenCalled();
     });
 
+    it('tells the MCP server to cancel an aborted tool call', async () => {
+        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        const harness = loadExtension({ registerMcpServer: false });
+        const searchTool = harness.registeredTools.get('mcp__hapi__ai_search_sessions');
+        const controller = new AbortController();
+        const bodies: any[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
+            const body = JSON.parse(String(options.body));
+            bodies.push(body);
+            if (body.method === 'tools/call') {
+                return await new Promise((_resolve, reject) => {
+                    options.signal!.addEventListener('abort', () => reject(new Error('aborted')));
+                    queueMicrotask(() => controller.abort());
+                });
+            }
+            return { ok: true, status: 200, headers: new Headers({ 'mcp-session-id': 's1' }) };
+        }));
+
+        await expect(searchTool.execute('call-id', { query: 'race' }, controller.signal)).rejects.toThrow();
+
+        const call = bodies.find((body) => body.method === 'tools/call');
+        expect(bodies.at(-1)).toMatchObject({
+            method: 'notifications/cancelled',
+            params: { requestId: call.id },
+        });
+    });
+
     it('throws on tool failure so older and newer Pi versions record errors', async () => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         const harness = loadExtension({ registerMcpServer: false });

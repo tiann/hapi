@@ -167,7 +167,9 @@ session that shares no words with the query may be missed.
 Each search sends the titles, summaries, and message snippets of candidate
 sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` connection
 variables are unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`
-connection. The web app names the recipient before you submit.
+connection. The web app names the recipient, including the runner machine or
+provider host, before you submit. Provider redirects are not followed, so set
+the base URL to the final address.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

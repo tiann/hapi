@@ -7882,12 +7882,13 @@ export class SyncEngine {
     }
 
     async runAiSearchPrompt(
+        namespace: string,
         machineId: string,
-        request: Parameters<RpcGateway['runAiSearchPrompt']>[1],
+        request: Parameters<RpcGateway['runAiSearchPrompt']>[2],
         timeoutMs?: number,
         signal?: AbortSignal
     ): ReturnType<RpcGateway['runAiSearchPrompt']> {
-        return await this.rpcGateway.runAiSearchPrompt(machineId, request, timeoutMs, signal)
+        return await this.rpcGateway.runAiSearchPrompt(namespace, machineId, request, timeoutMs, signal)
     }
 
     async getUsageQuerySettings(machineId: string, agent: UsageQueryAgent): Promise<UsageQuerySettingsResponse> {

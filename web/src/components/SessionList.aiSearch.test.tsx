@@ -30,7 +30,7 @@ const newest = makeSession('newest', 'Newest work', '/work/alpha', now)
 const middle = makeSession('middle', 'Middle work', '/work/beta', now - 1_000)
 const oldest = makeSession('oldest', 'Oldest work', '/work/beta', now - 2_000)
 
-function setup(sessions: SessionSummary[], usesTitleProvider = false) {
+function setup(sessions: SessionSummary[], usesTitleProvider = false, machineLabelsById?: Record<string, string>) {
     const aiSearchSessions = vi.fn(async () => ({
         query: 'race', agent: 'provider', model: 'small', machineId: 'hub', keywords: [],
         candidateCount: 3, contentMatchCount: 0,
@@ -46,6 +46,7 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false) {
             <ToastProvider><I18nProvider>
                 <SessionList
                     sessions={sessions}
+                    machineLabelsById={machineLabelsById}
                     selectedSessionId={null}
                     onSelect={vi.fn()}
                     onNewSession={vi.fn()}
@@ -116,6 +117,30 @@ describe('SessionList AI search', () => {
         expect(aiSearchSessions).toHaveBeenLastCalledWith('race', expect.objectContaining({
             expectedRanker: { agent: 'pi', model: 'other' }
         }))
+    })
+
+    it('names the runner machine when only the machine changes', async () => {
+        const { getAiSearchAgents, queryClient } = setup([newest], false, {
+            'aaaaaaaa-1': 'laptop', 'bbbbbbbb-2': 'server', 'dddddddd-4': 'twin', 'eeeeeeee-5': 'twin'
+        })
+        const useMachine = async (machineId: string) => {
+            getAiSearchAgents.mockResolvedValue({
+                configuredAgent: 'claude', resolvedAgent: 'claude', resolvedModel: 'haiku',
+                agents: [{ agent: 'claude', available: true, machineId }]
+            })
+            await queryClient.invalidateQueries()
+        }
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        for (const [machineId, shown] of [
+            ['aaaaaaaa-1', 'claude (laptop · haiku)'],
+            ['bbbbbbbb-2', 'claude (server · haiku)'],
+            ['cccccccc-3', 'claude (cccccccc · haiku)'],
+            ['dddddddd-4', 'claude (twin dddddddd · haiku)']
+        ] as const) {
+            await useMachine(machineId)
+            await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent(shown))
+        }
     })
 
     it('does not submit until the recipient is known', async () => {

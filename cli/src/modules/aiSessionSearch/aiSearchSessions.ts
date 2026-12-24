@@ -48,6 +48,8 @@ export type AiSearchSessionsOptions = {
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
+    /** Cancels the search, including the model call it started on the hub. */
+    signal?: AbortSignal
 }
 
 export async function aiSearchSessions(
@@ -68,7 +70,7 @@ export async function aiSearchSessions(
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const jwt = await exchangeJwt(apiUrl, accessToken, http, options.signal)
 
     const response = await http.post(
         `${apiUrl}/api/sessions/ai-search`,
@@ -83,6 +85,7 @@ export async function aiSearchSessions(
                 'Content-Type': 'application/json'
             },
             timeout: 95_000,
+            signal: options.signal,
             validateStatus: () => true
         }
     )

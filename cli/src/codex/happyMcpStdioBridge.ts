@@ -796,14 +796,14 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           title: AI_SEARCH_SESSIONS_TOOL_TITLE,
           inputSchema: aiSearchSessionsInputSchema,
         },
-        async (args: Record<string, unknown>) => {
+        async (args: Record<string, unknown>, extra: { signal: AbortSignal }) => {
           try {
             const client = await ensureHttpClient();
             // Ranking can outlast the SDK's 60s default request timeout.
             const response = await client.callTool(
               { name: AI_SEARCH_SESSIONS_TOOL_NAME, arguments: args },
               undefined,
-              { timeout: 120_000 }
+              { timeout: 120_000, signal: extra.signal }
             );
             return response as any;
           } catch (error) {

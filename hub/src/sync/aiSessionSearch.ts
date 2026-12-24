@@ -97,6 +97,8 @@ export async function runAiSearchViaProvider(
     try {
         const response = await fetchImpl(chatCompletionsUrl(config.baseUrl), {
             method: 'POST',
+            // A redirect could carry the prompt to a host the user never saw.
+            redirect: 'manual',
             headers: {
                 'Authorization': `Bearer ${config.apiKey}`,
                 'Content-Type': 'application/json'
@@ -116,6 +118,13 @@ export async function runAiSearchViaProvider(
             }),
             signal: controller.signal
         })
+        if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+            return {
+                ok: false,
+                code: 'failed',
+                error: 'AI search provider redirected the request. Set its base URL to the final address.'
+            }
+        }
         const body: unknown = await response.json().catch(() => null)
         if (!response.ok) {
             return {
@@ -186,6 +195,7 @@ export type AiSearchEngineLike = {
         agents: Array<{ agent: string; available: boolean; reason?: string }>
     }>
     runAiSearchPrompt(
+        namespace: string,
         machineId: string,
         request: { agent: AiSearchCliAgent; model?: string; prompt: string; timeoutMs?: number },
         timeoutMs?: number,
@@ -632,6 +642,7 @@ export async function runAiSessionSearch(
             fetchImpl: options.providerFetch
         })
         : await engine.runAiSearchPrompt(
+            options.namespace,
             targetMachineId,
             {
                 agent: targetAgent,

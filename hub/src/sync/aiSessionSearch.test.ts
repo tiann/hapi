@@ -5,6 +5,7 @@ import {
     buildAiSearchCandidates,
     readAiSearchProviderConfig,
     resolveAiSearchAgents,
+    runAiSearchViaProvider,
     runAiSessionSearch,
     type AiSearchEngineLike
 } from './aiSessionSearch'
@@ -314,6 +315,23 @@ describe('hub aiSessionSearch', () => {
         expect(providerFetch).not.toHaveBeenCalled()
         await search('https://one.example/v1/')
         expect(providerFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not follow a provider redirect to another host', async () => {
+        let leaked = 0
+        const other = Bun.serve({ port: 0, fetch: () => { leaked += 1; return new Response('{}') } })
+        const provider = Bun.serve({ port: 0, fetch: () => Response.redirect(`http://localhost:${other.port}/v1`, 307) })
+        try {
+            const result = await runAiSearchViaProvider(
+                { baseUrl: `http://127.0.0.1:${provider.port}/v1`, apiKey: 'k', model: 'gpt-fast' },
+                'session history'
+            )
+            expect(result).toMatchObject({ ok: false, code: 'failed' })
+            expect(result.error).toContain('redirected')
+            expect(leaked).toBe(0)
+        } finally {
+            await Promise.all([provider.stop(true), other.stop(true)])
+        }
     })
 
     it('does not call the provider when canceled during discovery', async () => {

@@ -78,7 +78,7 @@ import type {
     WorkspaceGitDiffFileRequest,
     WorkspaceRipgrepRequest
 } from '@hapi/protocol/apiTypes'
-import type { Server } from 'socket.io'
+import type { Server, Socket } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
@@ -442,17 +442,21 @@ export class RpcGateway {
     }
 
     async runAiSearchPrompt(
+        namespace: string,
         machineId: string,
         request: RunAiSearchPromptRequest,
         timeoutMs: number = AI_SEARCH_DEFAULT_TIMEOUT_MS + 5_000,
         signal?: AbortSignal
     ): Promise<RunAiSearchPromptResponse> {
-        const result = await this.machineRpc(
-            machineId,
-            RPC_METHODS.RunAiSearchPrompt,
+        const result = await this.rpcCall(
+            `${machineId}:${RPC_METHODS.RunAiSearchPrompt}`,
             request,
             timeoutMs,
-            signal
+            signal,
+            // Any CLI socket can register any method name, and the prompt holds
+            // session history, so only this namespace's own runner may get it.
+            (socket) => socket.data.namespace === namespace
+                && socket.handshake.auth?.machineId === machineId
         )
         return RunAiSearchPromptResponseSchema.parse(result)
     }
@@ -920,7 +924,7 @@ export class RpcGateway {
         return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal, isAllowedTarget?: (socket: Socket) => boolean): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
@@ -929,6 +933,9 @@ export class RpcGateway {
         const socket = this.io.of('/cli').sockets.get(socketId)
         if (!socket) {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
+        }
+        if (isAllowedTarget && !isAllowedTarget(socket)) {
+            throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
 
         if (signal?.aborted) {

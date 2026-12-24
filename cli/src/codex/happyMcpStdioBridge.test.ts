@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readProcessStartTime } from '@/cursor/utils/cursorOverlayOwner'
 
-type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
+type ToolHandler = (args: Record<string, unknown>, extra?: { signal: AbortSignal }) => Promise<unknown>
 
 const harness = vi.hoisted(() => ({
     tools: new Map<string, ToolHandler>(),
@@ -856,11 +856,12 @@ setInterval(() => {}, 1000)
         ])
 
         expect([...harness.tools.keys()]).toEqual(['change_title', 'ai_search_sessions'])
-        await harness.tools.get('ai_search_sessions')!({ query: 'timeout race', limit: 5 })
+        const { signal } = new AbortController()
+        await harness.tools.get('ai_search_sessions')!({ query: 'timeout race', limit: 5 }, { signal })
         expect(harness.callTool).toHaveBeenCalledWith(
             { name: 'ai_search_sessions', arguments: { query: 'timeout race', limit: 5 } },
             undefined,
-            { timeout: 120_000 }
+            { timeout: 120_000, signal }
         )
     })
 
