@@ -1,7 +1,7 @@
 /** The actions of the web session menu for the CLI and MCP tools. The hub decides whether each one is allowed. */
 
 import axios, { type AxiosInstance } from 'axios'
-import { classifyKind, isObject, usesModelReasoningEffort } from '@hapi/protocol'
+import { CLAUDE_EFFORT_LEVELS, classifyKind, isObject, usesModelReasoningEffort } from '@hapi/protocol'
 import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import {
     PingPeerError,
@@ -43,6 +43,11 @@ function modelValue(flavor: string, model: string): string | { provider: string;
 }
 
 function hubRequest(action: SessionAction, flavor: string): HubRequest {
+    // Claude ignores an unknown effort, so a typo would look like a success.
+    if ('effort' in action && action.effort !== undefined && flavor === 'claude'
+        && !(CLAUDE_EFFORT_LEVELS as string[]).includes(action.effort)) {
+        throw new PingPeerError('bad_args', `unknown effort '${action.effort}'; use ${CLAUDE_EFFORT_LEVELS.join(', ')}`)
+    }
     switch (action.type) {
         case 'archive':
             return { method: 'post', path: '/archive' }

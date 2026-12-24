@@ -31,7 +31,10 @@ const SPECS: Record<SessionAction['type'], Spec> = {
         summary: 'Change the title of a session',
         args: ' <title>',
         notes: [],
-        parse: (args) => args.length > 0 ? { type: 'rename', name: args.join(' ') } : null
+        parse: (args) => {
+            const name = args.join(' ').trim()
+            return name ? { type: 'rename', name } : null
+        }
     },
     'set-model': {
         summary: 'Change the model of a running session',
