@@ -278,6 +278,12 @@ describe('PiExtensionUiHandler status and widgets', () => {
         status(h, 'p', 'step 5');
         vi.advanceTimersByTime(1100);
         expect(waiting).toHaveLength(2);
+
+        // The first write is retried after a version mismatch while the second waits.
+        waiting[0]({} as never);
+        status(h, 'p', 'step 6');
+        vi.advanceTimersByTime(1100);
+        expect(waiting).toHaveLength(2);
     });
 
     it('keeps long keys distinct instead of truncating, and preserves widget indentation', () => {

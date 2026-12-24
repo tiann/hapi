@@ -263,8 +263,12 @@ export class PiExtensionUiHandler {
             // dialog requests, which share the lock.
             if (this.publishQueued) return;
             this.publishQueued = true;
+            let started = false;
             this.options.session.updateAgentState((currentState) => {
-                this.publishQueued = false;
+                // A version mismatch runs this again; by then the flag may
+                // belong to the next write.
+                if (!started) this.publishQueued = false;
+                started = true;
                 const value = this.ui.status || this.ui.widgets ? this.ui : undefined;
                 const { piExtensionUi: _old, ...rest } = currentState;
                 return (value ? { ...rest, piExtensionUi: value } : rest) satisfies AgentState;
