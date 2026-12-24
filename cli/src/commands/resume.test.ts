@@ -109,6 +109,15 @@ describe('resumeCommand', () => {
         existsSyncMock.mockReturnValue(true)
     })
 
+    it.each(['--help', '-h'])('shows help for %s without contacting the hub', async (flag) => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+        await resumeCommand.run(createContext([flag]))
+        expect(String(log.mock.calls[0]?.[0])).toContain('hapi resume <session-id>')
+        expect(initializeTokenMock).not.toHaveBeenCalled()
+        expect(getLocalResumeTargetMock).not.toHaveBeenCalled()
+        log.mockRestore()
+    })
+
     it('resumes a Codex target by HAPI session id', async () => {
         getLocalResumeTargetMock.mockResolvedValue({
             sessionId: 'hapi-session-1',
