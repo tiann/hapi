@@ -789,10 +789,10 @@ export class MessageService {
         if (!deleted) {
             // A consumption ACK can win while the cancel RPC is outstanding.
             // Never broadcast a cancellation over an already-invoked row.
-            const settled = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
-            if (settled.status !== 'invoked' && settled.status !== 'absent') return { status: 'busy', localId }
+            const settled = this.store.messages.getMessageById(sessionId, resolvedId)
+            if (settled && settled.invokedAt === null) return { status: 'busy', localId }
             this.forgetScheduledMatureNotified([localId])
-            return settled.status === 'invoked' ? settled : { status: 'cancelled', localId: null }
+            return settled ? { status: 'invoked', message: settled } : { status: 'cancelled', localId: null }
         }
         this.forgetScheduledMatureNotified([localId])
         this.publisher.emit({

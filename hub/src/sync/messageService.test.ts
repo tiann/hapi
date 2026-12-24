@@ -746,6 +746,22 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
             service.releaseMatureScheduledMessages(invokedAt)
             expect(publisher.events).toContainEqual({ type: 'scheduled-matured', sessionId: other.id })
         })
+        it('does not mistake a different local ID for the removed server row', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'cancel-missing-row')
+            const content = { role: 'user', content: { type: 'text', text: 'synthetic' } }
+            const msg = store.messages.addMessage(session.id, content, 'local-first')
+            const publisher = makePublisher()
+            const io = makeIo(callback => {
+                store.messages.deleteQueuedMessageById(session.id, msg.id)
+                store.messages.addMessage(session.id, content, msg.id)
+                store.messages.markMessagesInvoked(session.id, [msg.id], Date.now())
+                callback(null, [{ removed: true }])
+            })
+            const service = new MessageService(store, io, publisher as any)
+            expect(await service.cancelQueuedMessage(session.id, 'local-first')).toEqual({ status: 'cancelled', localId: null })
+            expect(publisher.events.some(event => event.type === 'message-cancelled')).toBe(false)
+        })
         it('returns cancelled and emits message-cancelled SSE after CLI confirms removal', async () => {
             const store = makeStore()
             const session = makeSession(store, 'race-a')
