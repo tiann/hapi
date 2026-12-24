@@ -3941,6 +3941,19 @@ describe('cursorAcpRemoteLauncher', () => {
         await older;
         expect(session.getPermissionMode()).toBe('ask');
 
+        // A prompt gets the picked mode accepted before the picker's own request is refused.
+        let refuse!: (error: Error) => void;
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { refuse = reject; }));
+        const late = session.applyPermissionMode('plan');
+        await vi.waitFor(() => expect(refuse).toBeDefined());
+        queue.push('meanwhile', { permissionMode: 'plan' });
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(2));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+        refuse(new Error('rejected'));
+        await late;
+        expect(session.getPermissionMode()).toBe('plan');
+
         queue.close();
         await runPromise;
     });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import {
     applyCursorAcpModel,
@@ -116,6 +117,18 @@ describe('applyCursorAcpMode', () => {
         const backend = { setMode } as unknown as AcpSdkBackend;
 
         await expect(applyCursorAcpMode(backend, 'session-1', 'ask')).resolves.toBe(false);
+    });
+
+    it('does not report a timed-out request as a refusal', async () => {
+        const backend = {
+            getConfigOptionByCategory: vi.fn(() => ({ id: 'mode-opt', options: [{ value: 'ask' }] })),
+            setConfigOption: vi.fn(async () => {
+                throw Object.assign(new Error('timed out'), { [ACP_INDETERMINATE_SYMBOL]: true });
+            }),
+            setMode: vi.fn(async () => { throw new Error('method not found'); })
+        } as unknown as AcpSdkBackend;
+
+        await expect(applyCursorAcpMode(backend, 'session-1', 'ask')).resolves.toBe(true);
     });
 });
 
