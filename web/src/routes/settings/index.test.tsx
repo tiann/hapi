@@ -15,7 +15,7 @@ import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 
 const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setSessionHeaderMetadata, setAppBadgeEnabled } = vi.hoisted(() => ({
-    context: { token: '' },
+    context: { token: '', baseUrl: '' },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
     setColorTheme: vi.fn(),
@@ -257,7 +257,7 @@ vi.mock('@/lib/app-context', () => ({
             }),
             deletePasskey: vi.fn()
         },
-        baseUrl: 'http://127.0.0.1:3006',
+        baseUrl: context.baseUrl,
         token: context.token,
     }),
 }))
@@ -317,8 +317,11 @@ vi.mock('./useVoiceSettings', () => ({
     }),
 }))
 
-function renderPage(page: React.ReactElement) {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function createQueryClient() {
+    return new QueryClient({ defaultOptions: { queries: { retry: false } } })
+}
+
+function renderPage(page: React.ReactElement, queryClient = createQueryClient()) {
     return render(
         <QueryClientProvider client={queryClient}>
             <I18nProvider>{page}</I18nProvider>
@@ -336,6 +339,7 @@ describe('responsive settings pages', () => {
             sessionSummaryContract: true
         })
         context.token = `x.${btoa(JSON.stringify({ ns: 'default' }))}.x`
+        context.baseUrl = 'http://127.0.0.1:3006'
     })
 
     it('renders the mobile hub categories with current summaries', () => {
@@ -680,5 +684,50 @@ describe('responsive settings pages', () => {
 
         expect(await screen.findByText('Refresh quota timeout')).toBeInTheDocument()
         expect(screen.getByText('dev@example.com')).toBeInTheDocument()
+    })
+
+    it('does not show or refetch the previous owner\'s cached usage after a same-tab account change', async () => {
+        const queryClient = createQueryClient()
+        const ownerPage = renderPage(<SettingsUsagePage />, queryClient)
+        expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
+        expect(await screen.findByText('Processed tokens (cache included)')).toBeInTheDocument()
+        ownerPage.unmount()
+
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+        renderPage(<SettingsUsagePage />, queryClient)
+
+        expect(screen.queryByText('dev@example.com')).not.toBeInTheDocument()
+        expect(screen.queryByText('Processed tokens (cache included)')).not.toBeInTheDocument()
+        expect(screen.getByText('Only the hub owner can view this page.')).toBeInTheDocument()
+        expect(getUsageSummary).toHaveBeenCalledTimes(1)
+        expect(getUsageQuotas).toHaveBeenCalledTimes(1)
+        const ownerKeys = queryClient.getQueryCache().getAll().filter((query) => query.state.data).map((query) => query.queryKey)
+        expect(ownerKeys).toHaveLength(2)
+        for (const key of ownerKeys) expect(key.slice(-2)).toEqual(['default', 'http://127.0.0.1:3006'])
+    })
+
+    it('keeps a quota refresh that outlives a hub switch out of the new hub\'s page', async () => {
+        const queryClient = createQueryClient()
+        const firstHubPage = renderPage(<SettingsUsagePage />, queryClient)
+        expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
+        const firstHubQuotas = await getUsageQuotas.mock.results[0].value
+
+        let finishRefresh: (quotas: unknown) => void = () => {}
+        getUsageQuotas.mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve }))
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh quotas' }))
+        firstHubPage.unmount()
+
+        // App.tsx clears the cache on a hub switch, which does not cancel the refresh.
+        queryClient.clear()
+        context.baseUrl = 'http://other-hub.local'
+        getUsageQuotas.mockResolvedValueOnce({ machines: [], updatedAt: 1700000000000 })
+        renderPage(<SettingsUsagePage />, queryClient)
+        expect(await screen.findByText('No online machines with installed CLI accounts.')).toBeInTheDocument()
+
+        await act(async () => {
+            finishRefresh(firstHubQuotas)
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+        expect(screen.queryByText('dev@example.com')).not.toBeInTheDocument()
     })
 })
