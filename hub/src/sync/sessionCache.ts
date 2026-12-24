@@ -604,7 +604,11 @@ export class SessionCache {
             modelReasoningEffort: stored.modelReasoningEffort,
             effort: stored.effort,
             serviceTier: stored.serviceTier,
-            permissionMode: existing?.permissionMode ?? metadata?.preferredPermissionMode,
+            // No process owns the mode while inactive, so the stored choice wins:
+            // a Codex re-import changes it there, and clients send back what they see.
+            permissionMode: existing?.active
+                ? existing.permissionMode ?? metadata?.preferredPermissionMode
+                : metadata?.preferredPermissionMode ?? existing?.permissionMode,
             collaborationMode: existing?.collaborationMode,
             copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode
         }
