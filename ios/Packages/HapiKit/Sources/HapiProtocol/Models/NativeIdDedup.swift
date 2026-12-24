@@ -2,9 +2,10 @@ import Foundation
 
 /// `NativeIdDedupIdentity` (`shared/src/flavors.ts`): the native id identity
 /// the hub merges session rows by, with every part that keeps two rows apart.
-/// Carried on the list summary as `nativeIdDedup`. Absent for Kimi, DSH and
-/// rows without an id: clients never collapse those. The hub merges confirmed
-/// DSH duplicates itself, and clients show both rows until it does.
+/// Carried on the list summary as `nativeIdDedup`. Absent for Kimi, DSH,
+/// Muse.ai and rows without an id: clients never collapse those. The hub
+/// merges confirmed DSH duplicates itself, and clients show both rows until
+/// it does.
 public struct NativeIdDedupIdentity: Codable, Hashable, Sendable {
     /// Metadata key holding the id (`codexSessionId`, …).
     public var field: String
@@ -69,7 +70,7 @@ public enum NativeIdDedup {
     ]
 
     /// Every known flavor, including those never merged by raw id.
-    private static let knownFlavors: Set<String> = Set(dedupFieldByFlavor.keys).union(["kimi", "dsh"])
+    private static let knownFlavors: Set<String> = Set(dedupFieldByFlavor.keys).union(["kimi", "dsh", "museai"])
 
     /// Hub legacy dedup order for rows without a known flavor (not the summary display order).
     private static let legacyDedupFields: [String] = [

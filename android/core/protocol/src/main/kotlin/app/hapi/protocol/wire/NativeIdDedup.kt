@@ -7,9 +7,10 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * `NativeIdDedupIdentity` (`shared/src/flavors.ts`): the native id identity
  * the hub merges session rows by, with every part that keeps two rows apart.
- * Carried on the list summary as `nativeIdDedup`. Absent for Kimi, DSH and
- * rows without an id: clients never collapse those. The hub merges confirmed
- * DSH duplicates itself, and clients show both rows until it does.
+ * Carried on the list summary as `nativeIdDedup`. Absent for Kimi, DSH,
+ * Muse.ai and rows without an id: clients never collapse those. The hub
+ * merges confirmed DSH duplicates itself, and clients show both rows until
+ * it does.
  */
 @Serializable
 data class NativeIdDedupIdentity(
@@ -41,7 +42,7 @@ object NativeIdDedup {
     )
 
     /** Every known flavor, including those never merged by raw id. */
-    private val KNOWN_FLAVORS: Set<String> = DEDUP_FIELD_BY_FLAVOR.keys + setOf("kimi", "dsh")
+    private val KNOWN_FLAVORS: Set<String> = DEDUP_FIELD_BY_FLAVOR.keys + setOf("kimi", "dsh", "museai")
 
     /**
      * `isKnownFlavor` (`shared/src/flavors.ts`): the flavor declares its own

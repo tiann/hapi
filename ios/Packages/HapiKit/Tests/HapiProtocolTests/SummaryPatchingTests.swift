@@ -192,6 +192,17 @@ struct SummaryPatchingTests {
         )
         #expect(kimi?.agentSessionId == "k")
         #expect(kimi?.nativeIdDedup == nil)
+        // Regression: museai was absent from knownFlavors, so a stale
+        // claudeSessionId left over from before a flavor reassignment fell
+        // through to the legacy chain and wrongly merged the row by it.
+        let museai = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path: "/p", host: "h", machineId: "m1", flavor: "museai", claudeSessionId: "stale-claude-id")
+        )
+        #expect(museai?.nativeIdDedup == nil)
+        let museaiOwnId = SummaryPatching.toSessionSummaryMetadata(
+            SessionMetadata(path: "/p", host: "h", machineId: "m1", flavor: "museai", museaiSessionId: "sess-1")
+        )
+        #expect(museaiOwnId?.nativeIdDedup == nil)
         // Codex carries its runtime binding; an identity-only change is not render-irrelevant.
         let bound = SummaryPatching.toSessionSummaryMetadata(
             SessionMetadata(path: "/p", host: "h", machineId: "m1", flavor: "codex", codexSessionId: "cx",
