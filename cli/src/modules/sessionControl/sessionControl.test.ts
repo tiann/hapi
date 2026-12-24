@@ -26,12 +26,12 @@ describe('controlSession', () => {
         [{ type: 'delete' }, 'claude', 'delete', '', undefined],
         [{ type: 'rename', name: 'New title' }, 'claude', 'patch', '', { name: 'New title' }],
         [{ type: 'set-model', model: 'opus' }, 'claude', 'post', '/model', { model: 'opus' }],
-        [{ type: 'set-model', model: 'default', effort: 'high' }, 'claude', 'post', '/model', { model: null, effort: 'high' }],
+        [{ type: 'set-model', model: 'opus', effort: 'high' }, 'claude', 'post', '/model', { model: 'opus', effort: 'high' }],
         [{ type: 'set-model', model: 'openai/gpt/x' }, 'pi', 'post', '/model', { model: { provider: 'openai', modelId: 'gpt/x' } }],
-        [{ type: 'set-effort', effort: 'default' }, 'claude', 'post', '/effort', { effort: null }],
+        [{ type: 'set-effort', effort: 'high' }, 'claude', 'post', '/effort', { effort: 'high' }],
         [{ type: 'set-effort', effort: 'high' }, 'codex', 'post', '/model-reasoning-effort', { modelReasoningEffort: 'high' }],
         [{ type: 'approve', requestId: 'a/b' }, 'claude', 'post', '/permissions/a%2Fb/approve', {}],
-        [{ type: 'deny', requestId: 'r1' }, 'claude', 'post', '/permissions/r1/deny', {}]
+        [{ type: 'deny', requestId: 'r1' }, 'claude', 'post', '/permissions/r1/deny', { decision: 'denied' }]
     ])('sends %o for %s', async (action, flavor, method, path, data) => {
         const { request, result } = run(action, flavor)
 
@@ -39,14 +39,10 @@ describe('controlSession', () => {
         expect(request).toHaveBeenCalledWith(expect.objectContaining({ method, url: `http://hub.test/api/sessions/${id}${path}`, data }))
     })
 
-    it.each<[SessionAction, string, string]>([
-        [{ type: 'approve', requestId: 'question' }, 'claude', 'is a question'],
-        [{ type: 'set-model', model: 'default' }, 'pi', 'name one'],
-        [{ type: 'set-model', model: 'default' }, 'codex', 'name one']
-    ])('refuses %o for %s instead of reporting a false success', async (action, flavor, message) => {
-        const { request, result } = run(action, flavor)
+    it('leaves a question pending instead of dismissing it', async () => {
+        const { request, result } = run({ type: 'approve', requestId: 'question' })
 
-        await expect(result).rejects.toThrow(message)
+        await expect(result).rejects.toThrow('is a question')
         expect(request).not.toHaveBeenCalled()
     })
 

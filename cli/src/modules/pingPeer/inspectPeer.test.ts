@@ -297,7 +297,7 @@ describe('formatInspectPeerReport', () => {
             path: '/tmp/x',
             machine: 'studio',
             lifecycleState: null,
-            pendingRequests: [{ id: 'r1', tool: 'Bash', arguments: '{"command":"ls"}' }],
+            pendingRequests: [{ id: 'r1', tool: 'Ba\nsh\u001b[2K', arguments: '{"command":"ls"}' }],
             updatedAt: 1_700_000_000_000,
             messages: [
                 { id: '1', role: 'user', text: 'hello', createdAt: 1 },
@@ -306,7 +306,7 @@ describe('formatInspectPeerReport', () => {
         })
         expect(report).toContain('7d55ed21-8a9f-4309-b4f8-30069df36b4b')
         expect(report).toContain('hub runner version governance')
-        expect(report).toContain('pending request r1: Bash {"command":"ls"}')
+        expect(report).toContain('pending request r1: Ba sh {"command":"ls"}')
         expect(report).toContain('[user] hello')
         expect(report).toContain('[agent] world')
         expect(report).toContain('/sessions/7d55ed21-8a9f-4309-b4f8-30069df36b4b')

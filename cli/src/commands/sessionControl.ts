@@ -37,9 +37,9 @@ const SPECS: Record<SessionAction['type'], Spec> = {
         summary: 'Change the model of a running session',
         args: ' <model> [effort]',
         notes: [
-            'Use `default` for the agent\'s own default (not for Pi and Codex).',
             'Pi models are provider/model. For Cursor, pick the model variant with the effort.',
-            'Claude and Antigravity can change the effort in the same step.'
+            'Claude and Antigravity can change the effort in the same step, for a model that',
+            'does not offer the current one.'
         ],
         parse: ([model, effort, ...rest]) => model && rest.length === 0 ? { type: 'set-model', model, effort } : null
     },
@@ -47,7 +47,7 @@ const SPECS: Record<SessionAction['type'], Spec> = {
         summary: 'Change the reasoning effort of a running session',
         args: ' <effort>',
         notes: [
-            'Use `default` for the agent\'s own default. The levels depend on the agent and model.',
+            'The levels depend on the agent and model.',
             'Cursor has no separate effort: use set-model with the model variant.'
         ],
         parse: ([effort, ...rest]) => effort && rest.length === 0 ? { type: 'set-effort', effort } : null

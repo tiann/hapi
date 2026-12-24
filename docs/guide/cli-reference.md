@@ -148,7 +148,7 @@ The same actions as in the web session menu. `<session>` may be an id prefix.
 
 | Command | Effect |
 |---------|--------|
-| `hapi set-model <session> <model> [effort]` | Changes the model of a running session. Pi models are written `provider/model`. Claude and Antigravity can change the effort in the same step. |
+| `hapi set-model <session> <model> [effort]` | Changes the model of a running session. Pi models are written `provider/model`. Claude and Antigravity can change the effort in the same step, for a model that does not offer the current one. |
 | `hapi set-effort <session> <effort>` | Changes the reasoning effort of a running session. Cursor has no separate effort: use `set-model` with the model variant. |
 | `hapi rename <session> <title>` | Changes the title. |
 | `hapi archive <session>` | Stops the session and keeps its history. |
@@ -156,8 +156,6 @@ The same actions as in the web session menu. `<session>` may be an id prefix.
 | `hapi approve <session> <request-id>` | Approves a pending permission request. A question needs an answer in the web app instead. |
 | `hapi deny <session> <request-id>` | Denies a pending permission request. |
 
-`default` as model or effort goes back to the agent's own default. Pi and Codex
-need a named model instead.
 `hapi inspect-peer <session>` lists the pending requests and their ids.
 
 ### `hapi usage`
