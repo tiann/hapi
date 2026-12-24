@@ -919,32 +919,68 @@ function headAdvancedInFlight(initial: InternalState, current: InternalState): M
 }
 
 /**
+ * A held row that just changed from queued to invoked loses its exemption
+ * from the forward gap: past the cursor it is a timeline row like any other,
+ * so it must leave `messages` and the next forward page brings it back at
+ * its timeline position. A row without a seq has no position yet; it counts
+ * as past the cursor once its invocation is newer than the cursor.
+ */
+function consumedHeldRowPastForwardGap(
+    previous: InternalState,
+    held: DecryptedMessage,
+    invoked: DecryptedMessage
+): boolean {
+    if (!previous.hasMoreNewer || !isQueuedForInvocation(held) || invoked.invokedAt == null) {
+        return false
+    }
+    const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
+    if (!cursor) return false
+    const position = messagePosition(invoked)
+    return position !== null
+        ? comparePosition(position, cursor) > 0
+        : invoked.invokedAt > cursor.at
+}
+
+/**
  * Split off live rows that lie beyond a window which stops short of the head.
  * Appending them would glue the newest message onto the middle of history;
- * forward paging delivers them in order instead.
+ * forward paging delivers them in order instead. A held row keeps its
+ * exemption unless it just changed from queued to invoked; `consumedGone`
+ * holds the ids of the held rows whose queued version must leave the window
+ * with their invoked echo.
  */
 function withoutRowsPastForwardGap(
     previous: InternalState,
     incoming: DecryptedMessage[]
-): { rows: DecryptedMessage[]; head: MessagePosition | null } {
+): { rows: DecryptedMessage[]; head: MessagePosition | null; consumedGone: Set<string> } {
     const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
     if (!previous.hasMoreNewer || !cursor) {
-        return { rows: incoming, head: null }
+        return { rows: incoming, head: null, consumedGone: new Set() }
     }
-    const heldIds = new Set(previous.messages.flatMap((message) => (
-        message.localId ? [message.id, message.localId] : [message.id]
-    )))
+    const heldRows = new Map<string, DecryptedMessage>()
+    for (const message of previous.messages) {
+        heldRows.set(message.id, message)
+        if (message.localId) heldRows.set(message.localId, message)
+    }
+    const consumedGone = new Set<string>()
     const beyond = incoming.filter((message) => {
         if (isQueuedForInvocation(message) || optimisticMessage(message)) return false
-        if (heldIds.has(message.id) || (message.localId && heldIds.has(message.localId))) return false
+        const held = heldRows.get(message.id)
+            ?? (message.localId !== null ? heldRows.get(message.localId) : undefined)
+        if (held) {
+            if (!consumedHeldRowPastForwardGap(previous, held, message)) return false
+            consumedGone.add(held.id)
+            return true
+        }
         const position = messagePosition(message)
         return position !== null && comparePosition(position, cursor) > 0
     })
-    if (beyond.length === 0) return { rows: incoming, head: null }
+    if (beyond.length === 0) return { rows: incoming, head: null, consumedGone: new Set() }
     const skipped = new Set(beyond)
     return {
         rows: incoming.filter((message) => !skipped.has(message)),
-        head: derivePosition(beyond, 'newest')
+        head: derivePosition(beyond, 'newest'),
+        consumedGone
     }
 }
 
@@ -2113,11 +2149,16 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
     updateState(sessionId, (previous) => {
-        const { rows, head } = withoutRowsPastForwardGap(previous, incoming)
-        let merged = mergeIntoWindow(previous, rows, {
+        const { rows, head, consumedGone } = withoutRowsPastForwardGap(previous, incoming)
+        const base = consumedGone.size > 0
+            ? buildState(previous, {
+                messages: previous.messages.filter((message) => !consumedGone.has(message.id))
+            })
+            : previous
+        let merged = mergeIntoWindow(base, rows, {
             advanceTailRevision: true
         })
-        if (head) {
+        if (head || consumedGone.size > 0) {
             const newestHead = newerPosition(
                 readPosition(merged.newestPositionAt, merged.newestPositionSeq),
                 head
@@ -2125,7 +2166,8 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
             merged = buildState(merged, {
                 tailRevision: previous.tailRevision + 1,
                 newestPositionAt: newestHead?.at ?? null,
-                newestPositionSeq: newestHead?.seq ?? null
+                newestPositionSeq: newestHead?.seq ?? null,
+                newerRowsMissed: previous.newerRowsMissed + consumedGone.size
             })
         }
         if (merged.epoch === null || merged.requiresLatestReset) {
@@ -2400,6 +2442,7 @@ export function markMessagesConsumed(
     const idSet = new Set(localIds)
     updateState(sessionId, (previous) => {
         let changed = false
+        const consumed: DecryptedMessage[] = []
         const updated = previous.messages.map((message) => {
             if (!message.localId || !idSet.has(message.localId) || message.status === 'failed') {
                 return message
@@ -2412,16 +2455,28 @@ export function markMessagesConsumed(
             changed = true
             const { deliveryState: _deliveryState,
                 deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
-            return {
+            const stamped = {
                 ...withoutClientHold,
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),
                 ...(needsInvokedAt ? { invokedAt } : {}),
                 ...(needsSteered ? { steered: true } : {})
             }
+            if (consumedHeldRowPastForwardGap(previous, message, stamped)) consumed.push(stamped)
+            return stamped
         })
         if (!changed) return previous
+        const messages = consumed.length === 0
+            ? updated
+            : updated.filter((message) => !consumed.some((row) => row.id === message.id))
+        const newest = newerPosition(
+            readPosition(previous.newestPositionAt, previous.newestPositionSeq),
+            derivePosition(consumed, 'newest')
+        )
         return buildState(previous, {
-            messages: mergeMessages([], updated),
+            messages: mergeMessages([], messages),
+            newestPositionAt: newest?.at ?? null,
+            newestPositionSeq: newest?.seq ?? null,
+            newerRowsMissed: previous.newerRowsMissed + consumed.length,
             tailRevision: previous.tailRevision + 1
         })
     })

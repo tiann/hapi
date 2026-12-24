@@ -2792,6 +2792,165 @@ describe('paging evicted newer rows back into ordinary history', () => {
         })
     })
 
+    describe('a consumed prompt behind the forward gap', () => {
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const promptEcho: DecryptedMessage = { ...prompt(), invokedAt: 1_601_000, status: 'sent' }
+        const forwardPage = () => afterResponse([...range(1_381, TOTAL), promptEcho], {
+            epoch: 0,
+            hasMore: false,
+            nextAfterAt: 1_601_000,
+            nextAfterSeq: 1_601,
+            snapshotHeadAt: 1_601_000,
+            snapshotHeadSeq: 1_601
+        })
+        const heldSeqs = (id: string) => getMessageWindowState(id).messages.map((message) => message.seq)
+
+        it('leaves a consumed prompt to forward paging behind a history gap', async () => {
+            const id = sessionId('consumed-prompt-gap')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt')
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).not.toContain('prompt')
+            expect(heldSeqs(id)).toEqual(range(581, 1_380).map((message) => message.seq))
+            expect(state.hasMoreNewer).toBe(true)
+
+            // Forward paging brings the prompt back at its timeline position.
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt')
+        })
+
+        it('leaves the invoked echo of a held prompt to forward paging', async () => {
+            const id = sessionId('consumed-prompt-echo-gap')
+            // A context window small enough that the echo would not be
+            // trimmed away: only the rule can keep it out of the window.
+            const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+            const getMessages = vi.fn()
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 100_000,
+                snapshotHeadSeq: 100,
+                targetMessageId: 'target'
+            }))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            ingestIncomingMessages(id, [prompt()])
+            const tailRevision = getMessageWindowState(id).tailRevision
+
+            // The consumed event was missed; the echo arrives while the held
+            // row is still queued.
+            ingestIncomingMessages(id, [promptEcho])
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).not.toContain('prompt')
+            expect(heldSeqs(id)).toEqual([40])
+            expect(state.hasMoreNewer).toBe(true)
+            expect(state.tailRevision).toBe(tailRevision + 1)
+
+            getMessages.mockResolvedValueOnce(afterResponse([promptEcho], {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 1_601_000,
+                nextAfterSeq: 1_601,
+                snapshotHeadAt: 1_601_000,
+                snapshotHeadSeq: 1_601
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+        })
+
+        it('does not report caught up when a prompt is consumed during a forward page', async () => {
+            const id = sessionId('consumed-prompt-page-in-flight')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+
+            const loading = fetchNewerMessages(api, id)
+            await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(7))
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            // The hub answered before the prompt was consumed: nothing newer.
+            page.resolve(afterResponse([], {
+                epoch: 0,
+                hasMore: false,
+                nextAfterAt: 1_380_000,
+                nextAfterSeq: 1_380,
+                snapshotHeadAt: 1_600_000,
+                snapshotHeadSeq: 1_600
+            }))
+
+            expect((await loading).kind).toBe('loaded')
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt')
+        })
+
+        it('leaves a consumed optimistic prompt that has no seq yet', async () => {
+            const id = sessionId('consumed-optimistic-gap')
+            await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [makeUserMessage({
+                id: 'prompt-local',
+                localId: 'prompt-local',
+                seq: null,
+                createdAt: 1_601_000,
+                invokedAt: null,
+                status: 'queued'
+            })])
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('prompt-local')
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).not.toContain('prompt-local')
+            expect(state.hasMoreNewer).toBe(true)
+        })
+
+        it('keeps a consumed prompt in a window without a forward gap', async () => {
+            const id = sessionId('consumed-prompt-no-gap')
+            await openAndLoadOlder(id, 0)
+            ingestIncomingMessages(id, [prompt()])
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toContain('prompt')
+            expect(state.messages.at(-1)?.status).toBe('sent')
+            expect(state.messages.at(-1)?.invokedAt).toBe(1_601_000)
+        })
+
+        it('keeps an edit of a prompt that is still queued', async () => {
+            const id = sessionId('queued-edit-gap')
+            await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            ingestIncomingMessages(id, [{
+                ...prompt(),
+                content: { role: 'user', content: { type: 'text', text: 'edited prompt' } },
+                originalText: 'edited prompt'
+            }])
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toContain('prompt')
+            expect(state.messages.find((message) => message.id === 'prompt')?.originalText).toBe('edited prompt')
+            expect(state.hasMoreNewer).toBe(true)
+        })
+    })
+
     it('checks for rows missed during a disconnect once a locked window has caught up', async () => {
         const id = sessionId('locked-window-missed-rows')
         const { api, server } = await openAndLoadOlder(id, 0)
