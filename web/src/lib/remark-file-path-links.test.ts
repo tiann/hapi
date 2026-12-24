@@ -326,17 +326,12 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         expect(decodeFilePathHref(link.url as string)).toBeNull()
     })
 
-    it('leaves link definition nodes untouched', () => {
-        const tree: TestNode = {
-            type: 'root',
-            children: [
-                { type: 'definition', identifier: 'r', url: 'file:///workspace/report.md' } as TestNode,
-                { type: 'definition', identifier: 'rel', url: 'docs/foo.md' } as TestNode,
-            ],
-        }
+    it('leaves file URI link references untouched', () => {
+        const reference = { type: 'linkReference', identifier: 'r', children: [{ type: 'text', value: 'Report' }] }
+        const definition = { type: 'definition', identifier: 'r', url: 'file:///workspace/report.md' }
+        const tree = { type: 'root', children: [reference, definition] } as TestNode
         remarkFilePathLinks({ rewriteExplicitLinks: false })(tree)
-        expect(tree.children?.[0]?.url).toBe('file:///workspace/report.md')
-        expect(tree.children?.[1]?.url).toBe('docs/foo.md')
+        expect(tree.children).toEqual([reference, definition])
     })
 
     it('still autolinks directory paths in text and inlineCode', () => {
@@ -349,43 +344,47 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
     })
 })
 
-describe('remarkFilePathLinks — reference definitions', () => {
-    function runOnTree(children: TestNode[]): TestNode[] {
-        const tree: TestNode = { type: 'root', children }
+describe('remarkFilePathLinks — link references', () => {
+    function runReference(...urls: string[]): TestNode[] {
+        const tree = {
+            type: 'root',
+            children: [
+                { type: 'linkReference', identifier: 'r', children: [{ type: 'text', value: 'Report' }] },
+                ...urls.map((url) => ({ type: 'definition', identifier: 'r', url })),
+            ],
+        } as TestNode
         remarkFilePathLinks()(tree)
         return tree.children ?? []
     }
 
-    it('rewrites POSIX and Windows file URI definitions to hapi-file-candidate preserving leading slash', () => {
-        const nodes = runOnTree([
-            { type: 'definition', identifier: 'posix', url: 'file:///workspace/report.md' } as TestNode,
-            { type: 'definition', identifier: 'win', url: 'file:///D:/3d/result.json' } as TestNode,
-            { type: 'definition', identifier: 'rel', url: 'docs/foo.md#sec' } as TestNode,
-        ])
-        expect(decodeFilePathCandidateHref(nodes[0].url as string)).toBe('/workspace/report.md')
-        expect(decodeFilePathCandidateHref(nodes[1].url as string)).toBe('/D:/3d/result.json')
-        expect(decodeFilePathHref(nodes[2].url as string)).toBe('docs/foo.md')
+    it.each([
+        ['file:///workspace/report.md#sec', '/workspace/report.md'],
+        ['file:///D:/3d/result.json', '/D:/3d/result.json'],
+    ])('resolves a reference to %s without changing its definition', (url, expectedPath) => {
+        const [link, definition] = runReference(url)
+        expect(link.type).toBe('link')
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe(expectedPath)
+        expect(link.children).toEqual([{ type: 'text', value: 'Report' }])
+        expect(definition.url).toBe(url)
+    })
+
+    it('uses the first definition when an identifier is defined twice', () => {
+        const [link] = runReference('file:///workspace/first.md', 'file:///workspace/second.md')
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe('/workspace/first.md')
+        expect(runReference('https://example.com/', 'file:///workspace/second.md')[0].type).toBe('linkReference')
     })
 
     it.each([
         'https://example.com/report.md',
-        'mailto:dev@example.com',
-        'obsidian://open?file=a.md',
+        'docs/annual%20report.md',
+        'D:/3d/result.json',
         '/D:/reports/report.md',
         '/settings',
-        '../escape.md',
-    ])('does not rewrite non-file or unsafe definition url %s', (url) => {
-        const nodes = runOnTree([
-            { type: 'definition', identifier: 'r', url } as TestNode,
-        ])
-        expect(nodes[0].url).toBe(url)
-    })
-
-    it('does not rewrite definitions referenced by imageReference nodes', () => {
-        const nodes = runOnTree([
-            { type: 'paragraph', children: [{ type: 'imageReference', identifier: 'img' } as TestNode] },
-            { type: 'definition', identifier: 'img', url: 'docs/preview.png' } as TestNode,
-        ])
-        expect(nodes[1].url).toBe('docs/preview.png')
+        'file://remote-server/share/a.md',
+        'file:///workspace/unknown.bin',
+    ])('leaves references to %s for the renderer', (url) => {
+        const [reference, definition] = runReference(url)
+        expect(reference.type).toBe('linkReference')
+        expect(definition.url).toBe(url)
     })
 })

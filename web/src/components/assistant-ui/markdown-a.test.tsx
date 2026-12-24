@@ -446,8 +446,9 @@ describe('MarkdownRenderer end-to-end local file:/// links', () => {
                 <HappyChatProvider value={chatContext({ metadata: { path: 'D:\\3d', host: 'win' } })}>
                     <MarkdownRenderer
                         content={
-                            '[Result][r] and [Outside][o]\n\n'
+                            '[Result][r] and [Drive][d] and [Outside][o]\n\n'
                             + '[r]: file:///D:/3d/result.json\n'
+                            + '[d]: D:/3d/foo%20bar.md\n'
                             + '[o]: file:///C:/Windows/win.ini'
                         }
                     />
@@ -460,8 +461,44 @@ describe('MarkdownRenderer end-to-end local file:/// links', () => {
         expect(resultHref.pathname).toBe('/sessions/session-1/file')
         expect(resultHref.searchParams.get('path')).toBe(encodeBase64('D:/3d/result.json'))
 
+        const driveHref = new URL(screen.getByRole('link', { name: 'Drive' }).getAttribute('href')!, 'https://hapi.example')
+        expect(driveHref.searchParams.get('path')).toBe(encodeBase64('D:/3d/foo bar.md'))
+
         expect(screen.queryByRole('link', { name: 'Outside' })).toBeNull()
         expect(screen.getByText('Outside')).toBeTruthy()
+    })
+
+    it('decodes encoded relative reference links once instead of routing to the encoded filename', () => {
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/workspace', host: 'linux' } })}>
+                    <MarkdownRenderer content={'[Report][r]\n\n[r]: docs/annual%20report.md'} />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const link = screen.getByRole('link', { name: 'Report' })
+        const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+        expect(href.pathname).toBe('/sessions/session-1/file')
+        expect(href.searchParams.get('path')).toBe(encodeBase64('docs/annual report.md'))
+    })
+
+    it('routes a file:/// reference link that shares its definition with an image', () => {
+        const { container } = render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext({ metadata: { path: '/workspace', host: 'linux' } })}>
+                    <MarkdownRenderer
+                        content={'[Open][r] and ![Preview][r]\n\n[r]: file:///workspace/preview.png'}
+                    />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+
+        const link = screen.getByRole('link', { name: 'Open' })
+        const href = new URL(link.getAttribute('href')!, 'https://hapi.example')
+        expect(href.pathname).toBe('/sessions/session-1/file')
+        expect(href.searchParams.get('path')).toBe(encodeBase64('/workspace/preview.png'))
+        expect(container.innerHTML).not.toContain('hapi-file-candidate')
     })
 
     it('preserves leading slash for drive-like paths in POSIX workspaces such as /D:/reports', () => {

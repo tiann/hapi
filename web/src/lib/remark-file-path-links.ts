@@ -232,7 +232,7 @@ function linkInlineCodeNode(node: MarkdownNode): MarkdownNode | null {
 // Still rejects: POSIX/Windows abs / `~/` (need session cwd — handled fail-closed in <A>),
 // `../`, scheme-bearing URLs, and non-file targets (`/settings`, `#section`).
 function rewriteFileLinkNode(node: MarkdownNode): void {
-    if (node.type !== 'link' && node.type !== 'definition') return
+    if (node.type !== 'link') return
     const url = node.url
     if (!url) return
     if (url.startsWith(FILE_PATH_HREF_PREFIX)) return
@@ -289,21 +289,43 @@ export type RemarkFilePathLinksOptions = {
     rewriteExplicitLinks?: boolean
 }
 
-function collectImageRefIdentifiers(node: MarkdownNode, out: Set<string>): void {
-    if (node.type === 'imageReference' && typeof node.identifier === 'string') {
-        out.add(node.identifier.toLowerCase())
+// CommonMark: the first definition for an identifier wins.
+function collectDefinitions(node: MarkdownNode, out: Map<string, MarkdownNode>): void {
+    if (node.type === 'definition' && typeof node.identifier === 'string') {
+        const id = node.identifier.toLowerCase()
+        if (!out.has(id)) out.set(id, node)
     }
-    if (!node.children) return
-    for (const child of node.children) {
-        collectImageRefIdentifiers(child, out)
+    for (const child of node.children ?? []) {
+        collectDefinitions(child, out)
     }
+}
+
+// Resolve `[label][ref]` to an inline link when its definition is a local file URI.
+// The definition itself stays untouched: images may share it, and every other
+// destination already reaches <A> through the normal reference resolution.
+function resolveFileUriReference(
+    node: MarkdownNode,
+    definitions: ReadonlyMap<string, MarkdownNode>
+): MarkdownNode | null {
+    if (typeof node.identifier !== 'string') return null
+    const definition = definitions.get(node.identifier.toLowerCase())
+    if (!definition?.url || !/^file:/i.test(definition.url)) return null
+
+    const link: MarkdownNode = {
+        type: 'link',
+        url: definition.url,
+        title: definition.title ?? null,
+        children: node.children ?? []
+    }
+    rewriteFileLinkNode(link)
+    return link.url === definition.url ? null : link
 }
 
 function visit(
     node: MarkdownNode,
     parentType: string | null,
     rewriteExplicitLinks: boolean,
-    imageRefIdentifiers: ReadonlySet<string>
+    definitions: ReadonlyMap<string, MarkdownNode>
 ): void {
     if (!node.children) return
     if (parentType === 'link' || parentType === 'linkReference') return
@@ -323,15 +345,12 @@ function visit(
             nextChildren.push(child)
             continue
         }
-        if (child.type === 'definition') {
-            const id = typeof child.identifier === 'string' ? child.identifier.toLowerCase() : null
-            if (rewriteExplicitLinks && !(id && imageRefIdentifiers.has(id))) {
-                rewriteFileLinkNode(child)
-            }
-            nextChildren.push(child)
+        if (child.type === 'linkReference') {
+            const resolved = rewriteExplicitLinks ? resolveFileUriReference(child, definitions) : null
+            nextChildren.push(resolved ?? child)
             continue
         }
-        visit(child, child.type ?? null, rewriteExplicitLinks, imageRefIdentifiers)
+        visit(child, child.type ?? null, rewriteExplicitLinks, definitions)
         nextChildren.push(child)
     }
     node.children = nextChildren
@@ -340,10 +359,8 @@ function visit(
 export function remarkFilePathLinks(options: RemarkFilePathLinksOptions = {}) {
     const rewriteExplicitLinks = options.rewriteExplicitLinks !== false
     return (tree: MarkdownNode) => {
-        const imageRefIdentifiers = new Set<string>()
-        if (rewriteExplicitLinks) {
-            collectImageRefIdentifiers(tree, imageRefIdentifiers)
-        }
-        visit(tree, null, rewriteExplicitLinks, imageRefIdentifiers)
+        const definitions = new Map<string, MarkdownNode>()
+        if (rewriteExplicitLinks) collectDefinitions(tree, definitions)
+        visit(tree, null, rewriteExplicitLinks, definitions)
     }
 }
