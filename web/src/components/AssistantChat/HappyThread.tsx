@@ -2792,9 +2792,29 @@ export function HappyThread(props: {
 
         // Own the viewport like a search target: no tail pinning, automatic
         // coverage or anchor restore may move it while the jump is under way.
+        // Keep a finished search target for the match bar; dismiss only a jump
+        // that can still replace the window after this selection lands.
         const wasFollowingTail = isFollowingTail()
-        releaseSearchTargetHistoryLock()
+        const searchJump = searchTargetJumpRef.current
+        const isSearchFinished = searchJump !== null
+            && searchJump.messageId === activeSearchTargetId
+            && searchJump.requestId === props.searchRequestId
+            && (searchJump.phase === 'complete' || searchJump.phase === 'failed')
+        if (activeSearchTargetId && !isSearchFinished) {
+            dismissSearchTarget()
+            searchTargetJumpRef.current = null
+        } else {
+            releaseSearchTargetHistoryLock()
+        }
         cancelActiveHistoryLoad({ includeConsumer: true })
+        // A context request flags `isLoadingMore` in the store without going
+        // through historyLoaderRef, so cancelling the loader leaves it running.
+        // Invalidate it unless a forward page owns the flag; that page's anchor
+        // already protects where this jump lands.
+        if (isLoadingMoreRef.current && !loadingNewerRef.current) {
+            onCancelLoadMoreRef.current()
+            isLoadingMoreRef.current = false
+        }
         clearInitialScrollTimers()
         initialScrollDeadlineRef.current = 0
         userCancelledInitialTailRef.current = true
@@ -2849,8 +2869,8 @@ export function HappyThread(props: {
         }
         onViewModeChangeRef.current('history')
         const align = () => findTarget()?.scrollIntoView({ block: 'start', behavior: wasRendered ? 'smooth' : 'auto' })
-        // A search jump can land while this one waits; its recentering would
-        // pull the reader back to the search hit.
+        // Realignment timers left by a dismissed search jump would pull the
+        // reader back to the search hit.
         clearSearchTargetScrollTimers()
         align()
         // A forward page still in flight must hold the place the jump landed
@@ -2861,13 +2881,16 @@ export function HappyThread(props: {
         searchTargetScrollTimersRef.current = OUTLINE_JUMP_REALIGN_DELAYS_MS.map((delay) => window.setTimeout(align, delay))
         releaseSearchTargetHistoryLock({ preserveScrollTimers: true })
     }, [
+        activeSearchTargetId,
         cancelActiveHistoryLoad,
         clearInitialScrollTimers,
         clearSearchTargetScrollTimers,
+        dismissSearchTarget,
         isFollowingTail,
         props.onLoadMessageContext,
         props.onOutlineItemClick,
         props.onOutlineOpenChange,
+        props.searchRequestId,
         releaseSearchTargetHistoryLock,
         scrollToBottomInstant
     ])

@@ -751,6 +751,85 @@ describe('jumping to an outline entry', () => {
         expect(thread.onLoadMessageContext).not.toHaveBeenCalled()
     })
 
+    it('cancels a pending context request when a rendered entry is selected', async () => {
+        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-500'), item('m14')] })
+        let contextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { contextLoaded = resolve }))
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
+        await flush()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        thread.update({ isLoadingMoreMessages: true })
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        await settle(200)
+        expect(thread.topRow()).toBe('m14')
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+        expect(thread.onCancelLoadMore).toHaveBeenCalledTimes(1)
+
+        await act(async () => { contextLoaded(true) })
+        await settle(200)
+        expect(thread.topRow()).toBe('m14')
+    })
+
+    it('dismisses a pending search jump when a rendered entry is selected', async () => {
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m14')],
+            onSearchTargetDismissed
+        })
+        let searchContextLoaded!: (loaded: boolean) => void
+        thread.onLoadMessageContext.mockImplementationOnce(() => new Promise((resolve) => { searchContextLoaded = resolve }))
+        thread.update({ initialTargetMessageId: 'm-500' })
+        await flush()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledExactlyOnceWith('m-500')
+        thread.update({ isLoadingMoreMessages: true })
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
+        thread.update({ initialTargetMessageId: undefined })
+        await settle(200)
+
+        expect(thread.topRow()).toBe('m14')
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+        expect(thread.onCancelLoadMore).toHaveBeenCalledTimes(1)
+
+        // The false result of the cancelled search must not retry its context.
+        await act(async () => { searchContextLoaded(false) })
+        await settle(3_000)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+        expect(thread.topRow()).toBe('m14')
+    })
+
+    it('keeps a finished search target when selecting a rendered outline entry', async () => {
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m14')],
+            initialTargetMessageId: 'm3',
+            onSearchTargetDismissed
+        })
+        await settle(2_000)
+        expect(thread.onLoadMessageContext).toHaveBeenCalledWith('m3')
+        expect(thread.queryByTestId('search-target-status')).toBeNull()
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        await settle(2_000)
+        expect(thread.topRow()).toBe('m14')
+        expect(onSearchTargetDismissed).not.toHaveBeenCalled()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+
+        // A loading flag change must not restart the finished search jump.
+        thread.update({ isLoadingMoreMessages: true })
+        await settle(200)
+        thread.update({ isLoadingMoreMessages: false })
+        await settle(10_000)
+        expect(thread.topRow()).toBe('m14')
+        expect(onSearchTargetDismissed).not.toHaveBeenCalled()
+        expect(thread.onLoadMessageContext).toHaveBeenCalledTimes(1)
+    })
+
     it('loads the context when an applied but unrendered page evicts a rendered entry', async () => {
         const thread = renderThread({ outlineOpen: true, outlineItems: [item('m14')] })
         let respond!: () => void
@@ -808,21 +887,28 @@ describe('jumping to an outline entry', () => {
     })
 
     it('lands on a rendered entry after a search jump replaced the messages', async () => {
-        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m14')] })
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m14')],
+            onSearchTargetDismissed
+        })
         const finish: Array<(loaded: boolean) => void> = []
         thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
         thread.update({ initialTargetMessageId: 'm-500' })
         await flush()
-        thread.update({ isLoadingMoreMessages: true })
-        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
-        await settle(200)
-
         // The store has the search context before the thread renders it.
-        thread.update({ isLoadingMoreMessages: false, hasMoreNewerMessages: true, messagesVersion: 2 })
+        await act(async () => { finish[0]!(true) })
+        thread.update({ messagesVersion: 2 })
         await settle(200)
         expect(thread.getByTestId('search-target-status')).toBeInTheDocument()
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m14/ }))
+        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
+        thread.update({ initialTargetMessageId: undefined })
+        await settle(200)
+
         thread.update({}, rows(-520, -480))
-        await act(async () => { finish[0]!(true) })
         await settle(200)
         expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m14')
         thread.update({}, rows(8, 28))
@@ -866,16 +952,25 @@ describe('jumping to an outline entry', () => {
     })
 
     it('is not pulled back by a search jump that lands while the click waits', async () => {
-        const thread = renderThread({ outlineOpen: true, outlineItems: [item('m-5')] })
+        const onSearchTargetDismissed = vi.fn()
+        const thread = renderThread({
+            outlineOpen: true,
+            outlineItems: [item('m-5')],
+            onSearchTargetDismissed
+        })
         const finish: Array<(loaded: boolean) => void> = []
         thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
         thread.update({ initialTargetMessageId: 'm2' })
         await flush()
-        thread.update({ isLoadingMoreMessages: true })
-        fireEvent.click(thread.getByRole('button', { name: /prompt m-5/ }))
-
-        thread.update({ isLoadingMoreMessages: false }, rows(-3, 20))
+        // The store has the search context before the thread renders it.
+        thread.update({ messagesVersion: 2 })
         await act(async () => { finish[0]!(true) })
+
+        fireEvent.click(thread.getByRole('button', { name: /prompt m-5/ }))
+        expect(onSearchTargetDismissed).toHaveBeenCalledTimes(1)
+        thread.update({ initialTargetMessageId: undefined })
+
+        thread.update({}, rows(-3, 20))
         await settle(200)
         expect(thread.onLoadMessageContext).toHaveBeenLastCalledWith('m-5')
 
