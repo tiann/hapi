@@ -28,14 +28,13 @@ export function registerRpcHandlers(socket: CliSocketWithData, deps: RpcHandlers
         if (!parsed.success) {
             return
         }
-        // The CLI prefixes its methods with the id it connected for, and connects only
-        // after the hub has the row, so an unknown target is refused too.
+        // The CLI connects only after the hub has the row, so an unknown target is refused too.
         const { method } = parsed.data
-        if (sessionId && method.startsWith(`${sessionId}:`)) {
-            rpcRegistry.register(socket, rpcKey('session', method), () => resolveSessionAccess(sessionId).ok)
+        if (sessionId) {
+            rpcRegistry.register(socket, rpcKey('session', sessionId, method), () => resolveSessionAccess(sessionId).ok)
         }
-        if (machineId && method.startsWith(`${machineId}:`)) {
-            rpcRegistry.register(socket, rpcKey('machine', method), () => resolveMachineAccess(machineId).ok)
+        if (machineId) {
+            rpcRegistry.register(socket, rpcKey('machine', machineId, method), () => resolveMachineAccess(machineId).ok)
         }
     })
 
@@ -44,7 +43,12 @@ export function registerRpcHandlers(socket: CliSocketWithData, deps: RpcHandlers
         if (!parsed.success) {
             return
         }
-        rpcRegistry.unregister(socket, rpcKey('session', parsed.data.method))
-        rpcRegistry.unregister(socket, rpcKey('machine', parsed.data.method))
+        const { method } = parsed.data
+        if (sessionId) {
+            rpcRegistry.unregister(socket, rpcKey('session', sessionId, method))
+        }
+        if (machineId) {
+            rpcRegistry.unregister(socket, rpcKey('machine', machineId, method))
+        }
     })
 }

@@ -885,7 +885,7 @@ export class RpcGateway {
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
         signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall('session', `${sessionId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall('session', sessionId, `${sessionId}:${method}`, params, timeoutMs, signal)
     }
 
     private async machineRpc(
@@ -895,11 +895,11 @@ export class RpcGateway {
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
         signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall('machine', `${machineId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall('machine', machineId, `${machineId}:${method}`, params, timeoutMs, signal)
     }
 
-    private async rpcCall(scope: RpcScope, method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, method))
+    private async rpcCall(scope: RpcScope, targetId: string, method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, targetId, method))
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }

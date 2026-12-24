@@ -3,11 +3,11 @@ import type { Socket } from 'socket.io'
 export type RpcScope = 'session' | 'machine'
 
 /**
- * Registry key of a wire method (`<targetId>:<name>`). Clients choose session ids, so one can equal
- * a machine id of another namespace; the scope keeps the two apart.
+ * Registry key of a wire method (`<targetId>:<name>`). The method alone is ambiguous: clients choose
+ * their ids, so a session id can equal a machine id, and a machine id can contain a colon.
  */
-export function rpcKey(scope: RpcScope, method: string): string {
-    return `${scope}:${method}`
+export function rpcKey(scope: RpcScope, targetId: string, method: string): string {
+    return JSON.stringify([scope, targetId, method])
 }
 
 export class RpcRegistry {
