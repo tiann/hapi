@@ -52,6 +52,8 @@ type ScrollAnchor = {
     fallbacks?: ScrollAnchor[]
     /** Last message that starts at or above the top edge of the viewport. */
     messageId?: string | null
+    /** Offset of a reasoning part inside its nested scroller. */
+    nestedTopOffset?: number
 }
 
 type PrependAnchorMetrics = {
@@ -407,7 +409,14 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
         // below the viewport cannot replace the text being read.
         if (clippedTop <= viewportRect.top && id !== element.id && !id.startsWith('tool-call:')) messageId = id
         if (visible && rect.bottom > viewportRect.top) {
-            (isReasoning ? reasoningFallbacks : fallbacks).push({ id, topOffset: rect.top - viewportRect.top })
+            const fallback: ScrollAnchor = { id, topOffset: rect.top - viewportRect.top }
+            if (isReasoning) {
+                const scroller = element.closest<HTMLElement>('[data-hapi-nested-scroll]')
+                if (scroller) {
+                    fallback.nestedTopOffset = rect.top - scroller.getBoundingClientRect().top
+                }
+            }
+            (isReasoning ? reasoningFallbacks : fallbacks).push(fallback)
         }
     }
     return { ...anchor, fallbacks: [...fallbacks, ...reasoningFallbacks], messageId }
@@ -429,10 +438,36 @@ function capturePrependFirstCardMetrics(
     }
 }
 
+/** Move the position an older page restores to where the reader is now. */
+function rebasePendingScroll(pending: PendingScrollRestore, viewport: HTMLElement): void {
+    const anchor = capturePagingAnchor(viewport)
+    pending.anchor = anchor
+    pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
+    pending.scrollTop = viewport.scrollTop
+    pending.scrollHeight = viewport.scrollHeight
+}
+
+function findPagingAnchorElement(viewport: HTMLElement, id: string): HTMLElement | null {
+    return document.getElementById(id)
+        ?? [...viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)].find((element) => pagingAnchorId(element) === id)
+        ?? null
+}
+
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id)
-        ?? [...viewport.querySelectorAll<HTMLElement>(PAGING_ANCHOR_SELECTOR)].find((element) => pagingAnchorId(element) === anchor.id)
+    const target = findPagingAnchorElement(viewport, anchor.id)
     if (!target || !viewport.contains(target)) {
+        // Restore each scrolled panel before the outer viewport: a
+        // non-reasoning fallback can still restore the outer viewport while
+        // the reader has a scrolled panel and answer text on screen together.
+        for (const fallback of anchor.fallbacks ?? []) {
+            if (fallback.nestedTopOffset === undefined) continue
+            const part = findPagingAnchorElement(viewport, fallback.id)
+            if (!part || !viewport.contains(part)) continue
+            const scroller = part.closest<HTMLElement>('[data-hapi-nested-scroll]')
+            if (!scroller) continue
+            scroller.scrollTop += (part.getBoundingClientRect().top - scroller.getBoundingClientRect().top)
+                - fallback.nestedTopOffset
+        }
         return anchor.fallbacks?.some((fallback) => restoreScrollAnchor(viewport, fallback)) ?? false
     }
     const viewportRect = viewport.getBoundingClientRect()
@@ -1145,7 +1180,13 @@ export function HappyThread(props: {
             // Resolved when the page is applied, so a reader who scrolled
             // during the request keeps the row they are on rather than the
             // one they started from.
-            void load(() => anchorMessageIdFromAnchor(pendingForwardAnchorRef.current))
+            void load(() => {
+                const current = viewportRef.current
+                if (pendingForwardAnchorRef.current && current) {
+                    pendingForwardAnchorRef.current = capturePagingAnchor(current)
+                }
+                return anchorMessageIdFromAnchor(pendingForwardAnchorRef.current)
+            })
                 .then((applied) => {
                     // Nothing will consume the anchor of a refused page, and a
                     // later older page must not mistake it for its own.
@@ -1553,11 +1594,7 @@ export function HappyThread(props: {
             // the eventual prepend will preserve that row instead.
             const pending = pendingScrollRef.current
             if (pending && historyLoaderRef.current.runId === pending.runId) {
-                const anchor = capturePagingAnchor(viewport)
-                pending.anchor = anchor
-                pending.prependFirstCardMetrics = capturePrependFirstCardMetrics(viewport, anchor)
-                pending.scrollTop = viewport.scrollTop
-                pending.scrollHeight = viewport.scrollHeight
+                rebasePendingScroll(pending, viewport)
             }
 
             // Same hazard for a pending forward page: restoring the anchor
@@ -2601,6 +2638,10 @@ export function HappyThread(props: {
                     ) {
                         return false
                     }
+                    // The rows on screen are still the old ones. Scrolling inside a
+                    // reasoning panel does not reach the viewport's scroll handler,
+                    // so read the position once more before they are replaced.
+                    rebasePendingScroll(pending, viewport)
                     pending.targetHistoryVersion = historyVersion
                     historyLoaderRef.current = { ...current, phase: 'awaiting-render' }
                     return true

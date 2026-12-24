@@ -126,7 +126,8 @@ const VIEWPORT_HEIGHT = 500
 const originals = {
     scrollTo: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo'),
     scrollIntoView: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView'),
-    getBoundingClientRect: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getBoundingClientRect')
+    getBoundingClientRect: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'getBoundingClientRect'),
+    scrollTop: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop')
 }
 
 type ThreadProps = ComponentProps<typeof HappyThread>
@@ -158,7 +159,7 @@ function installLayout() {
                 }
                 const hiddenIndex = hiddenCounts.get(panel) ?? 0
                 hiddenCounts.set(panel, hiddenIndex + 1)
-                const scrollOffset = Number(panel.getAttribute('data-test-panel-scroll'))
+                const scrollOffset = panel.querySelector<HTMLElement>('[data-hapi-nested-scroll]')?.scrollTop ?? 0
                 rects.set(message, rect(panelTop + hiddenIndex * ROW_HEIGHT - scrollOffset, ROW_HEIGHT))
                 continue
             }
@@ -174,6 +175,28 @@ function installLayout() {
         }
         return { messages, rects, panels, flowHeight: flowIndex * ROW_HEIGHT }
     }
+    // An open reasoning panel scrolls its parts inside the nested scroller;
+    // the initial offset comes from the row's `open-reasoning@<offset>:` parts.
+    const scrollTops = new WeakMap<Element, number>()
+    const maxScrollTop = (element: Element) => Math.max(
+        0,
+        element.querySelectorAll('[data-test-message]').length * ROW_HEIGHT - PANEL_HEIGHT
+    )
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+        configurable: true,
+        get(this: HTMLElement) {
+            const current = scrollTops.get(this)
+            if (current !== undefined) return current
+            const panel = this.closest('.aui-reasoning-group[data-test-panel-scroll]')
+            const initial = panel ? Number(panel.getAttribute('data-test-panel-scroll')) : 0
+            const value = Math.max(0, Math.min(initial, maxScrollTop(this)))
+            scrollTops.set(this, value)
+            return value
+        },
+        set(this: HTMLElement, value: number) {
+            scrollTops.set(this, Math.max(0, Math.min(value, maxScrollTop(this))))
+        }
+    })
     HTMLElement.prototype.getBoundingClientRect = function getRect(this: HTMLElement) {
         const viewport = viewportOf(this)
         if (!viewport || viewport === this) return rect(0, VIEWPORT_HEIGHT)
@@ -613,6 +636,69 @@ describe('reading a reply whose visible parts are only reasoning', () => {
         // The page trims the start of the reply, renaming its row.
         thread.update({}, [rows(6, 18).map((id) => `reasoning:${id}`).join(' '), ...rows(19, 30)])
         expect(thread.topRow()).toBe('reasoning:m14')
+    })
+})
+
+describe('reading a reply with an open reasoning panel', () => {
+    const scrollerOf = (viewport: HTMLElement) =>
+        viewport.querySelector<HTMLElement>('[data-hapi-nested-scroll]')!
+    const partOf = (viewport: HTMLElement, id: string) =>
+        viewport.querySelector<HTMLElement>(`[data-hapi-reasoning-source-id="${id}"]`)!
+
+    it('keeps the part visible in a scrolled panel on screen when a page renames its reply', () => {
+        runtime.rows = [
+            ...rows(1, 10),
+            [...rows(11, 14), ...rows(15, 18).map((id) => `open-reasoning@0:${id}`)].join(' '),
+            ...rows(19, 30)
+        ]
+        const thread = renderThread({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_000)
+        thread.scrollTo(2_300)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        thread.scrollTo(1_000)
+        // Scrolling the panel alone fires no scroll event on the viewport.
+        scrollerOf(thread.viewport).scrollTop = 100
+        thread.onLoadNewer.mock.lastCall![0]!()
+        const panelTop = scrollerOf(thread.viewport).getBoundingClientRect().top
+        const before = partOf(thread.viewport, 'm16').getBoundingClientRect().top
+
+        // The page trims the reply's text, so the row is renamed and only the
+        // panel remains from it.
+        thread.update({}, [
+            ...rows(1, 10),
+            rows(15, 18).map((id) => `open-reasoning@0:${id}`).join(' '),
+            ...rows(19, 30)
+        ])
+
+        expect(scrollerOf(thread.viewport).getBoundingClientRect().top).toBe(panelTop)
+        expect(partOf(thread.viewport, 'm16').getBoundingClientRect().top).toBe(before)
+        expect(scrollerOf(thread.viewport).scrollTop).toBe(100)
+    })
+
+    it('keeps the panel part in place when the outer viewport is restored through a text part', () => {
+        runtime.rows = [
+            [...rows(1, 16), ...rows(17, 20).map((id) => `open-reasoning@0:${id}`)].join(' '),
+            ...rows(21, 30)
+        ]
+        const thread = renderThread({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        thread.scrollTo(2_300)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        thread.scrollTo(1_500)
+        scrollerOf(thread.viewport).scrollTop = 100
+        thread.onLoadNewer.mock.lastCall![0]!()
+        const part = partOf(thread.viewport, 'm18')
+        expect(part.getBoundingClientRect().top).toBe(100)
+
+        // The page trims older parts of the reply but keeps text on screen.
+        thread.update({}, [
+            [...rows(11, 16), ...rows(17, 20).map((id) => `open-reasoning@0:${id}`)].join(' '),
+            ...rows(21, 40)
+        ])
+
+        expect(partOf(thread.viewport, 'm18').getBoundingClientRect().top).toBe(100)
+        expect(partOf(thread.viewport, 'm19').getBoundingClientRect().top).toBe(200)
+        expect(scrollerOf(thread.viewport).scrollTop).toBe(100)
     })
 })
 
