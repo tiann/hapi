@@ -20,6 +20,7 @@ describe('refreshSession session-removed namespace', () => {
         let callCount = 0
         const store = {
             sessions: {
+                compactAnsweredRequestInputs: (_id: string, agentState: unknown) => agentState,
                 getOrCreateSession: () => ({
                     id: 's1',
                     tag: 't1',

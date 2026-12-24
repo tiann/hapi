@@ -1,6 +1,7 @@
 package app.hapi.companion.feature.chat.composer
 
 import app.hapi.protocol.wire.FileSearchItem
+import app.hapi.protocol.wire.NativeIdDedup
 import app.hapi.protocol.wire.SessionSummary
 import java.text.BreakIterator
 import java.util.Locale
@@ -381,13 +382,9 @@ object Mentions {
         return session.id.take(8)
     }
 
-    /** Dedupe key `flavor:agentSessionId` (`getSessionDedupKey`); null = no key. */
-    private fun sessionDedupKey(session: SessionSummary): String? {
-        val agentId = session.metadata?.agentSessionId?.trim()
-        if (agentId.isNullOrEmpty()) return null
-        val flavor = session.metadata?.flavor ?: "unknown"
-        return "$flavor:$agentId"
-    }
+    /** Dedupe key from the hub-resolved identity (`getSessionDedupKey`); null = no key. */
+    private fun sessionDedupKey(session: SessionSummary): String? =
+        NativeIdDedup.key(session.metadata?.nativeIdDedup)
 
     /** Sidebar dedupe (`deduplicateSessionsByAgentId`): one representative per agent id. */
     private fun deduplicateSessionsByAgentId(
@@ -411,7 +408,17 @@ object Mentions {
             .thenByDescending { it.updatedAt }
         for (group in byAgentId.values) {
             group.sortWith(comparator)
-            result += group.first()
+            val preferred = group.first()
+            // An excluded current row or inactive preferred row without content
+            // must not hide a mentionable member of its group.
+            val needsFallback = preferred.id == selectedSessionId ||
+                (!preferred.active && preferred.hasConversationContent != true)
+            val candidate = if (needsFallback) {
+                group.firstOrNull { it.id != selectedSessionId && it.hasConversationContent == true } ?: preferred
+            } else {
+                preferred
+            }
+            result += candidate
         }
         return result
     }

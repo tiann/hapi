@@ -116,7 +116,7 @@ final class TranscriptFrameProfileTests: XCTestCase {
             try await Task.sleep(for: .seconds(1))
             func find(_ view: UIView) -> UICollectionView? {
                 if let collection = view as? UICollectionView { return collection }
-                return view.subviews.lazy.compactMap(find).first
+                return view.subviews.firstMatchResult(find)
             }
             let collection = try XCTUnwrap(find(host.view))
             collection.delegate?.scrollViewWillBeginDragging?(collection)

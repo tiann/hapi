@@ -7,6 +7,7 @@ import {
     useRef,
     useState,
     type ClipboardEvent as ReactClipboardEvent,
+    type DragEvent as ReactDragEvent,
     type FocusEvent as ReactFocusEvent,
     type FormEvent as ReactFormEvent,
     type KeyboardEvent as ReactKeyboardEvent,
@@ -29,6 +30,7 @@ import {
 } from '@/lib/composerSegments'
 import {
     formatSessionMentionTooltip,
+    SESSION_MENTION_DRAG_MIME,
     type SessionMentionTooltipModel,
 } from '@/lib/sessionReference'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
@@ -78,6 +80,8 @@ type Props = {
     onTextPaste?: (paste: LongPaste | null) => void
     onFocus?: (e: ReactFocusEvent<HTMLDivElement>) => void
     onEdit?: () => void
+    /** A sidebar session row was dropped; the caret is already at the drop point. */
+    onSessionMentionDrop?: (mention: { id: string; title: string }) => void
     /** Live session meta for chip hover / aria-label (from useSessions). */
     resolveSessionMentionTooltip?: ResolveSessionMentionTooltip
 }
@@ -690,6 +694,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         onTextPaste,
         onFocus,
         onEdit,
+        onSessionMentionDrop,
         resolveSessionMentionTooltip,
     },
     ref
@@ -985,7 +990,8 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         emitFromDom()
     }, [clearMentionTooltip, emitFromDom, onEdit])
 
-    const insertPlainClipboardText = useCallback((text: string) => {
+    const insertPlainClipboardText = useCallback((clipboardText: string) => {
+        const text = clipboardText.replace(/\r\n?/g, '\n')
         const root = rootRef.current
         if (!root || !text) return
         const segments = segmentsFromEditor(root)
@@ -1003,7 +1009,8 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
             return
         }
         const start = serializeComposerSelection(segments, { start: 0, end: selection.start })?.length ?? 0
-        onTextPaste({ text, draft, start, end: start + serializeComposerSegments(inserted).length })
+        // The editor stores LF only; the file keeps the clipboard's line endings.
+        onTextPaste({ text: clipboardText, draft, start, end: start + serializeComposerSegments(inserted).length })
     }, [commitSegments, onEdit, onTextPaste, recordUndo])
 
     const handleCopyOrCut = useCallback((e: ReactClipboardEvent<HTMLDivElement>, cut: boolean) => {
@@ -1032,7 +1039,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         // Contenteditable default paste inserts HTML; nested blocks collapse in
         // segmentsFromEditor without depth-aware breaks. Force plain text.
         e.preventDefault()
-        insertPlainClipboardText((e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n'))
+        insertPlainClipboardText(e.clipboardData?.getData('text/plain') ?? '')
     }, [insertPlainClipboardText, onPaste])
 
     const applyBackwardDelete = useCallback((
@@ -1075,8 +1082,31 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         return () => root.removeEventListener('beforeinput', handleBeforeInput)
     }, [applyBackwardDelete, applyHistory, recordNativeEdit])
 
-    // No onDrop: intercepting without caretRangeFromPoint appends at EOF / no-ops
-    // in-editor moves. Native CE drop + plaintext-only / paste path is enough for #1215.
+    // Only sidebar session drags are intercepted; text and file drops keep their native paths.
+    const acceptsSessionDrag = (e: ReactDragEvent<HTMLDivElement>) =>
+        !disabled && Boolean(onSessionMentionDrop) && e.dataTransfer.types.includes(SESSION_MENTION_DRAG_MIME)
+
+    const handleDrop = (e: ReactDragEvent<HTMLDivElement>) => {
+        const root = rootRef.current
+        if (!root || !acceptsSessionDrag(e)) return
+        e.preventDefault()
+        let mention: { id?: unknown; title?: unknown }
+        try {
+            mention = JSON.parse(e.dataTransfer.getData(SESSION_MENTION_DRAG_MIME))
+        } catch {
+            return
+        }
+        if (typeof mention?.id !== 'string' || !mention.id || typeof mention.title !== 'string') return
+        // Caret at the drop point (caretRangeFromPoint for Safari); a miss falls back to the end.
+        const position = document.caretPositionFromPoint?.(e.clientX, e.clientY)
+        const range = position ? document.createRange() : document.caretRangeFromPoint?.(e.clientX, e.clientY)
+        if (position && range) range.setStart(position.offsetNode, position.offset)
+        root.focus()
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        if (range && root.contains(range.startContainer)) selection?.addRange(range)
+        onSessionMentionDrop?.({ id: mention.id, title: mention.title })
+    }
 
     const placeholderRef = useRef<HTMLDivElement>(null)
 
@@ -1207,6 +1237,8 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                 onCopy={(e) => handleCopyOrCut(e, false)}
                 onCut={(e) => handleCopyOrCut(e, true)}
                 onPaste={handlePaste}
+                onDragOver={(e) => { if (acceptsSessionDrag(e)) e.preventDefault() }}
+                onDrop={handleDrop}
                 onCompositionStart={() => {
                     const root = rootRef.current
                     if (root) recordUndo(segmentsFromEditor(root), getMirrorSelection(root))

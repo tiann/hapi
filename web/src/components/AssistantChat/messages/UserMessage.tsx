@@ -174,7 +174,8 @@ export function HappyUserMessage() {
                     <div className="min-w-0 flex-1">
                         {collapsible ? (
                             <>
-                                <div data-hapi-collapsible="true" className={expanded ? undefined : 'max-h-60 overflow-hidden'}>
+                                {/* A search match or a link reached with the keyboard opens the preview, so neither stays hidden. */}
+                                <div data-hapi-collapsible="true" className={expanded ? undefined : 'max-h-60 overflow-hidden has-[[data-hapi-source-search-match],:focus-visible]:max-h-none'}>
                                     <UserBubbleContent text={visibleText} />
                                 </div>
                                 <button

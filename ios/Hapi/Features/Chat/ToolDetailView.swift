@@ -108,7 +108,10 @@ struct ToolInspectionSheet: View {
     let openFile: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var lastGroup: ToolGroupBlock?
-    @State private var showsGroupTool = false
+    /// One element while a group tool is shown. A value path, not
+    /// `navigationDestination(isPresented:)`, which can re-render the pushed
+    /// detail on every frame after the first push in a process.
+    @State private var groupPath: [Bool] = []
 
     init(inspection: ToolInspectionState, basePath: String?, isReconnecting: Bool = false,
          openProcess: ((ToolCallBlock) -> Void)? = nil,
@@ -119,11 +122,11 @@ struct ToolInspectionSheet: View {
         self.openProcess = openProcess
         self.openFile = openFile
         _lastGroup = State(initialValue: inspection.groupSelection?.block)
-        _showsGroupTool = State(initialValue: inspection.groupSelection != nil && inspection.selection != nil)
+        _groupPath = State(initialValue: inspection.groupSelection != nil && inspection.selection != nil ? [true] : [])
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $groupPath) {
             if let group = inspection.groupSelection?.block ?? lastGroup {
                 ToolGroupBrowser(group: group, basePath: basePath, isStale: inspection.isGroupStale,
                                  isReconnecting: isReconnecting,
@@ -134,7 +137,7 @@ struct ToolInspectionSheet: View {
                         inspection.selectGroupTool(id)
                     }
                 }, close: { dismiss() })
-                    .navigationDestination(isPresented: $showsGroupTool) {
+                    .navigationDestination(for: Bool.self) { _ in
                         detail(isInGroup: true)
                     }
             } else {
@@ -147,10 +150,10 @@ struct ToolInspectionSheet: View {
         }
         .onChange(of: inspection.selection?.block.id) { _, id in
             // Do not pop the detail during the sheet's dismissal animation.
-            if inspection.groupSelection != nil { showsGroupTool = id != nil }
+            if inspection.groupSelection != nil { groupPath = id == nil ? [] : [true] }
         }
-        .onChange(of: showsGroupTool) { _, shown in
-            if !shown { inspection.returnToGroup() }
+        .onChange(of: groupPath) { _, path in
+            if path.isEmpty { inspection.returnToGroup() }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)

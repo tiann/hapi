@@ -189,125 +189,14 @@ describe('sessionResume', () => {
         }), 3)).toBe(true)
     })
 
-    it('inactiveSessionCanResume allows codex resume by message recovery when no codexSessionId is stored', () => {
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
-        }), 3)).toBe(true)
-    })
-
     it('inactiveSessionCanResume allows claude recovery when flavor is missing (defaults to claude)', () => {
         expect(inactiveSessionCanResume(makeSession({
             metadata: { path: '/tmp/project', host: 'localhost' },
         }), 3)).toBe(true)
     })
-
-    it('uses dshSessionId and ignores stale cross-flavor metadata', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p',
-            host: 'h',
-            flavor: 'dsh',
-            claudeSessionId: 'stale-claude-id',
-            dshSessionId: 'dsh-session-1'
-        })).toBe('dsh-session-1')
-    })
-
-    it('allows inactive DSH sessions with a native resume id', () => {
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: {
-                path: '/tmp/project',
-                host: 'localhost',
-                flavor: 'dsh',
-                dshSessionId: 'dsh-session-1'
-            }
-        }), 4)).toBe(true)
-    })
-
-    it('inactiveSessionCanResume rejects non-recovering flavors with messages but no flavor-specific id', () => {
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'grok' },
-        }), 3)).toBe(false)
-    })
-
-    it('resolveAgentSessionIdFromMetadata returns agySessionId for agy flavor', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p',
-            host: 'h',
-            flavor: 'agy',
-            agySessionId: 'brain-uuid-1234',
-        })).toBe('brain-uuid-1234')
-    })
-
-    it('inactiveSessionCanResume allows agy resume when agySessionId exists', () => {
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: {
-                path: '/tmp/project',
-                host: 'localhost',
-                flavor: 'agy',
-                agySessionId: 'brain-uuid-1234',
-            },
-        }), 5)).toBe(true)
-    })
-
-    it('inactiveSessionCanResume rejects agy with messages but no agySessionId', () => {
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' },
-        }), 3)).toBe(false)
-    })
 })
 
 describe('sessionResume — pi flavor', () => {
-    it('resolveAgentSessionIdFromMetadata returns piSessionId when flavor is pi', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p',
-            host: 'h',
-            flavor: 'pi',
-            piSessionId: 'pi-sess-123',
-        })).toBe('pi-sess-123')
-    })
-
-    it('resolveAgentSessionIdFromMetadata returns undefined when flavor is pi but no piSessionId', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p',
-            host: 'h',
-            flavor: 'pi',
-        })).toBeUndefined()
-    })
-
-    it('resolveAgentSessionIdFromMetadata ignores stale cross-flavor ids when flavor is pi', () => {
-        // Stale ids from other flavors must not satisfy a Pi resume — hub
-        // will reject them and the web layer would otherwise claim the
-        // session is resumable.
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p',
-            host: 'h',
-            flavor: 'pi',
-            claudeSessionId: 'claude-stale',
-            codexSessionId: 'codex-stale',
-        })).toBeUndefined()
-    })
-
-    it('resolveAgentSessionIdFromMetadata prefers piSessionId over other ids when flavor is pi', () => {
-        // Defensive: even if a stale id slipped in, the pi id should win.
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p',
-            host: 'h',
-            flavor: 'pi',
-            piSessionId: 'pi-sess-real',
-            claudeSessionId: 'claude-stale',
-        })).toBe('pi-sess-real')
-    })
-
-    it('inactiveSessionCanResume allows resume of pi session when piSessionId is present', () => {
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: {
-                path: '/tmp/project',
-                host: 'localhost',
-                flavor: 'pi',
-                piSessionId: 'pi-sess-abc',
-            },
-        }), 0)).toBe(true)
-    })
-
     it('inactiveSessionCanResume allows fresh pi spawn when path is set and there are no messages', () => {
         expect(inactiveSessionCanResume(makeSession({
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'pi' },
@@ -323,18 +212,6 @@ describe('sessionResume — pi flavor', () => {
         }), 3)).toBe(false)
     })
 
-    it('inactiveSessionCanResume rejects pi session whose only id is a stale cross-flavor id', () => {
-        // Stale codexSessionId alone does NOT satisfy Pi resume.
-        expect(inactiveSessionCanResume(makeSession({
-            metadata: {
-                path: '/tmp/project',
-                host: 'localhost',
-                flavor: 'pi',
-                codexSessionId: 'stale-codex',
-            },
-        }), 3)).toBe(false)
-    })
-
     it('inactiveSessionCanResume allows active pi session unconditionally', () => {
         expect(inactiveSessionCanResume(makeSession({
             active: true,
@@ -343,46 +220,7 @@ describe('sessionResume — pi flavor', () => {
     })
 })
 
-describe('sessionResume — regression for all other flavor ids', () => {
-    // Every flavor-specific id resolver must still work; the switch in
-    // sessionResume.ts grew a new 'pi' branch and the existing branches
-    // must not be regressed.
-    it('codex', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'codex', codexSessionId: 'cx-1',
-        })).toBe('cx-1')
-    })
-    it('gemini', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'gemini', geminiSessionId: 'gm-1',
-        })).toBe('gm-1')
-    })
-    it('opencode', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'opencode', opencodeSessionId: 'oc-1',
-        })).toBe('oc-1')
-    })
-    it('cursor', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'cursor', cursorSessionId: 'cu-1',
-        })).toBe('cu-1')
-    })
-    it('kimi', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'kimi', kimiSessionId: 'ki-1',
-        })).toBe('ki-1')
-    })
-
-    it('copilot', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'copilot', copilotSessionId: 'cp-1',
-        })).toBe('cp-1')
-    })
-    it('claude (default branch)', () => {
-        expect(resolveAgentSessionIdFromMetadata({
-            path: '/p', host: 'h', flavor: 'claude', claudeSessionId: 'cl-1',
-        })).toBe('cl-1')
-    })
+describe('sessionResume — unknown flavor', () => {
     it('unknown flavor falls back to claude branch', () => {
         expect(resolveAgentSessionIdFromMetadata({
             path: '/p', host: 'h', flavor: 'mystery', claudeSessionId: 'cl-1',

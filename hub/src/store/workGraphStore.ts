@@ -15,6 +15,11 @@ import {
     reassignWorkGraphNotifySession,
     type InsertWorkGraphEventResult
 } from './workGraph'
+import {
+    queryWorkGraphOpenLoops,
+    type QueryWorkGraphOpenLoopsArgs,
+    type WorkGraphOpenLoopsResult
+} from './workGraphOpenLoops'
 
 export class WorkGraphStore {
     private readonly db: Database
@@ -57,5 +62,13 @@ export class WorkGraphStore {
 
     listLinksForEvent(namespace: string, eventId: string): WorkGraphEventLink[] {
         return listWorkGraphEventLinksForEvent(this.db, namespace, eventId)
+    }
+
+    /** Neglect-axis open loops over latest work_ad per session (#2733). */
+    queryOpenLoops(
+        namespace: string,
+        args: QueryWorkGraphOpenLoopsArgs = {}
+    ): WorkGraphOpenLoopsResult {
+        return queryWorkGraphOpenLoops(this.db, namespace, args)
     }
 }

@@ -20,6 +20,7 @@ import { formatTaskChildLabel, TaskStateIcon } from '@/components/ToolCard/helpe
 import { toolDurationMs } from '@/components/ToolCard/toolDuration'
 import { formatDuration, formatMessageTimestampTitle } from '@/chat/presentation'
 import { getToolGroupActionKind, isTerminalToolBlock } from '@/chat/toolGroups'
+import { backgroundExitCode } from '@/chat/backgroundWork'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
 import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
@@ -103,9 +104,11 @@ export function ToolTimingSummary(props: {
     startedAt: number | null
     completedAt: number | null
     durationMs: number | null
+    exitCode?: number | null
 }) {
     const { t } = useTranslation()
-    if (props.durationMs == null) return null
+    const exitCode = props.exitCode ?? null
+    if (props.durationMs == null && exitCode === null) return null
 
     // Collapsed headers carry only the duration — a wall-clock start and
     // finish read like progress-report noise next to the tool name. They stay
@@ -114,12 +117,14 @@ export function ToolTimingSummary(props: {
     const tooltip = [
         props.startedAt != null ? `${t('tool.startedAt')} ${formatCompactToolTimestamp(props.startedAt)}` : null,
         props.completedAt != null ? `${t('tool.completedAt')} ${formatCompactToolTimestamp(props.completedAt)}` : null,
-        `${t('tool.duration')} ${formatDuration(props.durationMs)}`,
+        props.durationMs != null ? `${t('tool.duration')} ${formatDuration(props.durationMs)}` : null,
+        exitCode !== null ? `${t('tool.exitCode')} ${exitCode}` : null,
     ].filter((item): item is string => item !== null).join(' · ')
 
     return (
         <span className="text-xs text-[var(--app-hint)]" title={tooltip}>
-            {formatDuration(props.durationMs)}
+            {props.durationMs != null ? formatDuration(props.durationMs) : null}
+            {exitCode !== null ? `${props.durationMs != null ? ' · ' : ''}${t('tool.exitCode')} ${exitCode}` : null}
         </span>
     )
 }
@@ -156,7 +161,7 @@ function ToolCardTimingSummary(props: { tool: ChatToolCall }) {
         return <ToolTimingSummary startedAt={askedAt} completedAt={null} durationMs={Math.max(0, now - askedAt)} />
     }
 
-    return <ToolTimingSummary {...getToolTimingDetails(tool, now)} />
+    return <ToolTimingSummary {...getToolTimingDetails(tool, now)} exitCode={backgroundExitCode(tool.background)} />
 }
 
 function ToolTimingDetails(props: { block: ToolCallBlock }) {
@@ -173,10 +178,12 @@ function ToolTimingDetails(props: { block: ToolCallBlock }) {
     }, [active, tool.startedAt, tool.createdAt])
 
     const { startedAt, completedAt, durationMs } = getToolTimingDetails(tool, now)
+    const exitCode = backgroundExitCode(tool.background)
     const rows = [
         startedAt != null ? [t('tool.startedAt'), formatMessageTimestampTitle(new Date(startedAt))] : null,
         !active && completedAt != null ? [t('tool.completedAt'), formatMessageTimestampTitle(new Date(completedAt))] : null,
         durationMs != null ? [t('tool.duration'), formatDuration(durationMs)] : null,
+        exitCode !== null ? [t('tool.exitCode'), String(exitCode)] : null,
     ].filter((row): row is string[] => row !== null)
 
     if (rows.length === 0) return null

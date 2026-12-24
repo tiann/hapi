@@ -16,7 +16,7 @@ for (const richMentions of ['0', '1']) {
         const offer = (page: Page) => page.getByRole('button', { name: 'Attach as .txt instead' })
 
         test.use({ permissions: ['clipboard-read', 'clipboard-write'], serviceWorkers: 'block' })
-        for (const outcome of ['success', 'rejected', 'edited', 'storage-abort']) {
+        for (const outcome of ['success', 'rejected', 'edited', 'removed', 'storage-abort']) {
             test(`keeps the draft until the upload settles (${outcome})`, async ({ page }) => {
                 if (outcome === 'storage-abort') await page.addInitScript(() => {
                     const put = IDBObjectStore.prototype.put
@@ -60,6 +60,11 @@ for (const richMentions of ['0', '1']) {
                         await input(page).press('ControlOrMeta+End')
                         await input(page).pressSequentially(' edited')
                         await expect.poll(() => read(page)).toBe(original + text + ' edited')
+                    }
+                    if (outcome === 'removed') {
+                        await page.getByRole('button', { name: 'Remove attachment' }).click()
+                        await expect(attachment).toHaveCount(0)
+                        await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled()
                     }
                 } finally {
                     finishUpload()

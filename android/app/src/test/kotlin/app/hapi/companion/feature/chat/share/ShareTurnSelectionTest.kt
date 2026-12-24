@@ -9,7 +9,9 @@ import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.chat.CliOutputBlock
 import app.hapi.protocol.chat.CodexReview
 import app.hapi.protocol.chat.CodexReviewBlock
+import app.hapi.protocol.chat.DisplayLinksBlock
 import app.hapi.protocol.chat.GeneratedImageBlock
+import app.hapi.protocol.chat.NormalizedAgentContent
 import app.hapi.protocol.chat.ToolCallBlock
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.chat.VisibleChatBlock
@@ -43,6 +45,11 @@ class ShareTurnSelectionTest {
     private fun generatedImage(id: String, fileName: String = "card.png") = GeneratedImageBlock(
         id, null, 0, null, id, fileName, "image/png", null, null, null,
     )
+
+    private fun displayLinks(
+        id: String,
+        urls: List<NormalizedAgentContent.DisplayLinkItem>,
+    ) = DisplayLinksBlock(id, null, 0, null, urls, null)
 
     private fun review(id: String) = CodexReviewBlock(
         id, null, 0, null, null, null, null, null,
@@ -132,6 +139,30 @@ class ShareTurnSelectionTest {
         assertTrue(ShareTurnSelection.shareableSegments(blocks).isEmpty())
     }
 
+    @Test fun segmentsKeepLinkCardWhenAnswerIsOnlyDisplayLinks() {
+        val href = "https://example.com/report"
+        val blocks = listOf(
+            user("u1", "show the report"),
+            displayLinks(
+                "d1",
+                listOf(NormalizedAgentContent.DisplayLinkItem(href = href, title = "Q3 report")),
+            ),
+        )
+        val segments = ShareTurnSelection.shareableSegments(blocks)
+        assertEquals(
+            listOf(
+                "user" to ShareTurnSegmentKind.TEXT,
+                "assistant" to ShareTurnSegmentKind.TEXT,
+            ),
+            segments.map { it.role to it.kind },
+        )
+        assertEquals("Q3 report\n$href", segments[1].text)
+        assertEquals(
+            "show the report\n\nQ3 report\n$href",
+            ShareTurnSelection.plainText(segments),
+        )
+    }
+
     @Test fun plainTextJoinsSegmentsWithBlankLines() {
         val segments = listOf(
             ShareTurnSegment("user", ShareTurnSegmentKind.TEXT, "question"),
@@ -147,6 +178,11 @@ class ShareTurnSelectionTest {
         assertTrue(ShareTurnSelection.canAnchorShareTurn(agent("a1")))
         assertTrue(ShareTurnSelection.canAnchorShareTurn(cliOutput("c1", "x", "user")))
         assertTrue(ShareTurnSelection.canAnchorShareTurn(generatedImage("g1")))
+        assertTrue(
+            ShareTurnSelection.canAnchorShareTurn(
+                displayLinks("d1", listOf(NormalizedAgentContent.DisplayLinkItem(href = "https://example.com"))),
+            ),
+        )
         assertTrue(ShareTurnSelection.canAnchorShareTurn(review("rv1")))
         assertFalse(ShareTurnSelection.canAnchorShareTurn(reasoning("r1")))
         assertFalse(ShareTurnSelection.canAnchorShareTurn(toolCall("t1")))

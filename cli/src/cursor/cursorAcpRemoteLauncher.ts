@@ -5,6 +5,7 @@ import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
 import { AsyncLock } from '@/utils/lock';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
+import { exportCursorOriginSessionEnv } from '@/agent/hapiSessionEnv';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { PermissionAdapter } from '@/agent/permissionAdapter';
 import type { AgentMessage, McpServerStdio, PromptContent } from '@/agent/types';
@@ -13,6 +14,7 @@ import {
     type RemoteLauncherDisplayContext,
     type RemoteLauncherExitReason
 } from '@/modules/common/remote/RemoteLauncherBase';
+import { reserveQueuedSteer } from '@/modules/common/remote/reserveQueuedSteer';
 import { isSessionSummaryContractEnabled } from '@/modules/common/sessionSummaryInstruction';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
 import type { CursorSession } from './session';
@@ -256,8 +258,13 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         session.client.updateAgentState?.((state) => ({ ...state, steeringActive: false }));
 
         const titleSync = this.titleSync;
+        // Stamp origin before MCP children inherit env; bridge refuses display_links
+        // without a matching HAPI_CURSOR_ORIGIN_SESSION_ID. exportHapiSessionEnv no
+        // longer clears origin — inherited wipe happens at runCli entry only.
+        exportCursorOriginSessionEnv(session.client.sessionId);
         const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
             onChangeTitle: () => titleSync.markManualTitle(),
+            enableDisplayLinks: true,
             skillLookup: { workingDirectory: session.path, flavor: 'cursor' }
         });
         this.happyServer = happyServer;
@@ -395,12 +402,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         );
         this.extensionAdapter = extensionAdapter;
 
-        this.permissionAdapter = new PermissionAdapter(
-            session.client,
-            backend,
-            () => session.getPermissionMode(),
-            (response) => this.handlePermissionResponse(extensionAdapter, response)
-        );
+        this.permissionAdapter = this.createPermissionAdapter(backend, extensionAdapter);
 
         const resumeSessionId = session.sessionId;
         // Cursor ACP ignores session/new|load mcpServers; native ~/.cursor/mcp.json is wired above.
@@ -456,12 +458,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             (message) => this.handleAgentMessage(message),
                             () => this.handleCreatePlanAccepted()
                         );
-                        this.permissionAdapter = new PermissionAdapter(
-                            session.client,
-                            backend,
-                            () => session.getPermissionMode(),
-                            (response) => this.handlePermissionResponse(this.extensionAdapter!, response)
-                        );
+                        this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
                         continue;
                     }
 
@@ -519,12 +516,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             (message) => this.handleAgentMessage(message),
                             () => this.handleCreatePlanAccepted()
                         );
-                        this.permissionAdapter = new PermissionAdapter(
-                            session.client,
-                            backend,
-                            () => session.getPermissionMode(),
-                            (response) => this.handlePermissionResponse(this.extensionAdapter!, response)
-                        );
+                        this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
                         continue;
                     }
 
@@ -622,20 +614,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     return { steered: false, error: 'No active steerable turn' };
                 }
                 const targetPromptGeneration = backend.getPromptGeneration();
-                const taken = session.queue.takeByLocalId(localId);
-                if (!taken) {
-                    return { steered: false, error: 'Message not in queue' };
-                }
-                const isControlCommand = Boolean(taken.item.isolate)
-                    || isCursorSlashCommand(taken.item.message);
-                if (isControlCommand) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Control commands cannot be steered' };
-                }
-                if (this.activePromptModeHash !== taken.item.modeHash) {
-                    session.queue.restoreReservation(taken);
-                    return { steered: false, error: 'Queued message mode differs from the active turn' };
-                }
+                const reserved = reserveQueuedSteer(
+                    session.queue, localId, (item) => this.activePromptModeHash === item.modeHash, isCursorSlashCommand
+                );
+                if ('error' in reserved) return reserved;
+                const { reservation: taken } = reserved;
 
                 // Ack the hub once the soft-steer request is kicked off — not when
                 // the concurrent session/prompt finishes. ACP treats that response as
@@ -643,9 +626,6 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // and report a false failure after the inject already started.
                 // Keep the launcher busy until that background prompt settles so we
                 // do not emit ready / start the next backend.prompt() while it runs.
-                if (!session.queue.beginReservationDispatch(taken)) {
-                    return { steered: false, error: 'Steer cancelled' };
-                }
                 const dispatchStatePersisted = await session.client.setSteerDeliveryState([localId], 'dispatching');
                 if (!dispatchStatePersisted) {
                     session.queue.markReservationIndeterminate(taken);
@@ -1630,6 +1610,25 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    /**
+     * Cursor overlay ignores bridge `tools[].approval_mode`, and ACP permission
+     * requests do not carry verified MCP server identity — so we do not set
+     * trustedHapiMcp from a spoofable tool title. display_links stays operator-
+     * prompted on Cursor until the transport can prove HAPI provenance (Codex
+     * still auto-approves via the bridge tools map).
+     */
+    private createPermissionAdapter(
+        backend: AcpSdkBackend,
+        extensionAdapter: CursorExtensionAdapter,
+    ): PermissionAdapter {
+        return new PermissionAdapter(
+            this.session.client,
+            backend,
+            () => this.session.getPermissionMode(),
+            (response) => this.handlePermissionResponse(extensionAdapter, response),
+        );
+    }
+
     private handlePermissionResponse(
         extensionAdapter: CursorExtensionAdapter,
         response: { id: string; approved: boolean; decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort' }
@@ -2599,12 +2598,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (message) => this.handleAgentMessage(message),
             () => this.handleCreatePlanAccepted()
         );
-        this.permissionAdapter = new PermissionAdapter(
-            session.client,
-            backend,
-            () => session.getPermissionMode(),
-            (response) => this.handlePermissionResponse(this.extensionAdapter!, response)
-        );
+        this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
 
         if (!backend.supportsLoadSession()) {
             await this.disconnectBackend(backend).catch(() => {});
