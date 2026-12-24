@@ -403,6 +403,9 @@ export default {
   'session.time.minutesAgo': '{n}分钟前',
   'session.time.hoursAgo': '{n}小时前',
   'session.time.daysAgo': '{n}天前',
+  'session.time.weeksAgo': '{n}周前',
+  'session.time.monthsAgo': '{n}个月前',
+  'session.time.almostOneYearAgo': '将近1年前',
   'session.time.compact.minutes': '{n}分钟',
   'session.time.compact.hours': '{n}小时',
   'session.time.compact.days': '{n}天',
@@ -1159,6 +1162,7 @@ export default {
   // Settings page
   'common.back': '返回',
   'settings.title': '设置',
+  'settings.ownerOnly': '只有 Hub 所有者可以查看此页面。',
   'settings.hub.description': '选择一个分类，按你的工作方式调整 HAPI。',
   'settings.hub.voice.summary': '声音、语言和行为',
   'settings.general.title': '通用',

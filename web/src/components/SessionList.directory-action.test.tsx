@@ -19,6 +19,8 @@ afterEach(() => {
     // Explicit off — unset now defaults to `jobs` (session-attached jobs stand).
     localStorage.setItem('hapi-pin-in-progress-sessions', 'off')
     localStorage.removeItem('hapi-session-list-machine-filter')
+    localStorage.removeItem('hapi-session-list-status')
+    localStorage.removeItem('hapi-session-list-unread-only')
 })
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
@@ -1602,6 +1604,403 @@ describe('SessionList collapse behavior', () => {
         // The section stays reported open while searching even though the
         // underlying collapsed state is still set.
         expect(screen.getByTitle('In progress').getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it.each([false, true])('keeps search collapse temporary when Pinned starts collapsed=%s', (collapsed) => {
+        const sessions = [
+            makeSession({
+                id: 'global-pin-match',
+                globalPinned: true,
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Matching pinned task', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(
+            <SessionList
+                sessions={sessions}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling
+        expect(panel?.getAttribute('data-open')).toBe('true')
+
+        if (collapsed) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(panel!)
+        }
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: 'Matching' },
+        })
+        expect(panel?.getAttribute('data-open')).toBe('true')
+        const row = screen.getByRole('button', { name: /Matching pinned task/ })
+        expect(row.closest('[inert]')).toBeNull()
+        act(() => header.focus())
+        fireEvent.keyDown(header, { key: 'Enter' })
+        expect(header).toHaveFocus()
+        expect(row).toBeInTheDocument()
+        expect(row.closest('[inert]')).not.toBeNull()
+        expect(panel?.getAttribute('data-open')).toBeNull()
+        expect(header.getAttribute('aria-expanded')).toBe('false')
+        fireEvent.transitionEnd(panel!)
+        expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: '' },
+        })
+        expect(header.getAttribute('aria-expanded')).toBe(String(!collapsed))
+        fireEvent.transitionEnd(panel!)
+        expect(Boolean(screen.queryByRole('button', { name: /Matching pinned task/ }))).toBe(!collapsed)
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
+        expect(panel?.getAttribute('data-open')).toBe('true')
+    })
+
+    it.each([
+        ['machine', false, false],
+        ['machine', false, true],
+        ['Active only', false, false],
+        ['Active only', false, true],
+        ['Archived only', false, false],
+        ['machine', true, false],
+        ['Active only', true, false],
+    ] as const)('handles the temporary Pinned fold under %s (jump=%s, new match=%s)', (filter, jump, newMatch) => {
+        const blocker = makeSession({
+            id: 'pinned-blocker',
+            active: filter !== 'Archived only',
+            globalPinned: true,
+            lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            metadata: { path: '/work/hapi', machineId: 'one', name: 'Pinned blocker', flavor: 'unknown' },
+        })
+        const other = makeSession({
+            id: 'other',
+            metadata: { path: '/work/docs', machineId: 'two', name: 'Other task', flavor: 'unknown' },
+        })
+        const sessions = [blocker, other]
+        if (newMatch) sessions.push(makeSession({
+            id: 'second-pin',
+            active: true,
+            globalPinned: true,
+            metadata: { path: '/work/docs', machineId: 'one', name: 'Second task', flavor: 'unknown' },
+        }))
+        renderWithProviders(
+            <SessionList sessions={sessions} selectedSessionId={null} onSelect={vi.fn()}
+                machineLabelsById={{ one: 'Mint', two: 'Teemo' }}
+                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />
+        )
+
+        const setFilter = (enabled: boolean) => {
+            if (filter === 'machine') {
+                fireEvent.click(screen.getByRole('button', { name: enabled ? /^Mint \(/ : /^All \(/ }))
+            } else {
+                fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+                fireEvent.click(screen.getByRole('menuitemradio', { name: enabled ? filter : 'All sessions' }))
+                fireEvent.keyDown(document, { key: 'Escape' })
+            }
+        }
+        const header = screen.getByTitle('Pinned sessions')
+        if (jump) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(header.nextElementSibling!)
+        }
+        setFilter(true)
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const search = screen.getByPlaceholderText(SEARCH_PLACEHOLDER)
+        fireEvent.change(search, { target: { value: 'Pinned' } })
+        fireEvent.click(header)
+        fireEvent.transitionEnd(header.nextElementSibling!)
+        fireEvent.change(search, { target: { value: '' } })
+        if (jump) {
+            fireEvent.change(search, { target: { value: 'unrelated' } })
+            Element.prototype.scrollIntoView = vi.fn()
+            fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+            expect(document.activeElement).toHaveAttribute('data-session-id', blocker.id)
+        }
+        expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(jump || newMatch))
+        if (newMatch) expect(document.querySelector('[data-session-id="second-pin"]')).toBeTruthy()
+        if (!jump) fireEvent.blur(search)
+        setFilter(false)
+        expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(!jump))
+    })
+
+    it.each([false, true])('keeps the Pinned fold under blocked only and reveals a blocker (excluded=%s)', (excluded) => {
+        const blocker = makeSession({
+            id: 'pinned-blocker',
+            globalPinned: true,
+            lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+            metadata: { path: '/work/hapi', name: 'Pinned blocker', flavor: 'unknown' },
+        })
+        renderWithProviders(
+            <SessionList sessions={[blocker]} selectedSessionId={null} onSelect={vi.fn()}
+                onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />
+        )
+
+        const toggleBlockedOnly = () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+            fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Blocked only' }))
+            fireEvent.keyDown(document, { key: 'Escape' })
+        }
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        if (excluded) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(panel)
+        }
+        toggleBlockedOnly()
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const search = screen.getByPlaceholderText(SEARCH_PLACEHOLDER)
+        fireEvent.change(search, { target: { value: 'Pinned' } })
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        fireEvent.change(search, { target: { value: '' } })
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+
+        if (excluded) fireEvent.change(search, { target: { value: 'unrelated' } })
+        Element.prototype.scrollIntoView = vi.fn()
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', 'true')
+        expect(document.activeElement).toHaveAttribute('data-session-id', blocker.id)
+        toggleBlockedOnly()
+        expect(screen.getByTitle('Pinned sessions')).toHaveAttribute('aria-expanded', String(!excluded))
+    })
+
+    it.each([false, true])('reveals a filtered pinned blocker without changing the saved fold=%s', (collapsed) => {
+        const sessions = [
+            makeSession({
+                id: 'global-pin-match',
+                globalPinned: true,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                updatedAt: 100,
+                metadata: { path: '/work/hapi', name: 'Matching pinned task', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(
+            <SessionList
+                sessions={sessions}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling
+        expect(panel?.getAttribute('data-open')).toBe('true')
+
+        if (collapsed) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(panel!)
+        }
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: 'Matching' },
+        })
+        expect(panel?.getAttribute('data-open')).toBe('true')
+        expect(screen.getByRole('button', { name: /Matching pinned task/ })).toBeInTheDocument()
+
+        fireEvent.click(header)
+        expect(panel?.getAttribute('data-open')).toBeNull()
+        expect(header.getAttribute('aria-expanded')).toBe('false')
+        fireEvent.transitionEnd(panel!)
+        expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
+
+        Element.prototype.scrollIntoView = vi.fn()
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(header.getAttribute('aria-expanded')).toBe('true')
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="global-pin-match"]'))
+        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
+        expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('Matching')
+
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: '' },
+        })
+        expect(header.getAttribute('aria-expanded')).toBe(String(!collapsed))
+        fireEvent.transitionEnd(panel!)
+        expect(Boolean(screen.queryByRole('button', { name: /Matching pinned task/ }))).toBe(!collapsed)
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
+        expect(panel?.getAttribute('data-open')).toBe('true')
+    })
+
+    it('keeps Pinned folded when jumping to a matching unpinned blocker', () => {
+        const sessions = [
+            makeSession({
+                id: 'matching-pin', globalPinned: true, updatedAt: 100,
+                metadata: { path: '/work/project', name: 'Matching pinned task', flavor: 'unknown' },
+            }),
+            makeSession({
+                id: 'matching-blocker', updatedAt: 100,
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/project', name: 'Matching blocker', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(<SessionList sessions={sessions} selectedSessionId={null}
+            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />)
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), { target: { value: 'Matching' } })
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        const scroll = vi.fn()
+        Element.prototype.scrollIntoView = scroll
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByRole('button', { name: /Matching pinned task/ })).toBeNull()
+        expect(scroll).toHaveBeenCalled()
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="matching-blocker"]'))
+        fireEvent.click(screen.getByRole('button', { name: `${SEARCH_LABEL}: Matching` }))
+        expect(screen.getByPlaceholderText(SEARCH_PLACEHOLDER)).toHaveValue('Matching')
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+
+    it.each([false, true])('reveals a read pinned blocker under Unread only and preserves saved fold=%s', (collapsed) => {
+        const sessions = [
+            makeSession({
+                id: 'unread-pin', globalPinned: true, updatedAt: 100, contentRevision: 1,
+                readState: { readRevision: 0, manualUnread: false, version: 0 },
+                metadata: { path: '/work/project', name: 'Unread pinned task', flavor: 'unknown' },
+            }),
+            makeSession({
+                id: 'read-blocker', globalPinned: true, updatedAt: 100, contentRevision: 1,
+                readState: { readRevision: 1, manualUnread: false, version: 0 },
+                lastNotify: { status: 'blocked', at: Date.now(), note: 'needs a decision' },
+                metadata: { path: '/work/project', name: 'Read pinned blocker', flavor: 'unknown' },
+            }),
+        ]
+        renderWithProviders(<SessionList sessions={sessions} selectedSessionId={null}
+            onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null} />)
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        if (collapsed) {
+            fireEvent.click(header)
+            fireEvent.transitionEnd(panel)
+        }
+        const toggleUnread = () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+            fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+            fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        }
+        toggleUnread()
+        expect(screen.queryByRole('button', { name: /Read pinned blocker/ })).toBeNull()
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        const scroll = vi.fn()
+        Element.prototype.scrollIntoView = scroll
+        fireEvent.click(screen.getByTestId('blocked-jump-pill'), { detail: 0 })
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Read pinned blocker/ })).toBeInTheDocument()
+        expect(scroll).toHaveBeenCalled()
+        expect(document.activeElement).toBe(document.querySelector('[data-session-id="read-blocker"]'))
+        toggleUnread()
+        expect(header).toHaveAttribute('aria-expanded', String(!collapsed))
+        fireEvent.transitionEnd(panel)
+        delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+
+    it('reveals collapsed global pins in Unread only and resets overrides when filtering ends', () => {
+        const sessions = [makeSession({
+            id: 'unread-global-pin',
+            globalPinned: true,
+            updatedAt: 100,
+            contentRevision: 1,
+            readState: { readRevision: 0, manualUnread: false, version: 0 },
+            metadata: { path: '/work/project', name: 'Unread pinned task', flavor: 'unknown' },
+        })]
+        renderWithProviders(
+            <SessionList
+                sessions={sessions}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByRole('button', { name: /Unread pinned task/ })).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(panel).toHaveAttribute('data-open', 'true')
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Unread pinned task/ })).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: 'Unread' },
+        })
+        expect(panel).toHaveAttribute('data-open', 'true')
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        fireEvent.keyDown(header, { key: 'Enter' })
+        fireEvent.transitionEnd(panel)
+        expect(panel).not.toHaveAttribute('data-open')
+
+        fireEvent.change(screen.getByPlaceholderText(SEARCH_PLACEHOLDER), {
+            target: { value: '' },
+        })
+        expect(panel).not.toHaveAttribute('data-open')
+        fireEvent.blur(screen.getByTestId('session-list-search'), { relatedTarget: document.body })
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Unread only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(panel).toHaveAttribute('data-open', 'true')
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+    })
+
+    it('reveals collapsed global pins when Working only is enabled', () => {
+        const sessions = [makeSession({
+            id: 'working-global-pin',
+            globalPinned: true,
+            active: true,
+            thinking: true,
+            metadata: { path: '/work/project', name: 'Working pinned task', flavor: 'unknown' },
+        })]
+        renderWithProviders(
+            <SessionList
+                sessions={sessions}
+                selectedSessionId={null}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+        const header = screen.getByTitle('Pinned sessions')
+        const panel = header.nextElementSibling!
+        fireEvent.click(header)
+        fireEvent.transitionEnd(panel)
+        expect(header).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        expect(panel).toHaveAttribute('data-open', 'true')
+        expect(header).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('button', { name: /Working pinned task/ })).toBeInTheDocument()
     })
 
     it('allows a directory group to collapse while searching', () => {

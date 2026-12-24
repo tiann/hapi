@@ -403,6 +403,9 @@ export default {
   'session.time.minutesAgo': '{n}m ago',
   'session.time.hoursAgo': '{n}h ago',
   'session.time.daysAgo': '{n}d ago',
+  'session.time.weeksAgo': '{n}w ago',
+  'session.time.monthsAgo': '{n}mo ago',
+  'session.time.almostOneYearAgo': 'almost 1y ago',
   'session.time.compact.minutes': '{n}m',
   'session.time.compact.hours': '{n}h',
   'session.time.compact.days': '{n}d',
@@ -1201,6 +1204,7 @@ export default {
   // Settings page
   'common.back': 'Back',
   'settings.title': 'Settings',
+  'settings.ownerOnly': 'Only the hub owner can view this page.',
   'settings.hub.description': 'Choose a category to adjust HAPI to your workflow.',
   'settings.hub.voice.summary': 'Voice, language, and behavior',
   'settings.general.title': 'General',
