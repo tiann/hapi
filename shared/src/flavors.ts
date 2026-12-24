@@ -456,6 +456,12 @@ const museai = defineFlavor({
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
+    // No forking feature exists anywhere under cli/src/museai.
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
     modelField: null,
     settingsFields: [],
     effort: null,
