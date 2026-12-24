@@ -20,7 +20,7 @@ import {
     hasActiveSteeringTurn,
     type MessageDeliveryMode,
 } from '@hapi/protocol'
-import { normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
+import { extractSessionCitationIds, normalizeSessionIdPrefix } from '@hapi/protocol/sessionCitation'
 import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { normalizeDisplayedPeerTitle, stripTerminalControls } from '@hapi/protocol/peerDisplayTitle'
@@ -900,21 +900,21 @@ function getSteeringUnavailableReason(session: PingPeerSessionSummary): string |
     return ineligibility === null ? null : EXPLICIT_STEER_REFUSAL[ineligibility]
 }
 
-// `From: /sessions/<id>` or `From: [title](/sessions/<id>)` opening the message.
-const FROM_SESSION_LINE = /^\s*From:\s*(?:\[[^\]\n]*\]\()?\/sessions\/([0-9a-f][0-9a-f-]*)/i
+// `From: /sessions/<id>` or `From: [title](/sessions/<id>)` opening the message. Titles may hold escaped brackets.
+const FROM_SESSION_LINE = /^\s*From:\s*(?:\[(?:\\.|[^\]\\\n])*\]\()?(\/sessions\/[^\s)]+)/i
 
 /**
  * Recipients reply to the session a `From:` line names. Agents sometimes put a
- * transcript or editor id there, so the reply goes nowhere (#3066).
+ * transcript or editor id there, so the reply goes nowhere (#3066). Only the
+ * caller's full id passes: a shortened one can match several sessions.
  */
 function assertFromLineNamesCaller(message: string, callerSessionId: string | undefined): void {
     const caller = callerSessionId?.trim()
-    const claimed = FROM_SESSION_LINE.exec(message)?.[1]
-    // A shortened own id still resolves, so it is fine.
-    if (!caller || !claimed || caller.toLowerCase().startsWith(claimed.toLowerCase())) return
+    const citation = FROM_SESSION_LINE.exec(message)?.[1]
+    if (!caller || !citation || extractSessionCitationIds(citation)[0] === caller) return
     throw new PingPeerError(
         'bad_args',
-        `message says From: /sessions/${claimed}, but this session is ${caller}; replies would not reach you, no message sent. `
+        `message says From: ${citation}, but this session is /sessions/${caller}; replies may not reach you, no message sent. `
         + `Use From: /sessions/${caller} or leave the line out`
     )
 }

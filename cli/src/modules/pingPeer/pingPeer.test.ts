@@ -429,21 +429,25 @@ describe('pingPeer', () => {
         it.each([
             `From: /sessions/${other}\n\nDone.`,
             `from: /sessions/${other.slice(0, 8)}\nDone.`,
-            `From: [Builder](/sessions/${other})\nDone.`
+            `From: [Builder](/sessions/${other})\nDone.`,
+            `From: [Build \\[Linux\\]](/sessions/${other})\nDone.`,
+            // The recipient looks the id up as written.
+            `From: /sessions/${caller}g Done.`,
+            `From: /sessions/${caller.toUpperCase()} Done.`,
+            `From: /sessions/${caller.slice(0, 8)} Done.`
         ])('refuses another session id and sends nothing: %j', async (message) => {
             const { http, result } = send(message, caller)
             const error = await result.catch((e: unknown) => e)
             expect(error).toBeInstanceOf(PingPeerError)
             expect((error as PingPeerError).code).toBe('bad_args')
             expect((error as PingPeerError).message).toContain(caller)
-            expect((error as PingPeerError).message).toContain(other.slice(0, 8))
             expect(http.post).not.toHaveBeenCalled()
         })
 
         it.each([
             [`From: /sessions/${caller}\nDone.`, caller],
-            [`From: /sessions/${caller.slice(0, 8)}\nDone.`, caller],
-            [`From: [Me](/sessions/${caller.toUpperCase()})\nDone.`, caller],
+            [`From: [Me \\[1\\]](/sessions/${caller}).\nDone.`, caller],
+            [`From: /sessions/${caller}, done.`, caller],
             [`Please check /sessions/${other}`, caller],
             [`Forwarding:\nFrom: /sessions/${other}`, caller],
             ['From: the build job', caller],

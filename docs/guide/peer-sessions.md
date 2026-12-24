@@ -51,7 +51,7 @@ From the shell: `hapi ping-peer <id> <message> --delivery-mode auto|queue|steer`
 
 When `auto` cannot confirm a steer after the hub accepted the message, it keeps that one accepted message instead of sending it again, and the result says why it did not steer. If a send is unconfirmed, inspect the target before retrying.
 
-A message that opens with `From: /sessions/<id>` must name the sending session. If it names another one, replies would go to the wrong place, so nothing is sent and the error gives the correct id. Outside a session the line is not checked.
+A message that opens with `From: /sessions/<id>` must name the sending session by its full id. If it names another one, replies would go to the wrong place, so nothing is sent and the error gives the correct id. Outside a session the line is not checked.
 
 ### Inactive peers
 
