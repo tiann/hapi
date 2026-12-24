@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { RunAiSearchPromptRequestSchema } from '@hapi/protocol'
@@ -128,6 +128,16 @@ describe('runAiSearchPrompt', () => {
             expect(invocation.cwd).toContain('hapi-ai-search-')
         } finally {
             await invocation.cleanup?.()
+        }
+    })
+
+    it('launches a CLI found through a relative PATH entry by its absolute path', async () => {
+        // The CLI starts in a temporary directory, where a relative path would not resolve.
+        const env = { PATH: relative(process.cwd(), binDir), PATHEXT: '.exe' }
+        for (const [agent, expected] of [['claude', claudePath], ['pi', piPath]] as const) {
+            const invocation = await buildAiSearchInvocation(agent, 'find my pr', 10_000, env)
+            await invocation.cleanup?.()
+            expect(invocation.command).toBe(expected)
         }
     })
 

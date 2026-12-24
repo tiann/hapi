@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
+import { resolve as resolvePath } from 'node:path'
 import spawn from 'cross-spawn'
 import {
     AI_SEARCH_CLI_AGENTS,
@@ -62,7 +63,8 @@ export async function buildAiSearchInvocation(
                 throw new Error('Claude CLI executable not found')
             }
             return {
-                command,
+                // PATH entries may be relative, and the CLI starts in another directory.
+                command: resolvePath(command),
                 cwd,
                 args: [
                     '--print',
@@ -93,7 +95,7 @@ export async function buildAiSearchInvocation(
             throw new Error('Pi CLI executable not found')
         }
         return {
-            command,
+            command: resolvePath(command),
             cwd,
             args: [
                 '--print',

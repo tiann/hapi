@@ -14,7 +14,7 @@ The agent does this through six MCP tools that HAPI adds to the session. All exc
 |----------|----------------|--------------|
 | `list_peers` | `hapi ping-peer --list [--all]` | List peer sessions: id, active, busy/idle, agent, machine, working directory, name. Active sessions only unless `includeInactive` (`--all`). Default 30 rows, max 100. |
 | `search_peers` | `hapi search-peers <query>` | Keyword search across name, summary/displayed title, path, agentSessionId, and id. Not bounded by `list_peers` recency — finds quiet/aged sessions. Dense rows (`a`=active, `i`=inactive). |
-| `ai_search_sessions` | – | Natural-language search over session details and indexed message text, ranked by one AI model call. Sends matching titles, summaries, and message snippets to the ranker chosen in **Settings → General**. Default 15 results, max 50. See [Configuration](./configuration.md#ai-session-search). |
+| `ai_search_sessions` | – | Natural-language search over session details and indexed message text, ranked by one AI model call. Sends titles, summaries, and indexed message snippets of candidate sessions, including recent ones with no keyword match, to the ranker chosen in **Settings → General**. Default 15 results, max 50. See [Configuration](./configuration.md#ai-session-search). |
 | `inspect_peer` | `hapi inspect-peer <id> [--limit N]` | Read a session's metadata and recent message text (default 30 messages, max 100). Read-only; it never resumes the session. |
 | `ping_peer` | `hapi ping-peer <id> <message>` | Send a message to another session. |
 | `spawn_peer` | `hapi spawn-peer --dir PATH --name TITLE <message>` | Create a new session and deliver its first message (the remit). |
