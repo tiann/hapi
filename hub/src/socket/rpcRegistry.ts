@@ -1,5 +1,15 @@
 import type { Socket } from 'socket.io'
 
+export type RpcScope = 'session' | 'machine'
+
+/**
+ * Registry key of a wire method (`<targetId>:<name>`). Clients choose session ids, so one can equal
+ * a machine id of another namespace; the scope keeps the two apart.
+ */
+export function rpcKey(scope: RpcScope, method: string): string {
+    return `${scope}:${method}`
+}
+
 export class RpcRegistry {
     private readonly methodToSocketId: Map<string, string> = new Map()
     private readonly socketIdToMethods: Map<string, Set<string>> = new Map()

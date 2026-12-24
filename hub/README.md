@@ -256,7 +256,7 @@ Ordinary web/native session updates use SSE, not the CLI Socket.IO namespace.
 - `session-ready` - Cursor ACP `session/load` (or `newSession`) succeeded; hub defers merge/dedup until this arrives on reopen.
 - `session-end` - Mark session ended.
 - `machine-alive` - Keep machine online.
-- `rpc-register` - Register RPC handler.
+- `rpc-register` - Register RPC handler for a session or machine of the socket's namespace; others are ignored.
 - `rpc-unregister` - Unregister RPC handler.
 
 ### Terminal events (web to hub, `/terminal`)

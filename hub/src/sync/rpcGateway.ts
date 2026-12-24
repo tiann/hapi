@@ -73,7 +73,7 @@ import type {
     WorkspaceRipgrepRequest
 } from '@hapi/protocol/apiTypes'
 import type { Server } from 'socket.io'
-import type { RpcRegistry } from '../socket/rpcRegistry'
+import { rpcKey, type RpcRegistry, type RpcScope } from '../socket/rpcRegistry'
 
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
@@ -885,7 +885,7 @@ export class RpcGateway {
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
         signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${sessionId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall('session', `${sessionId}:${method}`, params, timeoutMs, signal)
     }
 
     private async machineRpc(
@@ -895,11 +895,11 @@ export class RpcGateway {
         timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS,
         signal?: AbortSignal
     ): Promise<unknown> {
-        return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs, signal)
+        return await this.rpcCall('machine', `${machineId}:${method}`, params, timeoutMs, signal)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
-        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
+    private async rpcCall(scope: RpcScope, method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, signal?: AbortSignal): Promise<unknown> {
+        const socketId = this.rpcRegistry.getSocketIdForMethod(rpcKey(scope, method))
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
