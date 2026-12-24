@@ -74,6 +74,16 @@ describe('rpc-register namespace access', () => {
         expect(await readMachine(machineId)).toBe('socket-a')
     })
 
+    it('stops routing to a socket whose session was deleted and its id reused by another namespace', async () => {
+        const session = store.sessions.getOrCreateSession('tag', null, null, 'a')
+        connect('socket-a', 'a')('rpc-register', { method: `${session.id}:readFile` })
+        expect(await readSession(session.id)).toBe('socket-a')
+
+        store.sessions.deleteSession(session.id, 'a')
+        store.sessions.getOrCreateSession('tag', null, null, 'b', undefined, undefined, undefined, session.id)
+        await expect(readSession(session.id)).rejects.toBeInstanceOf(RpcTargetMissingError)
+    })
+
     it('lets a reconnected socket of the same namespace take over', async () => {
         store.machines.getOrCreateMachine('machine-a', null, null, 'a')
         const method = 'machine-a:workspace-read-file'
