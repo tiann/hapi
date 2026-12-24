@@ -224,6 +224,9 @@ export class ApiSessionClient extends EventEmitter {
     private hasConnectedOnce = false
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
+    /** Latest background-task snapshot, replayed on (re)connect. */
+    private backgroundTasksSnapshot: Parameters<ClientToServerEvents['message']>[0] | null = null
+    private peerReplyWaits = 0
     /**
      * Set once session-end is sent. The hub marks a session active on every
      * session-alive, so nothing may send one afterwards: not a late heartbeat,
@@ -338,6 +341,10 @@ if (isReconnect) {
             })
             this.hasConnectedOnce = true
             if (this.sessionEnded) return
+            // The hub keeps the task list in memory and Claude reports it only
+            // on change, so a restarted hub would read this session as idle.
+            // Sent before the heartbeat that marks the session active.
+            if (this.backgroundTasksSnapshot) this.socket.emit('message', this.backgroundTasksSnapshot)
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
                 time: Date.now(),
@@ -1193,12 +1200,14 @@ if (isReconnect) {
             }
         }
 
+        const payload = {
+            sid: this.sessionId,
+            message: content,
+            ...(createdAt !== undefined ? { createdAt } : {})
+        }
+        if (body.type === 'system' && body.subtype === 'background_tasks_changed') this.backgroundTasksSnapshot = payload
         this.emitOrQueue(() => {
-            this.socket.emit('message', {
-                sid: this.sessionId,
-                message: content,
-                ...(createdAt !== undefined ? { createdAt } : {})
-            })
+            this.socket.emit('message', payload)
         })
 
         if (body.type === 'summary' && 'summary' in body && 'leafUuid' in body) {
@@ -1504,6 +1513,16 @@ if (isReconnect) {
         this.emitOrQueue(() => {
             this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
         })
+    }
+
+    /** Tell the hub how many peer replies this process is watching for; they are lost if it stops. */
+    trackPeerReplyWait<T>(wait: Promise<T>): Promise<T> {
+        const report = (change: 1 | -1) => {
+            this.peerReplyWaits += change
+            this.updateMetadata((metadata) => ({ ...metadata, peerReplyWaits: this.peerReplyWaits }))
+        }
+        report(1)
+        return wait.finally(() => report(-1))
     }
 
     /**

@@ -84,6 +84,10 @@ export function normalize(rows: Row[], facts: ProcessFacts, launches: unknown[],
             assert.equal(value, pkg.version)
             return '<version>'
         }
+        if (path.endsWith('/metadata/startedCliMtimeMs')) {
+            assert.ok(typeof value === 'number' && value > 0, path)
+            return '<build>'
+        }
         if (key === 'happyLibDir') { assert.equal(value, runtimeDir); return '<lib>' }
         if (key === 'happyToolsDir') { assert.equal(value, join(runtimeDir, 'tools/unpacked')); return '<tools>' }
         if (typeof value !== 'string') return value
