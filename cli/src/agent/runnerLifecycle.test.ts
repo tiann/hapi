@@ -85,7 +85,7 @@ describe('createRunnerLifecycle', () => {
 
             // cleanup triggers sendSessionDeath — verify 'error' reason
             await lc.cleanup();
-            expect(session.sendSessionDeath).toHaveBeenCalledWith('error', { preserveUploads: true });
+            expect(session.sendSessionDeath).toHaveBeenCalledWith('error');
         });
     });
 
@@ -99,18 +99,6 @@ describe('createRunnerLifecycle', () => {
 
             await lc.cleanup();
             expect(session.sendSessionDeath).toHaveBeenCalledWith('completed');
-        });
-
-        it('keeps uploads for the next process unless someone ended the session', async () => {
-            const session = createMockApiSession();
-            const signalled = createRunnerLifecycle({ session, logTag: 'test' });
-            await signalled.cleanup();
-            expect(session.sendSessionDeath).toHaveBeenLastCalledWith('terminated', { preserveUploads: true });
-
-            const archived = createRunnerLifecycle({ session, logTag: 'test' });
-            archived.setArchiveReason('User terminated');
-            await archived.cleanup();
-            expect(session.sendSessionDeath).toHaveBeenLastCalledWith('terminated');
         });
 
         it('limits the final connected flush budget to one second', async () => {

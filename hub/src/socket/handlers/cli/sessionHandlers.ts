@@ -89,7 +89,6 @@ const updateStateSchema = z.object({
 const HUB_OWNED_METADATA_KEYS = [
     'codexImportedAt',
     'opencodeRewind',
-    'buildRestart',
     'supersededBySessionId',
     'opencodeClearOperation',
     'opencodeForkPending',

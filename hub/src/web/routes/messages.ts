@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { isBuildRestartInProgress, MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hapi/protocol'
+import { MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hapi/protocol'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
@@ -138,7 +138,7 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, allowRestarting: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -153,15 +153,6 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         // Require text or attachments
         if (!parsed.data.text && (!parsed.data.attachments || parsed.data.attachments.length === 0)) {
             return c.json({ error: 'Message requires text or attachments' }, 400)
-        }
-
-        // It may have ended, or its restart failed, while the body arrived.
-        const still = requireSessionFromParam(c, engine, { requireActive: true, allowRestarting: true })
-        if (still instanceof Response) return still
-
-        // Its files would be deleted together with the old process.
-        if (parsed.data.attachments?.length && isBuildRestartInProgress(engine.getSession(sessionId)?.metadata)) {
-            return c.json({ error: 'Session is restarting; send attachments when it is back', code: 'session_restarting' }, 409)
         }
 
         await engine.sendMessage(sessionId, {

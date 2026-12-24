@@ -184,36 +184,6 @@ export const ExternalRefsSchema = z.array(ExternalRefSchema)
 })
 export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
-export const SessionBuildRestartSchema = z.object({
-    /** `stopping` holds new prompts; `starting` means the old process is confirmed gone. */
-    state: z.enum(['stopping', 'starting', 'failed']),
-    startedAt: z.number(),
-    /** No turn had run when the restart began, so there is no conversation to resume. */
-    neverStarted: z.literal(true).optional(),
-    /** The old process was told to stop; without it nothing has been done yet. On a failed restart: a process, old or new, may still be there. */
-    stopRequested: z.literal(true).optional(),
-    /** That process, so that a later one can be told apart from it. */
-    fromPid: z.number().optional(),
-    /** Build the session ran when the restart began; absent when it never reported one. */
-    fromCliMtimeMs: z.number().optional(),
-    /** Known only to the hub process otherwise, so it would not survive a hub restart. */
-    collaborationMode: CodexCollaborationModeSchema.optional(),
-    /** The operator asked for it now, accepting that running work stops. */
-    force: z.literal(true).optional(),
-    error: z.string().optional()
-})
-
-export type SessionBuildRestart = z.infer<typeof SessionBuildRestartSchema>
-
-/** `waitingFor` holds `SessionBuildWaitReason` values; a client shows one it does not know as busy. */
-export const SessionBuildUpdateSchema = z.object({
-    state: z.enum(['pending', 'restarting', 'failed']),
-    waitingFor: z.array(z.string()),
-    error: z.string().optional()
-})
-
-export type SessionBuildUpdate = z.infer<typeof SessionBuildUpdateSchema>
-
 export const MetadataSchema = z.object({
     path: z.string(),
     host: z.string(),
@@ -463,13 +433,10 @@ export const MetadataSchema = z.object({
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
         nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
     }).optional(),
-    /** CLI binary/package mtime this process started from; compared with its runner's (tiann/hapi#2057). */
+    /** CLI binary/package mtime this process started from; compare with its runner's (tiann/hapi#2057). */
     startedCliMtimeMs: z.number().optional(),
     /** Replies this process itself is watching for (`replyVia: caller`); the watch dies with it. */
     peerReplyWaits: z.number().optional(),
-    // Hub-owned: this session is being moved to its runner's build. Survives a
-    // hub restart so a stopped session is still brought back.
-    buildRestart: SessionBuildRestartSchema.optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
@@ -761,8 +728,6 @@ export const SessionSchema = z.object({
     // hub's inactivity tick; covers autonomous rounds the CLI's turn-scoped
     // `thinking` flag misses.
     derivedToolWork: z.boolean().optional(),
-    // Hub-derived, never persisted: this session runs another build than its runner.
-    buildUpdate: SessionBuildUpdateSchema.nullable().optional(),
     todos: TodosSchema.optional(),
     teamState: TeamStateSchema.optional(),
     // Watermarks for structured SSE patches (PR #897). Dual EventSource
@@ -953,7 +918,6 @@ export const SessionPatchSchema = z.object({
     // hub's derived-work sweep so list rows can render a working state for
     // autonomous rounds that carry no `thinking` flag.
     derivedToolWork: z.boolean().optional(),
-    buildUpdate: SessionBuildUpdateSchema.nullable().optional(),
     // tiann/hapi#893 (scratchlist v2). Bumped whenever any entry on the
     // session_scratchlist table mutates. Web client uses the change as a
     // trigger to refetch the entries query - the timestamp itself is the

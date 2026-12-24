@@ -582,7 +582,7 @@ describe('cli lazy session creation', () => {
     it.each([
         ['create', false],
         ['adopt', true],
-    ] as const)('drops CLI-supplied hub-owned metadata on session %s', async (_name, adopt) => {
+    ] as const)('drops a CLI-supplied group leader on session %s', async (_name, adopt) => {
         const received: unknown[] = []
         const capture = mock((...args: unknown[]) => {
             received.push(args.find(arg => arg && typeof arg === 'object' && 'path' in arg))
@@ -600,7 +600,7 @@ describe('cli lazy session creation', () => {
                 id: sessionId,
                 ...(adopt ? { adopt: true } : {}),
                 tag: 'group-tag',
-                metadata: { path: '/tmp/project', host: 'h', groupLeaderId: 'forged-leader', buildRestart: { state: 'failed', startedAt: 1 } }
+                metadata: { path: '/tmp/project', host: 'h', groupLeaderId: 'forged-leader' }
             })
         })
 

@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from './types'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp } from 'node:fs/promises'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -10,7 +9,6 @@ import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
 import { OpenCodeRewind, OpenCodeRuntimeGate } from '../opencode/rewind'
 import { MessageQueue2 } from '../utils/MessageQueue2'
 import { getProcessStartMarker } from '../utils/process'
-import { getHapiBlobsDir } from '../constants/uploadPaths'
 
 const socketHarness = vi.hoisted(() => ({
     sockets: [] as Array<{
@@ -2608,24 +2606,5 @@ describe('ApiSessionClient peer reply waits', () => {
         } finally {
             client.close()
         }
-    })
-})
-
-describe('ApiSessionClient uploads during a build restart', () => {
-    it('leaves the files to the next process, which removes them when it ends', async () => {
-        const session = { ...createSession(), id: `restart-${Date.now()}` }
-        const restarting = (state: string) => ({ ...session, metadata: { ...session.metadata!, buildRestart: { state, startedAt: 1 } } }) as Session
-        await mkdir(getHapiBlobsDir(), { recursive: true })
-        const dir = await mkdtemp(join(getHapiBlobsDir(), `${session.id}-`))
-        const old = new ApiSessionClient('token', restarting('stopping'))
-        old.sendSessionDeath()
-        await new Promise((resolve) => setTimeout(resolve, 20))
-        expect(existsSync(dir)).toBe(true)
-
-        const next = new ApiSessionClient('token', restarting('starting'))
-        next.sendSessionDeath()
-        await vi.waitFor(() => expect(existsSync(dir)).toBe(false))
-        old.close()
-        next.close()
     })
 })

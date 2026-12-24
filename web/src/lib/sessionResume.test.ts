@@ -5,7 +5,6 @@ import {
     inactiveSessionBannerKey,
     resolveAgentSessionIdFromMetadata,
     resolveCursorReopenGate,
-    hubKeepsPrompt,
 } from './sessionResume'
 
 function makeSession(overrides: Partial<Session> = {}): Session {
@@ -27,12 +26,6 @@ describe('sessionResume', () => {
         expect(inactiveSessionBannerKey(session, false, true)).toBe('session.inactive.disconnectedResume')
         expect(inactiveSessionBannerKey({ ...session, active: true }, true, true)).toBeNull()
         expect(inactiveSessionBannerKey(makeSession({ metadata: { path: '/', host: 'test', lifecycleState: 'archived' } }), false, true)).toBe('session.inactive.autoResume')
-    })
-    it('sends straight to a session the hub is restarting itself', () => {
-        expect(hubKeepsPrompt(makeSession())).toBe(false)
-        expect(hubKeepsPrompt(makeSession({ buildUpdate: { state: 'restarting', waitingFor: [] } }))).toBe(true)
-        expect(hubKeepsPrompt(makeSession({ buildUpdate: { state: 'failed', waitingFor: [] } }))).toBe(false)
-        expect(hubKeepsPrompt(makeSession({ active: true, buildUpdate: { state: 'restarting', waitingFor: [] } }))).toBe(false)
     })
     it('resolveAgentSessionIdFromMetadata picks the id matching the session flavor', () => {
         expect(resolveAgentSessionIdFromMetadata({

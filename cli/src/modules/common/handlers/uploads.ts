@@ -2,7 +2,7 @@ import { logger } from '@/ui/logger'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, open, rename, rm, type FileHandle } from 'fs/promises'
 import { extname, join, resolve, sep } from 'path'
-import { lstatSync, readdirSync, rmSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import type {
     AbortChunkedUploadResponse,
     DeleteUploadResponse,
@@ -82,8 +82,6 @@ const activeChunkedUploads = new Map<string, ActiveChunkedUpload>()
 let pendingChunkedUploadInits = 0
 let cleanupRegistered = false
 const MAX_FILENAME_COMPONENT_BYTES = 255
-/** Of an unfinished transfer. A finished file starts with its timestamp, whatever the user called it. */
-const PARTIAL_PREFIX = 'part-'
 const ACTIVE_UPLOAD_TTL_MS = 15 * 60 * 1000
 const MAX_ACTIVE_CHUNKED_UPLOADS = 16
 
@@ -253,42 +251,6 @@ export function preserveUploadDirOnExit(sessionId: string): void {
     retainedUploadDirs.add(getSessionKey(sessionId))
 }
 
-/**
- * Take over what the previous process of this session kept for this one, so that
- * drafts and queued prompts can still use their files and cleanup removes them.
- */
-export function adoptUploadDir(sessionId: string): void {
-    const sessionKey = getSessionKey(sessionId)
-    if (uploadDirs.has(sessionKey) || uploadDirPromises.has(sessionKey)) return
-    const prefix = `${fitFilenameToBytes(sanitizeFilename(sessionKey), 120)}-`
-    try {
-        const blobsDir = getHapiBlobsDir()
-        for (const name of readdirSync(blobsDir)) {
-            // mkdtemp adds six characters; anything else is another session's.
-            if (!name.startsWith(prefix) || name.length !== prefix.length + 6) continue
-            const dir = join(blobsDir, name)
-            const info = lstatSync(dir)
-            if (!info.isDirectory() || (process.getuid && info.uid !== process.getuid())) continue
-            const files = new Map<string, string>()
-            for (const entry of readdirSync(dir)) {
-                const path = join(dir, entry)
-                // An unfinished transfer ended with the process that received it.
-                if (entry.startsWith(PARTIAL_PREFIX)) {
-                    rmSync(path, { force: true })
-                    continue
-                }
-                const file = lstatSync(path)
-                if (file.isFile()) files.set(resolve(path), uploadIdentityKey(file))
-            }
-            uploadDirs.set(sessionKey, dir)
-            uploadFileIdentities.set(sessionKey, files)
-            return
-        }
-    } catch (error) {
-        logger.debug('Could not take over the upload directory:', error)
-    }
-}
-
 function cleanupUploadDirsSync(): void {
     const dirs = Array.from(uploadDirs.entries()).filter(([key]) => !retainedUploadDirs.has(key)).map(([, dir]) => dir)
     pendingChunkedUploadInits = 0
@@ -330,13 +292,13 @@ export function isPathWithinUploadDir(path: string, sessionId?: string): boolean
     return resolvedPath.startsWith(resolvedPrefix)
 }
 
-function buildUniqueUploadFilename(filename: string, reserveBytes: number = 0): string {
+function buildUniqueUploadFilename(filename: string, reserveSuffixBytes: number = 0): string {
     const sanitizedFilename = sanitizeFilename(filename)
     const timestamp = Date.now()
     const prefix = `${timestamp}-${randomUUID()}-`
     const boundedFilename = fitFilenameToBytes(
         sanitizedFilename,
-        MAX_FILENAME_COMPONENT_BYTES - Buffer.byteLength(prefix) - reserveBytes,
+        MAX_FILENAME_COMPONENT_BYTES - Buffer.byteLength(prefix) - reserveSuffixBytes,
     )
     return `${prefix}${boundedFilename}`
 }
@@ -452,9 +414,9 @@ export function registerUploadHandlers(
         pendingChunkedUploadInits += 1
         try {
             const dir = await getOrCreateUploadDir(data.sessionId)
-            const uniqueFilename = buildUniqueUploadFilename(data.filename, Buffer.byteLength(PARTIAL_PREFIX))
+            const uniqueFilename = buildUniqueUploadFilename(data.filename, Buffer.byteLength('.part'))
             const finalPath = join(dir, uniqueFilename)
-            const tempPath = join(dir, `${PARTIAL_PREFIX}${uniqueFilename}`)
+            const tempPath = `${finalPath}.part`
             const handle = await open(tempPath, 'wx', 0o600)
 
             if (uploadDirCleanupRequested.has(sessionKey)) {
