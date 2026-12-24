@@ -1,6 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
+
+import { runGit } from '@/utils/git';
 
 /**
  * True when `directory` is a linked Git worktree (`.git` is a file pointing at
@@ -26,19 +27,6 @@ export function isLinkedGitWorktree(directory: string): boolean {
         return normalizePath(gitDir, directory) !== normalizePath(gitCommonDir, directory);
     } catch {
         return false;
-    }
-}
-
-function runGit(args: string[], cwd: string): string | null {
-    try {
-        const output = execFileSync('git', args, {
-            cwd,
-            encoding: 'utf8',
-            stdio: ['ignore', 'pipe', 'ignore']
-        }).trim();
-        return output.length > 0 ? output : null;
-    } catch {
-        return null;
     }
 }
 
