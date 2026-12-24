@@ -88,4 +88,12 @@ describe('buildGitStatusFiles', () => {
 
         expect(unstagedFiles.map((file) => [file.fullPath, file.linesAdded])).toEqual([['file.txt', 2]])
     })
+
+    it('keeps the counts of a file named __proto__', () => {
+        const status = '1 .M N... 100644 100644 100644 573541ac 573541ac __proto__\n'
+
+        const { unstagedFiles } = buildGitStatusFiles(status, '2\t1\t__proto__\n', '')
+
+        expect(unstagedFiles.map((file) => [file.fullPath, file.linesAdded, file.linesRemoved])).toEqual([['__proto__', 2, 1]])
+    })
 })

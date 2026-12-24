@@ -168,8 +168,8 @@ export function parseNumStat(numStatOutput: string): DiffSummary {
 }
 
 export function createDiffStatsMap(summary: DiffSummary): Record<string, { added: number; removed: number; binary: boolean }> {
-    const stats: Record<string, { added: number; removed: number; binary: boolean }> = {}
-    const exact: typeof stats = {}
+    const stats: Record<string, { added: number; removed: number; binary: boolean }> = Object.create(null)
+    const exact: typeof stats = Object.create(null)
 
     for (const file of summary.files) {
         const paths = normalizeNumstatPath(file.file)
