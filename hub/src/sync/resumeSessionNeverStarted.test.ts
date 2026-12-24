@@ -133,4 +133,27 @@ describe('SyncEngine resume of a never-started session (tiann/hapi#2950)', () =>
         // explicit override) is what should gate this ordinary resume.
         expect(capturedApprovedNewDirectoryCreation).toBeUndefined()
     })
+
+    it('tells the user to resume or archive, not retry a fork, when the workspace is gone', async () => {
+        // The gateway's missing-workspace message is caller-specific past
+        // its shared diagnostic text. A resumed session has no "fork" to
+        // retry - the resume caller appends its own next action.
+        const sessionId = insertSession('claude-resume-workspace-gone', {
+            path: '/tmp/already-resumed-before',
+            host: 'localhost',
+            machineId: 'machine-x',
+            flavor: 'claude',
+            claudeSessionId: 'native-thread-1'
+        }).id
+        installFakeRunner(sessionId)
+        ;(engine as unknown as { rpcGateway: { spawnSession: unknown } }).rpcGateway.spawnSession =
+            async () => ({ type: 'error', message: 'workspace missing', childStarted: false, workspaceMissing: true })
+
+        const result = await engine.resumeSession(sessionId, NAMESPACE)
+
+        expect(result).toMatchObject({
+            type: 'error',
+            message: 'workspace missing Resume again once it exists, or archive this session if you cannot restore it.'
+        })
+    })
 })

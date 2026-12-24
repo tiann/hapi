@@ -364,6 +364,24 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('tells the user to retry the same fork, not resume, when the workspace is gone', async () => {
+        // The gateway's missing-workspace message is caller-specific past
+        // its shared diagnostic text - a fork has no child session to
+        // resume into, so appending "resume again" (the resume caller's
+        // own instruction) would send the user to a dead end.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({
+                type: 'error', message: 'workspace missing', childStarted: false, workspaceMissing: true
+            })
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toEqual({
+                type: 'error',
+                message: 'workspace missing Restore the workspace, then retry the same fork. The source was not reopened; retry the same fork to reconcile a pending operation.'
+            })
+        } finally { f.engine.stop() }
+    })
+
     it('keeps an unconfirmed archived-fork launcher fenced on retry when StopSession cannot confirm it stopped', async () => {
         // Unlike the confirmed childStarted:false case above, an ambiguous
         // rejection (no childStarted field at all - the launcher's outcome

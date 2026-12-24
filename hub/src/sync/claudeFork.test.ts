@@ -67,15 +67,18 @@ describe('Claude fork-at-message hub integration', () => {
             store.messages.addMessage(session.id, { role: 'user', content: 'codename is ARLO-7' }, 'local-t1')
             store.messages.markMessagesInvoked(session.id, ['local-t1'], Date.now())
 
-            const workspaceGoneMessage = "The workspace for this session no longer exists: /tmp/project. Restore the original workspace at that exact path on the machine (e.g. the removed git worktree, with its files) - an empty directory there will satisfy this check but launch the agent with none of its original context. Then resume again, or archive this session if you cannot restore it."
+            const workspaceGoneMessage = "The workspace for this session no longer exists: /tmp/project. Restore the original workspace at that exact path on the machine (e.g. the removed git worktree, with its files) - an empty directory there will satisfy this check but launch the agent with none of its original context."
             ;(engine as any).rpcGateway.forkConversation = async () => ({ nativeSessionId: 'native-child' })
-            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: workspaceGoneMessage, childStarted: false })
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: workspaceGoneMessage, childStarted: false, workspaceMissing: true })
             ;(engine as any).rpcGateway.stopRunnerSession = async () => {
                 throw new Error('stop RPC should not be called for a confirmed non-start')
             }
 
             const result = await engine.forkConversation(session.id, 'default')
-            expect(result).toEqual({ type: 'error', message: workspaceGoneMessage })
+            // A fork caller gets a fork-appropriate next action - there is no
+            // child to resume after a failed fork, so "resume again" (the
+            // resume caller's own instruction) would be wrong here.
+            expect(result).toEqual({ type: 'error', message: `${workspaceGoneMessage} Restore the workspace, then retry the same fork.` })
         } finally {
             engine.stop()
         }

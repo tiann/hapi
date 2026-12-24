@@ -227,6 +227,11 @@ describe('RpcGateway requestToApproveDirectoryCreation messaging (tiann/hapi#295
         expect(result.type === 'error' && result.message).toMatch(/restore the original workspace/i)
         expect(result.type === 'error' && result.message).toMatch(/empty directory.*will satisfy this check/i)
         expect(result.type === 'error' && result.childStarted).toBe(false)
+        // The next action (resume vs retry a fork vs archive) is caller-
+        // specific, not baked in here - each caller appends its own,
+        // gated on this flag.
+        expect(result.type === 'error' && result.message).not.toMatch(/resume again|retry/i)
+        expect(result.type === 'error' && result.workspaceMissing).toBe(true)
     })
 
     it('keeps the generic new-spawn message when isResume is absent', async () => {
@@ -237,6 +242,7 @@ describe('RpcGateway requestToApproveDirectoryCreation messaging (tiann/hapi#295
         const result = await gateway.spawnSession('machine-1', '/tmp/new-project', 'claude')
         expect(result.type).toBe('error')
         expect(result.type === 'error' && result.message).toBe('Directory creation requires approval: /tmp/new-project')
+        expect(result.type === 'error' && result.workspaceMissing).toBeUndefined()
     })
 })
 

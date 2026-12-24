@@ -3831,7 +3831,10 @@ export class SyncEngine {
                 // child and native thread IDs, rather than requiring an
                 // uncertain 'unknown' StopSession reply to stand in for one.
                 this.setArchivedForkAttempt(source.id, namespace, { ...attempt, spawnAttempted: false })
-                throw new Error(spawn.message)
+                // No trailing period: the catch block below appends its own
+                // sentence ("The source was not reopened...") after whatever
+                // is thrown here.
+                throw new Error(spawn.workspaceMissing ? `${spawn.message} Restore the workspace, then retry the same fork` : spawn.message)
             }
             // A slow Runner can confirm its already-created child after the
             // spawn RPC deadline. Observe the reserved binding; never spawn a
@@ -3936,7 +3939,7 @@ export class SyncEngine {
                 if (spawn.type !== 'success') {
                     if (spawn.childStarted === false) {
                         await this.deleteSession(childId)
-                        return { type: 'error', message: spawn.message }
+                        return { type: 'error', message: spawn.workspaceMissing ? `${spawn.message} Restore the workspace, then retry.` : spawn.message }
                     }
                     throw new Error(spawn.message)
                 }
@@ -4516,7 +4519,7 @@ export class SyncEngine {
                     // cleanup error.
                     spawnAttempted = false
                 }
-                throw new Error(spawn.message)
+                throw new Error(spawn.workspaceMissing ? `${spawn.message} Restore the workspace, then retry the same fork.` : spawn.message)
             }
             // CLI bootstrap can replace the provisional fork metadata before
             // the child becomes ready. Restore the generated fork title only
@@ -6960,9 +6963,15 @@ export class SyncEngine {
             )
 
             if (spawnResult.type !== 'success') {
+                // The gateway's message identifies the missing-workspace case
+                // but does not bake in a next action - fork callers need a
+                // different one (restore then retry the fork, not "resume").
+                const message = spawnResult.workspaceMissing
+                    ? `${spawnResult.message} Resume again once it exists, or archive this session if you cannot restore it.`
+                    : spawnResult.message
                 if (flavor === 'codex' && resumeToken) {
                     if (spawnResult.childStarted === false) this.writeCodexResumePending(access.sessionId, namespace, undefined)
-                    else return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
+                    else return { type: 'error', message, code: 'resume_failed', rollbackSafe: false }
                 }
                 // childStarted:false (e.g. the missing-workspace approval gate)
                 // means the runner refused before exec - no OS child ever
@@ -6981,13 +6990,13 @@ export class SyncEngine {
                         await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
                         return {
                             type: 'error',
-                            message: spawnResult.message,
+                            message,
                             code: 'resume_failed',
                             rollbackSafe: false,
                         }
                     }
                 }
-                return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                return { type: 'error', message, code: 'resume_failed' }
             }
 
             if (requiresPiNativeReady && spawnResult.sessionId !== access.sessionId) {

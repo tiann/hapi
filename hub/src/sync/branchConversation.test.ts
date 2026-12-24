@@ -161,6 +161,17 @@ describe('portable branch lifecycle', () => {
             expect(engine.getSession(childId!)).toBeUndefined()
         } finally { engine.stop() }
     })
+    it('tells the user to retry, not resume, when the branch workspace is gone', async () => {
+        // Caller-specific next action, same as the live-fork and archived-fork
+        // retry paths: a branch has no prior session to resume into.
+        const { engine, source, rpc } = fixture()
+        rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false, workspaceMissing: true })
+        try {
+            expect(await engine.branchConversation(source.id, 'default', request)).toEqual({
+                type: 'error', message: 'workspace missing Restore the workspace, then retry.'
+            })
+        } finally { engine.stop() }
+    })
     it('preserves provenance across sparse and stale CLI metadata updates', () => {
         const branch = { requestFingerprint: 'fp', state: 'started' }
         const prior = { path: '/tmp/work', forkedFrom: 'source', conversationBranch: branch }
