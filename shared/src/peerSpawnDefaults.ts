@@ -46,10 +46,12 @@ export const STOCK_PEER_SPAWN_DEFAULTS: ResolvedPeerSpawnDefaults = {
     }
 }
 
-// Pi's yolo only turns off its HAPI peer-tool confirmation and must be chosen
-// for Pi explicitly (#2901): never from the stock fallback or another flavor.
-function stockPermissionModeFor(agent: AgentFlavor): PermissionMode {
-    return agent === 'pi' ? 'default' : STOCK_PEER_SPAWN_DEFAULTS.permissionMode
+/**
+ * Pi's yolo only turns off its HAPI peer-tool confirmation, so it must be
+ * chosen for a session (#2901). Hub and stock defaults never apply to Pi.
+ */
+function defaultPermissionModeFor(agent: AgentFlavor, stored?: PermissionMode): PermissionMode {
+    return agent === 'pi' ? 'default' : stored ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
 }
 
 const YOLO_EQUIVALENTS: readonly PermissionMode[] = [
@@ -106,7 +108,7 @@ export function mergePeerSpawnDefaults(
         ...storedModels
     }
     const agent = stored?.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const rawPermissionMode = stored?.permissionMode ?? stockPermissionModeFor(agent)
+    const rawPermissionMode = defaultPermissionModeFor(agent, stored?.permissionMode)
     return {
         agent,
         permissionMode: resolvePermissionModeForFlavor(rawPermissionMode, agent),
@@ -138,10 +140,8 @@ export function resolvePeerSpawnConfig(
 ): ResolvedPeerSpawnConfig {
     const stored = hubDefaults ?? {}
     const agent = overrides.agent ?? stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const storedAgent = stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
     const rawPermissionMode = overrides.permissionMode
-        ?? (agent === 'pi' && storedAgent !== 'pi' ? undefined : stored.permissionMode)
-        ?? stockPermissionModeFor(agent)
+        ?? defaultPermissionModeFor(agent, stored.permissionMode)
     const permissionMode = resolvePermissionModeForFlavor(rawPermissionMode, agent)
     const models: PeerSpawnModels = {
         ...STOCK_PEER_SPAWN_DEFAULTS.models,

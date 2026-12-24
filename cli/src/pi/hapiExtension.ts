@@ -18,9 +18,6 @@ import {
 import packageJson from '../../package.json';
 import { PI_DISPLAY_IMAGE_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 
-// Switching the session to yolo approves dialogs with exactly this title (see runPi).
-export const PI_PEER_TOOL_CONFIRM_TITLE = 'Allow HAPI peer tool?';
-
 const SESSION_CITATION_INSTRUCTION = buildSessionCitationSteerInstruction({
     inspectTool: 'mcp__hapi__inspect_peer',
 });
@@ -128,7 +125,7 @@ export default function hapiPiExtension(pi) {
 
         let approved = false;
         try {
-            approved = await ctx.ui.confirm(${JSON.stringify(PI_PEER_TOOL_CONFIRM_TITLE)}, approvalMessage);
+            approved = await ctx.ui.confirm('Allow HAPI peer tool?', approvalMessage);
         } catch (error) {
             process.stderr.write('[hapi] Peer tool confirmation failed closed: ' + (error && error.message ? error.message : String(error)) + '\\n');
         }

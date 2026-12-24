@@ -65,7 +65,6 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 vi.mock('./hapiExtension', () => ({
-    PI_PEER_TOOL_CONFIRM_TITLE: 'Allow HAPI peer tool?',
     materializePiExtension: vi.fn(async () => '/materialized/hapi-extension.ts'),
     writePiPermissionModeFile: vi.fn(async (file: string, mode: string) => {
         harness.permissionModeWrites.push([file, mode]);

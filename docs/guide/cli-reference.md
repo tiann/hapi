@@ -240,7 +240,7 @@ hapi spawn-peer --dir ~/project --name "Fix flaky test" --message-file -
 | `--agent <flavor>` | Agent. Default: the hub's peer spawn default, otherwise `claude`. |
 | `--model <id>`, `--effort <level>` | Model and effort overrides. |
 | `--session-type simple\|worktree` | `worktree` creates a new git worktree from `--dir`. Default `simple`. |
-| `--permission-mode <mode>` | Default: the hub's peer spawn default (`yolo` unless changed). |
+| `--permission-mode <mode>` | Default: the hub's peer spawn default (`yolo` unless changed); Pi always defaults to `default`. |
 | `--wait <seconds>` | How long to wait for the session to become active. Default `60` or `HAPI_WAIT_ACTIVE_SECS`. |
 
 When run inside a HAPI session, the first message is stamped with a link to
