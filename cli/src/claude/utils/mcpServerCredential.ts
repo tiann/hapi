@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveHapiHomeDir } from '@/configuration'
 
@@ -17,12 +18,24 @@ export function mcpServerFilePath(sessionId: string): string {
     return join(resolveHapiHomeDir(), 'sessions', sessionId, 'mcp-server.json')
 }
 
-export function publishMcpServer(sessionId: string, server: { url: string; token: string }): void {
-    const path = mcpServerFilePath(sessionId)
+/**
+ * Returns the path it wrote. An unwritable HAPI_HOME must not take the agent's
+ * tools away, so fall back to a private temp directory.
+ */
+export function publishMcpServer(sessionId: string, server: { url: string; token: string }): string {
+    try {
+        return writeServerFile(mcpServerFilePath(sessionId), server)
+    } catch {
+        return writeServerFile(join(mkdtempSync(join(tmpdir(), 'hapi-mcp-')), 'mcp-server.json'), server)
+    }
+}
+
+function writeServerFile(path: string, server: { url: string; token: string }): string {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     const tmp = `${path}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`
     writeFileSync(tmp, JSON.stringify(server), { mode: 0o600 })
     renameSync(tmp, path)
+    return path
 }
 
 /** Reads the credential for `url`. Refuses when the file describes another server. */

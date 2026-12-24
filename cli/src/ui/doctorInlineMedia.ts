@@ -207,9 +207,10 @@ export function formatInlineMediaCommand(
     const scriptDir = resolve(scriptPath, '..', '..', '..')
     const q = shellSingleQuote
     // The helper reads the session credential from HAPI_HOME. Pass it resolved: a
-    // relative value would change meaning after the cd.
-    const home = process.env.HAPI_HOME ? `HAPI_HOME=${q(resolveHapiHomeDir())} ` : ''
-    return `cd ${q(scriptDir)} && ${home}bun scripts/tooling/hapi-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
+    // relative value would change meaning after the cd, and an argument works in
+    // PowerShell too, unlike `VAR=value command`.
+    const home = process.env.HAPI_HOME ? `--hapi-home ${q(resolveHapiHomeDir())} ` : ''
+    return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${home}${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
 function bridgeFromSession(

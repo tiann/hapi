@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net'
 import { promisify } from 'node:util'
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
 import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
@@ -1523,10 +1523,13 @@ describe('startHappyServer display_links', () => {
         await copyFile(join(cliDir, '../scripts/tooling/hapi-display-image.mjs'), script)
         await symlink(join(cliDir, 'node_modules'), join(root, 'node_modules'), 'junction')
         try {
-            const { stdout } = await promisify(execFile)('bun', [script, file], {
+            const { stdout } = await promisify(execFile)('bun', [
+                script, '--hapi-home', join(dirname(server.credentialFile), '../..'), file,
+            ], {
                 env: {
                     ...process.env,
                     HAPI_HOST: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`,
+                    HAPI_HOME: join(root, 'not-the-home'),
                     HAPI_SESSION_ID: TEST_SESSION_ID,
                     CLI_API_TOKEN: 'test',
                 },
@@ -1668,6 +1671,9 @@ describe('startHappyServer display_links', () => {
             expect(body.ok).toBe(false)
             expect(body.error).toMatch(/credential unavailable/i)
             expect(sendAgentMessage).not.toHaveBeenCalled()
+            // The bridge still gets a usable credential, outside HAPI_HOME.
+            expect(server.credentialFile.startsWith(root)).toBe(false)
+            expect(JSON.parse(readFileSync(server.credentialFile, 'utf8'))).toEqual({ url: server.url, token: server.token })
         } finally {
             if (previousHome === undefined) delete process.env.HAPI_HOME
             else process.env.HAPI_HOME = previousHome

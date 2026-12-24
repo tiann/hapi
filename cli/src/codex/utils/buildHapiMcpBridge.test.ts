@@ -42,6 +42,7 @@ vi.mock('@/claude/utils/startHappyServer', () => ({
             : defaultTools
         return {
             url: 'http://127.0.0.1:43006/',
+            credentialFile: '/private/mcp-server.json',
             toolNames,
             stop: vi.fn()
         }
@@ -55,7 +56,6 @@ vi.mock('@/utils/spawnHappyCLI', () => ({
     })
 }))
 
-import { mcpServerFilePath } from '@/claude/utils/mcpServerCredential'
 import { buildHapiMcpBridge } from './buildHapiMcpBridge'
 
 function createClient(options?: { pending?: boolean; sessionId?: string }): ApiSessionClient {
@@ -104,7 +104,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--credential-file',
-            mcpServerFilePath('hub-session-1'),
+            '/private/mcp-server.json',
             '--tools',
             'change_title,link_pr,display_image,display_video,display_media,list_peers,search_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting,skill_lookup',
             '--hapi-session-id',
@@ -143,7 +143,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--url',
             'http://127.0.0.1:43006/',
             '--credential-file',
-            mcpServerFilePath('hub-session-1'),
+            '/private/mcp-server.json',
             '--tools',
             'change_title,link_pr,display_image,display_video,display_media,list_peers,search_peers,ping_peer,inspect_peer,spawn_peer,session_job,session_waiting',
             '--hapi-session-id',

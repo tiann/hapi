@@ -100,6 +100,8 @@ function detectMediaTool(path) {
 //   <self-token> <media> [title]        → self-target, explicit
 //   <session-id-prefix> <media> [title] → explicit session
 const args = process.argv.slice(2)
+// `--hapi-home <dir>` first: printed by `hapi doctor inline-media`.
+const hapiHomeArg = args[0] === '--hapi-home' ? args.splice(0, 2)[1] : undefined
 let sessionArg
 let imagePath
 let title
@@ -204,7 +206,7 @@ if (wantsSelf) {
 // The session's live MCP server publishes its URL and credential here (0600).
 // Never pair the credential with metadata.hapiMcpUrl: that can name a stale port
 // which another local user has taken over.
-const hapiHome = process.env.HAPI_HOME?.replace(/^~(?=[\\/]|$)/, homedir()) || join(homedir(), '.hapi')
+const hapiHome = hapiHomeArg || process.env.HAPI_HOME?.replace(/^~(?=[\\/]|$)/, homedir()) || join(homedir(), '.hapi')
 const serverFile = join(hapiHome, 'sessions', session.id, 'mcp-server.json')
 let mcpUrl
 let mcpToken

@@ -1416,11 +1416,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     });
 
     const mcpUrl = baseUrl.toString();
-    try {
-        publishMcpServer(client.sessionId, { url: mcpUrl, token });
-    } catch (error) {
-        logger.debug('[hapiMCP] Could not publish the MCP server file; the stdio bridge cannot connect:', error);
-    }
+    const credentialFile = publishMcpServer(client.sessionId, { url: mcpUrl, token });
     client.updateMetadata((metadata) => ({
         ...metadata,
         hapiMcpUrl: mcpUrl,
@@ -1441,6 +1437,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         url: mcpUrl,
         /** Bearer credential for `url`. Never put it in argv or logs. */
         token,
+        /** File with `url` and `token`, for clients in other processes. */
+        credentialFile,
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');

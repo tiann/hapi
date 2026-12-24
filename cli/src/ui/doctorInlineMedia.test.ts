@@ -53,6 +53,7 @@ describe('doctorInlineMedia', () => {
     })
 
     it('formatInlineMediaCommand uses repo scripts path', () => {
+        vi.stubEnv('HAPI_HOME', undefined)
         const script = inlineMediaHelperScriptPath()
         if (script === null) {
             throw new Error('expected a repo checkout path when not running a compiled binary')
@@ -79,7 +80,7 @@ describe('doctorInlineMedia', () => {
     it('formatInlineMediaCommand resolves a relative HAPI_HOME before the cd', () => {
         vi.stubEnv('HAPI_HOME', 'my home')
         expect(formatInlineMediaCommand('/repo/scripts/tooling/x.mjs', 'abc'))
-            .toContain(`&& HAPI_HOME=${shellSingleQuote(resolve('my home'))} bun scripts/`)
+            .toContain(`hapi-display-image.mjs --hapi-home ${shellSingleQuote(resolve('my home'))} 'abc'`)
     })
 
     it('shellSingleQuote escapes embedded single quotes for POSIX', () => {

@@ -5,7 +5,6 @@
  * bridge server and generating the MCP server configuration that Codex needs.
  */
 
-import { mcpServerFilePath } from '@/claude/utils/mcpServerCredential';
 import { startHappyServer, type HapiMcpToolName } from '@/claude/utils/startHappyServer';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
@@ -109,7 +108,7 @@ export async function buildHapiMcpBridge(
         // Path only: the bridge reads the credential from this 0600 file. Agents
         // may drop HAPI_HOME from the bridge's env, so it cannot derive the path.
         '--credential-file',
-        mcpServerFilePath(client.sessionId),
+        happyServer.credentialFile,
         '--tools',
         happyServer.toolNames.join(','),
         '--hapi-session-id',
