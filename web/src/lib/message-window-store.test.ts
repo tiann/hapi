@@ -2820,6 +2820,98 @@ describe('paging evicted newer rows back into ordinary history', () => {
         expect(loaded).toEqual(range(loaded[0]!, TOTAL + 11).map((message) => message.seq))
     })
 
+    it('does not catch up a locked window when a reconnect is missed during a forward page', async () => {
+        const id = sessionId('locked-window-forward-reconnect')
+        const { api, getMessages } = await openAndLoadOlder(id, 5)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        setMessageWindowTargetLock(id, true)
+        const page = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await page.promise)
+
+        const loading = fetchNewerMessages(api, id)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(7))
+        // The hub skipped a sync while this page was in flight.
+        await syncTailMessages(api, id)
+        page.resolve(afterResponse(range(1_381, 1_400), {
+            hasMore: false,
+            nextAfterAt: 1_400_000,
+            nextAfterSeq: 1_400,
+            snapshotHeadAt: 1_400_000,
+            snapshotHeadSeq: 1_400
+        }))
+
+        expect((await loading).kind).toBe('loaded')
+        expect(seqs(id).slice(-20)).toEqual(range(1_381, 1_400).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        // A request that starts after the missed reconnect reaches the head.
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(getMessages.mock.calls.at(-1)?.[1]).toMatchObject({ afterAt: 1_400_000, afterSeq: 1_400 })
+        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('keeps forward paging open when a reconnect is missed during a context request', async () => {
+        const id = sessionId('locked-window-context-reconnect')
+        const context = deferred<MessageContextResponse>()
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => await context.promise)
+        setMessageWindowTargetLock(id, true)
+
+        const loading = loadMessageContext(api, id, 'row-500')
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-500'))
+        await syncTailMessages(api, id)
+        context.resolve(contextResponse(range(480, 520), {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: 520_000,
+            snapshotHeadSeq: 520,
+            targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(true)
+        expect(seqs(id).at(-1)).toBe(520)
+        // The context ends at the head of its own response, but the reconnect
+        // happened while it was in flight, so it is not caught up.
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        getMessages.mockResolvedValueOnce(afterResponse([row(521)], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 521_000,
+            nextAfterSeq: 521,
+            snapshotHeadAt: 521_000,
+            snapshotHeadSeq: 521
+        }))
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'caught-up', added: 1 })
+        expect(getMessages.mock.calls[0]?.[1]).toMatchObject({ afterAt: 520_000, afterSeq: 520 })
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
+    it('does not keep paging when the missed reconnect came before the request', async () => {
+        const id = sessionId('locked-window-notify-before-request')
+        const { api, getMessages } = await openAndLoadOlder(id, 5)
+        setMessageWindowTargetLock(id, true)
+        await syncTailMessages(api, id)
+
+        getMessages.mockResolvedValueOnce(afterResponse(range(1_381, 1_400), {
+            hasMore: false,
+            nextAfterAt: 1_400_000,
+            nextAfterSeq: 1_400,
+            snapshotHeadAt: 1_400_000,
+            snapshotHeadSeq: 1_400
+        }))
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(seqs(id).slice(-20)).toEqual(range(1_381, 1_400).map((message) => message.seq))
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'stopped', reason: 'exhausted' })
+        expect(getMessages).toHaveBeenCalledTimes(7)
+    })
+
     it('knows about a live row that a trimmed window skipped while a context was loading', async () => {
         const id = sessionId('context-live-in-flight')
         const { api } = await openAndLoadOlder(id, 7)

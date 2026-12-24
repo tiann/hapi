@@ -110,6 +110,9 @@ type InternalState = MessageWindowState & {
     // history outside the latest page and the oldest cursor survive the
     // reconciliation.
     pendingGapRecovery: boolean
+    // Bumped whenever a tail sync is skipped because a historical target holds
+    // the window. A request that spans a bump cannot report itself caught up.
+    newerRowsMissed: number
     syncGeneration: number
     olderGeneration: number
 }
@@ -457,6 +460,7 @@ function createState(sessionId: string): InternalState {
         requiresLatestReset: false,
         preferLatestOnActivation: false,
         pendingGapRecovery: false,
+        newerRowsMissed: 0,
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -637,6 +641,7 @@ function buildState(
         | 'requiresLatestReset'
         | 'preferLatestOnActivation'
         | 'pendingGapRecovery'
+        | 'newerRowsMissed'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
@@ -1516,11 +1521,12 @@ export function activateMessageWindow(sessionId: string): void {
  * appended after that hole, so let forward paging check from the last page.
  */
 function expectNewerRowsPastLockedWindow(sessionId: string): void {
-    updateState(sessionId, (previous) => (
-        previous.contextNewestAt === null || previous.hasMoreNewer
-            ? previous
-            : buildState(previous, { hasMoreNewer: true })
-    ), true)
+    updateState(sessionId, (previous) => buildState(previous, {
+        newerRowsMissed: previous.newerRowsMissed + 1,
+        ...(previous.contextNewestAt !== null && !previous.hasMoreNewer
+            ? { hasMoreNewer: true }
+            : {})
+    }), true)
 }
 
 export function syncTailMessages(
@@ -1791,6 +1797,7 @@ export async function loadMessageContext(
     }
 
     const requestBaseline = new Map(initial.messages.map((message) => [message.id, message]))
+    const newerRowsMissedAtRequestStart = initial.newerRowsMissed
     const generation = initial.olderGeneration + 1
     updateState(sessionId, (previous) => buildState(previous, {
         olderGeneration: generation,
@@ -1865,6 +1872,7 @@ export async function loadMessageContext(
                 pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq),
                 headAdvancedInFlight(initial, previous)
             )
+            const newerRowsMissedDuringRequest = previous.newerRowsMissed !== newerRowsMissedAtRequestStart
             return buildState(previous, {
                 messages: kept,
                 hasMore: response.page.hasMore,
@@ -1876,9 +1884,10 @@ export async function loadMessageContext(
                 newestPositionSeq: snapshotHead?.seq ?? null,
                 contextNewestAt: contextNewest?.at ?? null,
                 contextNewestSeq: contextNewest?.seq ?? null,
-                hasMoreNewer: contextNewest !== null
-                    && snapshotHead !== null
-                    && comparePosition(contextNewest, snapshotHead) < 0,
+                hasMoreNewer: contextNewest !== null && (
+                    newerRowsMissedDuringRequest
+                    || (snapshotHead !== null && comparePosition(contextNewest, snapshotHead) < 0)
+                ),
                 requiresLatestReset: true,
                 isLoadingMore: false,
                 historyVersion: previous.historyVersion + 1,
@@ -1933,6 +1942,7 @@ export async function fetchNewerMessages(
     if (!after) {
         return { kind: 'stopped', reason: 'unavailable' }
     }
+    const newerRowsMissedAtRequestStart = initial.newerRowsMissed
 
     const generation = initial.olderGeneration + 1
     updateState(sessionId, (previous) => buildState(previous, {
@@ -2011,7 +2021,9 @@ export async function fetchNewerMessages(
                 ? (comparePosition(responseHead, recordedHead) > 0 ? responseHead : recordedHead)
                 : responseHead ?? recordedHead
             const liveHead = headAdvancedInFlight(initial, previous)
-            const caughtUp = !response.page.hasMore
+            const newerRowsMissedDuringRequest = previous.newerRowsMissed !== newerRowsMissedAtRequestStart
+            const caughtUp = !newerRowsMissedDuringRequest
+                && !response.page.hasMore
                 && (!liveHead || comparePosition(contextNewest, liveHead) >= 0)
             return buildState(previous, {
                 messages: kept,
