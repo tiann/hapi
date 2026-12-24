@@ -171,6 +171,8 @@ describe('pi peer MCP integration', () => {
         'mcp__hapi__inspect_peer',
         'mcp__hapi__ping_peer',
         'mcp__hapi__spawn_peer',
+        'mcp__hapi__answer_peer_permission',
+        'mcp__hapi__delete_peer',
     ])('requires confirmation for %s', async (toolName) => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         const harness = loadExtension();

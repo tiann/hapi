@@ -114,6 +114,8 @@ const SENSITIVE_TOOL_NAME_HINTS = [
     'inspect peer',
     'spawn_peer',
     'spawn peer',
+    'answer_peer_permission',
+    'answer peer permission',
 ];
 const AUTO_APPROVE_WRITE_TOOL_HINTS = [
     'write',
