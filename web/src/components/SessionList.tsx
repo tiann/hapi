@@ -3748,8 +3748,9 @@ export function SessionList(props: {
             : status?.usesTitleProvider
                 ? t('sessions.search.ai.titleProvider')
                 : t('sessions.search.ai.searchProvider')
+        const details = [status?.endpointHost, data.resolvedModel].filter(Boolean).join(' · ')
         return t('sessions.search.ai.disclosure', {
-            target: data.resolvedModel ? `${name} (${data.resolvedModel})` : name
+            target: details ? `${name} (${details})` : name
         })
     }, [aiSearchAgentsQuery.data, aiSearchAgentsQuery.isError, t])
     const aiSearchRanker = useMemo<AiSearchExpectedRanker | null>(() => {
@@ -3760,7 +3761,8 @@ export function SessionList(props: {
             agent: data.resolvedAgent,
             model: data.resolvedModel ?? null,
             ...(status?.machineId ? { machineId: status.machineId } : {}),
-            ...(status?.usesTitleProvider ? { usesTitleProvider: true } : {})
+            ...(status?.usesTitleProvider ? { usesTitleProvider: true } : {}),
+            ...(status?.endpointId ? { endpointId: status.endpointId } : {})
         }
     }, [aiSearchAgentsQuery.data])
     const refetchAiSearchAgents = aiSearchAgentsQuery.refetch
@@ -5924,6 +5926,21 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
+                {/* Always shown while AI search can submit, including over earlier
+                    results, so it names what the next submit is bound to. */}
+                {props.sessions.length > 0 && aiSearchActive ? (
+                    <div className="space-y-1 px-4 py-1.5 text-xs leading-relaxed">
+                        {aiSearchRankerChanged ? (
+                            <p role="alert" className="font-medium text-[var(--app-fg)]">
+                                {t('sessions.search.ai.rankerChanged')}
+                            </p>
+                        ) : null}
+                        <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
+                            {aiSearchDisclosure}
+                        </p>
+                    </div>
+                ) : null}
+
                 {props.sessions.length > 0 && aiSearchActive && aiSearchLoading ? (
                     <div role="status" className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {t('sessions.search.ai.searching')}
@@ -5980,17 +5997,6 @@ export function SessionList(props: {
                                         </div>
                                         <p className="text-xs leading-relaxed text-[var(--app-hint)]">
                                             {t('sessions.search.ai.hintBody')}
-                                        </p>
-                                        {aiSearchRankerChanged ? (
-                                            <p role="alert" className="text-xs font-medium leading-relaxed text-[var(--app-fg)]">
-                                                {t('sessions.search.ai.rankerChanged')}
-                                            </p>
-                                        ) : null}
-                                        <p
-                                            data-testid="ai-search-disclosure"
-                                            className="text-xs leading-relaxed text-[var(--app-hint)]"
-                                        >
-                                            {aiSearchDisclosure}
                                         </p>
                                         <a
                                             href="/settings/general#ai-search"

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type ApiClient } from '@/api/client'
+import type { AiSearchAgentsResponse } from '@hapi/protocol'
 import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
@@ -35,12 +36,13 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false) {
         candidateCount: 3, contentMatchCount: 0,
         results: [oldest, newest, middle].map((session, index) => ({ session, score: 0.9 - index / 10, reason: 'match' }))
     }))
-    const getAiSearchAgents = vi.fn(async () => ({
+    const getAiSearchAgents = vi.fn(async (): Promise<AiSearchAgentsResponse> => ({
         configuredAgent: 'auto', resolvedAgent: 'provider', resolvedModel: 'small',
-        agents: [{ agent: 'provider', available: true, ...(usesTitleProvider ? { usesTitleProvider } : {}) }]
+        agents: [{ agent: 'provider', available: true, endpointId: 'e1', endpointHost: 'llm.example', ...(usesTitleProvider ? { usesTitleProvider } : {}) }]
     }))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <QueryClientProvider client={queryClient}>
             <ToastProvider><I18nProvider>
                 <SessionList
                     sessions={sessions}
@@ -55,7 +57,7 @@ function setup(sessions: SessionSummary[], usesTitleProvider = false) {
             </I18nProvider></ToastProvider>
         </QueryClientProvider>
     )
-    return { aiSearchSessions, getAiSearchAgents }
+    return { aiSearchSessions, getAiSearchAgents, queryClient }
 }
 
 function enterAiQuery() {
@@ -80,7 +82,7 @@ describe('SessionList AI search', () => {
         expect(text.indexOf('Oldest work')).toBeLessThan(text.indexOf('Middle work'))
         expect(text.indexOf('Oldest work')).toBeLessThan(text.indexOf('Newest work'))
         expect(aiSearchSessions).toHaveBeenCalledWith('race', expect.objectContaining({
-            expectedRanker: { agent: 'provider', model: 'small' },
+            expectedRanker: { agent: 'provider', model: 'small', endpointId: 'e1' },
             sessionIds: expect.arrayContaining(['newest', 'middle', 'oldest'])
         }))
     })
@@ -90,9 +92,30 @@ describe('SessionList AI search', () => {
         enterAiQuery()
 
         await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent(
-            "sends candidate titles, summaries, and message snippets to the hub's title provider (small)"
+            "sends candidate titles, summaries, and message snippets to the hub's title provider (llm.example · small)"
         ))
         expect(aiSearchSessions).not.toHaveBeenCalled()
+    })
+
+    it('names a changed recipient above earlier results before a repeat search', async () => {
+        const { aiSearchSessions, getAiSearchAgents, queryClient } = setup([newest, middle, oldest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        await waitFor(() => expect(screen.getByText('Oldest work')).toBeInTheDocument())
+
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: 'pi', resolvedModel: 'other',
+            agents: [{ agent: 'pi', available: true }]
+        })
+        await queryClient.invalidateQueries()
+
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('pi (other)'))
+        expect(screen.getByText('Oldest work')).toBeInTheDocument()
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        expect(aiSearchSessions).toHaveBeenLastCalledWith('race', expect.objectContaining({
+            expectedRanker: { agent: 'pi', model: 'other' }
+        }))
     })
 
     it('does not submit until the recipient is known', async () => {

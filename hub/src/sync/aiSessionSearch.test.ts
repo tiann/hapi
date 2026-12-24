@@ -284,6 +284,70 @@ describe('hub aiSessionSearch', () => {
         expect(runAiSearchPrompt).toHaveBeenCalledTimes(1)
     })
 
+    it('rejects a stale submission when only the provider URL changed', async () => {
+        const providerFetch = mock(async () => new Response(JSON.stringify({
+            choices: [{ message: { content: '{"results":[]}' } }]
+        })))
+        const engine: AiSearchEngineLike = {
+            getMachinesByNamespace: () => [],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => ({ agents: [] }),
+            runAiSearchPrompt: mock()
+        }
+        const config = (baseUrl: string) => ({ baseUrl, apiKey: 'secret-key', model: 'gpt-fast' })
+        const shown = await resolveAiSearchAgents(engine, 'default', 'auto', {}, {
+            providerConfig: config('https://user:pass@one.example/v1')
+        })
+        const status = shown.agents[0]!
+        expect(status.endpointHost).toBe('one.example')
+        expect(JSON.stringify(shown)).not.toMatch(/pass|secret-key/)
+
+        const search = (baseUrl: string) => runAiSessionSearch(engine, {
+            namespace: 'default',
+            query: 'timeout',
+            providerConfig: config(baseUrl),
+            providerFetch,
+            expectedRanker: { agent: 'provider', model: 'gpt-fast', endpointId: status.endpointId }
+        })
+        await expect(search('https://two.example/v1')).rejects.toMatchObject({ status: 409 })
+        expect(providerFetch).not.toHaveBeenCalled()
+        await search('https://one.example/v1/')
+        expect(providerFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not call the provider when canceled during discovery', async () => {
+        const controller = new AbortController()
+        const providerFetch = mock(async () => new Response('{}'))
+        await expect(runAiSessionSearch({
+            getMachinesByNamespace: () => [makeMachine('m1')],
+            getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
+            searchSessionContent: () => [],
+            getAgentAvailability: async () => {
+                controller.abort()
+                return { agents: [] }
+            },
+            runAiSearchPrompt: mock()
+        }, {
+            namespace: 'default',
+            query: 'timeout',
+            signal: controller.signal,
+            providerConfig: { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast' },
+            providerFetch
+        })).rejects.toThrow('canceled')
+        expect(providerFetch).not.toHaveBeenCalled()
+    })
+
+    it('shortlists an old session that shares one word with a Russian query', () => {
+        const sessions = Array.from({ length: 300 }, (_, index) => makeSession(`s${index}`, 'Untitled', index))
+        const candidates = buildAiSearchCandidates({
+            searchSessionContent: (term) => term === 'таймаут' ? [{
+                sessionId: 's0', messageId: 'm0', role: 'user', seq: 1, createdAt: 1, snippet: 'таймаут', truncated: false
+            }] : []
+        }, 'default', sessions, 'найди сессию про таймаут')
+        expect(candidates.candidateSessions[0]?.id).toBe('s0')
+    })
+
     it('keeps an explicit empty scope empty', async () => {
         const providerFetch = mock(async () => new Response('{}'))
         const outcome = await runAiSessionSearch({

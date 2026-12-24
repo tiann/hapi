@@ -115,3 +115,16 @@ describe('packAiSearchPrompt', () => {
         expect(packed.prompt).not.toContain(id(packed.sessions.length))
     })
 })
+
+describe('extractAiSearchKeywords in other scripts', () => {
+    it('extracts words from Russian and accented Latin queries', () => {
+        expect(extractAiSearchKeywords('найди сессию про таймаут')).toEqual(['найди сессию про таймаут', 'таймаут'])
+        expect(extractAiSearchKeywords('régression du déploiement hier soir')).toContain('déploiement')
+    })
+
+    it('keeps identifiers separate from adjacent Han text', () => {
+        expect(extractAiSearchKeywords('修复timeout竞态的会话 ERR-9041')).toEqual(
+            expect.arrayContaining(['timeout', 'ERR-9041'])
+        )
+    })
+})

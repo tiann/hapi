@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import {
     AI_SEARCH_AGENTS,
     AI_SEARCH_CLI_AGENTS,
@@ -219,6 +220,23 @@ function hasCapability(machine: Machine, capability: string): boolean {
     return machine.metadata?.capabilities?.includes(capability) === true
 }
 
+/** Identify a provider endpoint without exposing URL credentials or its key. */
+function describeProviderEndpoint(baseUrl: string): { endpointId: string; endpointHost?: string } {
+    let identity = baseUrl
+    let endpointHost: string | undefined
+    try {
+        const url = new URL(baseUrl)
+        identity = `${url.origin}${url.pathname.replace(/\/+$/, '')}`
+        endpointHost = url.host
+    } catch {
+        // An unparseable URL still gets an identity; the request itself fails.
+    }
+    return {
+        endpointId: createHash('sha256').update(identity).digest('hex').slice(0, 16),
+        ...(endpointHost ? { endpointHost } : {})
+    }
+}
+
 export async function resolveAiSearchAgents(
     engine: AiSearchEngineLike,
     namespace: string,
@@ -252,7 +270,8 @@ export async function resolveAiSearchAgents(
             agent: AI_SEARCH_PROVIDER_AGENT,
             available: true,
             model: models.provider ?? providerConfig.model,
-            ...(providerConfig.usesTitleProvider ? { usesTitleProvider: true } : {})
+            ...(providerConfig.usesTitleProvider ? { usesTitleProvider: true } : {}),
+            ...describeProviderEndpoint(providerConfig.baseUrl)
         }
         : {
             agent: AI_SEARCH_PROVIDER_AGENT,
@@ -526,11 +545,17 @@ export async function runAiSessionSearch(
         throw new AiSessionSearchError('unavailable', detail, 503)
     }
 
+    // Discovery can take a while; the search may have been canceled meanwhile.
+    if (options.signal?.aborted) {
+        throw new AiSessionSearchError('failed', 'AI search was canceled', 502)
+    }
+
     const expected = options.expectedRanker
     if (expected && (
         expected.agent !== targetAgent
         || expected.model !== (targetModel ?? null)
         || expected.machineId !== targetEntry?.machineId
+        || expected.endpointId !== targetEntry?.endpointId
         || Boolean(expected.usesTitleProvider) !== Boolean(targetEntry?.usesTitleProvider)
     )) {
         throw new AiSessionSearchError(

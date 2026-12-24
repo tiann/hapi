@@ -63,6 +63,9 @@ export const AiSearchAgentStatusSchema = z.object({
     model: z.string().optional(),
     /** Provider only: search falls back to the hub's title provider. */
     usesTitleProvider: z.boolean().optional(),
+    /** Provider only: opaque endpoint identity, and its host for display. */
+    endpointId: z.string().optional(),
+    endpointHost: z.string().optional(),
     reason: z.string().optional()
 })
 export type AiSearchAgentStatus = z.infer<typeof AiSearchAgentStatusSchema>
@@ -97,7 +100,8 @@ export const AiSearchExpectedRankerSchema = z.object({
     agent: AiSearchAgentSchema,
     model: z.string().nullable(),
     machineId: z.string().optional(),
-    usesTitleProvider: z.boolean().optional()
+    usesTitleProvider: z.boolean().optional(),
+    endpointId: z.string().optional()
 })
 export type AiSearchExpectedRanker = z.infer<typeof AiSearchExpectedRankerSchema>
 
@@ -139,11 +143,14 @@ export type ParsedAiSearchResult = {
     reason: string
 }
 
-const ASCII_STOPWORDS = new Set([
+const WORD_STOPWORDS = new Set([
     'a', 'an', 'the', 'is', 'are', 'was', 'were', 'be', 'to', 'of', 'in', 'on', 'at', 'for', 'with',
     'by', 'from', 'and', 'or', 'but', 'that', 'this', 'those', 'these', 'my', 'me', 'we', 'our',
     'you', 'your', 'find', 'search', 'show', 'session', 'sessions', 'chat', 'chats', 'about',
-    'last', 'previous', 'earlier', 'where', 'what', 'when', 'how', 'did', 'help'
+    'last', 'previous', 'earlier', 'where', 'what', 'when', 'how', 'did', 'help',
+    'найди', 'найти', 'покажи', 'поиск', 'про', 'об', 'на', 'по', 'из', 'от', 'до', 'для', 'или',
+    'это', 'где', 'что', 'как', 'когда', 'мне', 'мы', 'был', 'была', 'было', 'который', 'которая',
+    'сессия', 'сессию', 'сессии', 'чат', 'чате'
 ])
 
 const CJK_STOPWORD_FRAGMENTS = [
@@ -182,11 +189,14 @@ export function extractAiSearchKeywords(query: string, maxKeywords = 10): string
         results.push(cleaned)
     }
 
-    // 1. ASCII / identifier tokens (handles file names, PR numbers, error codes, acronyms).
-    for (const match of normalized.matchAll(/[A-Za-z0-9][A-Za-z0-9._#/-]{1,}/g)) {
+    // 1. Words in any spaced script, plus identifiers (file names, PR numbers,
+    //    error codes). Han is handled below; hiragana is mostly grammar.
+    for (const match of normalized.matchAll(
+        /(?![\p{Script=Han}\p{Script=Hiragana}])[\p{L}\p{N}](?:(?![\p{Script=Han}\p{Script=Hiragana}])[\p{L}\p{N}\p{M}._#/-])+/gu
+    )) {
         const raw = match[0].replace(/[.,;:!?)'"]+$/, '')
         const lower = raw.toLowerCase()
-        if (ASCII_STOPWORDS.has(lower)) continue
+        if (WORD_STOPWORDS.has(lower)) continue
         push(raw)
     }
 
