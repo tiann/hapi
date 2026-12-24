@@ -3013,9 +3013,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // Until agy has the prompt, the transcript still ends in the previous reply.
             if (turn.sentAt === null) return false;
             if (Date.now() - Math.max(turn.sentAt, backend.getLastSessionUpdateAt()) < this.stalledTurnMs) return false;
-            if (turn.openCommands.size > 0 || turn.steers.length > 0 || this.backgroundCommands.length > 0) return false;
+            if (turn.openCommands.size > 0 || turn.steers.length > 0) return false;
             if (this.permissionHandler?.hasPendingRequests() || !backend.isPromptRequestInFlight()) return false;
-            return isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex);
+            if (!isAgyTurnDoneInTranscript(readAgyTranscriptStepsAfter(this.brainDir, acpSessionId, -1), turn.turnStartStepIndex)) return false;
+            // agy can record the end of a background command only in the transcript.
+            this.settleTranscriptBackgroundCommands();
+            return this.backgroundCommands.length === 0;
         };
         const timer = setInterval(() => {
             try {

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -1707,6 +1707,63 @@ describe('AgyAcpRemoteLauncher Stop', () => {
             await run;
             expect(created).toHaveLength(2);
             expect(second.resumeCalls).toEqual(['agy-conv-new']);
+        } finally {
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
+    it('ends a stalled turn once the transcript shows that an earlier background command finished', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-stalled-'));
+        try {
+            const { session, queue, client } = makeSession();
+            const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            const record = (...steps: object[]) => appendFileSync(
+                join(logsDir, 'transcript.jsonl'), steps.map((step) => `${JSON.stringify(step)}\n`).join('')
+            );
+            const args = { CommandLine: 'sleep 30', WaitMsBeforeAsync: 5000 };
+            const first = new FakeAgyBackend();
+            first.promptScripts.push(async (onUpdate) => {
+                onUpdate({
+                    type: 'tool_call', id: 'bg', name: 'sleep 30', input: args, status: 'in_progress',
+                    kind: 'execute', nativeName: 'run_command', nativeArgs: args
+                });
+                record(
+                    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
+                    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args }] },
+                    { step_index: 2, source: 'MODEL', type: 'RUN_COMMAND', status: 'RUNNING', content: 'Tool is running as a background task with task id: agy-conv-new/task-2' }
+                );
+                onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            });
+            first.promptScripts.push(async (onUpdate) => {
+                onUpdate({ type: 'text', text: 'final answer' });
+                record(
+                    { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
+                    { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
+                );
+                await new Promise<void>((_resolve, reject) => {
+                    first.onDisconnect = () => reject(new Error('ACP transport closed'));
+                });
+            });
+            queue.push('start it', REVIEW, 'a');
+            const { run } = launch(session, [first, new FakeAgyBackend()], { brainDir, stalledTurnMs: 50 });
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            queue.push('next', REVIEW, 'b');
+            await vi.waitFor(() => expect(first.prompts).toHaveLength(2));
+            // The command still runs, so agy may still be needed.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(first.disconnected).toBe(false);
+
+            record({
+                step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE',
+                content: '<SYSTEM_MESSAGE>\n[Message] sender=system content=Task id "agy-conv-new/task-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>'
+            }, { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' });
+            await vi.waitFor(() => expect(first.disconnected).toBe(true));
+            expect(vi.mocked(client.sendAgentMessage).mock.calls.map(([message]) => message)).toContainEqual(
+                expect.objectContaining({ type: 'tool-call-result', callId: 'bg', output: expect.objectContaining({ exit_code: 0 }) })
+            );
+            queue.close();
+            await run;
         } finally {
             rmSync(brainDir, { recursive: true, force: true });
         }
