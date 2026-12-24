@@ -29,6 +29,8 @@ const DEFAULT_LOAD_TIMEOUT_MS = 30_000
 const DEFAULT_REPLAY_DRAIN_MS = 1_500
 const DEFAULT_VERIFY_TIMEOUT_MS = 60_000
 const UPGRADE_VERIFY_TIMEOUT_MS = 10_000
+// Below the hub's 15 s wait (CURSOR_UPGRADE_RPC_TIMEOUT_MS), leaving time to copy and reply.
+const UPGRADE_PUBLISH_DEADLINE_MS = 12_000
 const DEFAULT_LIST_LIMIT = 500
 
 export type CursorImportSourceFormat = 'legacy' | 'acp'
@@ -649,6 +651,11 @@ export async function prepareCursorImportOnDisk(options: {
     }
     if (verifyOut.kind === 'timeout') {
         return failure('verify_timeout', verifyOut.message)
+    }
+
+    // Stopping the probe is not part of its timeout. A copy the hub stopped waiting for would block later upgrades.
+    if (options.minBlobCount !== undefined && now() - start > UPGRADE_PUBLISH_DEADLINE_MS) {
+        return failure('verify_timeout', 'verification finished too late for the waiting resume')
     }
 
     if (sourceFormat === 'legacy') {
