@@ -128,7 +128,8 @@ jobs:
             await publishReview({ github, context, core });
 
       # Failed reviews get codex-review:error so scheduled sweeps do not retry
-      # them in a loop; remove the label or run workflow_dispatch to retry.
+      # the same inputs in a loop; new commits or a title/body edit, removing
+      # the label, or workflow_dispatch retry it.
       - name: Mark a failed review
         if: failure() && steps.prepare.outputs.should_review == 'true'
         uses: actions/github-script@v7
