@@ -12,6 +12,7 @@ type ToolHandler = (args: Record<string, unknown>) => Promise<unknown>
 const harness = vi.hoisted(() => ({
     tools: new Map<string, ToolHandler>(),
     configs: new Map<string, Record<string, unknown>>(),
+    transportOptions: undefined as { requestInit?: RequestInit } | undefined,
     callTool: vi.fn(async (_request: unknown) => ({
         content: [{ type: 'text', text: 'forwarded' }],
         isError: false
@@ -45,7 +46,9 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
 
 vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
     StreamableHTTPClientTransport: class {
-        constructor(_url: URL, _opts?: { requestInit?: RequestInit }) {}
+        constructor(_url: URL, opts?: { requestInit?: RequestInit }) {
+            harness.transportOptions = opts
+        }
     }
 }))
 
@@ -701,6 +704,27 @@ setInterval(() => {}, 1000)
         } finally {
             if (previous === undefined) delete process.env.HAPI_SESSION_ID
             else process.env.HAPI_SESSION_ID = previous
+        }
+    })
+
+    it('sends the --token-file credential, and only to a loopback server', async () => {
+        const home = mkdtempSync(join(tmpdir(), 'hapi-bridge-token-'))
+        const tokenFile = join(home, 'token')
+        writeFileSync(tokenFile, 'session-token\n')
+        const call = async (url: string) => {
+            harness.transportOptions = undefined
+            await runHappyMcpStdioBridge(['--url', url, '--token-file', tokenFile, '--tools', 'change_title'])
+            return harness.tools.get('change_title')?.({ title: 'x' })
+        }
+        try {
+            await expect(call('http://127.0.0.1:43006')).resolves.toMatchObject({ isError: false })
+            expect(harness.transportOptions).toEqual({
+                requestInit: { redirect: 'error', headers: { Authorization: 'Bearer session-token' } },
+            })
+            await expect(call('http://example.com/')).resolves.toMatchObject({ isError: true })
+            expect(harness.transportOptions).toBeUndefined()
+        } finally {
+            rmSync(home, { recursive: true, force: true })
         }
     })
 

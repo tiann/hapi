@@ -129,6 +129,7 @@ runSmoke('Pi RPC + HAPI MCP opt-in smoke', () => {
                 ...process.env,
                 PI_CODING_AGENT_DIR: join(artifactRoot, 'pi-agent'),
                 HAPI_PI_MCP_URL: server.url,
+                HAPI_MCP_TOKEN: server.token ?? '',
                 HAPI_SMOKE_RESULT_PATH: resultPath,
             },
             stdio: ['pipe', 'pipe', 'pipe'],

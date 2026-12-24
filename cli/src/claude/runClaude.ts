@@ -6,6 +6,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { classifyClaudeSlashCatalog, extractSDKMetadata } from '@/claude/sdk/metadataExtractor';
 import { parseSpecialCommand } from '@/parsers/specialCommands';
 import { getEnvironmentInfo } from '@/ui/doctor';
+import { HAPI_MCP_TOKEN_ENV } from '@/claude/utils/displayLinksAuth';
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from '@/claude/utils/startHappyServer';
 import { startHookServer } from '@/claude/utils/startHookServer';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/modules/common/hooks/generateHookSettings';
@@ -1259,10 +1260,17 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 'hapi': {
                     type: 'http' as const,
                     url: happyServer.url,
+                    // Claude expands the variable itself, so argv and logs only
+                    // ever show the placeholder.
+                    ...(happyServer.token
+                        ? { headers: { Authorization: `Bearer \${${HAPI_MCP_TOKEN_ENV}}` } }
+                        : {}),
                 }
             },
             session,
-            claudeEnvVars: options.claudeEnvVars,
+            claudeEnvVars: happyServer.token
+                ? { ...options.claudeEnvVars, [HAPI_MCP_TOKEN_ENV]: happyServer.token }
+                : options.claudeEnvVars,
             claudeArgs: options.claudeArgs,
             startupResumeSessionAt: options.startupResumeSessionAt,
             startedBy,

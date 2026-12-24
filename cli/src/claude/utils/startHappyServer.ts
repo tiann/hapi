@@ -1368,6 +1368,16 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 return;
             }
 
+            // Loopback is reachable by every local user, so the MCP endpoint needs
+            // the session credential before any transport or tool work (#3091).
+            try {
+                displayLinksCredentials.authorizeRequest(req);
+            } catch (error) {
+                logger.debug('[hapiMCP] Rejected MCP request:', error instanceof Error ? error.message : String(error));
+                res.writeHead(error instanceof DisplayLinksUnauthorizedError ? 401 : 503).end();
+                return;
+            }
+
             const sessionId = readMcpSessionId(req);
             const isNewSession = !sessionId;
             const transport = sessionId
@@ -1421,6 +1431,8 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     return {
         url: mcpUrl,
+        /** Bearer credential for `url`. Never put it in argv or logs. Null when storage is unavailable. */
+        token: startupCredential.ok ? startupCredential.token : null,
         toolNames,
         stop: () => {
             logger.debug('[hapiMCP] Stopping server');

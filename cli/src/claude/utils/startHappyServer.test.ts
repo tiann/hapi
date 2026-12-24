@@ -28,6 +28,12 @@ vi.mock('@/api/fetchGithubPrAwareness', () => ({
 const mockUpsertSessionExternalRef = vi.mocked(upsertSessionExternalRef)
 const mockFetchGithubPrAwarenessEnabled = vi.mocked(fetchGithubPrAwarenessEnabled)
 
+function mcpTransport(server: { url: string; token: string | null }): StreamableHTTPClientTransport {
+    return new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: { Authorization: `Bearer ${server.token}` } },
+    })
+}
+
 type ToolResult = {
     content?: Array<{ type: string; text?: string }>
     isError?: boolean
@@ -86,7 +92,7 @@ describe('startHappyServer skill_lookup', () => {
             { name: 'hapi-skill-lookup-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return client
     }
 
@@ -161,7 +167,7 @@ describe('startHappyServer skill_lookup', () => {
         stopServer = server.stop
         const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
         client = mcp
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
 
         await mcp.callTool({
             name: 'change_title',
@@ -188,7 +194,7 @@ describe('startHappyServer skill_lookup', () => {
         stopServer = server.stop
         const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
         client = mcp
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
 
         updateMetadata.mockImplementation(() => { throw new Error('update failed') })
         const result = await mcp.callTool({
@@ -217,7 +223,7 @@ describe('startHappyServer skill_lookup', () => {
         const server = await startHappyServer(sessionClient, { ...options, onChangeTitle })
         stopServer = server.stop
         client = new Client({ name: 'hapi-title-test', version: '1.0.0' })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
 
         updateMetadata.mockClear()
         const result = await client.callTool({ name: 'change_title', arguments: { title } }) as ToolResult
@@ -488,7 +494,7 @@ describe('startHappyServer skill_lookup', () => {
         const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
         client = mcp
 
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         const tools = await mcp.listTools()
 
         expect(server.toolNames).toEqual([
@@ -535,7 +541,7 @@ describe('startHappyServer link_pr', () => {
         const server = await startHappyServer(sessionClient, { enableChangeTitle: false, enableLinkPr: true })
         stopServer = server.stop
         mcp = new Client({ name: 'hapi-link-pr-test', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         return mcp
     }
 
@@ -792,7 +798,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         expect(server.toolNames).toContain('link_pr')
 
         mcp = new Client({ name: 'hapi-awareness-dynamic', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
 
         const offTools = await mcp.listTools()
         expect(offTools.tools.map((tool) => tool.name)).not.toContain('link_pr')
@@ -845,7 +851,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         stopServer = server.stop
 
         mcp = new Client({ name: 'hapi-awareness-idempotent', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         await mcp.listTools()
 
         let listChanged = 0
@@ -877,7 +883,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         stopServer = server.stop
 
         mcp = new Client({ name: 'hapi-awareness-poll', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         const baseline = await mcp.listTools()
         expect(baseline.tools.map((tool) => tool.name)).not.toContain('link_pr')
 
@@ -914,7 +920,7 @@ describe('startHappyServer change_title', () => {
             { name: 'hapi-change-title-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return client
     }
 
@@ -1266,7 +1272,7 @@ describe('startHappyServer peer tools kill switch', () => {
             { name: 'hapi-peer-tools-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return { url: server.url, toolNames: server.toolNames }
     }
 
@@ -1372,7 +1378,7 @@ describe('startHappyServer display_links', () => {
             { name: 'hapi-display-links-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return client
     }
 
@@ -1768,7 +1774,7 @@ describe('startHappyServer default tool budget', () => {
         const server = await startHappyServer(sessionClient, { awarenessPollMs: 0 })
         stopServer = server.stop
         client = new Client({ name: 'hapi-tool-budget-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()

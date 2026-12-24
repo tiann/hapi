@@ -295,6 +295,7 @@ Starts a stdio MCP server that forwards HAPI tools (`change_title`,
 | Flag | Description |
 |------|-------------|
 | `--url <url>` | Target HTTP MCP URL. Default: `HAPI_HTTP_MCP_URL`. |
+| `--token-file <path>` | File with the session credential that the endpoint requires: `~/.hapi/sessions/<session-id>/display-links.token`. Loopback targets only. |
 | `--tools <a,b,...>` | Expose only these tools. |
 
 HAPI configures this automatically for the agents it wraps; run it yourself
