@@ -104,4 +104,32 @@ describe('createMuseaiBackend spawn configuration', () => {
         const options = (backend as unknown as { options: { env: Record<string, string> } }).options
         expect(options.env.MUSEAI_MODE).toBe('local_coding')
     })
+
+    it('wires onSessionUpdate to forward CurrentModeUpdate pushes through onModeUpdate', () => {
+        // museai-acp v0.2.1 pushes a current_mode_update session update after
+        // a successful in-conversation /mode command — the only signal the
+        // adapter's actual mode changed outside an HAPI-initiated RPC.
+        const onModeUpdate = vi.fn()
+        const backend = createMuseaiBackend({ PATH: '/usr/bin' }, { permissionMode: 'default', onModeUpdate })
+        const options = (backend as unknown as {
+            options: { onSessionUpdate?: (sessionId: string, update: unknown) => void }
+        }).options
+
+        options.onSessionUpdate!('ses-1', { sessionUpdate: 'current_mode_update', currentModeId: 'local_coding' })
+        expect(onModeUpdate).toHaveBeenCalledWith('ses-1', 'local_coding')
+
+        onModeUpdate.mockClear()
+        options.onSessionUpdate!('ses-1', { sessionUpdate: 'agent_message_chunk', text: 'hi' })
+        expect(onModeUpdate).not.toHaveBeenCalled()
+
+        onModeUpdate.mockClear()
+        options.onSessionUpdate!('ses-1', { sessionUpdate: 'current_mode_update', currentModeId: 123 })
+        expect(onModeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('omits onSessionUpdate entirely when no onModeUpdate is given', () => {
+        const backend = createMuseaiBackend({ PATH: '/usr/bin' }, { permissionMode: 'default' })
+        const options = (backend as unknown as { options: { onSessionUpdate?: unknown } }).options
+        expect(options.onSessionUpdate).toBeUndefined()
+    })
 })

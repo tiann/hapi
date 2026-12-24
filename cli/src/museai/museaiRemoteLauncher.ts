@@ -714,7 +714,21 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
     private async establishBackend(opts: { respawn: boolean }): Promise<void> {
         const backend = createMuseaiBackend(process.env, {
             permissionMode: this.opts.permissionMode,
-            operatingMode: this.currentOperatingMode ?? this.opts.operatingMode
+            operatingMode: this.currentOperatingMode ?? this.opts.operatingMode,
+            // The adapter's documented in-conversation `/mode` slash command
+            // is a normal prompt turn, not an HAPI RPC — but museai-acp
+            // pushes CurrentModeUpdate after a successful one, closing the
+            // gap tracked in #3065 for this flavor specifically (that issue
+            // declined polling because no per-turn re-poll mechanism exists
+            // today; this is push, not poll, through the shared backend's
+            // already-existing onSessionUpdate hook).
+            onModeUpdate: (sessionId, modeId) => {
+                if (backend !== this.backend || sessionId !== this.acpSessionId) return
+                if (modeId !== 'cloud_muse' && modeId !== 'local_coding') return
+                this.currentOperatingMode = modeId
+                this.session.setOperatingMode(modeId)
+                this.session.pushKeepAlive()
+            }
         })
         this.backend = backend
         this.acpSessionId = null

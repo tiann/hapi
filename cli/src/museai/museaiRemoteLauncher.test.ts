@@ -4,7 +4,7 @@ import type { MuseaiMode } from './types'
 
 const harness = vi.hoisted(() => ({
     backend: null as Record<string, ReturnType<typeof vi.fn>> | null,
-    createCalls: [] as Array<{ opts?: { operatingMode?: string } }>,
+    createCalls: [] as Array<{ opts?: { operatingMode?: string; onModeUpdate?: (sessionId: string, modeId: string) => void } }>,
     setModeCalls: [] as Array<{ sessionId: string; mode: string }>,
     setModeError: null as Error | null,
     modeOption: null as { currentValue?: string } | null,
@@ -66,9 +66,9 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }))
 
 import { MuseaiRemoteLauncher } from './museaiRemoteLauncher'
 
-function createSession(sessionId: string | null = null) {
+function createSession(sessionId: string | null = null, closeQueue = true) {
     const queue = new MessageQueue2<MuseaiMode>((mode) => JSON.stringify(mode))
-    queue.close()
+    if (closeQueue) queue.close()
     const session = {
         path: '/tmp/museai-test',
         logPath: '/tmp/museai-test/hapi.log',
@@ -160,5 +160,31 @@ describe('MuseaiRemoteLauncher', () => {
         const launcher = new MuseaiRemoteLauncher(session as never, {})
         await launcher.launch()
         expect(harness.permissionOptions?.autoApproveOnce).toBe(true)
+    })
+
+    it('publishes a mode pushed through onModeUpdate for the active session only', async () => {
+        // museai-acp pushes CurrentModeUpdate after a successful in-chat
+        // /mode command — closing #3065 for this flavor via push rather
+        // than the per-turn re-poll that issue declined for lack of one.
+        // Queue stays open so the backend/session are still live (not torn
+        // down by cleanup()) when the push arrives, same as a real session.
+        const session = createSession(null, false)
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        const done = launcher.launch()
+        try {
+            await vi.waitFor(() => expect(harness.backend).not.toBeNull())
+            const onModeUpdate = harness.createCalls.at(-1)?.opts?.onModeUpdate
+            expect(onModeUpdate).toBeTypeOf('function')
+
+            onModeUpdate!('museai-session-1', 'local_coding')
+            expect(session.setOperatingMode).toHaveBeenCalledWith('local_coding')
+
+            vi.mocked(session.setOperatingMode).mockClear()
+            onModeUpdate!('a-different-stale-session', 'cloud_muse')
+            expect(session.setOperatingMode).not.toHaveBeenCalled()
+        } finally {
+            session.queue.close()
+            await done
+        }
     })
 })

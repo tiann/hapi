@@ -1,4 +1,5 @@
 import { AcpSdkBackend } from '@/agent/backends/acp'
+import { ACP_SESSION_UPDATE_TYPES } from '@/agent/backends/acp/constants'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
 
 type MuseaiAcpEnvironment = Record<string, string | undefined>
@@ -67,7 +68,14 @@ export function museaiApprovalModeEnvOverlay(
 
 export function createMuseaiBackend(
     env: NodeJS.ProcessEnv = process.env,
-    opts: { permissionMode?: string; operatingMode?: string } = {}
+    opts: {
+        permissionMode?: string
+        operatingMode?: string
+        /** museai-acp v0.2.1 pushes CurrentModeUpdate after a successful
+         * in-conversation `/mode` command — the only signal the adapter's
+         * actual mode changed outside an HAPI-initiated RPC. */
+        onModeUpdate?: (sessionId: string, modeId: string) => void
+    } = {}
 ): AcpSdkBackend {
     const { command, args } = resolveMuseaiAcpCommand(env)
     const launchEnv = { ...env }
@@ -80,22 +88,20 @@ export function createMuseaiBackend(
     if (requestedMode) {
         launchEnv.MUSEAI_MODE = requestedMode
     }
-    // KNOWN GAP (tiann/hapi#3065, declined on #3033 after review): the
-    // adapter's documented in-conversation `/mode local_coding|cloud_muse`
-    // slash command (docs/guide/agents.md:389) is a normal prompt turn, not
-    // an HAPI RPC — a successful one changes the adapter's actual mode with
-    // no signal back to the launcher's own runtime-mode tracking, which only
-    // updates at establishment and through applyOperatingMode. The
-    // composer/preferredMuseaiMode stay stale until the next full reopen.
-    // Detecting it needs either per-turn re-polling of the adapter's `mode`
-    // config option (no such per-turn mechanism exists today — even model
-    // discovery only runs once, at establishment) or ACP-level push support
-    // for config-option changes, which this shared backend doesn't have
-    // either. Not a museai-only patch until one of those is built.
     return new AcpSdkBackend({
         command,
         args,
         env: filterEnv({ ...launchEnv, ...museaiApprovalModeEnvOverlay(opts.permissionMode, launchEnv) }),
-        flavor: 'museai'
+        flavor: 'museai',
+        onSessionUpdate: opts.onModeUpdate
+            ? (sessionId, update) => {
+                if (
+                    typeof update !== 'object' || update === null
+                    || (update as Record<string, unknown>).sessionUpdate !== ACP_SESSION_UPDATE_TYPES.currentModeUpdate
+                ) return
+                const modeId = (update as Record<string, unknown>).currentModeId
+                if (typeof modeId === 'string') opts.onModeUpdate!(sessionId, modeId)
+            }
+            : undefined
     })
 }
