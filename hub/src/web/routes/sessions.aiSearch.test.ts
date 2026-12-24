@@ -6,6 +6,7 @@ import { Hono } from 'hono'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol'
 import { createConfiguration, resetConfigurationForTests } from '../../configuration'
 import { __resetSettingsReadCacheForTests, getSettingsFile, readSettingsOrThrowCached } from '../../config/settings'
+import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
@@ -92,7 +93,7 @@ describe('AI session search routes', () => {
             __resetSettingsReadCacheForTests()
         })
 
-        function createApp() {
+        function createApp(overrides: Partial<SyncEngine> = {}) {
             const session = {
                 id: 'session-1', namespace: 'default', seq: 1, createdAt: 1, updatedAt: 1,
                 active: false, activeAt: 1, metadata: { path: '/tmp/needle', host: 'localhost' }, metadataVersion: 1,
@@ -119,7 +120,8 @@ describe('AI session search routes', () => {
                 getFutureScheduledMessageCounts: () => new Map(),
                 getNextScheduledAtBySessionIds: () => new Map(),
                 getPrimaryAttachedJobsBySessionIds: () => new Map(),
-                allocateAttachedJobVersion: () => 1
+                allocateAttachedJobVersion: () => 1,
+                ...overrides
             } as unknown as SyncEngine
             const app = new Hono<WebAppEnv>()
             app.use('*', async (c, next) => {
@@ -134,7 +136,7 @@ describe('AI session search routes', () => {
             writeFileSync(getSettingsFile(homeDir), text)
         }
 
-        const search = (body: object) => createApp().request('/api/sessions/ai-search', {
+        const search = (body: object, overrides?: Partial<SyncEngine>) => createApp(overrides).request('/api/sessions/ai-search', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ query: 'needle', ...body })
@@ -157,6 +159,18 @@ describe('AI session search routes', () => {
             expect(response.status).toBe(200)
             expect((await response.json() as { agent: string }).agent).toBe('pi')
             expect(providerRequests).toBe(0)
+        })
+
+        it('reports a runner that disconnects before dispatch as unavailable', async () => {
+            writeSettings('{"aiSearchAgent":"pi"}')
+            const response = await search({}, {
+                runAiSearchPrompt: async () => {
+                    throw new RpcTargetMissingError('machine-1:runAiSearchPrompt', 'socket-disconnected')
+                }
+            })
+            expect(response.status).toBe(503)
+            expect((await response.json() as { code: string }).code).toBe('unavailable')
+            expect(runnerCalls).toBe(1)
         })
 
         it('contacts no ranker while settings cannot be read', async () => {

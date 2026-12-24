@@ -354,7 +354,7 @@ describe('SessionList AI search', () => {
         expect(aiSearchSessions).toHaveBeenCalledTimes(2)
     })
 
-    it.each([409, 503])('sends nothing while the ranker is rechecked after a %i', async (status) => {
+    it.each([409, 502, 503])('sends nothing while the ranker is rechecked after a %i', async (status) => {
         const { aiSearchSessions, getAiSearchAgents } = setup([newest])
         enterAiQuery()
         await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))

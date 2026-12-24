@@ -54,6 +54,7 @@ function singleHitEngine(runAiSearchPrompt: AiSearchEngineLike['runAiSearchPromp
             sessionId: 's-1', messageId: 'm-1', role: 'assistant', seq: 1, createdAt: 1,
             snippet: 'timeout elsewhere', truncated: false
         }],
+        hasSessionMessage: () => true,
         getAgentAvailability: async () => ({ agents: [{ agent: 'claude', available: true }] }),
         runAiSearchPrompt
     }
@@ -92,6 +93,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [makeMachine('m1')],
             getSessionsByNamespace: () => [],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({
                 agents: [
                     { agent: 'codex', available: true },
@@ -151,6 +153,7 @@ describe('hub aiSessionSearch', () => {
                     truncated: false
                 }]
                 : [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt
         }
@@ -175,6 +178,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt: mock()
         }
@@ -196,6 +200,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [],
             getSessionsByNamespace: () => [],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt: mock()
         }
@@ -240,6 +245,7 @@ describe('hub aiSessionSearch', () => {
                     sessionId, messageId: `m-${sessionId}`, role: 'user' as const, seq: 1, createdAt: 1, snippet: 'needle', truncated: false
                 }))
             },
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt: mock()
         }, {
@@ -280,6 +286,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [{ ...makeMachine('m2'), activeAt: 2_000 }, makeMachine('m1')],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: ['claude', 'pi'].map((agent) => ({ agent, available: available.has(agent) })) }),
             runAiSearchPrompt
         }
@@ -306,6 +313,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt: mock()
         }
@@ -343,6 +351,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [makeMachine('m1')],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [{ agent: 'claude', available: true }] }),
             runAiSearchPrompt
         }
@@ -372,6 +381,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [makeMachine('m1')],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability,
             runAiSearchPrompt: mock()
         }
@@ -395,6 +405,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [{ ...makeMachine('m1'), activeAt: 2_000 }, makeMachine('stalled')],
             getSessionsByNamespace: () => [],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: (id) => id === 'm1'
                 ? Promise.resolve({ agents: [{ agent: 'claude', available: true }] })
                 : new Promise((resolve) => setTimeout(() => resolve({ agents: [{ agent: 'pi', available: true }] }), 30)),
@@ -459,6 +470,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [makeMachine('m1')],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => {
                 controller.abort()
                 return { agents: [{ agent: 'claude', available: true }] }
@@ -489,6 +501,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [],
             getSessionsByNamespace: () => [makeSession('s1', 'Fix timeout', 100)],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt: mock()
         }, {
@@ -532,6 +545,7 @@ describe('hub aiSessionSearch', () => {
                     truncated: false
                 }]
                 : [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({
                 agents: [{ agent: 'claude', available: true }]
             }),
@@ -569,6 +583,21 @@ describe('hub aiSessionSearch', () => {
         expect(response.results.map((result) => result.session.id)).toEqual(['s-2'])
     })
 
+    it('drops a citation whose message was removed while the ranker was running', async () => {
+        let messageExists = true
+        const engine: AiSearchEngineLike = {
+            ...singleHitEngine(async () => {
+                messageExists = false
+                return { ok: true, text: '{"results":[{"sessionId":"s-1","messageId":"m-1"}]}' }
+            }),
+            hasSessionMessage: () => messageExists
+        }
+        const response = await runAiSessionSearch(engine, {
+            namespace: 'default', query: 'timeout', configuredAgent: 'claude', providerConfig: null
+        })
+        expect(response.results.map((result) => [result.session.id, result.match])).toEqual([['s-1', null]])
+    })
+
     it('links no message when the ranker cites none', async () => {
         const outcome = await runAiSessionSearch(singleHitEngine(async () => ({
             ok: true, text: '{"results":[{"sessionId":"s-1","reason":"title"}]}'
@@ -583,6 +612,7 @@ describe('hub aiSessionSearch', () => {
             getMachinesByNamespace: () => [makeMachine('m1', true, [MACHINE_CAPABILITIES.AgentAvailability])],
             getSessionsByNamespace: () => [],
             searchSessionContent: () => [],
+            hasSessionMessage: () => true,
             getAgentAvailability: async () => ({ agents: [] }),
             runAiSearchPrompt: mock()
         }

@@ -25,6 +25,7 @@ import {
     type AiSessionSearchCandidateSession
 } from '@hapi/protocol'
 import { MAX_CONTENT_SEARCH_SESSION_SCOPE_BYTES, type MessageContentSearchMatch } from '../store/messageContentSearch'
+import { RpcTargetMissingError } from './rpcGateway'
 import type { Machine, Session } from './syncEngine'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from '../web/routes/sessionSearchMatch'
 import {
@@ -202,6 +203,7 @@ export type AiSearchEngineLike = {
         limit: number,
         sessionIds?: readonly string[]
     ): MessageContentSearchMatch[]
+    hasSessionMessage(sessionId: string, messageId: string): boolean
     getAgentAvailability(machineId: string): Promise<{
         agents: Array<{ agent: string; available: boolean; reason?: string }>
     }>
@@ -678,7 +680,15 @@ export async function runAiSessionSearch(
             },
             timeoutMs + 5_000,
             options.signal
-        )
+        ).catch((error: unknown) => {
+            // The runner left between discovery and dispatch; nothing was sent.
+            if (!(error instanceof RpcTargetMissingError)) throw error
+            throw new AiSessionSearchError(
+                'unavailable',
+                `The runner for AI search agent "${targetAgent}" disconnected before the search was sent`,
+                503
+            )
+        })
 
     if (!rpcResult.ok || !rpcResult.text) {
         const code = rpcResult.code ?? 'failed'
@@ -719,7 +729,8 @@ export async function runAiSessionSearch(
             score: entry.score,
             reason: entry.reason,
             // Only a message the ranker cited; a keyword hit is not its evidence.
-            match: entry.messageId
+            // A rewind may have deleted it while the ranker was running.
+            match: entry.messageId && engine.hasSessionMessage(entry.sessionId, entry.messageId)
                 ? candidates.matchesByKey.get(`${entry.sessionId}:${entry.messageId}`) ?? null
                 : null
         }]

@@ -1650,6 +1650,10 @@ export class SyncEngine {
         return this.store.messages.searchContent(query, namespace, limit, sessionIds)
     }
 
+    hasSessionMessage(sessionId: string, messageId: string): boolean {
+        return this.store.messages.getMessageById(sessionId, messageId) !== null
+    }
+
     searchSessionContentMatches(
         query: string,
         namespace: string,

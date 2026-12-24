@@ -3756,7 +3756,7 @@ export function SessionList(props: {
         staleTime: 15_000,
         retry: false
     })
-    // The hub rejected the named ranker and discovery has not answered since.
+    // A search failed and discovery has not answered since.
     const [aiSearchRechecking, setAiSearchRechecking] = useState(false)
     // The cache keeps the old answer through a recheck or a failed refresh, but
     // it no longer says who would receive the history.
@@ -3848,15 +3848,14 @@ export function SessionList(props: {
             .catch((error) => {
                 if (controller.signal.aborted) return
                 setAiSearchResponse(null)
+                // Whatever failed, the named ranker may be gone.
+                recheckAiSearchRanker()
                 if (error instanceof ApiError && error.status === 409) {
                     // Back to the hint, which will name the new recipient.
                     setAiSearchSubmittedKey(null)
                     setAiSearchRankerChanged(true)
-                    recheckAiSearchRanker()
                     return
                 }
-                // The named ranker may be gone, so check again before the next submit.
-                if (error instanceof ApiError && error.status === 503) recheckAiSearchRanker()
                 setAiSearchError(error instanceof Error ? error.message : t('sessions.search.ai.error'))
             })
             .finally(() => {
