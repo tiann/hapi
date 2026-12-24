@@ -179,7 +179,7 @@ describe('SessionListSearch content-scope FUE', () => {
 
         expect(onSearchModeChange).toHaveBeenCalledWith('ai')
         expect(screen.getByRole('dialog', { name: 'New: AI session search' })).toBeInTheDocument()
-        expect(screen.getByRole('link', { name: 'Choose agent & model' })).toHaveAttribute('href', '/settings/general#ai-search')
+        expect(screen.getByRole('link', { name: 'Change model' })).toHaveAttribute('href', '/settings/general#ai-search')
         fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
         expect(window.localStorage.getItem('hapi.fue.v1.session-list-ai-search')).toBe('1')
     })

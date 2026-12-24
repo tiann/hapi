@@ -1806,7 +1806,7 @@ export function SessionListSearch(props: {
                                 onClick={() => aiSearchFue.dismiss()}
                                 className="inline-block font-medium text-[var(--app-link)] underline underline-offset-2"
                             >
-                                {t('sessions.search.ai.configureLink')}
+                                {t('sessions.search.ai.changeLink')}
                             </a>
                         </div>
                     )}
@@ -6002,6 +6002,19 @@ export function SessionList(props: {
                         ) : null}
                         <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
                             {aiSearchDisclosure}
+                            {aiSearchAgentsQuery.data ? (
+                                <>
+                                    {' '}
+                                    <a
+                                        href="/settings/general#ai-search"
+                                        className="whitespace-nowrap text-[var(--app-link)] underline underline-offset-2"
+                                    >
+                                        {t(aiSearchRanker
+                                            ? 'sessions.search.ai.changeLink'
+                                            : 'sessions.search.ai.setUpLink')}
+                                    </a>
+                                </>
+                            ) : null}
                         </p>
                     </div>
                 ) : null}
@@ -6055,22 +6068,16 @@ export function SessionList(props: {
                         {aiSearchActive
                             ? aiSearchHasSubmittedCurrent
                                 ? t('sessions.search.ai.noResults')
-                                : (
-                                    <div className="mx-auto max-w-xs space-y-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3 py-3 text-left">
-                                        <div className="text-xs font-semibold text-[var(--app-fg)]">
-                                            {t('sessions.search.ai.hintTitle')}
-                                        </div>
-                                        <p className="text-xs leading-relaxed text-[var(--app-hint)]">
+                                // Only invite a search that can run; otherwise the line
+                                // above says what is missing.
+                                : aiSearchRanker ? (
+                                    <div data-testid="ai-search-ready" className="mx-auto max-w-xs space-y-1">
+                                        <p>{t('sessions.search.ai.hint')}</p>
+                                        <p className="text-xs leading-relaxed">
                                             {t('sessions.search.ai.hintBody')}
                                         </p>
-                                        <a
-                                            href="/settings/general#ai-search"
-                                            className="inline-block text-xs font-medium text-[var(--app-link)] underline underline-offset-2"
-                                        >
-                                            {t('sessions.search.ai.configureLink')}
-                                        </a>
                                     </div>
-                                )
+                                ) : null
                             : contentSearchActive
                                 ? contentSearchReady
                                     ? contentSearchResponse?.hasPotentiallyIncompleteResults

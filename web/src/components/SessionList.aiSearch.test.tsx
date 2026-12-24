@@ -209,6 +209,14 @@ describe('SessionList AI search', () => {
         expect(screen.queryByTestId('ai-search-results')).not.toBeInTheDocument()
     })
 
+    it('invites a search, not setup, once a ranker is ready', async () => {
+        setup([newest])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-ready')).toHaveTextContent('Press Enter to search with AI'))
+        expect(screen.getByRole('link', { name: 'Change model' })).toBeInTheDocument()
+        expect(screen.queryByRole('link', { name: 'Open settings' })).not.toBeInTheDocument()
+    })
+
     it('says the provider settings are incomplete', async () => {
         const { getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockResolvedValue({
@@ -217,6 +225,8 @@ describe('SessionList AI search', () => {
         })
         enterAiQuery()
         await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('nothing will be sent'))
+        expect(screen.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/general#ai-search')
+        expect(screen.queryByTestId('ai-search-ready')).not.toBeInTheDocument()
     })
 
     it('does not submit until the recipient is known', async () => {
