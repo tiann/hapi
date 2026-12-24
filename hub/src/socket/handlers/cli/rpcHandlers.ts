@@ -29,12 +29,8 @@ export function registerRpcHandlers(socket: CliSocketWithData, deps: RpcHandlers
         // only after the hub has the row, so an unknown target is refused too.
         const { method } = parsed.data
         const targetId = method.split(':', 1)[0]
-        if (resolveSessionAccess(targetId).ok) {
-            rpcRegistry.register(socket, rpcKey('session', method))
-        }
-        if (resolveMachineAccess(targetId).ok) {
-            rpcRegistry.register(socket, rpcKey('machine', method))
-        }
+        rpcRegistry.register(socket, rpcKey('session', method), () => resolveSessionAccess(targetId).ok)
+        rpcRegistry.register(socket, rpcKey('machine', method), () => resolveMachineAccess(targetId).ok)
     })
 
     socket.on('rpc-unregister', (data: unknown) => {
