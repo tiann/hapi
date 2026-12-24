@@ -356,9 +356,11 @@ function jsonObjectCandidates(raw: string): string[] {
 const RawAiSearchModelOutputSchema = z.object({
     results: z.array(z.object({
         sessionId: z.string().min(1),
-        messageId: z.string().min(1).optional(),
-        score: z.number().optional(),
-        reason: z.string().optional()
+        // Models fill unused fields with null or "". An unusable value counts
+        // as absent, so it cannot discard the other ranked sessions.
+        messageId: z.string().optional().catch(undefined),
+        score: z.number().optional().catch(undefined),
+        reason: z.string().optional().catch(undefined)
     }))
 })
 

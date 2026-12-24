@@ -74,6 +74,24 @@ describe('aiSessionSearch shared helpers', () => {
         ])
     })
 
+    it('keeps ranked sessions when optional fields are null or empty', () => {
+        const raw = JSON.stringify({
+            results: [
+                { sessionId: 'sess-1', messageId: 'msg-1', score: 0.9, reason: 'cited' },
+                { sessionId: 'sess-2', messageId: null, score: 0.8, reason: 'null citation' },
+                { sessionId: 'sess-3', messageId: '', score: 0.7, reason: 'empty citation' },
+                { sessionId: 'sess-4', score: null, reason: null }
+            ]
+        })
+        const sessions = new Set(['sess-1', 'sess-2', 'sess-3', 'sess-4'])
+        expect(parseAiSearchModelResponse(raw, sessions, new Map([['sess-1', new Set(['msg-1'])]]), 10)).toEqual([
+            { sessionId: 'sess-1', messageId: 'msg-1', score: 0.9, reason: 'cited' },
+            { sessionId: 'sess-2', score: 0.8, reason: 'null citation' },
+            { sessionId: 'sess-3', score: 0.7, reason: 'empty citation' },
+            { sessionId: 'sess-4', score: 0.5, reason: '' }
+        ])
+    })
+
     it('returns null on non-JSON responses', () => {
         // A reason may quote a fence, with or without an outer one.
         const quoted = JSON.stringify({
