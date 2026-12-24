@@ -58,6 +58,12 @@ export function applyPeerSpawnDefaultsPatch(
         ...(patch.agent !== undefined ? { agent: patch.agent } : {}),
         ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {})
     }
+    // Pi's yolo must be chosen for Pi. Without a saved mode, Pi starts in default
+    // and every other agent in the stock yolo, so switching back changes nothing.
+    if (patch.agent === 'pi' && existing.agent !== 'pi'
+        && patch.permissionMode === undefined && existing.permissionMode === 'yolo') {
+        delete next.permissionMode
+    }
     if (patch.models !== undefined) {
         const nextModels = applyPeerSpawnModelsPatch(existing.models, patch.models)
         if (nextModels !== undefined) {

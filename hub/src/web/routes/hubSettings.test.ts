@@ -35,6 +35,26 @@ describe('GET/PUT /api/hub-settings', () => {
         return { app, dataDir }
     }
 
+    it('does not carry a yolo saved for another agent over to Pi', async () => {
+        const { app } = await createApp()
+        const put = async (peerSpawnDefaults: Record<string, string>) => {
+            const response = await app.request('/api/hub-settings', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ peerSpawnDefaults })
+            })
+            expect(response.status).toBe(200)
+            const body = await response.json() as { peerSpawnDefaults: { permissionMode: string } }
+            return body.peerSpawnDefaults.permissionMode
+        }
+
+        expect(await put({ agent: 'codex', permissionMode: 'yolo' })).toBe('yolo')
+        expect(await put({ agent: 'pi' })).toBe('default')
+        // Chosen for Pi, it stays, also when the same agent is saved again.
+        expect(await put({ permissionMode: 'yolo' })).toBe('yolo')
+        expect(await put({ agent: 'pi' })).toBe('yolo')
+    })
+
     it('returns default off for emit, chat display, auto-bridge, and stock peer spawn defaults', async () => {
         const { app } = await createApp()
         const response = await app.request('/api/hub-settings')
