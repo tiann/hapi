@@ -21,7 +21,6 @@
  * All fs work is fail-open — a missing rule must never crash a session.
  */
 
-import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
     existsSync,
@@ -41,6 +40,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { SESSION_SUMMARY_CONTRACT_LINE } from '@/modules/common/sessionSummaryInstruction';
 import { logger } from '@/ui/logger';
+import { runGit } from '@/utils/git';
 import { isProcessAlive } from '@/utils/process';
 
 /** Preferred rule filename; fall back when Git already tracks this path. */
@@ -395,22 +395,11 @@ export function resolveRuleTarget(absCwd: string): RuleTarget | null {
 }
 
 function isGitTrackedPath(cwd: string, relPosix: string): boolean {
-    const probe = spawnSync('git', ['-C', cwd, 'ls-files', '--error-unmatch', '--', relPosix], {
-        encoding: 'utf-8',
-        stdio: ['ignore', 'ignore', 'ignore']
-    });
-    return probe.status === 0;
+    return runGit(['ls-files', '--error-unmatch', '--', relPosix], cwd) !== null;
 }
 
 function installGitExcludeLease(absCwd: string, rulePath: string, leaseId: string): (() => void) | null {
-    const top = spawnSync('git', ['rev-parse', '--show-toplevel'], {
-        cwd: absCwd,
-        encoding: 'utf-8'
-    });
-    if (top.status !== 0) {
-        return null;
-    }
-    const root = top.stdout.trim();
+    const root = runGit(['rev-parse', '--show-toplevel'], absCwd);
     if (!root) {
         return null;
     }
@@ -454,14 +443,7 @@ export function toLiteralGitExcludePattern(relPath: string): string {
 }
 
 function resolveGitExcludePath(root: string): string | null {
-    const excludeProc = spawnSync('git', ['rev-parse', '--git-path', 'info/exclude'], {
-        cwd: root,
-        encoding: 'utf-8'
-    });
-    if (excludeProc.status !== 0) {
-        return null;
-    }
-    const raw = excludeProc.stdout.trim();
+    const raw = runGit(['rev-parse', '--git-path', 'info/exclude'], root);
     if (!raw) {
         return null;
     }
