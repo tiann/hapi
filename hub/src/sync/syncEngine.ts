@@ -3710,6 +3710,27 @@ export class SyncEngine {
         return parent?.metadata?.codexArchivedFork?.childSessionId === sessionId
     }
 
+    /**
+     * Finds the session (itself or its fork parent) holding a confirmed-
+     * rejected `codexArchivedFork` reservation that is blocking `sessionId`'s
+     * deletion - distinct from an uncertain outcome, which must stay
+     * protected. If the workspace restoration the reservation is waiting on
+     * is never going to happen, the user needs a way to discard it rather
+     * than retry an unrecoverable rejection forever.
+     */
+    private archivedForkConfirmedRejectedOwner(sessionId: string): string | undefined {
+        const session = this.sessionCache.getSession(sessionId)
+        if (!session) return undefined
+        if (session.metadata?.codexArchivedFork?.confirmedRejected) return sessionId
+        const parent = session.metadata?.forkedFrom
+            ? this.sessionCache.getSessionByNamespace(session.metadata.forkedFrom, session.namespace) : undefined
+        if (parent?.metadata?.codexArchivedFork?.childSessionId === sessionId
+            && parent.metadata.codexArchivedFork.confirmedRejected) {
+            return parent.id
+        }
+        return undefined
+    }
+
     private isPtySession(sessionId: string, namespace: string): boolean {
         const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
         return (session?.agentState as { startingMode?: string } | null)?.startingMode === 'pty'
@@ -3817,7 +3838,9 @@ export class SyncEngine {
                 { ...child.metadata!, codexSessionId: attempt.nativeSessionId }, child.metadataVersion, namespace, { touchUpdatedAt: false })
             if (updated.result !== 'success') throw new Error('Failed to bind native fork to its child')
             this.sessionCache.refreshSession(childId)
-            attempt = { ...attempt, spawnAttempted: true }
+            // A fresh attempt supersedes any earlier confirmed rejection -
+            // this one's outcome is uncertain again until proven otherwise.
+            attempt = { ...attempt, spawnAttempted: true, confirmedRejected: undefined }
             this.setArchivedForkAttempt(source.id, namespace, attempt)
             const spawn = await this.rpcGateway.spawnSession(machineId, path, 'codex',
                 source.model ?? undefined, source.modelReasoningEffort ?? undefined, undefined, 'simple', undefined,
@@ -3830,7 +3853,10 @@ export class SyncEngine {
                 // persist spawnAttempted:false while keeping the reserved
                 // child and native thread IDs, rather than requiring an
                 // uncertain 'unknown' StopSession reply to stand in for one.
-                this.setArchivedForkAttempt(source.id, namespace, { ...attempt, spawnAttempted: false })
+                // confirmedRejected lets assertSessionDeletable allow the
+                // user to discard the reservation instead of retrying an
+                // unrecoverable rejection forever.
+                this.setArchivedForkAttempt(source.id, namespace, { ...attempt, spawnAttempted: false, confirmedRejected: true })
                 // No trailing period: the catch block below appends its own
                 // sentence ("The source was not reopened...") after whatever
                 // is thrown here.
@@ -5570,13 +5596,27 @@ export class SyncEngine {
     assertSessionDeletable(sessionId: string): void {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
         if (this.sessionCache.getSession(sessionId)?.metadata?.codexResumePending) throw new Error('Codex resume startup is unconfirmed; archive to confirm termination before deleting')
-        if (this.historyActionsInFlight.has(sessionId) || this.archivedForkPending(sessionId)) {
+        if (this.historyActionsInFlight.has(sessionId)) throw new Error('Archived fork is pending; reconcile it before deleting the source')
+        // A confirmed pre-exec rejection is not an uncertain outcome - it is
+        // safe to let the user discard it rather than block deletion forever
+        // on a reservation that can never succeed (e.g. an unrestorable
+        // workspace).
+        if (this.archivedForkPending(sessionId) && !this.archivedForkConfirmedRejectedOwner(sessionId)) {
             throw new Error('Archived fork is pending; reconcile it before deleting the source')
         }
     }
 
     async deleteSession(sessionId: string): Promise<void> {
         this.assertSessionDeletable(sessionId)
+        const confirmedRejectedOwner = this.archivedForkConfirmedRejectedOwner(sessionId)
+        if (confirmedRejectedOwner) {
+            try {
+                const owner = this.sessionCache.getSession(confirmedRejectedOwner)
+                if (owner) this.setArchivedForkAttempt(confirmedRejectedOwner, owner.namespace, undefined, true)
+            } catch {
+                // Best-effort discard - the delete below is the primary action.
+            }
+        }
         await this.sessionCache.deleteSession(sessionId)
         this.titleTurnCompletedIds.delete(sessionId)
         this.automaticTitleSuggestionService.forgetSession(sessionId)

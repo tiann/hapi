@@ -317,6 +317,51 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('lets the user discard an unrecoverable reservation by deleting the provisional child', async () => {
+        // Unlike the uncertain-outcome case above (connection lost - still
+        // might succeed, so delete stays blocked), a CONFIRMED pre-exec
+        // rejection (e.g. the missing-workspace approval gate) is never
+        // going to recover on retry if the workspace itself can't be
+        // restored. The user needs a way out instead of being stuck
+        // retrying forever with assertSessionDeletable refusing both the
+        // source and the provisional child.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            await f.engine.deleteSession(childId)
+            expect(f.engine.getSession(childId)).toBeUndefined()
+            // Deleting the provisional child also discards the now-dangling
+            // reservation on the source, rather than leaving it pointing at
+            // a session that no longer exists.
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork).toBeUndefined()
+        } finally { f.engine.stop() }
+    })
+
+    it('re-protects the reservation once a fresh retry makes the outcome uncertain again', async () => {
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            // A retry's outcome is uncertain until it, too, is confirmed -
+            // the discard window from the PREVIOUS rejection must not carry
+            // forward across a fresh attempt. The metadata update clearing
+            // it happens synchronously before the spawn RPC, so throwing
+            // from the mock (rather than resolving ambiguously, which would
+            // fall into the unrelated 90s slow-runner poll) still proves it.
+            f.rpc.spawnSession = async () => { throw new Error('rpc transport failed') }
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBeUndefined()
+            await expect(f.engine.deleteSession(childId)).rejects.toThrow('pending')
+        } finally { f.engine.stop() }
+    })
+
     it('reconciles a failed launcher and reuses its native child without another fork', async () => {
         const f = fixture()
         try {
