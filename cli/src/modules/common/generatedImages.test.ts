@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { chmod, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { configuration } from '@/configuration'
 import {
@@ -796,6 +796,9 @@ describe('generatedImages', () => {
         try {
             process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = join(repo, 'cache')
             execFileSync('git', ['init', '-q'], { cwd: repo })
+            // An existing ignore file must not leave snapshots visible.
+            await mkdir(join(repo, 'cache', 'generated-media'), { recursive: true })
+            await writeFile(join(repo, 'cache', 'generated-media', '.gitignore'), '*.log\n!*.bin')
             registerGeneratedImage({ id: 'in-repo', path: 'shot.png', mimeType: 'image/png', bytes: Buffer.from('bytes') })
             await flushGeneratedImageDiskWritesForTesting()
             await writeFile(join(repo, 'cache', 'sibling.txt'), 'visible')

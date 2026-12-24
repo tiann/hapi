@@ -1283,12 +1283,12 @@ describe('updates sent without an acknowledgement', () => {
 })
 
 describe('legacy Codex generated-image reconciliation', () => {
-    function makeGeneratedImageMessage(imageId: string, opts?: { child?: boolean }) {
+    function makeGeneratedImageMessage(imageId: string, opts?: { child?: boolean; mimeType?: string }) {
         const imageBody = {
             type: 'generated-image',
             imageId,
             fileName: 'shot.png',
-            mimeType: 'image/png',
+            mimeType: opts?.mimeType ?? 'image/png',
             id: 'codex:thread-1:turn-1:view-1:viewed_image',
         }
         return {
@@ -1350,13 +1350,13 @@ describe('legacy Codex generated-image reconciliation', () => {
                 sid: session.id,
                 localId: rootLocalId,
                 legacyGeneratedImageId: legacyId,
-                message: makeGeneratedImageMessage(contentId1),
+                message: makeGeneratedImageMessage(contentId1, { mimeType: 'image/webp' }),
             })
             socket.trigger('message', {
                 sid: session.id,
                 localId: childLocalId,
                 legacyGeneratedImageId: legacyId,
-                message: makeGeneratedImageMessage(contentId1, { child: true }),
+                message: makeGeneratedImageMessage(contentId1, { child: true, mimeType: 'image/webp' }),
             })
 
             const afterReconcile = store.messages.getAllMessages(session.id)
@@ -1367,6 +1367,8 @@ describe('legacy Codex generated-image reconciliation', () => {
             expect(afterReconcile[1]!.id).toBe(childBefore.id)
             expect(afterReconcile[1]!.seq).toBe(childBefore.seq)
             expect((afterReconcile[1]!.content as { content: { data: { message: { imageId: string } } } }).content.data.message.imageId).toBe(contentId1)
+            expect((afterReconcile[0]!.content as { content: { data: { mimeType: string } } }).content.data.mimeType).toBe('image/webp')
+            expect((afterReconcile[1]!.content as { content: { data: { message: { mimeType: string } } } }).content.data.message.mimeType).toBe('image/webp')
             expect(store.messages.getMessageEpoch(session.id)).toBeGreaterThan(epochBefore)
             expect(store.sessions.getSession(session.id)?.contentRevision).toBe(contentRevisionBefore)
             expect(onAgentProgress.mock.calls.length).toBe(progressCallsBefore)

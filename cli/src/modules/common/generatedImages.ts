@@ -2,7 +2,7 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import { constants, lstatSync, realpathSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { asString, isObject } from '@hapi/protocol'
 import { configuration } from '@/configuration'
@@ -264,15 +264,22 @@ export async function createGeneratedMediaCachePathMatcher(): Promise<(targetPat
 async function ensurePrivateCacheDir(cacheDir: string): Promise<void> {
     await mkdir(cacheDir, { recursive: true, mode: 0o700 })
     if (process.platform !== 'win32') await chmod(cacheDir, 0o700)
-    // The ignore rule keeps a cache inside a Git worktree out of commits.
-    for (const [name, content] of [[GENERATED_MEDIA_CACHE_MARKER, 'hapi-generated-media-cache\n'], ['.gitignore', '*\n']]) {
-        const path = join(cacheDir, name)
-        try {
-            await writeFile(path, content, { flag: 'wx', mode: 0o600 })
-            if (process.platform !== 'win32') await chmod(path, 0o600)
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        }
+    const markerPath = join(cacheDir, GENERATED_MEDIA_CACHE_MARKER)
+    try {
+        await writeFile(markerPath, 'hapi-generated-media-cache\n', { flag: 'wx', mode: 0o600 })
+        if (process.platform !== 'win32') await chmod(markerPath, 0o600)
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    // Keep a cache inside a Git worktree out of commits. The last matching
+    // rule wins, so appending also covers a file that already has other rules.
+    const ignorePath = join(cacheDir, '.gitignore')
+    const rules = await readFile(ignorePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return ''
+        throw error
+    })
+    if (rules.trimEnd().split(/\r?\n/).at(-1) !== '*') {
+        await appendFile(ignorePath, rules && !rules.endsWith('\n') ? '\n*\n' : '*\n', { mode: 0o600 })
     }
 }
 

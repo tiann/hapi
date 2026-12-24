@@ -49,9 +49,7 @@ vi.mock('socket.io-client', () => ({
                 listener(...args)
             }
         }
-        let connections = 0
         const triggerConnect = () => {
-            connections += 1
             state.connected = true
             state.trigger('connect')
         }
@@ -62,9 +60,6 @@ vi.mock('socket.io-client', () => ({
         const socket = {
             get connected() {
                 return state.connected
-            },
-            get id() {
-                return state.connected ? `socket-${connections}` : undefined
             },
             on: (event: string, listener: (...args: any[]) => void) => {
                 const listeners = state.listeners.get(event) ?? []
@@ -2210,7 +2205,7 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
         client.close()
     })
 
-    it('looks up stored image IDs and stops asking a hub that does not answer until it reconnects', async () => {
+    it('looks up stored image IDs and backs off from a hub that does not answer', async () => {
         socketHarness.sockets.length = 0
         axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
         const client = new ApiSessionClient('token', createSession({
@@ -2237,8 +2232,12 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
         expect(lookups).toBe(3)
 
         response = { ok: true, imageId: 'stored-id' }
-        socket.triggerConnect()
-        expect(await client.getStoredGeneratedImageId('row')).toBe('stored-id')
+        const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_000)
+        try {
+            expect(await client.getStoredGeneratedImageId('row')).toBe('stored-id')
+        } finally {
+            now.mockRestore()
+        }
         client.close()
     })
 

@@ -371,7 +371,8 @@ export function getGeneratedImageId(db: Database, sessionId: string, localId: st
 /**
  * Reconcile a pre-PR Codex generated-image transcript row whose stored imageId
  * is still the legacy memory-only ID (`sha256(threadId:key)`), updating only
- * that reference to a content-addressed snapshot ID recovered on replay.
+ * that reference and its MIME type to the content-addressed snapshot recovered
+ * on replay.
  *
  * Strictly compare-and-swap on `legacyGeneratedImageId`: once a row references
  * a content-addressed ID (or was created post-upgrade), subsequent replays
@@ -404,6 +405,8 @@ export function reconcileLegacyGeneratedImageMessage(
         const nextTarget: Record<string, unknown> = { ...stored.target }
         if (nextTarget.imageId === legacyGeneratedImageId) nextTarget.imageId = incoming.imageId
         if (nextTarget.image_id === legacyGeneratedImageId) nextTarget.image_id = incoming.imageId
+        // The new bytes may be a different media type, and clients pick the renderer from it.
+        if (typeof incoming.target.mimeType === 'string') nextTarget.mimeType = incoming.target.mimeType
         const nextData = stored.kind === 'root'
             ? nextTarget
             : { ...stored.data, message: nextTarget }

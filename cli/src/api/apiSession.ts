@@ -187,7 +187,7 @@ function hasSameJsonValue(left: unknown, right: unknown): boolean {
 }
 
 export class ApiSessionClient extends EventEmitter {
-    private imageLookupFailedOnSocket: string | undefined
+    private imageLookupRetryAt = 0
     private reconnectHandler: ((metadataRefreshed?: boolean) => void) | null = null
     onReconnect(handler: ((metadataRefreshed?: boolean) => void) | null): void { this.reconnectHandler = handler }
     private metadataAppliedHandler: (() => void) | null = null
@@ -1495,8 +1495,7 @@ if (isReconnect) {
      * such row exists, undefined when the hub did not answer.
      */
     async getStoredGeneratedImageId(localId: string): Promise<string | null | undefined> {
-        const socketId = this.socket.id
-        if (this.state !== 'active' || !this.socket.connected || this.imageLookupFailedOnSocket === socketId) return undefined
+        if (this.state !== 'active' || !this.socket.connected || Date.now() < this.imageLookupRetryAt) return undefined
         try {
             const response = await this.socket.timeout(5_000).emitWithAck('generated-image-id', {
                 sid: this.sessionId,
@@ -1504,8 +1503,8 @@ if (isReconnect) {
             })
             return response?.ok === true ? response.imageId : undefined
         } catch (error) {
-            // An older hub never answers; do not wait again for every image on this connection.
-            this.imageLookupFailedOnSocket = socketId
+            // An older hub never answers: do not stall a long replay on every image.
+            this.imageLookupRetryAt = Date.now() + 30_000
             logger.debug('[API] Failed to look up a stored generated image', error)
             return undefined
         }
