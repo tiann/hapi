@@ -25,8 +25,7 @@ export const SESSION_CONTROL_TOOLS = [
         name: 'answer_peer_permission',
         config: {
             title: 'Answer Peer Permission',
-            description: 'Approve or deny one pending permission request of another HAPI session. '
-                + 'Read it with inspect_peer first and judge what it would do.',
+            description: 'Answer a pending permission request of another session. Read it with inspect_peer first.',
             inputSchema: answerInput as z.ZodTypeAny
         },
         run: async (args: unknown) => {
@@ -38,8 +37,7 @@ export const SESSION_CONTROL_TOOLS = [
         name: 'delete_peer',
         config: {
             title: 'Delete Peer Session',
-            description: 'Permanently delete an inactive HAPI session and its history. '
-                + 'Only one you started or the user named. `hapi archive <id>` only stops it.',
+            description: 'Permanently delete an inactive HAPI session. Only one you started or the user named.',
             inputSchema: deleteInput as z.ZodTypeAny
         },
         run: async (args: unknown) => run(deleteInput.parse(args).sessionIdPrefix, { type: 'delete' })
