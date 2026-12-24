@@ -3104,7 +3104,8 @@ export class SyncEngine {
     private archiveAndReopen(session: Session): Promise<ReopenSessionResult> {
         const running = this.restartTails.get(session.id)
         if (running) return running
-        const restart = (async () => {
+        const hostPid = session.metadata?.hostPid
+        const restart = (async (): Promise<ReopenSessionResult> => {
             for (let attempt = 1; ; attempt += 1) {
                 try {
                     await this.archiveSession(session.id)
@@ -3113,6 +3114,13 @@ export class SyncEngine {
                     // The old process often needs about ten seconds to exit.
                     if (attempt === 20) throw error
                     await new Promise((resolve) => setTimeout(resolve, this.stopRetryMs))
+                }
+                // A message sent meanwhile brings the session back by itself. Another
+                // stop would end that new process and lose the message.
+                await (this.resumeTails.get(session.id) ?? this.reopenTails.get(session.id))
+                const current = this.sessionCache.getSession(session.id)
+                if (current?.active && current.metadata?.hostPid !== hostPid) {
+                    return { type: 'success', sessionId: session.id, resumed: true }
                 }
             }
             return await this.reopenSession(session.id, session.namespace)
