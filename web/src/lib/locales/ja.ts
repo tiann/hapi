@@ -1171,6 +1171,7 @@ export default {
   'settings.general.aiSearch.model.selectLabel': '{agent} の AI 検索モデル',
   'settings.general.aiSearch.model.providerHint': 'Hub に設定されたテキスト専用 OpenAI 互換エンドポイント（HAPI_AI_SEARCH_PROVIDER_* または HAPI_TITLE_PROVIDER_*）。空欄にするとそこで指定したモデルを使用します。',
   'settings.general.aiSearch.model.providerDefault': 'Hub の環境変数のモデル',
+  'settings.general.aiSearch.saveFailed': '変更を保存できませんでした。最後に保存した設定を表示しています。',
   'settings.general.peerSpawn.agent': 'デフォルトの Agent',
   'settings.general.peerSpawn.agent.desc': '呼び出し元が agent を省略した場合に、新規セッションとピア起動で使用するデフォルトのフレーバー。',
   'settings.general.peerSpawn.permissionMode': 'デフォルトの権限モード',

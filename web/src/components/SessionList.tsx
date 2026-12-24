@@ -6116,6 +6116,8 @@ export function SessionList(props: {
                                 key={s.id}
                                 onRequestDelete={setDeleteTarget}
                                 session={s}
+                                // Members are not nested here, but the menu still acts on the group.
+                                groupMembers={allGroupMembersByLeader.get(s.id)}
                                 onSelect={props.onSelect}
                                 showPath={false}
                                 api={api}

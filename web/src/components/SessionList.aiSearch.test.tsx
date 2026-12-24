@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -123,6 +123,19 @@ describe('SessionList AI search', () => {
 
         expect(screen.getByRole('searchbox')).toBeInTheDocument()
         expect(aiSearchSessions).toHaveBeenCalledTimes(1)
+    })
+
+    it('offers to dissolve a group from its ranked leader', async () => {
+        const leader = { ...oldest, active: true }
+        const member = { ...newest, active: true, metadata: { ...newest.metadata!, groupLeaderId: leader.id } }
+        setup([leader, middle, member])
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('small'))
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        const results = await screen.findByTestId('ai-search-results')
+
+        fireEvent.contextMenu(within(results).getByText('Oldest work'))
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
     })
 
     it('names the title provider as recipient before anything is submitted', async () => {

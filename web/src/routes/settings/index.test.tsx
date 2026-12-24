@@ -464,6 +464,33 @@ describe('responsive settings pages', () => {
         await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ aiSearchAgent: 'auto' }))
     })
 
+    it('restores the saved AI search model and says so when a save fails', async () => {
+        const saved = { ...hubSettingsFixture, aiSearchAgent: 'provider', aiSearchModels: { provider: 'old-model' } }
+        getHubSettings.mockResolvedValue(saved)
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'provider', resolvedAgent: 'provider', resolvedModel: 'old-model',
+            agents: [{ agent: 'provider', available: true, model: 'old-model' }]
+        })
+        updateHubSettings.mockRejectedValueOnce(new Error('offline'))
+        renderPage(<SettingsGeneralPage />)
+        const editModel = async () => {
+            const input = await screen.findByTestId('ai-search-model-provider')
+            fireEvent.change(input, { target: { value: 'new-model' } })
+            fireEvent.blur(input)
+        }
+
+        await editModel()
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not save this change')
+        await waitFor(() => expect(screen.getByTestId('ai-search-model-provider')).toHaveValue('old-model'))
+
+        updateHubSettings.mockResolvedValue({ ...saved, aiSearchModels: { provider: 'new-model' } })
+        await waitFor(() => expect(screen.getByTestId('ai-search-model-provider')).toBeEnabled())
+        await editModel()
+        await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+        expect(updateHubSettings).toHaveBeenCalledTimes(2)
+        await waitFor(() => expect(screen.getByTestId('ai-search-model-provider')).toHaveValue('new-model'))
+    })
+
     it('explains and keeps summary generation separate from chat display', async () => {
         updateHubSettings.mockImplementation(async (patch: { sessionSummaryContract?: boolean; sessionSummaryInChat?: boolean }) => ({
             sessionSummaryContract: patch.sessionSummaryContract ?? false,

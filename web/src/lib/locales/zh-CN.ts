@@ -1262,6 +1262,7 @@ export default {
   'settings.general.aiSearch.model.selectLabel': '{agent} AI 搜索模型',
   'settings.general.aiSearch.model.providerHint': 'Hub 端纯文本 OpenAI 兼容接口（通过 HAPI_AI_SEARCH_PROVIDER_* 或 HAPI_TITLE_PROVIDER_* 配置）。清空则使用其中配置的模型。',
   'settings.general.aiSearch.model.providerDefault': '使用 Hub 环境变量中的模型',
+  'settings.general.aiSearch.saveFailed': '更改未能保存，当前显示的是上次保存的设置。',
   'settings.general.peerSpawn.agent': '默认智能体',
   'settings.general.peerSpawn.agent.desc': '新建会话与对等 spawn 未指定 agent 时的默认风味。',
   'settings.general.peerSpawn.permissionMode': '默认权限模式',

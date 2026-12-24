@@ -1304,6 +1304,7 @@ export default {
   'settings.general.aiSearch.model.selectLabel': 'Model for {agent} AI search',
   'settings.general.aiSearch.model.providerHint': 'Text-only OpenAI-compatible endpoint configured on the hub (HAPI_AI_SEARCH_PROVIDER_* or HAPI_TITLE_PROVIDER_*). Clear the field to use the model set there.',
   'settings.general.aiSearch.model.providerDefault': 'Model from the hub environment',
+  'settings.general.aiSearch.saveFailed': 'Could not save this change. The last saved setting is shown.',
   'settings.general.peerSpawn.agent': 'Default agent',
   'settings.general.peerSpawn.agent.desc': 'Default flavor for New Session and peer spawn when the caller omits agent.',
   'settings.general.peerSpawn.permissionMode': 'Default permission mode',

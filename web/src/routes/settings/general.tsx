@@ -41,6 +41,10 @@ function getNamespace(token: string | null): string | null {
     }
 }
 
+function isAiSearchPatch(patch: UpdateHubSettingsRequest): boolean {
+    return patch.aiSearchAgent !== undefined || patch.aiSearchModels !== undefined
+}
+
 export default function SettingsGeneralPage() {
     const { t, locale, setLocale } = useTranslation()
     const { api, baseUrl, token } = useAppContext()
@@ -74,12 +78,19 @@ export default function SettingsGeneralPage() {
         retry: false,
     })
 
+    const [aiSearchSave, setAiSearchSave] = useState({ failures: 0, failed: false })
     const hubSettingsMutation = useMutation({
         // Each response is a full snapshot, so PUTs run one at a time in edit order.
         scope: { id: 'hub-settings' },
         mutationFn: async (patch: UpdateHubSettingsRequest) => {
             if (!api) throw new Error('API unavailable')
             return await api.updateHubSettings(patch)
+        },
+        onMutate: (patch) => {
+            if (isAiSearchPatch(patch)) setAiSearchSave((state) => ({ ...state, failed: false }))
+        },
+        onError: (_error, patch) => {
+            if (isAiSearchPatch(patch)) setAiSearchSave((state) => ({ failures: state.failures + 1, failed: true }))
         },
         onSuccess: (data) => {
             queryClient.setQueryData(queryKeys.hubSettings, data)
@@ -252,6 +263,8 @@ export default function SettingsGeneralPage() {
                                         }}
                                     />
                                     <AiSearchModelSettings
+                                        // A failed save remounts the field, so it shows the saved model again.
+                                        key={aiSearchSave.failures}
                                         api={api}
                                         configuredAgent={configuredAiSearchAgent}
                                         resolvedAgent={aiSearchResolvedAgent}
@@ -264,6 +277,11 @@ export default function SettingsGeneralPage() {
                                             })
                                         }}
                                     />
+                                    {aiSearchSave.failed ? (
+                                        <p role="alert" className="px-3 pb-3 text-xs text-[var(--app-danger)]">
+                                            {t('settings.general.aiSearch.saveFailed')}
+                                        </p>
+                                    ) : null}
                                 </>
                             ) : (
                                 <div className="px-3 py-3 text-sm text-[var(--app-hint)]">

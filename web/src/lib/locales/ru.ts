@@ -1061,6 +1061,7 @@ export default {
   'settings.general.aiSearch.model.selectLabel': 'Модель AI-поиска для {agent}',
   'settings.general.aiSearch.model.providerHint': 'Текстовый OpenAI-совместимый эндпоинт на хабе (HAPI_AI_SEARCH_PROVIDER_* или HAPI_TITLE_PROVIDER_*). Очистите поле, чтобы использовать модель, заданную там.',
   'settings.general.aiSearch.model.providerDefault': 'Модель из окружения хаба',
+  'settings.general.aiSearch.saveFailed': 'Не удалось сохранить изменение. Показана последняя сохранённая настройка.',
   'settings.general.peerSpawn.agent': 'Агент по умолчанию',
   'settings.general.peerSpawn.agent.desc': 'Тип агента для новой сессии и запуска пира, если агент не указан.',
   'settings.general.peerSpawn.permissionMode': 'Режим разрешений по умолчанию',
