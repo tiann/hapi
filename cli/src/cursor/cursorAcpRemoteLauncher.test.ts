@@ -3879,7 +3879,7 @@ describe('cursorAcpRemoteLauncher', () => {
         await runPromise;
     });
 
-    it('applies a picker mode only after Cursor accepts it', async () => {
+    it('restores the previous picker mode when Cursor refuses the new one', async () => {
         const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
         const client = {
             rpcHandlerManager: { registerHandler: vi.fn() },
@@ -3920,7 +3920,9 @@ describe('cursorAcpRemoteLauncher', () => {
         backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
         backend.setMode.mockRejectedValueOnce(new Error('rejected'));
 
-        await expect(session.applyPermissionMode('plan')).rejects.toThrow('Cursor did not accept plan mode');
+        const refused = session.applyPermissionMode('plan');
+        expect(session.getPermissionMode()).toBe('plan');
+        await expect(refused).rejects.toThrow('Cursor did not accept plan mode');
         expect(session.getPermissionMode()).toBe('default');
 
         await session.applyPermissionMode('ask');
