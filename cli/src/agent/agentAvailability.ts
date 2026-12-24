@@ -10,7 +10,7 @@ import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
 import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
-import { isUnifiedGrokCommand, resolveGrokExecutable, resolveNewGrokCommand } from './grokCommand'
+import { classifyGrokCommand, isKnownUnifiedGrokCommand, resolveGrokExecutable, resolveNewGrokCommand } from './grokCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -109,13 +109,18 @@ export function getAgentAvailability(
     }
 }
 
+/** Runs outside the availability RPC, which must not execute an agent. */
+export function refreshNewSessionChoices(env: LaunchEnvironment = process.env): void {
+    classifyGrokCommand(getAgentLaunchCommand('cursor', env), env)
+}
+
 /**
  * Unified Grok Build 2.x replaces Cursor's `agent` in place, so both choices
  * would start the same CLI. New-session pickers then offer only Grok Build;
  * the runner still launches Cursor to reopen existing Cursor chats.
  */
 export function isNewSessionChoice(agent: AgentFlavor, env: LaunchEnvironment = process.env): boolean {
-    return agent !== 'cursor' || !isUnifiedGrokCommand(getAgentLaunchCommand('cursor', env), env)
+    return agent !== 'cursor' || !isKnownUnifiedGrokCommand(getAgentLaunchCommand('cursor', env), env)
 }
 
 export function getAgentAvailabilityResponse(

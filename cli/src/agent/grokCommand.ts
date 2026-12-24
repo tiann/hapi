@@ -60,18 +60,22 @@ function isUnifiedGrokCli(executable: string, env: NodeJS.ProcessEnv): boolean {
 
 const unifiedByFile = new Map<string, boolean>()
 
-/**
- * Whether `command` is unified Grok Build. The answer is kept per installed
- * file, because the New Session list asks on every request.
- */
-export function isUnifiedGrokCommand(command: string, env: NodeJS.ProcessEnv = process.env): boolean {
+function installedFile(command: string, env: NodeJS.ProcessEnv): { executable: string; key: string } | null {
     const executable = resolveGrokExecutable(command, env)
     const file = executable ? statSync(executable, { throwIfNoEntry: false }) : undefined
-    if (!executable || !file) return false
-    const key = `${executable}:${file.ino}:${file.size}:${file.mtimeMs}`
-    const unified = unifiedByFile.get(key) ?? isUnifiedGrokCli(executable, env)
-    unifiedByFile.set(key, unified)
-    return unified
+    return executable && file ? { executable, key: `${executable}:${file.ino}:${file.size}:${file.mtimeMs}` } : null
+}
+
+/** Runs `command --version`, once per installed file. */
+export function classifyGrokCommand(command: string, env: NodeJS.ProcessEnv = process.env): void {
+    const file = installedFile(command, env)
+    if (file && !unifiedByFile.has(file.key)) unifiedByFile.set(file.key, isUnifiedGrokCli(file.executable, env))
+}
+
+/** Whether `command` has been classified as unified Grok Build. Never runs it. */
+export function isKnownUnifiedGrokCommand(command: string, env: NodeJS.ProcessEnv = process.env): boolean {
+    const file = installedFile(command, env)
+    return file !== null && unifiedByFile.get(file.key) === true
 }
 
 export function resolveNewGrokCommand(env: NodeJS.ProcessEnv = process.env):

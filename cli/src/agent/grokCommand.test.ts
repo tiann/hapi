@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import spawn from 'cross-spawn'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getAgentAvailability, getAgentAvailabilityResponse } from './agentAvailability'
+import { getAgentAvailability, isNewSessionChoice, refreshNewSessionChoices } from './agentAvailability'
 import * as launchCommand from './agentLaunchCommand'
 import { resolveNewGrokCommand } from './grokCommand'
 
@@ -47,14 +47,15 @@ describe.skipIf(process.platform === 'win32')('new Grok chat command', () => {
         ['legacy Cursor', '2026.03.20-abc', true]
     ])('lists Cursor for new sessions only when agent is not unified (%s)', async (_name, version, listed) => {
         const env = await envWith({ agent: version })
-        const probe = vi.spyOn(childProcess, 'spawnSync').mockClear()
-        const listsCursor = () => getAgentAvailabilityResponse(env).agents.some(entry => entry.agent === 'cursor')
-        expect(listsCursor()).toBe(listed)
-        const probes = probe.mock.calls.length
+        const probe = vi.spyOn(childProcess, 'spawnSync')
+        refreshNewSessionChoices(env)
+        probe.mockClear()
+        refreshNewSessionChoices(env)
+        expect(isNewSessionChoice('cursor', env)).toBe(listed)
+        // Existing Cursor chats still pass the runner's launch check.
         expect(getAgentAvailability('cursor', env)).toEqual({ agent: 'cursor', available: true })
-        expect(listsCursor()).toBe(listed)
-        // Only alias-only Grok availability probes again; the Cursor answer is kept.
-        expect(probe.mock.calls.length).toBeLessThan(probes * 2)
+        // An unchanged file is not run again, and reading the answer never runs it.
+        expect(probe).not.toHaveBeenCalled()
     })
 
     it('finds the installed alias independently of relative PATH entries', async () => {

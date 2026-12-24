@@ -13,7 +13,7 @@ const { availabilityMock, choiceMock, renderMock, restoreMock } = vi.hoisted(() 
     restoreMock: vi.fn()
 }))
 
-vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: availabilityMock, isNewSessionChoice: choiceMock }))
+vi.mock('@/agent/agentAvailability', () => ({ getAgentAvailability: availabilityMock, isNewSessionChoice: choiceMock, refreshNewSessionChoices: () => {} }))
 vi.mock('./terminalState', () => ({ restoreTerminalState: restoreMock }))
 vi.mock('ink', async (importOriginal) => ({
     ...await importOriginal<typeof import('ink')>(),
