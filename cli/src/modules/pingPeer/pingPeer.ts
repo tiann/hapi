@@ -1274,7 +1274,7 @@ export function formatInspectPeerReport(result: InspectPeerResult): string {
         `machine: ${result.machine ?? '(unknown)'}`,
         `cwd: ${result.path ?? '(unknown)'}`,
         `updatedAt: ${result.updatedAt ?? '(unknown)'}`,
-        ...result.pendingRequests.map((request) => `pending request ${request.id}: ${request.tool} ${request.arguments}`),
+        ...result.pendingRequests.map((request) => terminalText(`pending request ${request.id}: ${request.tool} ${request.arguments}`)),
         `messages (text snippets, newest page): ${result.messages.length}`
     ]
     if (result.messages.length === 0) {

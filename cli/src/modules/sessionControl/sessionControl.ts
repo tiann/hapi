@@ -23,7 +23,6 @@ export type SessionAction =
     | { type: 'archive' }
     | { type: 'delete' }
     | { type: 'rename'; name: string }
-    /** `default` goes back to the agent's own model or effort. */
     | { type: 'set-model'; model: string; effort?: string }
     | { type: 'set-effort'; effort: string }
     | { type: 'approve' | 'deny'; requestId: string }
@@ -36,16 +35,11 @@ export type SessionControlOptions = {
 
 type HubRequest = { method: 'post' | 'patch' | 'delete'; path: string; data?: unknown }
 
-const orDefault = (value: string): string | null => value === 'default' ? null : value
-
-function modelValue(flavor: string, model: string): string | { provider: string; modelId: string } | null {
-    if (model === 'default' && (flavor === 'pi' || flavor === 'codex')) {
-        throw new PingPeerError('bad_args', `a running ${flavor} session cannot go back to a default model; name one`)
-    }
+function modelValue(flavor: string, model: string): string | { provider: string; modelId: string } {
     const slash = model.indexOf('/')
     return flavor === 'pi' && slash > 0
         ? { provider: model.slice(0, slash), modelId: model.slice(slash + 1) }
-        : orDefault(model)
+        : model
 }
 
 function hubRequest(action: SessionAction, flavor: string): HubRequest {
@@ -60,18 +54,17 @@ function hubRequest(action: SessionAction, flavor: string): HubRequest {
             return {
                 method: 'post',
                 path: '/model',
-                data: {
-                    model: modelValue(flavor, action.model),
-                    ...(action.effort === undefined ? {} : { effort: orDefault(action.effort) })
-                }
+                data: { model: modelValue(flavor, action.model), effort: action.effort }
             }
         case 'set-effort':
             return usesModelReasoningEffort(flavor)
-                ? { method: 'post', path: '/model-reasoning-effort', data: { modelReasoningEffort: orDefault(action.effort) } }
-                : { method: 'post', path: '/effort', data: { effort: orDefault(action.effort) } }
+                ? { method: 'post', path: '/model-reasoning-effort', data: { modelReasoningEffort: action.effort } }
+                : { method: 'post', path: '/effort', data: { effort: action.effort } }
         case 'approve':
+            return { method: 'post', path: `/permissions/${encodeURIComponent(action.requestId)}/approve`, data: {} }
         case 'deny':
-            return { method: 'post', path: `/permissions/${encodeURIComponent(action.requestId)}/${action.type}`, data: {} }
+            // Without a decision Codex stops the whole turn.
+            return { method: 'post', path: `/permissions/${encodeURIComponent(action.requestId)}/deny`, data: { decision: 'denied' } }
     }
 }
 
