@@ -3925,7 +3925,12 @@ describe('cursorAcpRemoteLauncher', () => {
         await expect(refused).rejects.toThrow('Cursor did not accept plan mode');
         expect(session.getPermissionMode()).toBe('default');
 
+        // Two clients pick the same mode: the first is refused, the second is accepted.
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockRejectedValueOnce(new Error('rejected'));
+        const older = session.applyPermissionMode('ask');
         await session.applyPermissionMode('ask');
+        await older;
         expect(session.getPermissionMode()).toBe('ask');
 
         queue.close();

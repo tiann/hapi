@@ -120,6 +120,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private unregisterModelApplyHandler: (() => void) | null = null;
     private readonly modelApplyLock = new AsyncLock();
     private pickerModePending = false;
+    /** Counts mode changes, so an older refusal cannot undo a newer one. */
+    private modeChanges = 0;
     private activePromptModeHash: string | null = null;
     /** A slash-command turn runs alone: nothing may be steered into it. */
     private activePromptIsSlash = false;
@@ -2294,6 +2296,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         const session = this.session;
         const previousSetPermissionMode = session.setPermissionMode.bind(session);
         session.setPermissionMode = (mode: PermissionMode) => {
+            this.modeChanges++;
             previousSetPermissionMode(mode);
             const backend = this.backend;
             const acpSessionId = this.acpSessionId;
@@ -2319,11 +2322,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             }
             // Recorded before Cursor answers, so prompts and approvals meanwhile follow the picked mode.
             const previousMode = session.getPermissionMode() as PermissionMode;
+            const change = ++this.modeChanges;
             previousSetPermissionMode(mode);
             this.pickerModePending = true;
             const accepted = await applyCursorAcpMode(backend, acpSessionId, mode)
                 .finally(() => { this.pickerModePending = false; });
-            if (session.getPermissionMode() !== mode) return;
+            if (change !== this.modeChanges) return;
             if (accepted) {
                 this.applyDisplayMode(mode);
                 this.maybeQueueAutoReviewSlash(mode);
