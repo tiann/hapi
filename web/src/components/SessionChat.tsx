@@ -1933,7 +1933,7 @@ function SessionChatInner(props: SessionChatProps) {
     }, [])
     const canBranchConversation = Boolean(props.session.metadata?.machineId)
         && (!props.session.active || !controlledByUser)
-        && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+        && ['claude', 'codex', 'cursor'].includes(props.session.metadata?.flavor ?? 'claude')
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
     }, [latestCompletedBoundaryId])
@@ -2479,6 +2479,7 @@ function SessionChatInner(props: SessionChatProps) {
                         api={props.api}
                         machineId={props.session.metadata.machineId}
                         sourceAgent={props.session.metadata.flavor ?? 'claude'}
+                        sourceMetadata={props.session.metadata}
                         messageLocalId={branchPoint.messageLocalId}
                         messageId={branchPoint.messageId}
                         onClose={() => setBranchPoint(null)}

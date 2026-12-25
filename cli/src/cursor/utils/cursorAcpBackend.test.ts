@@ -3,6 +3,7 @@ import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
     CURSOR_ACP_REQUIRED_MESSAGE,
+    cursorNativeWorktreeMetadata,
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
 import { homedir } from 'node:os';
@@ -65,6 +66,10 @@ describe('createCursorAcpBackend', () => {
     it('emits bare --worktree when name is omitted', () => {
         expect(buildCursorAcpArgs({ worktree: true })).toEqual(['--worktree', 'acp']);
         expect(buildCursorAcpArgs({ worktree: '' })).toEqual(['--worktree', 'acp']);
+        // An unsafe name never reaches Cursor (or a Windows shell).
+        expect(buildCursorAcpArgs({ worktree: '../x' })).toEqual(['--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ worktree: 'a&calc' })).toEqual(['--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ worktree: ' feature-x ' })).toEqual(['--worktree', 'feature-x', 'acp']);
     });
 });
 
@@ -75,3 +80,14 @@ describe('resolveCursorNativeWorktreePath', () => {
         );
     });
 });
+
+describe('cursorNativeWorktreeMetadata', () => {
+    it('describes a named worktree and ignores unnamed or disabled ones', () => {
+        expect(cursorNativeWorktreeMetadata('/srv/repo', 'hapi-abc123')).toMatchObject({
+            basePath: '/srv/repo', name: 'hapi-abc123', worktreePath: resolveCursorNativeWorktreePath('/srv/repo', 'hapi-abc123')
+        })
+        expect(cursorNativeWorktreeMetadata('/srv/repo', true)).toBeNull()
+        expect(cursorNativeWorktreeMetadata('/srv/repo', undefined)).toBeNull()
+        expect(cursorNativeWorktreeMetadata('/srv/repo', '../x')).toBeNull()
+    })
+})
