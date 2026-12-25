@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gitEnv } from '@/utils/git';
 import { createWorktree, removeWorktree } from './worktree';
@@ -39,8 +39,10 @@ describe('worktrees with inherited Git variables', () => {
 
     expect(created).toMatchObject({
       ok: true,
-      info: { basePath: mine, worktreePath: join(root, 'mine-worktrees', 'task'), branch: 'hapi-task' }
+      info: { worktreePath: join(root, 'mine-worktrees', 'task'), branch: 'hapi-task' }
     });
+    // Git prints forward slashes on Windows.
+    expect(created.ok && normalize(created.info.basePath)).toBe(mine);
     expect(branches(mine)).toEqual(['hapi-task', 'main']);
     expect(branches(other)).toEqual(['main']);
 
