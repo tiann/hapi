@@ -96,8 +96,8 @@ struct CatalogTests {
         #expect(permissionModes(forFlavor: "opencode") == [.default, .plan, .yolo])
         #expect(permissionModes(forFlavor: "agy") == [.requestReview, .acceptEdits, .plan, .alwaysProceed])
         #expect(permissionModes(forFlavor: "cursor") == [.default, .plan, .ask, .debug, .autoReview, .yolo])
-        // Pi has no runtime permission switching (always auto-approve).
-        #expect(permissionModes(forFlavor: "pi") == [])
+        // Pi's modes only gate HAPI peer-tool confirmations.
+        #expect(permissionModes(forFlavor: "pi") == [.default, .yolo])
     }
 
     @Test func modeAllowanceFollowsTheFlavorSets() {

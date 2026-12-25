@@ -54,7 +54,7 @@ to the agent; the other agents ignore them.
 
 | Flag | Description |
 |------|-------------|
-| `--permission-mode <mode>` | Initial permission mode. Allowed values depend on the agent (for example Claude `default`, `acceptEdits`, `auto`, `bypassPermissions`, `plan`). Pi has none. |
+| `--permission-mode <mode>` | Initial permission mode. Allowed values depend on the agent (for example Claude `default`, `acceptEdits`, `auto`, `bypassPermissions`, `plan`). Pi `default`, `yolo` (`yolo` skips the HAPI peer-tool confirmation). |
 | `--yolo` | Shortcut for the agent's auto-approve mode (`bypassPermissions`, `yolo` or `always-proceed`). Ignored when `--permission-mode` is given. |
 | `--model <id>` | Model to start with. |
 | `--effort <level>` | Reasoning effort, where the agent supports it. Codex uses `--model-reasoning-effort`; `hapi dsh` rejects it. |
@@ -240,7 +240,7 @@ hapi spawn-peer --dir ~/project --name "Fix flaky test" --message-file -
 | `--agent <flavor>` | Agent. Default: the hub's peer spawn default, otherwise `claude`. |
 | `--model <id>`, `--effort <level>` | Model and effort overrides. |
 | `--session-type simple\|worktree` | `worktree` creates a new git worktree from `--dir`. Default `simple`. |
-| `--permission-mode <mode>` | Default: the hub's peer spawn default (`yolo` unless changed). |
+| `--permission-mode <mode>` | Default: the hub's peer spawn default (`yolo` unless changed); Pi always defaults to `default`. |
 | `--wait <seconds>` | How long to wait for the session to become active. Default `60` or `HAPI_WAIT_ACTIVE_SECS`. |
 
 When run inside a HAPI session, the first message is stamped with a link to

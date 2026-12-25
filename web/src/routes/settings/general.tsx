@@ -75,7 +75,9 @@ export default function SettingsGeneralPage() {
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
-    const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
+    // Pi never takes the hub default: its yolo is chosen per session.
+    const permissionModes = peerDefaults?.agent === 'pi' ? [] : getPermissionModesForFlavor(peerDefaults?.agent)
+    const permissionOptions = permissionModes.map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
     }))

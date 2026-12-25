@@ -75,7 +75,7 @@ describe('PermissionField', () => {
     })
 
     it('offers every built-in agent with a permission select its native modes, not the YOLO toggle', () => {
-        for (const agent of ['agy', 'claude', 'codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'] as const) {
+        for (const agent of ['agy', 'claude', 'codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'] as const) {
             const { unmount } = renderField({ agent })
             expect(screen.getByRole('combobox')).toBeTruthy()
             expect(screen.queryByRole('checkbox')).toBeNull()
@@ -83,8 +83,8 @@ describe('PermissionField', () => {
         }
     })
 
-    it('reports Pi permission as managed instead of offering a silent YOLO toggle', () => {
-        const { container } = renderField({ agent: 'pi' })
+    it('reports a flavor without modes as managed instead of offering a silent YOLO toggle', () => {
+        const { container } = renderField({ agent: 'dsh' })
         expect(screen.getByTestId('permission-managed')).toBeTruthy()
         expect(screen.getByText(/managed by agent/i)).toBeInTheDocument()
         expect(screen.queryByRole('checkbox')).toBeNull()

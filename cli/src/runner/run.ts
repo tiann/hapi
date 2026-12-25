@@ -2323,14 +2323,13 @@ export function buildCliArgs(
   if (options.copilotAgentMode && options.copilotAgentMode !== 'interactive' && agent === 'copilot') {
     args.push('--copilot-agent-mode', options.copilotAgentMode);
   }
-  // Pi RPC mode has no permission switching; never pass these flags to it
-  // (the Pi parser rejects --permission-mode and ignores --yolo).
-  if (agent !== 'pi') {
-    if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
-      args.push('--permission-mode', options.permissionMode);
-    } else if (yolo) {
-      args.push('--yolo');
-    }
+  if (options.permissionMode && (PERMISSION_MODES as readonly string[]).includes(options.permissionMode)) {
+    args.push('--permission-mode', options.permissionMode);
+  } else if (yolo && agent !== 'pi') {
+    // The native apps keep this toggle hidden but set when the agent changes to
+    // Pi, and tell the user that YOLO is not available there. Pi's yolo has to
+    // be chosen as a permission mode.
+    args.push('--yolo');
   }
   if (agent === 'cursor' && options.sessionType === 'worktree') {
     // Nested Cursor --worktree inside an existing linked git worktree hangs ACP

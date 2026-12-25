@@ -242,13 +242,11 @@ const RESUME_FLAVORS = {
         launch: async (target, mode) => {
             // Pi runs as `pi --mode rpc` with piped stdio and no local TUI
             // input path, so 'local' would advertise local-control that
-            // cannot be used and hide/reject remote-only controls. It offers no
-            // launch modes either, so a stored one is dropped with a warning
-            // like every other flavor.
-            storedMode(Flavors.pi, mode)
+            // cannot be used and hide/reject remote-only controls.
             const { runPi } = await import('@/pi/runPi')
             await runPi({
                 ...baseFields(target),
+                permissionMode: storedMode(Flavors.pi, mode),
                 startingMode: 'remote',
                 model: target.model ?? undefined,
                 effort: target.effort ?? undefined

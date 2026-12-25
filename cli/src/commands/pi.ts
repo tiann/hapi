@@ -11,9 +11,6 @@ export const piCommand: CommandDefinition = {
     requiresRuntimeAssets: false,
     run: async ({ commandArgs }) => {
         try {
-            // Pi RPC mode has no runtime permission switching; its declaration
-            // offers no modes, so --permission-mode is rejected and no mode
-            // leaks into the session state.
             const options = parseRemoteAgentCommandOptions(commandArgs, Flavors.pi)
 
             await initializeToken()

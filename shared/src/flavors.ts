@@ -646,8 +646,8 @@ const pi = defineFlavor({
     settingsFields: [],
     effort: { wireField: 'effort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'static' }, displayWireField: 'effort', defaultWhenUnset: false, withModelChange: false, launchGatedBySelectedModel: false },
     permissionReplyStyle: 'generic',
-    // Pi RPC always auto-approves, so no modes are offered.
-    permissionModes: [],
+    // Pi core never asks; the modes only gate the bundled extension's HAPI peer-tool confirmation.
+    permissionModes: ['default', 'yolo'],
     launchPermissionModes: null,
     decisionToolNamePrefix: null,
     ownPermissionFormState: false,

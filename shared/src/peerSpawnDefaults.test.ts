@@ -115,6 +115,18 @@ describe('resolvePeerSpawnConfig', () => {
         })
     })
 
+    it('keeps Pi on default unless the spawn asks for yolo', () => {
+        expect(resolvePeerSpawnConfig({ agent: 'pi' }, mergePeerSpawnDefaults(null)).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({ agent: 'pi' }).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({ agent: 'pi' }, mergePeerSpawnDefaults({ agent: 'codex', permissionMode: 'yolo' })).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({}, mergePeerSpawnDefaults({ agent: 'pi' })).permissionMode).toBe('default')
+        const savedPiYolo = mergePeerSpawnDefaults({ agent: 'pi', permissionMode: 'yolo' })
+        expect(resolvePeerSpawnConfig({}, savedPiYolo).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({ agent: 'codex' }, savedPiYolo).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({ agent: 'pi', permissionMode: 'yolo' }, mergePeerSpawnDefaults(null)).permissionMode).toBe('yolo')
+        expect(resolvePermissionModeForFlavor('bypassPermissions', 'pi')).toBe('default')
+    })
+
     it('forwards explicit effort', () => {
         expect(resolvePeerSpawnConfig({ effort: 'high' })).toEqual({
             agent: 'claude',

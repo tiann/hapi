@@ -85,9 +85,9 @@ object PermissionModes {
     )
 
     /**
-     * `getPermissionModesForFlavor`: branch-for-branch port. Pi has no runtime
-     * permission switching (always auto-approve) → empty; `null`/unknown
-     * flavors fall back to the Claude list, exactly like the TS.
+     * `getPermissionModesForFlavor`: branch-for-branch port. Pi's modes only
+     * gate HAPI peer-tool confirmations; `null`/unknown flavors fall back to
+     * the Claude list, exactly like the TS.
      */
     fun forFlavor(flavor: String?): List<PermissionMode> = when (flavor) {
         "codex" -> CODEX
@@ -99,7 +99,7 @@ object PermissionModes {
         "dsh" -> emptyList()
         "agy" -> AGY
         "cursor" -> CURSOR
-        "pi" -> emptyList()
+        "pi" -> listOf(PermissionMode.Default, PermissionMode.Yolo)
         else -> CLAUDE
     }
 

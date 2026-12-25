@@ -46,6 +46,14 @@ export const STOCK_PEER_SPAWN_DEFAULTS: ResolvedPeerSpawnDefaults = {
     }
 }
 
+/**
+ * Pi's yolo only turns off its HAPI peer-tool confirmation, so it must be
+ * chosen for a session (#2901). Hub and stock defaults never apply to Pi.
+ */
+function defaultPermissionModeFor(agent: AgentFlavor, stored?: PermissionMode): PermissionMode {
+    return agent === 'pi' ? 'default' : stored ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
+}
+
 const YOLO_EQUIVALENTS: readonly PermissionMode[] = [
     'yolo',
     'always-proceed',
@@ -64,7 +72,7 @@ export function resolvePermissionModeForFlavor(
     // Remap any auto-approval equivalent onto a launchable mode for the target
     // flavor — hub GET returns already-resolved Claude bypassPermissions, and
     // Kimi safe-yolo must not inherit onto Codex (launch catalog excludes it).
-    if (mode === 'safe-yolo' || (YOLO_EQUIVALENTS as readonly PermissionMode[]).includes(mode)) {
+    if (flavor !== 'pi' && (mode === 'safe-yolo' || (YOLO_EQUIVALENTS as readonly PermissionMode[]).includes(mode))) {
         const equivalent = YOLO_EQUIVALENTS.find((candidate) =>
             launchModes.includes(candidate)
         )
@@ -73,7 +81,7 @@ export function resolvePermissionModeForFlavor(
         }
     }
     if (launchModes.length === 0) {
-        // Pi/DSH: caller must omit permissionMode on the wire.
+        // DSH: caller must omit permissionMode on the wire.
         return 'default'
     }
     if (flavor === 'agy' && launchModes.includes('request-review')) {
@@ -100,7 +108,7 @@ export function mergePeerSpawnDefaults(
         ...storedModels
     }
     const agent = stored?.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const rawPermissionMode = stored?.permissionMode ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
+    const rawPermissionMode = defaultPermissionModeFor(agent, stored?.permissionMode)
     return {
         agent,
         permissionMode: resolvePermissionModeForFlavor(rawPermissionMode, agent),
@@ -133,8 +141,7 @@ export function resolvePeerSpawnConfig(
     const stored = hubDefaults ?? {}
     const agent = overrides.agent ?? stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
     const rawPermissionMode = overrides.permissionMode
-        ?? stored.permissionMode
-        ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
+        ?? defaultPermissionModeFor(agent, stored.permissionMode)
     const permissionMode = resolvePermissionModeForFlavor(rawPermissionMode, agent)
     const models: PeerSpawnModels = {
         ...STOCK_PEER_SPAWN_DEFAULTS.models,

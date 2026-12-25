@@ -410,13 +410,14 @@ describe('HappyComposer generic model/effort value buttons', () => {
             piModels: [],
             piSelectedModel: null,
         })
-        // Without a resolved catalog there are no model or effort settings at
-        // all: the gear is hidden and no provider-less fallback rows can be
-        // reached (selecting one would post a bare model id the Pi runner
-        // cannot resolve to a provider).
-        expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
+        // Without a resolved catalog there are no model or effort settings: the
+        // gear only offers the permission modes, and no provider-less fallback
+        // rows can be reached (selecting one would post a bare model id the Pi
+        // runner cannot resolve to a provider).
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
         expect(screen.queryByText('Model')).toBeNull()
-        expect(screen.queryByText('Default')).toBeNull()
+        expect(screen.queryByText('gemini-2.5-pro')).toBeNull()
+        expect(screen.getByText('Yolo')).toBeTruthy()
     })
 
     it('clears Cursor variant drill-down when the sheet is closed through the value button', () => {
@@ -502,7 +503,6 @@ describe('HappyComposer generic model/effort value buttons', () => {
         // provider and the sheet has no Model section to open.
         expect(screen.queryByRole('button', { name: 'gemini-2.5-pro' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'High' })).toBeNull()
-        expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
     })
 
     it('clears the Pi thinking level when the selected effort row is clicked again', () => {

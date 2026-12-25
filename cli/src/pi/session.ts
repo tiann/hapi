@@ -1,7 +1,7 @@
 import type { ApiClient, ApiSessionClient } from '@/lib';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import type { Metadata } from '@/api/types';
-import type { PiCommandSummary, PiThinkingLevel } from './types';
+import type { PiCommandSummary, PiPermissionMode, PiThinkingLevel } from './types';
 import { withNativeSessionId } from '@hapi/protocol';
 import type { PiModelSummary } from '@hapi/protocol/apiTypes';
 import type { PiRpcResolver } from './loop';
@@ -44,6 +44,8 @@ export class PiSession {
     // successful set_thinking_level).
     currentModel: string | null | undefined;
     currentThinkingLevel: PiThinkingLevel | null | undefined;
+    // Only gates the bundled extension's peer-tool confirmation.
+    currentPermissionMode: PiPermissionMode = 'default';
     // Pi's set_model requires provider + modelId; learned from get_state
     currentProvider: string | null = null;
     // Startup model from opts.model — prevents get_state from overwriting it
@@ -446,6 +448,7 @@ export class PiSession {
         const runtime: NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]> = {};
         if (this.currentModel !== undefined) runtime.model = this.currentModel;
         if (this.currentThinkingLevel !== undefined) runtime.effort = this.currentThinkingLevel;
+        runtime.permissionMode = this.currentPermissionMode;
         return Object.keys(runtime).length > 0 ? runtime : undefined;
     }
 
