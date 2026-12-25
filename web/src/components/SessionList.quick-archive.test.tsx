@@ -1,9 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, type ApiClient } from '@/api/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiClient, ApiError } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
+import * as attachments from '@/lib/composer-attachment-drafts'
+import { forgetComposerDraftHandoff } from '@/lib/composer-draft-transfer'
+import { getDraft, saveDraft } from '@/lib/composer-drafts'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import * as sessionActions from '@/hooks/mutations/useSessionActions'
@@ -31,20 +34,24 @@ function ToastProbe() {
     return null
 }
 
-function renderList(sessions: SessionSummary[], api: Partial<ApiClient>) {
+function renderList(sessions: SessionSummary[], api: Partial<ApiClient>, selectedId: string | null = null) {
+    const onSelect = vi.fn()
+    const client = new QueryClient()
     toasts = []
-    render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { mutations: { retry: false } } })}>
+    const list = (id: string | null, items = sessions) => (
+        <QueryClientProvider client={client}>
             <ToastProvider>
                 <I18nProvider>
                     <ToastProbe />
-                    <SessionList sessions={sessions} selectedSessionId={null} onSelect={vi.fn()}
+                    <SessionList sessions={items} selectedSessionId={id} onSelect={onSelect}
                         onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} renderHeader={false}
                         api={api as ApiClient} />
                 </I18nProvider>
             </ToastProvider>
         </QueryClientProvider>
     )
+    const { rerender } = render(list(selectedId))
+    return { onSelect, select: (id: string, items?: SessionSummary[]) => rerender(list(id, items)) }
 }
 
 function renderUpdatableRow(session: SessionSummary) {
@@ -138,6 +145,151 @@ describe('session row render isolation', () => {
     })
 })
 
+describe('sidebar reopen', () => {
+    const rows = [makeSession({ id: 'current' }), makeSession({ id: 'stopped', active: false })]
+    beforeEach(() => {
+        forgetComposerDraftHandoff('stopped')
+        vi.spyOn(attachments, 'getDraftAttachments').mockResolvedValue([])
+        vi.spyOn(attachments, 'moveDraftAttachments').mockImplementation(async (_, __, read) => read())
+    })
+
+    function reopenFromMenu() {
+        fireEvent.contextMenu(screen.getByText('Title stopped'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Reopen' }))
+    }
+
+    it.each([
+        { ok: true, resumed: true },
+        { ok: true, resumed: true, sessionId: '' },
+        { ok: true, resumed: true, sessionId: '   ' },
+        { ok: false, resumed: false, sessionId: 'invalid' },
+    ])('keeps the draft when HTTP 200 returns an invalid reopen result %j', async body => {
+        const api = new ApiClient('fixture')
+        vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(body))
+        saveDraft('stopped', 'keep this')
+        const { onSelect } = renderList(rows, { reopenSession: api.reopenSession.bind(api) }, 'current')
+        reopenFromMenu()
+        await waitFor(() => expect(toasts).toHaveLength(1))
+        expect(getDraft('stopped')).toBe('keep this')
+        expect(attachments.moveDraftAttachments).not.toHaveBeenCalled()
+        expect(toasts[0]?.title).toContain('Reopen status unknown')
+        expect(toasts[0]?.action).toBeUndefined()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('shows progress when Active only hides the session reopened from the archive toast', async () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        try {
+            let finish!: () => void
+            const pending = new Promise<void>(resolve => { finish = resolve })
+            const { select, onSelect } = renderList([makeSession({ id: 'current' }), makeSession({ id: 'stopped' })], {
+                archiveSession: async () => {},
+                reopenSession: async () => {
+                    await pending
+                    return { ok: true, sessionId: 'stopped', resumed: true }
+                }
+            }, 'current')
+            const row = screen.getByText('Title stopped').closest<HTMLElement>('[data-session-row-id]')!
+            fireEvent.click(within(row).getByRole('button', { name: 'Archive' }))
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Reopen'))
+            select('current', rows)
+            expect(screen.queryByText('Title stopped')).toBeNull()
+            await act(async () => toasts[0]?.action?.onClick())
+            expect(await screen.findByText('Reopening…')).toBeInTheDocument()
+            finish()
+            await waitFor(() => expect(toasts[0]?.action?.label).toBe('Enter session'))
+            await waitFor(() => expect(screen.queryByText('Reopening…')).toBeNull())
+            expect(onSelect).not.toHaveBeenCalled()
+        } finally {
+            localStorage.removeItem('hapi-session-list-status')
+        }
+    })
+
+    it('retires the archive action when a row reopen transfers the draft', async () => {
+        const reopenSession = vi.fn(async () => ({ ok: true as const, sessionId: 'live', resumed: true }))
+        const { select } = renderList([makeSession({ id: 'current' }), makeSession({ id: 'stopped' })], {
+            archiveSession: async () => {}, reopenSession
+        }, 'current')
+        const row = screen.getByText('Title stopped').closest<HTMLElement>('[data-session-row-id]')!
+        fireEvent.click(within(row).getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Reopen'))
+        const staleAction = toasts[0]!.action!
+        select('current', rows)
+        saveDraft('stopped', 'keep this')
+        let finishMove!: () => void
+        const moving = new Promise<void>(resolve => { finishMove = resolve })
+        vi.mocked(attachments.moveDraftAttachments).mockImplementationOnce(async (_, __, read) => {
+            await moving
+            return read()
+        })
+        reopenFromMenu()
+        await waitFor(() => expect(attachments.moveDraftAttachments).toHaveBeenCalled())
+        expect(await screen.findByText('Reopening…')).toBeInTheDocument()
+        select('current', [makeSession({ id: 'current' }), makeSession({ id: 'live' })])
+        expect(screen.queryByText('Title stopped')).toBeNull()
+        expect(screen.getByText('Reopening…')).toBeInTheDocument()
+        expect(toasts).toHaveLength(0)
+        await act(async () => staleAction.onClick())
+        expect(reopenSession).toHaveBeenCalledTimes(1)
+        finishMove()
+        await waitFor(() => expect(getDraft('live')).toBe('keep this'))
+        await waitFor(() => expect(screen.queryByText('Reopening…')).toBeNull())
+        reopenSession.mockResolvedValue({ ok: true, sessionId: 'live', resumed: false })
+        await act(async () => staleAction.onClick())
+        expect(getDraft('live')).toBe('keep this')
+        expect(reopenSession).toHaveBeenCalledTimes(1)
+        expect(toasts.map(toast => toast.action?.label)).toEqual(['Enter session'])
+    })
+
+    it('shows progress, prevents repeat requests and offers entry after moving the draft', async () => {
+        let finish!: () => void
+        const pending = new Promise<void>(resolve => { finish = resolve })
+        const reopenSession = vi.fn(async () => {
+            await pending
+            return { ok: true as const, sessionId: 'replacement', resumed: true }
+        })
+        saveDraft('stopped', 'unfinished')
+        const { onSelect } = renderList(rows, { reopenSession }, 'current')
+        reopenFromMenu()
+        expect(await screen.findByText('Reopening…')).toBeInTheDocument()
+        const row = screen.getByText('Title stopped').closest<HTMLElement>('[data-session-row-id]')!
+        expect(within(row).getByRole('status', { name: 'Reopening…' })).toBeInTheDocument()
+        fireEvent.contextMenu(screen.getByText('Title stopped'))
+        const repeat = screen.getByRole('menuitem', { name: /Reopen/ })
+        expect(repeat).toHaveAttribute('aria-disabled', 'true')
+        fireEvent.click(repeat)
+        expect(reopenSession).toHaveBeenCalledTimes(1)
+        finish()
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Enter session'))
+        expect(getDraft('replacement')).toBe('unfinished')
+        expect(onSelect).not.toHaveBeenCalled()
+        toasts[0]?.action?.onClick()
+        expect(onSelect).toHaveBeenCalledWith('replacement')
+    })
+
+    it.each(['current', 'stopped'])('respects the selection at completion (%s)', async selected => {
+        const reopenSession = async () => ({ ok: true as const, sessionId: 'new-id', resumed: true })
+        const { onSelect, select } = renderList(rows, { reopenSession }, 'stopped')
+        reopenFromMenu()
+        select(selected)
+        await waitFor(() => expect(toasts[0]?.title).toBe('Session reopened'))
+        if (selected === 'stopped') expect(onSelect).toHaveBeenCalledWith('new-id')
+        else expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        [new ApiError('offline', 503, 'no_machine_online', '{"error":"Runner offline"}'), 'Runner offline'],
+        [new ApiError('gateway', 503, 'Service unavailable'), 'Refresh the session list'],
+        [new TypeError('Failed to fetch'), 'Refresh the session list'],
+    ] as const)('reports the outcome for %s', async (error, message) => {
+        const { onSelect } = renderList(rows, { reopenSession: async () => { throw error } }, 'current')
+        reopenFromMenu()
+        await waitFor(() => expect(toasts[0]?.body).toContain(message))
+        expect(toasts[0]?.title).toContain('Title stopped')
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+})
+
 describe('session row hover archive', () => {
     it('archives an idle session in one click and offers Reopen in the toast', async () => {
         const archiveSession = vi.fn(async () => {})
@@ -150,8 +302,14 @@ describe('session row hover archive', () => {
         await waitFor(() => expect(toasts.map(toast => toast.title)).toEqual(['Session archived']))
         expect(toasts[0]?.action?.label).toBe('Reopen')
 
-        await act(async () => toasts[0]?.action?.onClick())
+        const reopen = toasts[0]?.action?.onClick
+        await act(async () => {
+            reopen?.()
+            reopen?.()
+        })
         await waitFor(() => expect(reopenSession).toHaveBeenCalledWith('idle'))
+        expect(reopenSession).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(toasts[0]?.action?.label).toBe('Enter session'))
     })
 
     it.each([

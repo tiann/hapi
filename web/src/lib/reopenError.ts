@@ -1,5 +1,15 @@
 import { ApiError } from '@/api/client'
 
+export function reopenErrorFeedback(error: unknown, t: (key: string) => string) {
+    const uncertain = error instanceof TypeError || error instanceof SyntaxError
+        || (error instanceof DOMException && ['AbortError', 'TimeoutError'].includes(error.name))
+        || (error instanceof ApiError && (error.status === 408 || error.status >= 502) && error.code !== 'no_machine_online')
+    return {
+        title: t(uncertain ? 'session.reopen.unknown' : 'dialog.reopen.errorTitle'),
+        description: uncertain ? t('session.reopen.refresh') : formatReopenError(error)
+    }
+}
+
 /**
  * Extract a human-readable message from a Reopen failure.
  *
