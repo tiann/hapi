@@ -77,7 +77,6 @@ public enum NumstatParser {
         var changesTotal = 0
 
         let lines = numStatOutput
-            .trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "\n")
             .filter { !$0.isEmpty }
         for line in lines {
@@ -114,14 +113,16 @@ public enum NumstatParser {
 
     /// Counts keyed by every spelling of each path — the raw column plus the
     /// normalized new/old paths of a rename (`createDiffStatsMap`), so lookups
-    /// by porcelain-status path always hit.
+    /// by porcelain-status path always hit. The raw column wins over a
+    /// normalized path.
     public static func statsMap(_ summary: DiffSummary) -> [String: DiffLineStats] {
         var stats: [String: DiffLineStats] = [:]
+        var exact: [String: DiffLineStats] = [:]
 
         for file in summary.files {
             let stat = DiffLineStats(added: file.insertions, removed: file.deletions, binary: file.binary)
             let paths = normalizePath(file.file)
-            stats[file.file] = stat
+            exact[file.file] = stat
             if !paths.newPath.isEmpty && paths.newPath != file.file {
                 stats[paths.newPath] = stat
             }
@@ -131,7 +132,37 @@ public enum NumstatParser {
             }
         }
 
-        return stats
+        return stats.merging(exact) { _, exact in exact }
+    }
+
+    /// The path column `git diff --numstat` prints for a rename or copy (web
+    /// `numstatRenamePath`).
+    static func renamePath(from: String, path: String) -> String {
+        if from.hasPrefix("\"") || path.hasPrefix("\"") { return "\(from) => \(path)" }
+
+        let slash = UInt8(ascii: "/")
+        let old = Array(from.utf8)
+        let new = Array(path.utf8)
+        var prefix = 0
+        var i = 0
+        while i < old.count, i < new.count, old[i] == new[i] {
+            if old[i] == slash { prefix = i + 1 }
+            i += 1
+        }
+        // The slash that ends the prefix may also start the suffix: `src/{sub => }/x.ts`.
+        let limit = min(old.count, new.count) - prefix + (prefix > 0 ? 1 : 0)
+        var suffix = 0
+        i = 1
+        while i <= limit, old[old.count - i] == new[new.count - i] {
+            if old[old.count - i] == slash { suffix = i }
+            i += 1
+        }
+        if prefix == 0 && suffix == 0 { return "\(from) => \(path)" }
+
+        func text(_ bytes: ArraySlice<UInt8>) -> String { String(decoding: bytes, as: UTF8.self) }
+        let oldMiddle = text(old[prefix..<max(prefix, old.count - suffix)])
+        let newMiddle = text(new[prefix..<max(prefix, new.count - suffix)])
+        return "\(text(old[..<prefix])){\(oldMiddle) => \(newMiddle)}\(text(old.suffix(suffix)))"
     }
 
     public struct NormalizedPaths: Equatable, Sendable {
