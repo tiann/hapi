@@ -4421,6 +4421,7 @@ export class SyncEngine {
         const nativeIdField = getNativeSessionIdField(flavor)
         if (forkChild?.binding === 'rpc-native-id') {
             childMetadata[nativeIdField] = rpcResult.nativeSessionId
+            if (flavor === 'grok') childMetadata.grokCommand = source.metadata?.grokCommand
         } else if (forkChild?.binding === 'opencode-checkpoint') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true

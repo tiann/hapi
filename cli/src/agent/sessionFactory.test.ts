@@ -136,6 +136,21 @@ describe('bootstrapExistingSession', () => {
         expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
     })
 
+    it('refuses to reopen a Grok chat whose command is missing before reporting it started', async () => {
+        const session = createSession()
+        session.metadata = { ...session.metadata!, flavor: 'grok', grokCommand: 'cursor-agent' }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+        vi.stubEnv('PATH', '')
+        try {
+            await expect(bootstrapExistingSession({ sessionId: session.id, flavor: 'grok', workingDirectory: '/tmp/project' }))
+                .rejects.toThrow('"cursor-agent" is not installed')
+        } finally { vi.unstubAllEnvs() }
+        expect(sessionSyncClientMock).not.toHaveBeenCalled()
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
+    })
+
     it('does not wait for metadata when an existing session has no stale history capabilities', async () => {
         const session = createSession()
         const sessionClient = {
@@ -271,6 +286,7 @@ describe('bootstrapExistingSession', () => {
         session.metadata = {
             ...existingMetadata,
             codexSessionId: 'codex-thread-1',
+            grokCommand: 'agent',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piResumeAttempt: {
@@ -317,6 +333,7 @@ describe('bootstrapExistingSession', () => {
         expect(result.metadata).toEqual(expect.objectContaining({
             acpManualTitle: true,
             codexSessionId: 'codex-thread-1',
+            grokCommand: 'agent',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piResumeAttempt: {
