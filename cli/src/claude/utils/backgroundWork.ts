@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { BackgroundTerminal, BackgroundWorkRef } from '@hapi/protocol/backgroundWork';
 import { findClaudeBackgroundLaunchId, findClaudeMovedToBackgroundId } from '@hapi/protocol/backgroundWork';
 import type { RawJSONLines } from '../types';
@@ -43,6 +44,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * take over a live binding.
  */
 export class ClaudeBackgroundWorkTracker {
+    private reportedTasks = false;
     private readonly callIdByNativeId = new Map<string, string>();
     private readonly backgroundCallIds = new Set<string>();
     private readonly bashCallIds = new Set<string>();
@@ -156,10 +158,18 @@ export class ClaudeBackgroundWorkTracker {
         };
     }
 
+    /** The empty snapshot to send once the Claude process is gone, or null when its last one was empty already. */
+    closeSnapshot(): RawJSONLines | null {
+        if (!this.reportedTasks) return null;
+        this.reportedTasks = false;
+        return { type: 'system', subtype: 'background_tasks_changed', uuid: randomUUID(), tasks: [] } as RawJSONLines;
+    }
+
     withSnapshotCallIds(logMessage: RawJSONLines): RawJSONLines {
         if (logMessage.type !== 'system' || logMessage.subtype !== 'background_tasks_changed') return logMessage;
         const tasks = (logMessage as RawJSONLines & { tasks?: unknown }).tasks;
         if (!Array.isArray(tasks)) return logMessage;
+        this.reportedTasks = tasks.length > 0;
 
         const linked = tasks.map((task) => {
             const record = asRecord(task);

@@ -2289,6 +2289,9 @@ export class SyncEngine {
     }
 
     handleBackgroundTasks(sessionId: string, tasks: BackgroundTask[]): void {
+        // A CLI repeats its list on reconnect, also when the hub archived it meanwhile.
+        const metadata = this.sessionCache.getSession(sessionId)?.metadata
+        if (metadata?.lifecycleState === 'archived' && metadata.archivedBy === 'hub') return
         this.sessionCache.setBackgroundTasks(sessionId, tasks)
     }
 

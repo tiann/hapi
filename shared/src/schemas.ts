@@ -433,6 +433,10 @@ export const MetadataSchema = z.object({
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
         nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
     }).optional(),
+    /** CLI binary/package mtime this process started from; compare with its runner's (tiann/hapi#2057). */
+    startedCliMtimeMs: z.number().optional(),
+    /** Replies this process itself is watching for (`replyVia: caller`); the watch dies with it. */
+    peerReplyWaits: z.number().optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),

@@ -35,6 +35,9 @@ export function getInstalledCliMtimeMs(): number | undefined {
   }
 }
 
+/** Read once at startup: the file on disk may be replaced while this process runs. */
+export const startedCliMtimeMs = getInstalledCliMtimeMs();
+
 async function runnerPost(path: string, body?: any): Promise<{ error?: string } | any> {
   const state = await readRunnerState();
   if (!state?.httpPort) {
