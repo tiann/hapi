@@ -2702,6 +2702,16 @@ describe('agy ACP helpers', () => {
         expect(resolveAgyAcpModelId(null, null, 'gemini-4-argon-medium')).toBe('gemini-4-argon-medium');
         expect(resolveAgyAcpModelId(null, 'high', 'gemini-4-argon-medium')).toBe('gemini-4-argon-high');
         expect(resolveAgyAcpModelId(undefined, undefined, null)).toBeNull();
+        const acpModels = [
+            { modelId: 'gemini-4-neon-low', name: 'Gemini Neon (Low)' },
+            { modelId: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+            { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }
+        ];
+        expect(resolveAgyAcpModelId('Gemini Neon (High)', 'high', null, acpModels)).toBe('gemini-4-neon-high');
+        expect(resolveAgyAcpModelId('Gemini Neon', 'high', null, acpModels)).toBe('gemini-4-neon-high');
+        expect(resolveAgyAcpModelId('Orchestrator (Neon)', 'high', null, acpModels)).toBe('gemini-pro-orchestrator-neon');
+        // Never append `-high` onto an unresolved human-readable display label.
+        expect(resolveAgyAcpModelId('Gemini Neon (High)', 'high', null, [])).toBe('Gemini Neon (High)');
     });
 
     it('takes tool runs and waits for the user out of the generation time', () => {

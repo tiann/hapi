@@ -194,11 +194,32 @@ export async function runAgy(opts: {
                 sessionWrapperRef.current = instance;
                 // Without --model agy picks its own default. Record it like any
                 // other selection so the composer shows the running model and effort.
-                instance.adoptReportedModel = (modelId) => {
-                    if (sessionModel) return;
-                    // A requested effort still applies on top of the default's base.
-                    sessionModel = sessionEffort ? (splitAgyModelSelection(modelId).model ?? modelId) : modelId;
-                    syncSessionMode();
+                // If startup catalog probing fell back to an empty list, reconcile any
+                // display-label model against the live ACP session catalog as well.
+                instance.adoptReportedModel = (modelId, availableModels) => {
+                    if (!sessionModel) {
+                        if (!modelId) return;
+                        // A requested effort still applies on top of the default's base.
+                        sessionModel = sessionEffort ? (splitAgyModelSelection(modelId).model ?? modelId) : modelId;
+                        syncSessionMode();
+                        return;
+                    }
+                    if (availableModels && availableModels.length > 0) {
+                        try {
+                            const selection = normalizeAgyModelSelection(
+                                sessionModel,
+                                sessionEffort ?? undefined,
+                                availableModels
+                            );
+                            if (selection.model !== sessionModel || selection.effort !== sessionEffort) {
+                                sessionModel = selection.model;
+                                sessionEffort = selection.effort;
+                                syncSessionMode();
+                            }
+                        } catch {
+                            // Keep startup selection if ACP metadata omits a custom model.
+                        }
+                    }
                 };
                 syncSessionMode();
             }

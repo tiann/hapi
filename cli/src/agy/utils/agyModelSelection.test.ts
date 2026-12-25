@@ -6,11 +6,42 @@ const catalog = [
     { modelId: 'gemini-4-argon-high', name: 'Gemini 4 Argon (High)' },
     { modelId: 'gemini-4-argon-xhigh', name: 'Gemini 4 Argon (Xhigh)' },
     { modelId: 'gemini-4-argon-max', name: 'Gemini 4 Argon (Max)' },
+    { modelId: 'gemini-4-neon-low', name: 'Gemini Neon (Low)' },
+    { modelId: 'gemini-4-neon-medium', name: 'Gemini Neon (Medium)' },
+    { modelId: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+    { modelId: 'gemini-4-neon-xhigh', name: 'Gemini Neon (XHigh)' },
+    { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
     { modelId: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' },
     { modelId: 'claude-opus-4-6-thinking', name: 'Claude Opus 4.6 (Thinking)' },
 ]
 
 describe('normalizeAgyModelSelection', () => {
+    it('normalizes display labels from spawn_peer or CLI flags to wire model ids and efforts', () => {
+        expect(normalizeAgyModelSelection('Gemini Neon (High)', 'high', catalog))
+            .toEqual({ model: 'gemini-4-neon', effort: 'high' })
+        expect(normalizeAgyModelSelection('Gemini Neon (High)', undefined, catalog))
+            .toEqual({ model: 'gemini-4-neon', effort: 'high' })
+        expect(normalizeAgyModelSelection('gemini neon (xhigh)', undefined, catalog))
+            .toEqual({ model: 'gemini-4-neon', effort: 'xhigh' })
+        expect(normalizeAgyModelSelection('Gemini Neon (Medium)', 'high', catalog))
+            .toEqual({ model: 'gemini-4-neon', effort: 'high' })
+        expect(normalizeAgyModelSelection('Gemini Neon (High)', null, catalog))
+            .toEqual({ model: 'gemini-4-neon', effort: null })
+        expect(normalizeAgyModelSelection('Gemini Neon', 'high', catalog))
+            .toEqual({ model: 'gemini-4-neon', effort: 'high' })
+        expect(normalizeAgyModelSelection('Orchestrator (Neon)', 'high', catalog))
+            .toEqual({ model: 'gemini-pro-orchestrator-neon', effort: null })
+    })
+
+    it('drops redundant effort from a parenthesized display label when the catalog is unavailable', () => {
+        expect(normalizeAgyModelSelection('Gemini Neon (High)', 'high', []))
+            .toEqual({ model: 'Gemini Neon (High)', effort: null })
+        expect(normalizeAgyModelSelection('Gemini Neon (High)', undefined, []))
+            .toEqual({ model: 'Gemini Neon (High)', effort: null })
+        expect(() => normalizeAgyModelSelection('Gemini Neon (Medium)', 'high', []))
+            .toThrow('refresh the Antigravity model catalog first')
+    })
+
     it('normalizes a launch/resume variant and lets an explicit effort override its suffix', () => {
         expect(normalizeAgyModelSelection('gemini-4-argon-medium', 'high', catalog))
             .toEqual({ model: 'gemini-4-argon', effort: 'high' })

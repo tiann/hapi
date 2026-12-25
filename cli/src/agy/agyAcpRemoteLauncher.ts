@@ -2,7 +2,7 @@ import React from 'react';
 import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { RPC_METHODS, getAgyModelChoices, splitAgyModelSelection, type AgyModelSummary } from '@hapi/protocol';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
@@ -69,6 +69,7 @@ import type { AgyMode, PermissionMode } from './types';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
+import { resolveAgyCatalogModel } from './utils/agyModelSelection';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
@@ -121,17 +122,27 @@ export function agyAcpModeForPermission(mode: PermissionMode | undefined): strin
 export function resolveAgyAcpModelId(
     model: SessionModel | undefined,
     effort: SessionEffort | undefined,
-    defaultModelId: string | null
+    defaultModelId: string | null,
+    availableModels: readonly AgyModelSummary[] = []
 ): string | null {
-    const selected = splitAgyModelSelection(model);
+    const choices = availableModels.length > 0 ? getAgyModelChoices(availableModels) : [];
+    const resolvedModel = availableModels.length > 0
+        ? resolveAgyCatalogModel(model, availableModels, choices)
+        : (model?.trim() || null);
+    const selected = splitAgyModelSelection(resolvedModel);
     if (!selected.model) {
         if (!defaultModelId) return null;
         if (!effort) return defaultModelId;
         const base = splitAgyModelSelection(defaultModelId).model ?? defaultModelId;
         return `${base}-${effort}`;
     }
-    const value = model!.trim();
-    return selected.effort || !effort ? value : `${value}-${effort}`;
+    const value = resolvedModel!;
+    const matchedChoice = choices.find((choice) => choice.modelId === value || choice.modelId === selected.model);
+    if (matchedChoice && matchedChoice.supportedEfforts.length === 0) {
+        return matchedChoice.modelId;
+    }
+    // Human-readable display labels (spaces/parentheses) are never wire ID prefixes.
+    return selected.effort || !effort || /[\s()]/.test(value) ? value : `${value}-${effort}`;
 }
 
 // agy reports no per-step timing, so generation time is the round minus the
@@ -1374,12 +1385,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 if (existingTitle) applyAgySessionTitleFallback(session.client, existingTitle);
             }
 
-            const reported = backend.getSessionModelsMetadata(acpSessionId)?.currentModelId ?? null;
+            const modelsMetadata = backend.getSessionModelsMetadata(acpSessionId);
+            const reported = modelsMetadata?.currentModelId ?? null;
             this.currentModelId = reported;
             // After a relaunch the resumed conversation reports the switched
             // model, not agy's default, so keep the first value.
             if (this.defaultModelId === null) this.defaultModelId = reported;
-            if (reported) session.adoptReportedModel(reported);
+            if (reported || (modelsMetadata?.availableModels?.length ?? 0) > 0) {
+                session.adoptReportedModel(reported, modelsMetadata?.availableModels);
+            }
 
             this.permissionHandler = new AcpPermissionHandler(
                 session.client,
@@ -1498,7 +1512,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             return false;
         }
 
-        const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
+        const availableModels = backend.getSessionModelsMetadata(acpSessionId)?.availableModels ?? [];
+        const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId, availableModels);
         if (modelId && modelId !== this.currentModelId) {
             try {
                 await backend.setModel(acpSessionId, modelId);
