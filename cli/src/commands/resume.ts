@@ -166,6 +166,25 @@ const RESUME_FLAVORS = {
             })
         }
     },
+    museai: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runMuseai } = await import('@/museai/runMuseai')
+            // target.museaiMode is a carried value (hub's session.museaiMode,
+            // itself seeded from the stored preferredMuseaiMode) — not a
+            // per-invocation choice. runMuseai treats a present museaiMode as
+            // explicitOperatingMode, which overrides the adapter's own
+            // observed state on first establishment. Omit it so reopen falls
+            // through to the resumed session's own metadata preference
+            // without forcing an override (same shape as the hub respawn fix
+            // in syncEngine.ts's resumeSessionUnlocked).
+            await runMuseai({
+                ...baseFields(target),
+                startingMode: 'remote',
+                permissionMode: storedMode(Flavors.museai, mode)
+            })
+        }
+    },
     opencode: {
         policy: HANDOFF,
         launch: async (target, mode) => {

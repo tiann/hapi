@@ -19,7 +19,7 @@ import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import type { ListLocalSessionsRpcResponse, LocalSessionFlavor } from '@hapi/protocol/localTranscript'
 import type { CopilotReasoningEffortResponse, ImplementCodexPlanResult, KimiReasoningEffortResponse } from '@hapi/protocol/apiTypes'
-import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
+import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, ExternalRef, MuseaiOperatingMode, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
@@ -1975,6 +1975,8 @@ export class SyncEngine {
         effort?: string | null
         serviceTier?: string | null
         collaborationMode?: CodexCollaborationMode
+        copilotAgentMode?: CopilotAgentMode
+        museaiMode?: MuseaiOperatingMode
     }): void {
         const before = this.sessionCache.getSession(payload.sid) ?? this.sessionCache.refreshSession(payload.sid)
         // A buffered keepalive is not a reopen. Hub-archived rows can only be
@@ -5573,6 +5575,7 @@ export class SyncEngine {
             serviceTier?: string | null
             collaborationMode?: CodexCollaborationMode
             copilotAgentMode?: CopilotAgentMode
+            museaiMode?: MuseaiOperatingMode
             autoBridgeTransientModelErrors?: boolean
         }
     ): Promise<void> {
@@ -5600,6 +5603,7 @@ export class SyncEngine {
                 serviceTier?: Session['serviceTier']
                 collaborationMode?: Session['collaborationMode']
                 copilotAgentMode?: Session['copilotAgentMode']
+                museaiMode?: Session['museaiMode']
             }
         }
         if (typeof obj.error === 'string' && obj.error.trim().length > 0) {
@@ -5643,7 +5647,8 @@ export class SyncEngine {
         /** Claude: resume the spawned child truncated to this entry uuid. */
         resumeSessionAt?: string,
         /** Leader of the group the new session joins (spawn_peer). */
-        groupLeaderId?: string
+        groupLeaderId?: string,
+        museaiMode?: MuseaiOperatingMode
     ): ReturnType<RpcGateway['spawnSession']> {
         // Fresh machine spawns historically omitted existingSessionId, so
         // buildCliArgs could not stamp --hapi-session-id / --existing-session-id.
@@ -5700,7 +5705,8 @@ export class SyncEngine {
                 startingMode,
                 undefined,
                 preallocated ? allocatedSessionId : undefined,
-                resumeSessionAt
+                resumeSessionAt,
+                museaiMode
             )
         } catch (error) {
             // Ambiguous post-dispatch failure — keep the stub (child may exist).
@@ -6260,7 +6266,8 @@ export class SyncEngine {
                 modelReasoningEffort: session.modelReasoningEffort ?? null,
                 permissionMode: session.permissionMode,
                 collaborationMode: session.collaborationMode,
-                copilotAgentMode: session.copilotAgentMode
+                copilotAgentMode: session.copilotAgentMode,
+                museaiMode: session.museaiMode
             }
         }
     }
@@ -6287,6 +6294,7 @@ export class SyncEngine {
                     permissionMode: target.permissionMode,
                     collaborationMode: target.collaborationMode,
                     copilotAgentMode: target.copilotAgentMode,
+                    museaiMode: target.museaiMode,
                     updatedAt: session?.updatedAt ?? 0,
                     name: session?.metadata?.name,
                     summary: session?.metadata?.summary?.text,
@@ -6772,7 +6780,7 @@ export class SyncEngine {
             namespace,
             {
                 strictMachineId: flavor === 'cursor'
-                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh') && resumeToken !== undefined)
+                    || ((flavor === 'pi' || flavor === 'opencode' || flavor === 'dsh' || flavor === 'museai') && resumeToken !== undefined)
             }
         )
         if (!targetMachine) {
@@ -6916,7 +6924,20 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                // Ordinary reopen has no per-call explicit mode choice (this
+                // function's opts only carries permissionMode) — session.museaiMode
+                // /preferredMuseaiMode is a carried-forward belief, not a fresh
+                // instruction, and runMuseai.ts's own metadata fallback already
+                // reads the same preferredMuseaiMode for an existing-session
+                // bootstrap. Passing it here landed as opts.museaiMode, which
+                // the CLI (correctly, for a real --museai-mode flag) treats as
+                // an explicit override that beats the adapter's observed state —
+                // reapplying a stale belief on every ordinary reopen.
+                undefined
             )
 
             if (spawnResult.type !== 'success') {

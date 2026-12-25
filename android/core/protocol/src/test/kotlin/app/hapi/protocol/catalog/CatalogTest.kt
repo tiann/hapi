@@ -55,9 +55,10 @@ class CatalogTest {
             listOf("default", "read-only", "safe-yolo", "yolo"),
             PermissionModes.forFlavor("gemini").map { it.wireId }
         )
-        // kimi/copilot share the gemini list.
+        // kimi/copilot/museai share the gemini list.
         assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("kimi"))
         assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("copilot"))
+        assertEquals(PermissionModes.forFlavor("gemini"), PermissionModes.forFlavor("museai"))
         assertEquals(
             listOf("default", "auto", "plan", "bypassPermissions"),
             PermissionModes.forFlavor("grok").map { it.wireId }
@@ -91,7 +92,7 @@ class CatalogTest {
     @Test
     fun `agent flavors match AGENT_FLAVORS and CREATABLE excludes gemini`() {
         assertEquals(
-            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
+            listOf("agy", "claude", "codex", "dsh", "museai", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
             AgentFlavor.KNOWN.map { it.id }
         )
         assertFalse(AgentFlavor.CREATABLE.contains(AgentFlavor.Gemini))
@@ -110,13 +111,15 @@ class CatalogTest {
         assertTrue(Flavors.supportsEffort("pi"))
         assertFalse(Flavors.supportsEffort("codex"))
         assertFalse(Flavors.supportsEffort(null))
-        assertTrue(AgentFlavor.KNOWN.filter { it != AgentFlavor.Dsh }.all { Flavors.supportsModelChange(it.id) })
+        assertTrue(AgentFlavor.KNOWN.filter { it != AgentFlavor.Dsh && it != AgentFlavor.Museai }.all { Flavors.supportsModelChange(it.id) })
         assertFalse(Flavors.supportsModelChange("dsh"))
+        assertFalse(Flavors.supportsModelChange("museai"))
         assertFalse(Flavors.supportsModelChange("unknown"))
         assertEquals("Antigravity", Flavors.label("agy"))
         assertEquals("Grok Build", Flavors.label("grok"))
         assertEquals("OpenCode", Flavors.label("opencode"))
         assertEquals("DeepSeek Harness", Flavors.label("dsh"))
+        assertEquals("Muse.ai", Flavors.label("museai"))
         assertEquals("Unknown", Flavors.label("mystery"))
         assertTrue(Flavors.isCodexFamily("copilot"))
         assertFalse(Flavors.isCodexFamily("claude"))

@@ -463,6 +463,106 @@ describe('AcpSdkBackend', () => {
         });
     });
 
+    it('captures modes.currentModeId from a session/load response, separately from config options', async () => {
+        // museai-acp v0.2.1 reports its current mode exclusively through the
+        // top-level `modes` block — its own `configOptions` array only ever
+        // contains an "Approval" select, never a mode entry.
+        const backend = new AcpSdkBackend({ command: 'museai-acp' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/load') {
+                    return {
+                        modes: {
+                            currentModeId: 'local_coding',
+                            availableModes: [
+                                { id: 'local_coding', name: 'Local coding' },
+                                { id: 'cloud_muse', name: 'Cloud Muse' }
+                            ]
+                        },
+                        configOptions: [
+                            { id: 'approval_mode', category: 'approval', currentValue: 'ask', options: [] }
+                        ]
+                    };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        const sessionId = await backend.loadSession({ sessionId: 'museai-session-1', cwd: '/tmp/x', mcpServers: [] });
+
+        expect(sessionId).toBe('museai-session-1');
+        expect(backend.getSessionModeState(sessionId)).toEqual({
+            availableModeIds: ['local_coding', 'cloud_muse'],
+            currentModeId: 'local_coding'
+        });
+        expect(backend.getConfigOptionByCategory(sessionId, 'mode')).toBeUndefined();
+    });
+
+    it('clears a stale cached mode when a reload response omits the modes block', async () => {
+        // Regression: a reload (session/load) that doesn't echo modes
+        // (unlike museai-acp, which always does) left the earlier
+        // session/new's entry in place — a launcher reading it after the
+        // reload sees the mode the session started in, not what it last
+        // switched to mid-conversation, with no way to tell the data is
+        // stale rather than freshly confirmed.
+        const backend = new AcpSdkBackend({ command: 'some-acp-agent' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        let loadOmitsModes = false;
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/new') {
+                    return { sessionId: 's1', modes: { currentModeId: 'cloud_muse', availableModes: [] } };
+                }
+                if (method === 'session/load') {
+                    return loadOmitsModes ? { sessionId: 's1' } : { sessionId: 's1', modes: { currentModeId: 'local_coding', availableModes: [] } };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+        expect(backend.getSessionModeState('s1')?.currentModeId).toBe('cloud_muse');
+
+        loadOmitsModes = true;
+        await backend.loadSession({ sessionId: 's1', cwd: '/tmp/x', mcpServers: [] });
+        expect(backend.getSessionModeState('s1')).toBeUndefined();
+    });
+
+    it('does not clear a cached mode for an unrelated model-switch response', async () => {
+        // A set_config_option response never carries a modes block either,
+        // but it has nothing to do with mode state — clearing on it would
+        // wipe an accurate cache every time the model gets switched.
+        const backend = new AcpSdkBackend({ command: 'some-acp-agent' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/new') {
+                    return { sessionId: 's1', modes: { currentModeId: 'cloud_muse', availableModes: [] } };
+                }
+                if (method === 'session/set_config_option') {
+                    return { configOptions: [] };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+        expect(backend.getSessionModeState('s1')?.currentModeId).toBe('cloud_muse');
+
+        await backend.setConfigOption('s1', 'model', 'some-model');
+        expect(backend.getSessionModeState('s1')?.currentModeId).toBe('cloud_muse');
+    });
+
     it('captures Grok reasoning efforts from x.ai session metadata and switches with set_mode', async () => {
         const backend = new AcpSdkBackend({ command: 'grok' });
         const calls: Array<{ method: string; params: unknown }> = [];

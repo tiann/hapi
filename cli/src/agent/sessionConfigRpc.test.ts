@@ -27,6 +27,12 @@ describe('sessionConfigRpc', () => {
         expect(resolveSessionConfigPermissionMode('plan', 'opencode')).toBe('plan')
     })
 
+    it('accepts Yolo for a Muse.ai session', () => {
+        expect(resolveSessionConfigPermissionMode('yolo', 'museai')).toBe('yolo')
+        expect(resolveSessionConfigPermissionMode('safe-yolo', 'museai')).toBe('safe-yolo')
+        expect(() => resolveSessionConfigPermissionMode('plan', 'museai')).toThrow('Invalid permission mode')
+    })
+
     it('accepts null model for agents that support model config', () => {
         expect(resolveNullableSessionModel(null)).toBeNull()
     })

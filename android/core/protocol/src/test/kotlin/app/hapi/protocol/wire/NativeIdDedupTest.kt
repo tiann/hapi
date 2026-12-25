@@ -32,6 +32,17 @@ class NativeIdDedupTest {
     }
 
     @Test
+    fun `a Muse-ai row with a stale cross-flavor id does not inherit that flavor's identity`() {
+        // Regression: museai was absent from KNOWN_FLAVORS, so a museai row
+        // fell through to the legacy dedup order — which does search
+        // claudeSessionId — and a stale claudeSessionId left over from
+        // before a flavor reassignment would wrongly collapse the museai
+        // row with an unrelated Claude conversation.
+        assertNull(NativeIdDedup.resolve(metadata("museai").copy(claudeSessionId = "stale-claude-id")))
+        assertNull(NativeIdDedup.resolve(metadata("museai").copy(museaiSessionId = "sess-1")))
+    }
+
+    @Test
     fun `a row without a known flavor uses the hub legacy dedup order`() {
         // Cursor before a stale Antigravity id, and Pi is included.
         assertEquals(

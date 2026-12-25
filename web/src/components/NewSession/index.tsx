@@ -62,6 +62,7 @@ import { clearBatchImportedCodexSelection, resolveCodexImportRedirectSessionId }
 import { AgyModelSelector } from './AgyModelSelector'
 import { DirectorySection } from './DirectorySection'
 import { CopilotAgentModeSelector } from './CopilotAgentModeSelector'
+import { MuseaiModeSelector } from './MuseaiModeSelector'
 import { FastModeSelector } from './FastModeSelector'
 import { MachineSelector } from './MachineSelector'
 import { ModelSelector } from './ModelSelector'
@@ -166,6 +167,12 @@ export function NewSession(props: {
     const [serviceTier, setServiceTier] = useState<NewSessionServiceTier>('standard')
     const [collaborationMode, setCollaborationMode] = useState<CodexCollaborationMode>('default')
     const [copilotAgentMode, setCopilotAgentMode] = useState<CopilotAgentMode>('interactive')
+    // undefined = the user has not touched the selector this session, so the
+    // spawn payload omits museaiMode and the runner's own MUSEAI_MODE default
+    // applies. A concrete value only exists once onChange fires (#3033 Minor:
+    // sending the visual default as an explicit choice always beat the
+    // runner's configured default).
+    const [museaiMode, setMuseaiMode] = useState<import('@hapi/protocol').MuseaiOperatingMode | undefined>(undefined)
     const [yoloMode, setYoloMode] = useState(loadPreferredYoloMode)
     const [nativePermissionMode, setNativePermissionMode] = useState<PermissionMode>('default')
     const [grokPermissionMode, setGrokPermissionMode] = useState<PermissionModeOf<typeof Flavors.grok>>('default')
@@ -355,6 +362,7 @@ export function NewSession(props: {
         setServiceTier(draft.serviceTier)
         setCollaborationMode(draft.collaborationMode)
         setCopilotAgentMode(draft.copilotAgentMode)
+        setMuseaiMode(draft.museaiMode)
         setYoloMode(draft.yoloMode)
         setNativePermissionMode(draft.nativePermissionMode)
         setGrokPermissionMode(draft.grokPermissionMode)
@@ -1901,6 +1909,7 @@ export function NewSession(props: {
             serviceTier,
             collaborationMode,
             copilotAgentMode,
+            museaiMode,
             yoloMode,
             nativePermissionMode,
             grokPermissionMode,
@@ -1922,6 +1931,7 @@ export function NewSession(props: {
         serviceTier,
         collaborationMode,
         copilotAgentMode,
+        museaiMode,
         yoloMode,
         nativePermissionMode,
         grokPermissionMode,
@@ -2254,6 +2264,7 @@ export function NewSession(props: {
                 serviceTier: resolvedServiceTier,
                 collaborationMode: resolvedCollaborationMode,
                 copilotAgentMode: agent === 'copilot' ? copilotAgentMode : undefined,
+                museaiMode: agent === 'museai' ? museaiMode : undefined,
             })
 
 
@@ -2663,6 +2674,12 @@ export function NewSession(props: {
                 value={copilotAgentMode}
                 isDisabled={isFormDisabled}
                 onChange={setCopilotAgentMode}
+            />
+            <MuseaiModeSelector
+                agent={agent}
+                value={museaiMode}
+                isDisabled={isFormDisabled}
+                onChange={setMuseaiMode}
             />
             <FastModeSelector
                 visible={showCodexFastMode}

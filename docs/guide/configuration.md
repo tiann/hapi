@@ -301,6 +301,8 @@ sessions, the runner for remote spawns.
 | `HAPI_DSH_ACP_COMMAND` | DeepSeek Harness | `dsh` (with `--profile acp`) | ACP server executable. |
 | `HAPI_DSH_ACP_ARGS_JSON` | DeepSeek Harness | – | JSON array of ACP server arguments. |
 | `HAPI_DSH_ACP_CONFIG` | DeepSeek Harness | – | Absolute config path for the ACP server. |
+| `HAPI_MUSEAI_ACP_PATH` | Muse.ai | `museai-acp` | ACP adapter executable (pin a release when installing). |
+| `HAPI_MUSEAI_ACP_ARGS_JSON` | Muse.ai | – | JSON array of ACP adapter arguments (e.g. `["--mock"]`). |
 
 See [Supported Agents](./agents.md) for installing and authenticating each
 agent.

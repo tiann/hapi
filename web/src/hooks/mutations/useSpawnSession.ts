@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
+import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { SpawnResponse } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
@@ -18,6 +18,7 @@ type SpawnInput = {
     serviceTier?: 'fast' | 'standard'
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: CopilotAgentMode
+    museaiMode?: MuseaiOperatingMode
     startingMode?: 'remote' | 'pty'
 }
 
@@ -47,7 +48,8 @@ export function useSpawnSession(api: ApiClient | null): {
                 input.serviceTier,
                 input.collaborationMode,
                 input.copilotAgentMode,
-                input.startingMode
+                input.startingMode,
+                input.museaiMode
             )
         },
         onSuccess: () => {

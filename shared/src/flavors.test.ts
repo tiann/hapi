@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+    CREATABLE_AGENT_FLAVORS,
     Flavors,
     getArchivedFork,
     getFlavorForNativeIdField,
@@ -55,12 +56,29 @@ describe('flavor registry', () => {
     // The agent selectors list flavors in this order.
     test('AGENT_FLAVORS keeps its order', () => {
         expect([...AGENT_FLAVORS]).toEqual([
-            'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
+            'agy', 'claude', 'codex', 'dsh', 'museai', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
         ])
     })
 
     test.each(AGENT_FLAVORS)('%s is a known flavor', (flavor) => {
         expect(isKnownFlavor(flavor)).toBe(true)
+    })
+
+    test('museai is creatable so spawn-peer can launch it as a first-class flavor', () => {
+        expect(CREATABLE_AGENT_FLAVORS).toContain('museai')
+        expect([...Flavors.museai.launchPermissionModes]).toEqual([
+            'default', 'read-only', 'safe-yolo', 'yolo'
+        ])
+    })
+
+    test('museai offers the launch permission modes, including Yolo, in session settings', () => {
+        expect([...getPermissionModesForFlavor('museai')]).toEqual([
+            'default', 'read-only', 'safe-yolo', 'yolo'
+        ])
+        expect(resolveHapiYoloPermissionMode('museai')).toBe('yolo')
+        expect(usesNativePermissionSelect('museai')).toBe(true)
+        expect(usesSharedPermissionModeState('museai')).toBe(true)
+        expect(isPermissionModeAllowedForFlavor('yolo', 'museai')).toBe(true)
     })
 
     test.each(UNREGISTERED)('%p is not a known flavor', (value) => {
@@ -356,12 +374,15 @@ describe('resolveNativeIdDedupIdentity', () => {
 
 describe('native id declaration table', () => {
     // The same native id on another machine is a separate conversation for
-    // machine-scoped flavors. Only gemini keeps one identity across machines.
+    // machine-scoped flavors. gemini and museai keep one identity across
+    // machines — gemini by design, museai because its ids are account-global
+    // (`sess-…`) rather than per-install.
     const TABLE = [
         ['agy', 'agySessionId', 'native-id', true, null, null, null, null],
         ['claude', 'claudeSessionId', 'native-id', true, 'claude', null, null, null],
         ['codex', 'codexSessionId', 'native-id', true, 'codex', 'codex', null, 'codex-runtime'],
         ['dsh', 'dshSessionId', 'confirmed-dsh', true, null, null, null, null],
+        ['museai', 'museaiSessionId', null, false, null, null, null, null],
         ['copilot', 'copilotSessionId', 'native-id', true, null, null, null, null],
         ['cursor', 'cursorSessionId', 'native-id', true, null, null, 'cursor', null],
         ['gemini', 'geminiSessionId', 'native-id', false, null, null, null, null],

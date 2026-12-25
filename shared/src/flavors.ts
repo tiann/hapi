@@ -13,6 +13,7 @@ export type NativeSessionIdField =
     | 'geminiSessionId'
     | 'grokSessionId'
     | 'kimiSessionId'
+    | 'museaiSessionId'
     | 'opencodeSessionId'
     | 'piSessionId'
 
@@ -432,6 +433,51 @@ const dsh = defineFlavor({
     steering: null,
 })
 
+const museai = defineFlavor({
+    label: 'Muse.ai',
+    supportsModelChange: false,
+    // The CLI writes a confirmed museaiConfirmedNativeId defensively, but no
+    // hub dedup resolver ever reads it (unlike confirmed-dsh's
+    // resolveConfirmedDshIdentity) — dedup was never built out for this
+    // flavor, so null here records fact, not a gap to fill later.
+    nativeIdDedupPolicy: null,
+    nativeSessionIdField: 'museaiSessionId',
+    nativeIdentityBinding: null,
+    nativeTranscriptImport: null,
+    nativeChatStore: null,
+    // museai-acp ids are account-global (`sess-…`), not per-install, so the
+    // same id on another machine is the same conversation — like gemini,
+    // unlike the other locally-launched ACP CLIs (agy/grok/kimi/pi/dsh).
+    machineScopedNativeId: false,
+    nativeIdRecoveryFromMessages: null,
+    // museai-acp never advertises `rewindToMessage` (no rewind-related code
+    // exists anywhere under cli/src/museai), so it carries the same
+    // no-special-handling defaults as every non-opencode, non-claude flavor.
+    rewindProtocol: 'native-rpc',
+    rewindHistoryRestore: null,
+    rewindStopPreparation: null,
+    // No forking feature exists anywhere under cli/src/museai.
+    archivedFork: null,
+    forkWhileRunning: null,
+    forkPreviewCut: null,
+    forkChild: null,
+    sessionListFork: null,
+    modelField: null,
+    settingsFields: [],
+    effort: null,
+    permissionReplyStyle: 'generic',
+    // Session permission mode drives HAPI auto-approval, including Yolo.
+    // museai-acp still raises ACP request_permission; HAPI bridges those
+    // prompts through AcpPermissionHandler and answers them from this mode.
+    permissionModes: ['default', 'read-only', 'safe-yolo', 'yolo'],
+    launchPermissionModes: null,
+    decisionToolNamePrefix: null,
+    ownPermissionFormState: false,
+    migratesYoloToggle: false,
+    creatable: true,
+    steering: null,
+})
+
 const copilot = defineFlavor({
     label: 'Copilot',
     supportsModelChange: true,
@@ -659,7 +705,7 @@ const pi = defineFlavor({
 
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
-    agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    agy, claude, codex, dsh, museai, copilot, cursor, gemini, grok, kimi, opencode, pi,
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors

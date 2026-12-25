@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
+import { MUSEAI_MODES } from './museaiModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
 import { githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
@@ -13,6 +14,7 @@ export const CopilotAgentModeSchema = z.union([
     z.enum(COPILOT_AGENT_MODES),
     z.literal('fleet').transform((): CopilotAgentMode => 'interactive'),
 ])
+export const MuseaiOperatingModeSchema = z.enum(MUSEAI_MODES)
 export const SessionEndReasonSchema = z.enum(['completed', 'terminated', 'error', 'handoff', 'cleared'])
 /** OpenCode-only durable operation. No native identity change or filesystem rewind. */
 export const OpenCodeRewindSchema = z.object({
@@ -276,6 +278,12 @@ export const MetadataSchema = z.object({
         machineId: z.string().min(1),
         sessionId: z.string().min(1)
     }).optional().catch(undefined),
+    // Native museai-acp ACP session id (session/load when persistence is on).
+    museaiSessionId: z.string().optional(),
+    museaiConfirmedNativeId: z.object({
+        machineId: z.string().min(1),
+        sessionId: z.string().min(1)
+    }).optional().catch(undefined),
     piResumeAttempt: z.object({
         state: z.enum(['resuming', 'terminating', 'quarantined']),
         machineId: z.string(),
@@ -356,6 +364,7 @@ export const MetadataSchema = z.object({
     opencodeClearOperation: OpencodeClearOperationSchema.optional(),
     preferredPermissionMode: PermissionModeSchema.optional(),
     preferredCopilotAgentMode: CopilotAgentModeSchema.optional(),
+    preferredMuseaiMode: MuseaiOperatingModeSchema.optional(),
     flavor: z.string().nullish(),
     // Launch mode, surfaced so the web can show the agent-terminal toggle only
     // for PTY sessions (a 'remote'/SDK session has no agent PTY to view).
@@ -748,7 +757,8 @@ export const SessionSchema = z.object({
     serviceTier: z.string().nullable().optional().default(null),
     permissionMode: PermissionModeSchema.optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
-    copilotAgentMode: CopilotAgentModeSchema.optional()
+    copilotAgentMode: CopilotAgentModeSchema.optional(),
+    museaiMode: MuseaiOperatingModeSchema.optional()
 })
 
 export type Session = z.infer<typeof SessionSchema>
@@ -908,6 +918,7 @@ export const SessionPatchSchema = z.object({
     permissionMode: PermissionModeSchema.optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
     copilotAgentMode: CopilotAgentModeSchema.optional(),
+    museaiMode: MuseaiOperatingModeSchema.optional(),
     backgroundTaskCount: z.number().optional(),
     backgroundTasks: z.array(BackgroundTaskSchema).optional(),
     // Hub-derived open-tool-work signal (see SessionSchema). Emitted by the

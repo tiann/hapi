@@ -294,6 +294,7 @@ describe('bootstrapExistingSession', () => {
             opencodeHistoryCheckpoint: checkpoint,
             opencodeForkPending: true,
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
+            preferredMuseaiMode: 'local_coding' as const,
             capabilities: {
                 terminal: true,
                 conversationHistory: { forkCurrent: true }
@@ -339,6 +340,7 @@ describe('bootstrapExistingSession', () => {
             opencodeHistoryCheckpoint: checkpoint,
             opencodeForkPending: true,
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
+            preferredMuseaiMode: 'local_coding',
             capabilities: {
                 terminal: true,
                 conversationHistory: { forkCurrent: true }
@@ -351,7 +353,8 @@ describe('bootstrapExistingSession', () => {
             codexSessionId: 'codex-thread-1',
             conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' },
             opencodeHistoryCheckpoint: checkpoint,
-            opencodeForkPending: true
+            opencodeForkPending: true,
+            preferredMuseaiMode: 'local_coding'
         }))
         expect(notifyRunnerSessionStartedMock).toHaveBeenCalledWith(
             'hapi-session-1',

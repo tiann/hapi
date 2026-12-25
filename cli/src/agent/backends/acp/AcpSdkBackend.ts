@@ -64,6 +64,11 @@ export type AcpSessionModelsMetadata = {
     currentModelId: string | null;
 };
 
+export type AcpSessionModeState = {
+    availableModeIds: string[];
+    currentModeId: string | null;
+};
+
 export type AcpSessionInfoUpdate = {
     sessionId: string | null;
     title: string | null;
@@ -160,6 +165,7 @@ export class AcpSdkBackend implements AgentBackend {
     private formElicitationHandler: ((request: FormElicitationRequest) => Promise<FormElicitationResponse>) | null = null;
     private readonly pendingElicitations = new Set<PendingElicitation>();
     private readonly sessionModelsMetadata = new Map<string, AcpSessionModelsMetadata>();
+    private readonly sessionModeState = new Map<string, AcpSessionModeState>();
     private readonly sessionConfigOptions = new Map<string, AcpConfigOptionDescriptor[]>();
     private readonly sessionInfoRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly initialAvailableCommands = new Map<string, AcpAvailableCommand>();
@@ -550,7 +556,7 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         this.setActiveSessionId(sessionId);
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, true);
         return sessionId;
     }
 
@@ -577,7 +583,7 @@ export class AcpSdkBackend implements AgentBackend {
         const loadedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = loadedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, true);
         return sessionId;
     }
 
@@ -620,7 +626,7 @@ export class AcpSdkBackend implements AgentBackend {
         const resumedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = resumedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, true);
         return sessionId;
     }
 
@@ -695,7 +701,7 @@ export class AcpSdkBackend implements AgentBackend {
             });
 
         if (usedConfigOption) {
-            this.captureSessionMetadata(sessionId, response);
+            this.captureSessionMetadata(sessionId, response, false);
         } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
             // OpenCode's set_model response only carries an opaque `_meta` block,
             // not `availableModels`/`currentModelId`. Optimistically update the
@@ -714,7 +720,7 @@ export class AcpSdkBackend implements AgentBackend {
         } else {
             // For other flavors (e.g. Gemini), if the response carries metadata,
             // capture it. Missing fields are silently ignored.
-            this.captureSessionMetadata(sessionId, response);
+            this.captureSessionMetadata(sessionId, response, false);
         }
     }
 
@@ -734,7 +740,7 @@ export class AcpSdkBackend implements AgentBackend {
             configId,
             value
         });
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, false);
     }
 
     /**
@@ -761,6 +767,18 @@ export class AcpSdkBackend implements AgentBackend {
      */
     getSessionModelsMetadata(sessionId: string): AcpSessionModelsMetadata | undefined {
         return this.sessionModelsMetadata.get(sessionId);
+    }
+
+    /**
+     * Returns the per-session mode state captured from session/new (or
+     * session/load, or session/resume). Separate from config options: some
+     * agents (museai-acp v0.2.1) report their current mode exclusively
+     * through the ACP-standard top-level `modes` block and never expose it
+     * as a config option at all. Returns undefined if the agent did not
+     * include the optional `modes` block in its response.
+     */
+    getSessionModeState(sessionId: string): AcpSessionModeState | undefined {
+        return this.sessionModeState.get(sessionId);
     }
 
     getThoughtLevelConfigOption(sessionId: string): AcpConfigOptionDescriptor | undefined {
@@ -2088,10 +2106,40 @@ export class AcpSdkBackend implements AgentBackend {
         return undefined;
     }
 
-    private captureSessionMetadata(sessionId: string, response: unknown): void {
+    private captureSessionMetadata(sessionId: string, response: unknown, isSessionEstablishment: boolean): void {
         this.captureSessionModelsMetadata(sessionId, response);
         this.captureSessionConfigOptions(sessionId, response);
+        this.captureSessionModeState(sessionId, response, isSessionEstablishment);
         this.captureAvailableCommands(sessionId, response);
+    }
+
+    private captureSessionModeState(sessionId: string, response: unknown, isSessionEstablishment: boolean): void {
+        if (!isObject(response)) return;
+        const modes = isObject(response.modes) ? response.modes : null;
+        if (!modes) {
+            // session/new, session/load, and session/resume are the only
+            // calls where the agent gets to state its mode authoritatively;
+            // a reload omitting the block (unlike museai-acp, which always
+            // includes it) must not leave an earlier establishment's stale
+            // entry in place for applyStoredOperatingMode to misread as
+            // this reload's own observation. Model-switch responses
+            // (set_model/set_config_option) never carry a modes block
+            // either, but have nothing to do with mode state at all —
+            // clearing on those would wipe a still-accurate cache for an
+            // unrelated RPC.
+            if (isSessionEstablishment) this.sessionModeState.delete(sessionId);
+            return;
+        }
+
+        const currentModeId = asString(modes.currentModeId) ?? null;
+        const availableModeIds = Array.isArray(modes.availableModes)
+            ? modes.availableModes
+                .filter((entry): entry is Record<string, unknown> => isObject(entry))
+                .map((entry) => asString(entry.id))
+                .filter((id): id is string => id !== undefined)
+            : [];
+
+        this.sessionModeState.set(sessionId, { availableModeIds, currentModeId });
     }
 
     private captureAvailableCommands(sessionId: string | null, source: unknown): void {

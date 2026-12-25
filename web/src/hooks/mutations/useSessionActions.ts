@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
+import type { CodexCollaborationMode, CopilotAgentMode, MuseaiOperatingMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
@@ -26,6 +26,7 @@ export function useSessionActions(
     setPermissionMode: (mode: PermissionMode) => Promise<void>
     setCollaborationMode: (mode: CodexCollaborationMode) => Promise<void>
     setCopilotAgentMode: (mode: CopilotAgentMode) => Promise<void>
+    setMuseaiMode: (mode: MuseaiOperatingMode) => Promise<void>
     setModel: (model: { provider: string; modelId: string } | string | null, options?: { effort: string | null }) => Promise<void>
     setModelReasoningEffort: (modelReasoningEffort: string | null) => Promise<void>
     setEffort: (effort: string | null) => Promise<void>
@@ -177,6 +178,19 @@ export function useSessionActions(
                 throw new Error('Agent mode is only supported for Copilot sessions')
             }
             await api.setCopilotAgentMode(sessionId, mode)
+        },
+        onSuccess: () => void invalidateSession(),
+    })
+
+    const museaiModeMutation = useMutation({
+        mutationFn: async (mode: MuseaiOperatingMode) => {
+            if (!api || !sessionId) {
+                throw new Error('Session unavailable')
+            }
+            if (agentFlavor !== 'museai') {
+                throw new Error('Muse.ai mode is only supported for Muse.ai sessions')
+            }
+            await api.setMuseaiMode(sessionId, mode)
         },
         onSuccess: () => void invalidateSession(),
     })
@@ -349,6 +363,7 @@ export function useSessionActions(
         setPermissionMode: permissionMutation.mutateAsync,
         setCollaborationMode: collaborationMutation.mutateAsync,
         setCopilotAgentMode: copilotAgentModeMutation.mutateAsync,
+        setMuseaiMode: museaiModeMutation.mutateAsync,
         setModel,
         setModelReasoningEffort: modelReasoningEffortMutation.mutateAsync,
         setEffort: effortMutation.mutateAsync,
@@ -369,6 +384,7 @@ export function useSessionActions(
             || permissionMutation.isPending
             || collaborationMutation.isPending
             || copilotAgentModeMutation.isPending
+            || museaiModeMutation.isPending
             // Without this the unblock dialog's confirm never disables, and a
             // double click writes two operator_unblock rows to the ledger.
             || blockedAckMutation.isPending
