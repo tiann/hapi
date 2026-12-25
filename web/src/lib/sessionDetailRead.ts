@@ -1,11 +1,14 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { Session, SessionPatch } from '@/types/api'
+import { isStaleThinkingSnapshot } from '@/lib/sessionPatch'
 
 // A fetch may begin with no detail cache, or with exactly the value a later
 // expiry reaffirms. Observe the wire event, not a change of cache identity.
-const keys = ['active', 'activeAt', 'thinking', 'thinkingAt', 'activeTurnStartedAt',
+const keys = ['active', 'activeAt', 'thinking', 'thinkingConfirmed', 'thinkingAt', 'thinkingRevision',
+    'hubGeneration', 'activeTurnStartedAt',
     'backgroundTaskCount', 'backgroundTasks', 'derivedToolWork'] as const
 type LivePatch = Partial<Pick<Session, typeof keys[number]>>
+type Revision = Pick<Session, 'thinkingRevision' | 'hubGeneration'>
 type Observer = (patch: LivePatch) => void
 const pending = new WeakMap<QueryClient, Map<string, Set<Observer>>>()
 
@@ -19,20 +22,32 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
     const observers = sessions.get(id) ?? new Set<Observer>()
     sessions.set(id, observers)
     // Bounded to one observation per field, even across a very slow request.
-    const seen = new Map<typeof keys[number], { at?: number; fields: LivePatch }>()
+    const seen = new Map<typeof keys[number], { at?: number; revision: Revision; fields: LivePatch }>()
+    let newest: Revision = {}
     const observe: Observer = patch => {
+        // A late snapshot can share its clock with newer events (#2710).
+        if (isStaleThinkingSnapshot(newest, patch)) return
+        const revision = { thinkingRevision: patch.thinkingRevision, hubGeneration: patch.hubGeneration }
+        if (patch.thinkingRevision !== undefined) newest = revision
         for (const key of keys) {
             const value = patch[key]
             if (value === undefined) continue
             const at = patch.activeAt
             const previous = seen.get(key)?.at
             if (at !== undefined && previous !== undefined && at < previous) continue
-            seen.set(key, { at, fields: { [key]: value } })
+            seen.set(key, { at, revision, fields: { [key]: value } })
         }
+    }
+    const readLatest = async () => {
+        const result = await read()
+        for (const [key, { revision }] of seen) {
+            if (isStaleThinkingSnapshot(result.session, revision)) seen.delete(key)
+        }
+        return result
     }
     observers.add(observe)
     try {
-        let result = await read()
+        let result = await readLatest()
         const live = seen.get('active')
         // Expiry and its preceding keepalive deliberately share the Hub clock.
         // Refetch *after* seeing both contradictory observations; the answer no
@@ -41,7 +56,7 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
             && observation.fields[key] !== result.session[key])
         if (unclockedConflict || (live && live.at === result.session.activeAt && live.fields.active !== result.session.active)) {
             seen.clear()
-            result = await read()
+            result = await readLatest()
         }
         if (!seen.size) return result
         const session = { ...result.session }

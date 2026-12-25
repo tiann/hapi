@@ -959,12 +959,10 @@ export function useSSE(options: {
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
                     const incoming = event.data
                     if (event.type === 'session-added' && !observeSessionMembership(queryClient, event.sessionId, incoming, cursor)) return
-                    const detailKey = queryKeys.session(event.sessionId)
-                    const cached = queryClient.getQueryData<SessionResponse>(detailKey)?.session
-                    const detail = mergeSessionDetailSnapshot(cached, incoming)
-                    // A detail fetch under way must not see the stale fields either.
-                    observeSessionDetail(queryClient, event.sessionId, detail)
-                    queryClient.setQueryData<SessionResponse>(detailKey, { session: detail })
+                    observeSessionDetail(queryClient, event.sessionId, incoming)
+                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({
+                        session: mergeSessionDetailSnapshot(previous?.session, incoming)
+                    }))
                     upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
                         queueScratchlistStatusInvalidation()

@@ -821,6 +821,40 @@ describe('full session snapshots that arrive late (#2710)', () => {
         unmount()
     })
 
+    const idle = {
+        thinking: false, thinkingConfirmed: true, thinkingRevision: 3,
+        hubGeneration: 'process-a', activeTurnStartedAt: null
+    }
+
+    it('does not let a late footer override a chat fetch that already has the next turn', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(idle)
+        const nextTurn = { thinking: true, thinkingConfirmed: false, thinkingRevision: 4, activeTurnStartedAt: 4_000 }
+        const response = { session: { ...chat(), ...nextTurn } }
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive(snapshot({ lastNotify: footer }))
+            expect(chat().lastNotify).toEqual(footer)
+            return response
+        })
+        expect(session).toMatchObject(nextTurn)
+        unmount()
+    })
+
+    it('still ignores a late snapshot after a chat fetch that saw the turn end', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive({ ...idle, activeAt: 3_000 })
+            return { session: captured }
+        })
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...idle, activeAt: 3_000, lastNotify: footer })
+        unmount()
+    })
+
     it.each([
         ['a newer revision', { thinkingRevision: 3 }],
         ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
