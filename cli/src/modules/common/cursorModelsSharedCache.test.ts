@@ -242,6 +242,38 @@ describe('cursorModelsSharedCache', () => {
         }
     });
 
+    test('dates the versions payload, not a stale unused sibling, for a versions-only launcher', () => {
+        const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-versions-only-stale-sibling-'));
+        try {
+            const shim = join(root, 'agent.cmd');
+            const payloadDir = join(root, 'versions', '2026.01.01-aaaaaaa');
+            mkdirSync(payloadDir, { recursive: true });
+            writeFileSync(join(payloadDir, 'node.exe'), 'node-real');
+            writeFileSync(join(payloadDir, 'index.js'), 'real-v1');
+            // A managed install switched to versions-only -- the launcher's
+            // own text never checks for a sibling payload at all -- but an
+            // unused node.exe/index.js from an earlier layout is still
+            // sitting directly beside the ps1.
+            writeFileSync(join(root, 'node.exe'), 'node-unused');
+            writeFileSync(join(root, 'index.js'), 'unused-v1');
+            writeFileSync(join(root, 'cursor-agent.ps1'), [
+                '$scriptPath = Split-Path -parent $MyInvocation.MyCommand.Definition',
+                '$versionDir = Get-ChildItem -Path "$scriptPath\\versions" -Directory',
+                '$nodePath = "$scriptPath\\versions\\$versionName\\node.exe"',
+                '& "$nodePath" "$scriptPath\\versions\\$versionName\\index.js" $args',
+                ''
+            ].join('\n'));
+            writeFileSync(
+                shim,
+                '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n'
+            );
+
+            expect(cursorExecutableIdentityFromResolvedPath(shim)?.realPath).toBe(join(payloadDir, 'index.js'));
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     test('refuses identity when a PowerShell launcher binds $scriptPath to another installation, even though usage matches the official pattern', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-ps1-unbound-scriptpath-'));
         try {
