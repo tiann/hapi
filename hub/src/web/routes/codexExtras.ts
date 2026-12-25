@@ -880,29 +880,38 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         engine?.assertSessionDeletable(source.sessionId)
         const appendedMessages: StoredMessage[] = []
         latestActivity = Math.max(latestActivity, source.updatedAt)
-        for (const message of source.storedMessages) {
-            const comparableKey = getComparableStoredMessageKey(message)
-            if (knownKeys.has(comparableKey)) {
-                continue
-            }
+        let scheduleChanged = false
+        try {
+            for (const message of source.storedMessages) {
+                const comparableKey = getComparableStoredMessageKey(message)
+                if (knownKeys.has(comparableKey)) {
+                    continue
+                }
 
-            const copied = options.store.messages.copyMessageToSession(canonical.sessionId, {
-                content: message.content,
-                createdAt: message.createdAt,
-                localId: message.localId,
-                invokedAt: message.invokedAt,
-                scheduledAt: message.scheduledAt,
-                // Arrival and delivery disposition belong to the original
-                // event, independent of the row-survival rules above: a
-                // LATER re-derivation (a rewind, a restart backfill) still
-                // reads this session's own merged transcript and needs its
-                // real hub-arrival time, not a copy-time restamp (#1717).
-                receivedAt: message.receivedAt,
-                agentDelivered: message.agentDelivered
-            })
-            knownKeys.add(comparableKey)
-            appendedMessages.push(copied)
-            latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
+                const copied = options.store.messages.copyMessageToSession(canonical.sessionId, {
+                    content: message.content,
+                    createdAt: message.createdAt,
+                    localId: message.localId,
+                    invokedAt: message.invokedAt,
+                    scheduledAt: message.scheduledAt,
+                    // Arrival and delivery disposition belong to the original
+                    // event, independent of the row-survival rules above: a
+                    // LATER re-derivation (a rewind, a restart backfill) still
+                    // reads this session's own merged transcript and needs its
+                    // real hub-arrival time, not a copy-time restamp (#1717).
+                    receivedAt: message.receivedAt,
+                    agentDelivered: message.agentDelivered
+                })
+                knownKeys.add(comparableKey)
+                appendedMessages.push(copied)
+                scheduleChanged ||= copied.scheduledAt != null && copied.invokedAt === null
+                latestActivity = Math.max(latestActivity, copied.invokedAt ?? copied.createdAt)
+            }
+        } finally {
+            // Copies are durable even if copying a later row or deleting the source fails.
+            if (scheduleChanged) {
+                engine?.handleRealtimeEvent({ type: 'session-schedule-updated', sessionId: canonical.sessionId })
+            }
         }
 
         // Transfer outliving jobs before CASCADE delete (store refuses running jobs).

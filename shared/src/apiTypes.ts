@@ -165,8 +165,15 @@ export type AuthResponse = {
     }
 }
 
-/** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
-export type SessionsResponse = { sessions: SessionSummary[]; serverTime?: number; hubGeneration?: string }
+export type SessionsResponse = {
+    sessions: SessionSummary[]
+    /** SSE position included in this snapshot's scheduled-message fields. */
+    sessionScheduleCursor?: string
+    /** Hub epoch milliseconds at response time, used to age job heartbeats. */
+    serverTime?: number
+    /** `hubGeneration`: see `SessionCache.hubGeneration` (#1717 cold-review round 29). */
+    hubGeneration?: string
+}
 export type ScratchlistSessionIdsResponse = { sessionIds: string[] }
 export type SessionContentMatch = {
     messageId: string
