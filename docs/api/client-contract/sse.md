@@ -163,7 +163,7 @@ Schema: `SyncEventSchema` in `shared/src/schemas.ts` (discriminated on `type`). 
 
 The most bug-prone part of the protocol. `session-updated.data` is either a **full `Session`** or a **`SessionPatch`** (`shared/src/schemas.ts`); reference implementation `applySessionDetailPatch` in `web/src/hooks/useSSE.ts`.
 
-1. **Full session** (validates against `SessionSchema` and `data.id === event.sessionId`): replace the cached session wholesale.
+1. **Full session** (validates against `SessionSchema` and `data.id === event.sessionId`): replace the cached session, unless the snapshot is stale. The two SSE connections have no shared ordering, so an older snapshot can arrive last. It is stale when its `thinkingRevision` is lower than the cached one and the `hubGeneration`s do not differ. A revision of 0 without a matching `hubGeneration` can come from a restarted hub, so it is not stale. From a stale snapshot, keep the cached `active`, `activeTurnStartedAt`, `thinking`, `thinkingConfirmed`, `thinkingAt`, `thinkingRevision`, `backgroundTaskCount`, `backgroundTasks` and `derivedToolWork`, take the later `activeAt`, and apply the rest. Reference implementation: `mergeSessionDetailSnapshot` in `web/src/lib/sessionPatch.ts`.
 2. **Patch** (validates against the strict `SessionPatchSchema` — unknown keys make it fail — and is non-empty): apply field-by-field as below.
 3. **Absent or unparseable `data`**: fall back to refetching the session detail and list over REST.
 
