@@ -36,6 +36,7 @@ fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
         "gemini" -> metadata.geminiSessionId
         "opencode" -> metadata.opencodeSessionId
         "grok" -> metadata.grokSessionId
+        "hermes" -> metadata.hermesSessionId
         "cursor" -> metadata.cursorSessionId
         "kimi" -> metadata.kimiSessionId
         "copilot" -> metadata.copilotSessionId

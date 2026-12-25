@@ -49,6 +49,7 @@ fun getPermissions(agentState: AgentState?): LinkedHashMap<String, PermissionEnt
                     id = id,
                     status = "pending",
                     createdAt = request.createdAt,
+                    approvalOptions = request.approvalOptions,
                     presence = ToolPermission.PENDING_KEYS,
                 ),
             )

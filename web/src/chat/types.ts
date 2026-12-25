@@ -1,3 +1,4 @@
+import type { AgentStateRequest } from '@hapi/protocol/types'
 import type { AttachmentMetadata, MessageStatus } from '@/types/api'
 import type { ThreadGoal } from '@/types/api'
 import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork'
@@ -202,6 +203,7 @@ export type NormalizedMessage = ({
 
 export type ToolPermission = {
     id: string
+    approvalOptions?: AgentStateRequest['approvalOptions']
     status: 'pending' | 'approved' | 'denied' | 'canceled' | 'resolved'
     reason?: string
     mode?: string

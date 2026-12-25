@@ -110,7 +110,8 @@ func getPermissions(_ agentState: AgentState?) -> PermissionMap {
                     id: id,
                     status: .pending,
                     createdAt: request.createdAt,
-                    presentKeys: [.createdAt]
+                    presentKeys: [.createdAt],
+                    approvalOptions: request.approvalOptions
                 )
             ))
         }

@@ -1,7 +1,7 @@
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { AgentState } from '@/api/types'
 import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agent/types'
-import type { PermissionMode } from '@hapi/protocol/types'
+import type { AgentStateRequest, PermissionMode } from '@hapi/protocol/types'
 import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
@@ -32,6 +32,14 @@ function pickOptionId(request: PermissionRequest, preferredKinds: string[]): str
         if (match) return match.optionId
     }
     return request.options[0]?.optionId ?? null
+}
+
+function approvalOptionsFor(request: PermissionRequest) {
+    const options: NonNullable<AgentStateRequest['approvalOptions']> = []
+    if (request.options.some(option => option.kind === 'allow_once')) options.push('approved')
+    if (request.options.some(option => option.kind === 'allow_always')) options.push('approved_for_session')
+    if (request.options.some(option => option.kind === 'reject_once' || option.kind === 'reject_always')) options.push('denied')
+    return options
 }
 
 function mapDecisionToOutcome(
@@ -106,6 +114,8 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             // A long-lived agent process outlives mode switches, so automatic
             // approvals must not leave standing grants behind.
             autoApproveOnce?: boolean
+            strictApprovalOptions?: boolean
+            abortPrompt?: () => Promise<void>
             // Questions need the user's answer in every mode.
             requiresUser?: (request: PermissionRequest) => boolean
             // Called when a request starts waiting for the user; the returned
@@ -163,7 +173,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
-        }, request.toolCallId)
+        }, request.toolCallId, this.options.strictApprovalOptions ? { approvalOptions: approvalOptionsFor(request) } : undefined)
         logger.debug(`[ACP] Permission request queued for ${toolName} (${request.id})`)
     }
 
@@ -202,6 +212,16 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         })
     }
 
+    protected onResponseReceived(response: PermissionResponseMessage): void {
+        if (!this.options.strictApprovalOptions) return
+        const request = this.pendingBackendRequests.get(response.id)
+        if (!request) return
+        const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
+        if (decision !== 'abort' && !approvalOptionsFor(request).includes(decision)) {
+            throw new Error('The agent did not offer this permission option')
+        }
+    }
+
     protected async handlePermissionResponse(
         response: PermissionResponseMessage,
         pending: PendingPermissionRequest<void>
@@ -224,12 +244,15 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         this.pendingBackendRequests.delete(response.id)
         const decision = response.decision ?? (response.approved ? 'approved' : 'denied')
 
-        if (decision === 'abort' && request) {
+        const abortPrompt = decision === 'abort' ? this.options.abortPrompt : undefined
+        if (decision === 'abort' && request && !abortPrompt) {
             this.options.onCancelIssued?.()
             await this.backend.cancelPrompt(request.sessionId)
         }
         if (request) {
-            await this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
+            const answer = this.backend.respondToPermission(request.sessionId, request, mapDecisionToOutcome(request, decision))
+            if (abortPrompt) await Promise.all([answer, abortPrompt()])
+            else await answer
         }
         this.endUserWait(response.id)
         pending.resolve()

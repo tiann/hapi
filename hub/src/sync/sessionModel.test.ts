@@ -1601,6 +1601,59 @@ describe('session model', () => {
         }
     })
 
+    it('recovers a claimed Hermes prompt stuck in dispatching after a lost messages-consumed ack on reconnect', () => {
+        const store = new Store(':memory:')
+        const webEvents: SyncEvent[] = []
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const session = engine.getOrCreateSession(
+            'session-hermes-lost-ack',
+            { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'hermes' },
+            null,
+            'default'
+        )
+        const socket = {
+            handshake: { auth: { sessionId: session.id } },
+            handlers: new Map<string, (payload: unknown, ack?: (response: unknown) => void) => void>(),
+            on(event: string, handler: (payload: unknown, ack?: (response: unknown) => void) => void) {
+                this.handlers.set(event, handler)
+            }
+        }
+        registerSessionHandlers(socket as never, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default')! }),
+            emitAccessError: () => {},
+            onWebappEvent: (event) => webEvents.push(event)
+        })
+
+        store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'local-hermes-1')
+        const claimId = crypto.randomUUID()
+        const claimAck: unknown[] = []
+        socket.handlers.get('messages-steer-state')?.(
+            { sid: session.id, localIds: ['local-hermes-1'], state: 'dispatching', claimId },
+            (response) => claimAck.push(response)
+        )
+        expect(claimAck).toEqual([{ ok: true }])
+        expect(store.messages.lookupQueuedMessage(session.id, 'local-hermes-1').status).toBe('dispatching')
+
+        // Simulate lost messages-consumed followed by same CLI reconnecting and replaying the receipt.
+        const replayAcks: unknown[] = []
+        socket.handlers.get('messages-consumed')?.(
+            { sid: session.id, localIds: ['local-hermes-1'], claimId },
+            (response) => replayAcks.push(response)
+        )
+        socket.handlers.get('messages-consumed')?.(
+            { sid: session.id, localIds: ['local-hermes-1'], claimId },
+            (response) => replayAcks.push(response)
+        )
+
+        expect(replayAcks).toEqual([{ ok: true }, { ok: true }])
+        expect(store.messages.lookupQueuedMessage(session.id, 'local-hermes-1').status).toBe('invoked')
+        expect(webEvents.filter((event) => event.type === 'messages-consumed')).toHaveLength(1)
+        engine.stop()
+        store.close()
+    })
+
     it('does not report session activity for CLI tool messages', () => {
         const store = new Store(':memory:')
         const events: SyncEvent[] = []
@@ -2746,6 +2799,57 @@ describe('session model', () => {
         } finally {
             engine.stop()
         }
+    })
+
+    it('waits for a fresh native ready signal when resuming a Hermes session', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('hermes-resume', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'hermes', hermesSessionId: 'native'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, { status: 'running' }, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: session.id, time: Date.now() })
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionReady = async () => 'ended'
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({
+                type: 'error', code: 'resume_failed', message: expect.stringContaining('Hermes')
+            })
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            ;(engine as any).waitForSessionReady = async () => 'timeout'
+            const stops: string[] = []
+            ;(engine as any).rpcGateway.stopRunnerSession = async (_machineId: string, id: string) => {
+                stops.push(id)
+                return 'still_alive'
+            }
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(await engine.resumeSession(session.id, 'default')).toMatchObject({ type: 'error', code: 'resume_failed' })
+            expect(stops).toEqual([session.id])
+            engine.handleSessionReady({ sid: session.id, time: Date.now() })
+            expect(await engine.reopenSession(session.id, 'default')).toMatchObject({ type: 'success', resumed: false })
+        } finally { engine.stop() }
+    })
+
+    it('keeps Hermes prompts with a lost consumption ACK out of replay while preserving unsent input', () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('hermes-ack', {
+                path: '/tmp/project', host: 'localhost', flavor: 'hermes'
+            }, null, 'default')
+            for (const localId of ['sent', 'waiting']) {
+                store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: localId } }, localId)
+            }
+            expect(store.recordSteerDeliveryState(session.id, ['sent'], 'dispatching', 'default')).toBe(true)
+            engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+            expect(store.messages.lookupQueuedMessage(session.id, 'sent').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(session.id).map(row => row.localId)).toEqual(['waiting'])
+        } finally { engine.stop() }
     })
 
     it('reopens Pi in place only after native-ready, preserving its id and history', async () => {
@@ -4517,6 +4621,23 @@ describe('session model', () => {
                 store.close()
             })
         }
+
+        it('merges duplicate Hermes conversations only on their owning runner', async () => {
+            const store = new Store(':memory:')
+            const cache = new SessionCache(store, createPublisher([]))
+            const create = (tag: string, machineId: string) => cache.getOrCreateSession(tag, {
+                path: '/tmp/project', host: machineId, machineId, flavor: 'hermes', hermesSessionId: 'native-id'
+            }, null, 'default')
+            const first = create('first', 'machine-1')
+            const duplicate = create('duplicate', 'machine-1')
+            const other = create('other', 'machine-2')
+
+            await cache.deduplicateByAgentSessionId(duplicate.id)
+
+            expect([first, duplicate].filter(row => cache.getSession(row.id))).toHaveLength(1)
+            expect(cache.getSession(other.id)).toBeDefined()
+            store.close()
+        })
 
         it('runs a dedup pass whose machine and native id would join into an in-flight key', async () => {
             const store = new Store(':memory:')

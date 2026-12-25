@@ -1,5 +1,5 @@
 import type { AgentState } from "@/api/types";
-import type { PermissionMode } from "@hapi/protocol/types";
+import type { AgentStateRequest, PermissionMode } from "@hapi/protocol/types";
 import { isHapiDisplayLinksToolName } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
@@ -272,7 +272,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         input: unknown,
         handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void },
         toolCallId?: string,
-        options: { inputInTranscript?: boolean } = {}
+        options: { inputInTranscript?: boolean; approvalOptions?: AgentStateRequest['approvalOptions'] } = {}
     ): void {
         this.pendingRequests.set(id, { ...handlers, toolName, input });
         this.onRequestRegistered(id, toolName, input);
@@ -283,6 +283,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
                 [id]: {
                     tool: toolName,
                     ...(toolCallId ? { toolCallId } : {}),
+                    ...(options.approvalOptions ? { approvalOptions: options.approvalOptions } : {}),
                     arguments: input,
                     ...(options.inputInTranscript ? { inputInTranscript: true } : {}),
                     createdAt: Date.now()

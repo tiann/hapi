@@ -55,7 +55,7 @@ describe('flavor registry', () => {
     // The agent selectors list flavors in this order.
     test('AGENT_FLAVORS keeps its order', () => {
         expect([...AGENT_FLAVORS]).toEqual([
-            'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
+            'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'hermes', 'kimi', 'opencode', 'pi'
         ])
     })
 
@@ -97,6 +97,7 @@ describe('auto-approve mode', () => {
         ['agy', 'always-proceed'],
         ['claude', 'bypassPermissions'],
         ['codex', 'yolo'],
+        ['hermes', 'yolo'],
     ] as const)('%s uses %s, the only auto-approve mode in its list', (flavor, mode) => {
         expect(resolveHapiYoloPermissionMode(flavor)).toBe(mode)
     })
@@ -366,6 +367,7 @@ describe('native id declaration table', () => {
         ['cursor', 'cursorSessionId', 'native-id', true, null, null, 'cursor', null],
         ['gemini', 'geminiSessionId', 'native-id', false, null, null, null, null],
         ['grok', 'grokSessionId', 'native-id', true, null, null, null, null],
+        ['hermes', 'hermesSessionId', 'native-id', true, null, null, null, null],
         ['kimi', 'kimiSessionId', null, true, null, null, null, null],
         ['opencode', 'opencodeSessionId', 'native-id', true, null, null, null, null],
         ['pi', 'piSessionId', 'native-id', true, null, 'pi', null, null],

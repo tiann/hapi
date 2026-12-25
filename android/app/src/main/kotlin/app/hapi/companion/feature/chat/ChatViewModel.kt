@@ -628,6 +628,8 @@ class ChatViewModel(
 
     private val cursorChatStoreProbe = MutableStateFlow<CursorChatStoreProbe>(CursorChatStoreProbe.Idle)
     private var cursorProbeJob: Job? = null
+    private var slashObserverJob: Job? = null
+    private var slashLoadJob: Job? = null
     private var cursorMachineProbeJob: Job? = null
 
     /**
@@ -886,9 +888,9 @@ class ChatViewModel(
 
     private sealed interface SlashFetch {
         data object Idle : SlashFetch
-        data object Loading : SlashFetch
-        data class Loaded(val commands: List<SlashCommand>) : SlashFetch
-        data object Failed : SlashFetch
+        data class Loading(val revision: String?) : SlashFetch
+        data class Loaded(val commands: List<SlashCommand>, val revision: String?) : SlashFetch
+        data class Failed(val revision: String?) : SlashFetch
     }
 
     private val slashFetch = MutableStateFlow<SlashFetch>(SlashFetch.Idle)
@@ -1076,7 +1078,7 @@ class ChatViewModel(
         .filterNotNull()
         .flatMapLatest { store ->
             combine(store.state, queuedOpPending, sessionStateFlow()) { window, opPending, session ->
-                buildQueuedRows(window, opPending, session.thinking)
+                buildQueuedRows(window, opPending, session)
             }
         }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -1160,7 +1162,8 @@ class ChatViewModel(
         sessionStore.sessionDetail(sessionId),
     ) { draft, fetch, detail ->
         val query = SlashCommands.queryOf(draft.text) ?: return@combine emptyList()
-        val fetched = (fetch as? SlashFetch.Loaded)?.commands
+        val fetched = (fetch as? SlashFetch.Loaded)
+            ?.takeIf { it.revision == detail?.metadata?.hermesCatalogRevision }?.commands
         SlashCommands.filter(SlashCommands.merge(detail?.metadata?.slashCommands, fetched), query)
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -1367,6 +1370,17 @@ class ChatViewModel(
                 .collect { applicable -> if (applicable) runCursorChatStoreProbe() }
         }
 
+        // Refetch immediately when Hermes replaces its catalog while the slash menu is open.
+        slashObserverJob = scope.launch {
+            combine(
+                composerDraft.map { SlashCommands.queryOf(it.text) != null }.distinctUntilChanged(),
+                sessionStore.sessionDetail(sessionId).map { it?.metadata?.hermesCatalogRevision }.distinctUntilChanged(),
+            ) { inSlashMode, revision -> inSlashMode to revision }
+                .collect { (inSlashMode, revision) ->
+                    if (inSlashMode) loadSlashCommands(revision)
+                }
+        }
+
         // …and a probe that failed while the session's machine was stopped
         // (hub 503 no_machine_online) is transient: whenever applicability or
         // the machine's online state (re)emits with the machine online and the
@@ -1407,6 +1421,10 @@ class ChatViewModel(
         initJob?.cancel()
         cursorProbeJob?.cancel()
         cursorProbeJob = null
+        slashObserverJob?.cancel()
+        slashObserverJob = null
+        slashLoadJob?.cancel()
+        slashLoadJob = null
         cursorMachineProbeJob?.cancel()
         cursorMachineProbeJob = null
         // A new open re-probes (web staleTime 5s): never carry a settled
@@ -2187,18 +2205,29 @@ class ChatViewModel(
      * retries on the next `/`). RPC failure is silent — the metadata names
      * still populate the menu, like the web's builtin fallback.
      */
-    private fun loadSlashCommands() {
-        if (slashFetch.value is SlashFetch.Loading || slashFetch.value is SlashFetch.Loaded) return
-        slashFetch.value = SlashFetch.Loading
-        scope.launch {
-            slashFetch.value = try {
+    private fun loadSlashCommands(revision: String? = currentDetail()?.metadata?.hermesCatalogRevision) {
+        val fetch = slashFetch.value
+        if ((fetch is SlashFetch.Loading && fetch.revision == revision) ||
+            (fetch is SlashFetch.Loaded && fetch.revision == revision)
+        ) return
+        slashLoadJob?.cancel()
+        slashFetch.value = SlashFetch.Loading(revision)
+        slashLoadJob = scope.launch {
+            val next = try {
                 val response = api.getSlashCommands(sessionId)
                 val commands = response.commands
-                if (response.success && commands != null) SlashFetch.Loaded(commands) else SlashFetch.Failed
+                if (response.success && commands != null) {
+                    SlashFetch.Loaded(commands, revision)
+                } else {
+                    SlashFetch.Failed(revision)
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Exception) {
-                SlashFetch.Failed
+                SlashFetch.Failed(revision)
+            }
+            if (currentDetail()?.metadata?.hermesCatalogRevision == revision) {
+                slashFetch.value = next
             }
         }
     }
@@ -2971,7 +3000,7 @@ class ChatViewModel(
     private fun buildQueuedRows(
         window: MessageWindowState,
         opPending: Boolean,
-        thinking: Boolean,
+        session: SessionLiveState,
     ): List<QueuedRowUi> {
         val queued = window.messages.filter { it.isQueuedForInvocation }
         // Web `sortQueuedMessages`: immediate first (submission order), then
@@ -2980,10 +3009,14 @@ class ChatViewModel(
             compareBy<WindowMessage> { it.wire.scheduledAt != null }
                 .thenBy { it.wire.scheduledAt ?: it.createdAt },
         )
+        val deliveryActive = session.active && (session.thinking || currentFlavor() == "hermes")
         return sorted.map { row ->
             val preview = queuedPreview(row)
             val hasServerEcho = row.localId == null || row.id != row.localId
-            val canAct = hasServerEcho && !opPending
+            val dispatching = row.status == MessageStatus.Dispatching
+            val pending = dispatching && deliveryActive
+            val indeterminate = row.status == MessageStatus.Indeterminate || (dispatching && !pending)
+            val canAct = hasServerEcho && !opPending && !pending
             QueuedRowUi(
                 id = row.id,
                 localId = row.localId,
@@ -2991,9 +3024,8 @@ class ChatViewModel(
                 attachmentNames = preview.attachmentNames,
                 scheduledAt = row.wire.scheduledAt,
                 canAct = canAct,
-                canSteer = canAct && thinking && row.wire.scheduledAt == null
-                    && row.status != MessageStatus.Indeterminate,
-                indeterminate = row.status == MessageStatus.Indeterminate,
+                canSteer = canAct && session.thinking && row.wire.scheduledAt == null && !indeterminate,
+                indeterminate = indeterminate,
             )
         }
     }

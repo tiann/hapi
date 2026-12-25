@@ -251,6 +251,11 @@ export class ApiSessionClient extends EventEmitter {
     private agentStateLock = new AsyncLock()
     private metadataLock = new AsyncLock()
     private state: ApiSessionClientState
+    private readonly receiptRetries = new AbortController()
+    private readonly pendingConsumptionReceipts = new Map<string, {
+        promise: Promise<{ ok: boolean } | null>
+        wake: () => void
+    }>()
     private readonly materializer?: ApiSessionClientOptions['materialize']
     private readonly onMaterialized?: ApiSessionClientOptions['onMaterialized']
     private materializationTask: Promise<boolean> | null = null
@@ -315,6 +320,9 @@ export class ApiSessionClient extends EventEmitter {
             this.emit('connection-start')
             this.awaitingMaterializedConnection = false
             this.rpcHandlerManager.onSocketConnect(this.socket)
+            for (const pending of this.pendingConsumptionReceipts.values()) {
+                pending.wake()
+            }
             const isReconnect = this.hasConnectedOnce
             if (isReconnect) {
                 this.needsBackfill = true
@@ -1436,8 +1444,8 @@ if (isReconnect) {
 
     emitMessagesConsumed(
         localIds: string[],
-        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean }
-    ): void {
+        options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean; maintenance?: boolean; claimId?: string }
+    ): Promise<{ ok: boolean } | null> | void {
         if (localIds.length === 0) return
         // `clearQueuedThinkingGrace` is an opt-in signal for the hub to drop
         // the 15s queued-thinking grace immediately. Only synchronous handlers
@@ -1448,13 +1456,7 @@ if (isReconnect) {
         // `maintenance` is a separate axis from the grace: it says this
         // acknowledgement consumed a COMMAND rather than delivering a prompt,
         // so the hub must not read it as an answer to a blocked report (#1717).
-        const payload: {
-            sid: string
-            localIds: string[]
-            clearQueuedThinkingGrace?: boolean
-            steered?: boolean
-            maintenance?: boolean
-        } = {
+        const payload: Parameters<ClientToServerEvents['messages-consumed']>[0] = {
             sid: this.sessionId,
             localIds
         }
@@ -1467,23 +1469,92 @@ if (isReconnect) {
         if (options?.maintenance) {
             payload.maintenance = true
         }
+        if (options?.claimId) {
+            const claimId = options.claimId
+            const existing = this.pendingConsumptionReceipts.get(claimId)
+            if (existing) {
+                existing.wake()
+                return existing.promise
+            }
+            payload.claimId = claimId
+            let wakeWaiter: (() => void) | null = null
+            const wake = () => { wakeWaiter?.() }
+            const waitForRetry = (delayMs: number) => new Promise<void>((resolve) => {
+                if (this.receiptRetries.signal.aborted) {
+                    resolve()
+                    return
+                }
+                const finish = () => {
+                    clearTimeout(timer)
+                    this.receiptRetries.signal.removeEventListener('abort', finish)
+                    if (wakeWaiter === finish) wakeWaiter = null
+                    resolve()
+                }
+                wakeWaiter = finish
+                const timer = setTimeout(finish, delayMs)
+                timer.unref?.()
+                this.receiptRetries.signal.addEventListener('abort', finish, { once: true })
+            })
+            const promise = (async (): Promise<{ ok: boolean } | null> => {
+                let attempt = 0
+                try {
+                    while (!this.receiptRetries.signal.aborted) {
+                        try {
+                            if (!this.socket.connected) {
+                                throw new Error('Waiting for hub connection')
+                            }
+                            const ack = await this.socket.timeout(1500).emitWithAck('messages-consumed', payload)
+                            if (ack && typeof ack.ok === 'boolean') {
+                                if (!ack.ok) {
+                                    logger.warn('[API] Hub rejected consumption receipt')
+                                }
+                                return { ok: ack.ok }
+                            }
+                            throw new Error('Missing consumption receipt acknowledgement')
+                        } catch (error) {
+                            if (this.receiptRetries.signal.aborted) return null
+                            attempt++
+                            const delayMs = Math.min(500 * Math.pow(2, attempt - 1), 5000)
+                            logger.debug('[API] Retrying consumption receipt', { attempt, delayMs, error })
+                            await waitForRetry(delayMs)
+                        }
+                    }
+                    return null
+                } finally {
+                    this.pendingConsumptionReceipts.delete(claimId)
+                }
+            })()
+            this.pendingConsumptionReceipts.set(claimId, { promise, wake })
+            return promise
+        }
         this.emitOrQueue(() => this.socket.emit('messages-consumed', payload))
     }
 
     /** Persist the durable pre-dispatch/restore state with a hub ACK. */
     async setSteerDeliveryState(localIds: string[], state: 'queued' | 'dispatching'): Promise<boolean> {
-        if (localIds.length === 0 || this.state !== 'active') return false
+        return (await this.setMessageDeliveryState(localIds, state))?.ok === true
+    }
+
+    async setMessageDeliveryState(
+        localIds: string[], state: 'queued' | 'dispatching', claimId?: string
+    ): Promise<{ ok: boolean; queuedLocalIds?: string[] } | null> {
+        if (localIds.length === 0 || this.state !== 'active' || (claimId && !this.socket.connected)) return null
         try {
-            const response = await this.socket.timeout(5_000).emitWithAck('messages-steer-state', {
+            return await this.socket.timeout(claimId ? 1500 : 5_000).emitWithAck('messages-steer-state', {
                 sid: this.sessionId,
                 localIds,
-                state
+                state,
+                ...(claimId ? { claimId } : {})
             })
-            return response?.ok === true
         } catch (error) {
-            logger.debug('[API] Failed to persist steer delivery state', error)
-            return false
+            logger.debug('[API] Failed to persist message delivery state', error)
+            return null
         }
+    }
+
+    emitMessagesNotDispatched(localIds: string[], action: 'cancel' | 'hold', claimId?: string): void {
+        if (localIds.length === 0) return
+        this.emitOrQueue(() => this.socket.emit('messages-not-dispatched', { sid: this.sessionId, localIds, action, claimId }))
     }
 
     /** Persist a steer whose transport completed ambiguously; no consumed ACK. */
@@ -1823,6 +1894,7 @@ if (isReconnect) {
             return
         }
         this.state = 'closed'
+        this.receiptRetries.abort()
         this.materializationAbortController?.abort()
         this.materializationAbortController = null
         this.materializationRetryAbortController?.abort()

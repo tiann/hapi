@@ -166,6 +166,18 @@ const RESUME_FLAVORS = {
             })
         }
     },
+    hermes: {
+        policy: HANDOFF,
+        launch: async (target, mode) => {
+            const { runHermes } = await import('@/hermes/runHermes')
+            await runHermes({
+                ...baseFields(target),
+                startingMode: 'remote',
+                permissionMode: storedMode(Flavors.hermes, mode),
+                model: target.model ?? undefined
+            })
+        }
+    },
     opencode: {
         policy: HANDOFF,
         launch: async (target, mode) => {

@@ -124,6 +124,7 @@ export function addImportedMessage(
     })()
 }
 function toStoredMessage(row: DbMessageRow): StoredMessage {
+    const state = row.delivery_state?.split(':', 1)[0]
     return {
         id: row.id,
         sessionId: row.session_id,
@@ -137,8 +138,8 @@ function toStoredMessage(row: DbMessageRow): StoredMessage {
         receivedAt: row.received_at ?? null,
         agentDelivered: row.agent_delivered ?? null,
         scheduledAt: row.scheduled_at ?? null,
-        ...(row.delivery_state && row.delivery_state !== 'queued' ? { deliveryState: 'indeterminate' as const } : {}),
-        ...(row.delivery_state === 'dispatching' ? { deliveryPending: true as const } : {})
+        ...(state === 'dispatching' || state === 'indeterminate' ? { deliveryState: 'indeterminate' as const } : {}),
+        ...(state === 'dispatching' ? { deliveryPending: true as const } : {})
     }
 }
 
@@ -1453,7 +1454,7 @@ export function getLocalMessageStates(
         localId: row.local_id,
         invokedAt: row.invoked_at,
         ...(row.delivery_state && row.delivery_state !== 'queued'
-            ? { deliveryState: row.delivery_state }
+            ? { deliveryState: row.delivery_state.split(':', 1)[0] }
             : {})
     }))
 }
@@ -1690,6 +1691,7 @@ export type LookupQueuedMessageResult =
     | { status: 'absent' }
     | { status: 'invoked'; message: StoredMessage }
     | { status: 'queued'; localId: string | null; resolvedId: string; scheduledAt: number | null }
+    | { status: 'held'; localId: string | null; resolvedId: string; scheduledAt: number | null }
     | { status: 'dispatching'; localId: string | null; resolvedId: string; scheduledAt: number | null }
     | { status: 'indeterminate'; localId: string | null; resolvedId: string; scheduledAt: number | null }
 
@@ -1721,10 +1723,14 @@ export function lookupQueuedMessage(
         return { status: 'invoked' as const, message: toStoredMessage(row) }
     }
 
-    if (row.delivery_state === 'dispatching') {
+    if (row.delivery_state === 'held') {
+        return { status: 'held', localId: row.local_id, resolvedId: row.id, scheduledAt: row.scheduled_at }
+    }
+    const deliveryState = row.delivery_state?.split(':', 1)[0]
+    if (deliveryState === 'dispatching') {
         return { status: 'dispatching' as const, localId: row.local_id, resolvedId: row.id, scheduledAt: row.scheduled_at }
     }
-    if (row.delivery_state === 'indeterminate') {
+    if (deliveryState === 'indeterminate') {
         return { status: 'indeterminate' as const, localId: row.local_id, resolvedId: row.id, scheduledAt: row.scheduled_at }
     }
 
@@ -1749,7 +1755,7 @@ export function claimIndeterminateMessage(
             WHERE session_id = ?
               AND (id = ? OR local_id = ?)
               AND invoked_at IS NULL
-              AND delivery_state = 'indeterminate'
+              AND (delivery_state = 'indeterminate' OR delivery_state GLOB 'indeterminate:*')
         `).run(sessionId, messageId, messageId)
         if (claimed.changes === 0) return null
         const updated = prepareCached(db, `
@@ -1864,7 +1870,8 @@ export function setMessagesDeliveryState(
     db: Database,
     sessionId: string,
     localIds: string[],
-    state: SteerDeliveryState
+    state: SteerDeliveryState,
+    options?: { releaseClaim?: boolean }
 ): number {
     if (localIds.length === 0) return 0
     const placeholders = localIds.map(() => '?').join(', ')
@@ -1879,15 +1886,15 @@ export function setMessagesDeliveryState(
          WHERE session_id = ?
            AND local_id IN (${placeholders})
            AND invoked_at IS NULL
-           AND delivery_state IN (${fromStates})`
+           AND (delivery_state IN (${fromStates})${options?.releaseClaim ? " OR delivery_state GLOB 'dispatching:*'" : ''})`
     ).run(state, sessionId, ...localIds).changes
 }
 
 /** Release confirmation-only state when the owning OpenCode worker ends or is replaced. */
 export function markDispatchingMessagesIndeterminate(db: Database, sessionId: string): string[] {
     const rows = prepareCached(db, `
-        UPDATE messages SET delivery_state = 'indeterminate'
-        WHERE session_id = ? AND delivery_state = 'dispatching'
+        UPDATE messages SET delivery_state = replace(delivery_state, 'dispatching', 'indeterminate')
+        WHERE session_id = ? AND (delivery_state = 'dispatching' OR delivery_state GLOB 'dispatching:*')
           AND invoked_at IS NULL AND local_id IS NOT NULL
         RETURNING local_id
     `).all(sessionId) as Array<{ local_id: string }>
@@ -1900,7 +1907,7 @@ export function markMessagesIndeterminate(
     sessionId: string,
     localIds: string[]
 ): number {
-    return setMessagesDeliveryState(db, sessionId, localIds, 'indeterminate')
+    return setMessagesDeliveryState(db, sessionId, localIds, 'indeterminate', { releaseClaim: true })
 }
 
 /** Settle immediate queued rows on an archived clear source without touching

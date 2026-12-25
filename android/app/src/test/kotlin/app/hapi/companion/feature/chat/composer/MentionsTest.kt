@@ -523,9 +523,10 @@ class MentionsTest {
     }
 
     /** List-row metadata as the hub projects it from a row holding [nativeId] in its flavor's field. */
-    private fun peerMetadata(flavor: String, nativeId: String): SessionSummaryMetadata? {
-        val base = SessionMetadata(path = "/w/x", host = "h", name = "Dedup peer", flavor = flavor, machineId = "m1")
+    private fun peerMetadata(flavor: String, nativeId: String, machineId: String = "m1", name: String = "Dedup peer"): SessionSummaryMetadata? {
+        val base = SessionMetadata(path = "/w/x", host = "h", name = name, flavor = flavor, machineId = machineId)
         val full = when (flavor) {
+            "hermes" -> base.copy(hermesSessionId = nativeId)
             "kimi" -> base.copy(kimiSessionId = nativeId)
             else -> base.copy(claudeSessionId = nativeId)
         }
@@ -542,6 +543,15 @@ class MentionsTest {
         val hits = Mentions.matchSessionsForMention(pool, "dedup")
         // One representative per agent thread: active wins over newer-but-idle.
         assertEquals(listOf("active-representative", "other-thread"), hits.map { it.id })
+    }
+
+    @Test
+    fun `Hermes mentions keep copied native sessions searchable by machine`() {
+        val pool = listOf("one", "two").map { machine ->
+            makeSession(id = machine, metadata = peerMetadata("hermes", "shared", machineId = machine, name = "Peer $machine"))
+        }
+        assertEquals(listOf("two"), Mentions.matchSessionsForMention(pool, "Peer two").map { it.id })
+        assertEquals(2, Mentions.matchSessionsForMention(pool, "Peer").size)
     }
 
     @Test

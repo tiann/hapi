@@ -121,6 +121,7 @@ sealed interface SyncEvent {
         override val namespace: String? = null,
         val sessionId: String,
         val localIds: List<String>,
+        val dispatching: Boolean = false,
     ) : SyncEvent
 
     @Serializable

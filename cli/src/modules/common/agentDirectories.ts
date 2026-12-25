@@ -119,6 +119,17 @@ const AGENT_DIRECTORIES = {
         projectCommandsDirSegments: ['.grok', 'commands'],
         supportsCommandPlugins: false,
     },
+    hermes: {
+        // Hermes resolves its home from $HERMES_HOME, then ~/.hermes.
+        configDirEnvVar: 'HERMES_HOME',
+        configDirSegments: ['.hermes'],
+        userSkillRoots: [{ base: 'configDir', segments: ['skills'] }],
+        projectSkillRoots: [['.hermes', 'skills']],
+        adminSkillRoot: null,
+        userCommandsDir: null,
+        projectCommandsDirSegments: null,
+        supportsCommandPlugins: false,
+    },
     kimi: defaultTraits('kimi'),
     // opencode resolves its user commands from the XDG config home in slashCommands.ts.
     opencode: { ...defaultTraits('opencode'), projectCommandsDirSegments: ['.opencode', 'command'] },

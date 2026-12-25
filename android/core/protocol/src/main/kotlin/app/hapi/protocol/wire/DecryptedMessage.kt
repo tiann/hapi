@@ -41,6 +41,7 @@ data class DecryptedMessage(
     val scheduledAt: Long? = null,
     val deliveryState: String? = null,
     val contentRevision: Long? = null,
+    val deliveryPending: Boolean = false,
 ) {
     /** `invokedAt` collapsed to a plain value (both absent and `null` → null). */
     val invokedAtOrNull: Long? get() = invokedAt.valueOrNull()
@@ -74,6 +75,7 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
             },
             scheduledAt = obj["scheduledAt"].longOrNull,
             deliveryState = obj["deliveryState"].stringOrNull,
+            deliveryPending = obj["deliveryPending"].boolOrNull == true,
         )
     }
 
@@ -92,6 +94,7 @@ internal object DecryptedMessageSerializer : KSerializer<DecryptedMessage> {
             }
             value.scheduledAt?.let { put("scheduledAt", JsonPrimitive(it)) }
             value.deliveryState?.let { put("deliveryState", JsonPrimitive(it)) }
+            if (value.deliveryPending) put("deliveryPending", JsonPrimitive(true))
         })
     }
 }

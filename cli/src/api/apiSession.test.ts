@@ -198,6 +198,34 @@ function triggerIncomingUserMessage(
     })
 }
 
+it.each([true, false])('retries the Hermes receipt after a disconnect until the hub replies ok=%s', async (ok) => {
+    const client = new ApiSessionClient('token', createSession({ namespace: 'default' }))
+    const socket = socketHarness.sockets.at(-1)!
+    const claimId = crypto.randomUUID()
+    const receipts: unknown[] = []
+    socket.connected = true
+    socket.emitWithAckImpl = async (event, payload) => {
+        if (event !== 'messages-consumed') return {}
+        receipts.push(payload)
+        if (receipts.length === 1) {
+            socket.connected = false
+            throw new Error('disconnected before receipt reached hub')
+        }
+        return { ok }
+    }
+    try {
+        client.emitMessagesConsumed(['prompt'], { claimId })
+        expect(receipts).toEqual([{ sid: client.sessionId, localIds: ['prompt'], claimId }])
+        socket.triggerConnect()
+        await vi.waitFor(() => expect(receipts).toEqual([receipts[0], receipts[0]]), { timeout: 3000 })
+        await new Promise(resolve => setTimeout(resolve, 1400))
+        expect(receipts).toHaveLength(2)
+        expect(socket.emitted.filter(event => event.event === 'messages-consumed')).toEqual([])
+    } finally {
+        client.close()
+    }
+})
+
 describe('ApiSessionClient input buffered during initialization', () => {
     function message(text: string, localId: string, seq: number) {
         return {

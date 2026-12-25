@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
+import { clearMessageWindow, ingestIncomingMessages } from '@/lib/message-window-store'
 import { ToastProvider } from '@/lib/toast-context'
+import { getNextModelForFlavor } from './AssistantChat/modelOptions'
 import { SessionChat } from './SessionChat'
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -27,6 +29,8 @@ vi.mock('@/components/AssistantChat/HappyComposer', () => ({
 vi.mock('@/hooks/queries/useClaudeModels', () => ({
     useClaudeModels: () => ({ availableModels: [] })
 }))
+const hermesCatalog = vi.hoisted(() => vi.fn(() => ({ availableModels: [] as { modelId: string }[] })))
+vi.mock('@/hooks/queries/useHermesModels', () => ({ useHermesModelsForSession: hermesCatalog }))
 vi.mock('@/hooks/queries/useKimiModelsForSession', () => ({
     useKimiModelsForSession: () => ({ availableModels: [] })
 }))
@@ -134,7 +138,35 @@ function capturedProps(): { onModelChange?: unknown; onEffortChange?: unknown; o
 describe('SessionChat locally driven model and effort controls', () => {
     afterEach(() => {
         cleanup()
+        clearMessageWindow('ses-mc')
         captured.props = null
+        hermesCatalog.mockReset()
+    })
+
+    it('keeps a claimed Hermes model switch pending between turns', () => {
+        const session = makeSession({ flavor: 'hermes' })
+        ingestIncomingMessages(session.id, [{
+            id: 'server', seq: 1, localId: 'switch', createdAt: 1, invokedAt: null,
+            content: { role: 'user', content: { type: 'text', text: '/model new' } },
+            deliveryState: 'indeterminate', deliveryPending: true
+        }])
+        renderChat(session)
+        expect(screen.getByText('Waiting for agent confirmation')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Retry uncertain delivery' })).toBeNull()
+    })
+
+    it('disables the Hermes model shortcut until the catalog is available', () => {
+        renderChat(makeSession({ flavor: 'hermes' }))
+        expect(capturedProps().onModelChange).toBeUndefined()
+        expect(getNextModelForFlavor('hermes', 'existing')).toBe('existing')
+    })
+
+    it('cycles through the live Hermes catalog once available', () => {
+        hermesCatalog.mockReturnValue({ availableModels: [{ modelId: 'provider:model' }] })
+        renderChat(makeSession({ flavor: 'hermes' }))
+        expect(capturedProps().onModelChange).toBeTypeOf('function')
+        const options = captured.props?.availableModelOptions as { value: string | null; label: string }[]
+        expect(getNextModelForFlavor('hermes', null, options)).toBe('provider:model')
     })
 
     it('hides the model and effort controls for a locally driven Claude session', () => {
