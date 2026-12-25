@@ -76,6 +76,36 @@ describe('selectComposerQuotaBuckets', () => {
         expect(selectComposerQuotaBuckets(cursor, 'cursor')).toEqual([included])
     })
 
+    it('picks the matching model group windows for agy and falls back to the first group', () => {
+        const agyResponse: AgentQuotasResponse = {
+            fetchedAt: 1,
+            accounts: [{
+                agent: 'agy',
+                available: true,
+                status: 'ok',
+                buckets: [
+                    bucket({ id: 'gemini-weekly', label: 'Gemini Models · Weekly', group: 'Gemini Models', window: 'weekly', usedPercent: 1.4, remainingPercent: 98.6 }),
+                    bucket({ id: 'gemini-5h', label: 'Gemini Models · 5h', group: 'Gemini Models', window: '5h', usedPercent: 2.1, remainingPercent: 97.9 }),
+                    bucket({ id: '3p-weekly', label: 'Claude and GPT models · Weekly', group: 'Claude and GPT models', window: 'weekly', usedPercent: 18, remainingPercent: 82 }),
+                    bucket({ id: '3p-5h', label: 'Claude and GPT models · 5h', group: 'Claude and GPT models', window: '5h', usedPercent: 45, remainingPercent: 55 })
+                ],
+                updatedAt: 1
+            }]
+        }
+        expect(selectComposerQuotaBuckets(agyResponse, 'agy', 'gemini-4-neon-high').map((b) => b.id))
+            .toEqual(['gemini-5h', 'gemini-weekly'])
+        expect(selectComposerQuotaBuckets(agyResponse, 'agy', 'gemini-pro-orchestrator-neon').map((b) => b.id))
+            .toEqual(['gemini-5h', 'gemini-weekly'])
+        expect(selectComposerQuotaBuckets(agyResponse, 'agy', 'claude-opus-5-5-high').map((b) => b.id))
+            .toEqual(['3p-5h', '3p-weekly'])
+        expect(selectComposerQuotaBuckets(agyResponse, 'agy', 'gpt-oss-120b-medium').map((b) => b.id))
+            .toEqual(['3p-5h', '3p-weekly'])
+        expect(selectComposerQuotaBuckets(agyResponse, 'agy', null).map((b) => b.id))
+            .toEqual(['gemini-5h', 'gemini-weekly'])
+        expect(selectComposerQuotaBuckets(agyResponse, 'agy', 'default').map((b) => b.id))
+            .toEqual(['gemini-5h', 'gemini-weekly'])
+    })
+
     it('returns nothing for agents without an ok account', () => {
         expect(selectComposerQuotaBuckets(response, 'agy')).toEqual([])
         expect(selectComposerQuotaBuckets(response, 'pi')).toEqual([])
@@ -111,11 +141,15 @@ describe('AgentQuotaStatus', () => {
         getMachineAgentQuotasMock.mockReset()
     })
 
-    function renderStatus(agentFlavor: string, queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+    function renderStatus(
+        agentFlavor: string,
+        queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+        model?: string | null
+    ) {
         return render(
             <QueryClientProvider client={queryClient}>
                 <I18nProvider>
-                    <AgentQuotaStatus machineId="machine-1" agentFlavor={agentFlavor} />
+                    <AgentQuotaStatus machineId="machine-1" agentFlavor={agentFlavor} model={model} />
                 </I18nProvider>
             </QueryClientProvider>
         )
@@ -171,6 +205,38 @@ describe('AgentQuotaStatus', () => {
         await queryClient.refetchQueries()
 
         await vi.waitFor(() => expect(screen.queryByRole('button')).toBeNull())
+    })
+
+    it('renders active model group quota on the agy chip and all groups with plan/credits in the popover', async () => {
+        const now = Date.now()
+        getMachineAgentQuotasMock.mockResolvedValue({
+            fetchedAt: now,
+            accounts: [{
+                agent: 'agy',
+                available: true,
+                status: 'ok',
+                planLabel: 'AI Ultra',
+                creditsLabel: '1,500 credits',
+                buckets: [
+                    bucket({ id: 'gemini-weekly', label: 'Gemini Models · Weekly', group: 'Gemini Models', window: 'weekly', usedPercent: 1.4, remainingPercent: 98.6, resetsAt: now + 6 * 24 * 3_600_000 + 1_000 }),
+                    bucket({ id: 'gemini-5h', label: 'Gemini Models · 5h', group: 'Gemini Models', window: '5h', usedPercent: 2.1, remainingPercent: 97.9, resetsAt: now + 4 * 3_600_000 + 1_000 }),
+                    bucket({ id: '3p-weekly', label: 'Claude and GPT models · Weekly', group: 'Claude and GPT models', window: 'weekly', usedPercent: 20, remainingPercent: 80, resetsAt: now + 2 * 24 * 3_600_000 + 1_000 }),
+                    bucket({ id: '3p-5h', label: 'Claude and GPT models · 5h', group: 'Claude and GPT models', window: '5h', usedPercent: 45, remainingPercent: 55, resetsAt: null })
+                ],
+                updatedAt: now
+            }]
+        })
+        renderStatus('agy', undefined, 'claude-opus-5-5-high')
+        const chip = await screen.findByRole('button', { name: '5h 45% · 7d 20% (2d)' })
+        expect(chip.getAttribute('title')).toBe('Claude and GPT models')
+
+        fireEvent.click(chip)
+        expect(await screen.findByText('AI Ultra')).toBeTruthy()
+        expect(screen.getByText('1,500 credits')).toBeTruthy()
+        expect(screen.getByText('Claude and GPT models · 5h')).toBeTruthy()
+        expect(screen.getByText('Claude and GPT models · Weekly')).toBeTruthy()
+        expect(screen.getByText('Gemini Models · 5h')).toBeTruthy()
+        expect(screen.getByText('Gemini Models · Weekly')).toBeTruthy()
     })
 
     it('renders nothing when the runner cannot report quotas', async () => {
