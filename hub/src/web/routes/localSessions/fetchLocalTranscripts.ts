@@ -1,4 +1,5 @@
-import type { LocalTranscript, LocalTranscriptSummary } from '@hapi/protocol/localTranscript'
+import { LOCAL_TRANSCRIPT_PAGE_BYTES, type LocalTranscript, type LocalTranscriptSummary } from '@hapi/protocol/localTranscript'
+import { MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import type { Machine, SyncEngine } from '../../../sync/syncEngine'
 import { machineSupportsLocalSessionImport, type HubLocalSessionSource } from './sources'
 
@@ -24,6 +25,9 @@ export async function fetchLocalSessions(options: {
     sessionIds?: string[] | null
 }): Promise<FetchLocalSessionsResult> {
     const { source, engine, machine } = options
+    if (options.sessionIds && machineSupportsPagedImport(source, machine)) {
+        return await fetchTranscriptsPaged({ ...options, sessionIds: options.sessionIds })
+    }
     if (machineSupportsLocalSessionImport(source, machine)) {
         const result = await engine.listLocalSessionsForMachine(machine.id, {
             flavor: source.flavor,
@@ -58,6 +62,63 @@ export async function fetchLocalSessions(options: {
         sessions: result.sessions.map((raw) => legacy.toTranscript(raw)),
         machineId: machine.id
     }
+}
+
+function machineSupportsPagedImport(source: HubLocalSessionSource, machine: Machine): boolean {
+    return machineSupportsLocalSessionImport(source, machine)
+        && machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.LocalSessionImportPaged) === true
+}
+
+/**
+ * One session at a time, one byte-bounded page per RPC, so no single socket
+ * frame grows with transcript size. Pages are stitched back into the same
+ * full transcript the unpaged path returns.
+ */
+async function fetchTranscriptsPaged(options: {
+    source: HubLocalSessionSource
+    engine: SyncEngine
+    machine: Machine
+    cwd?: string | null
+    sessionIds: string[]
+}): Promise<FetchLocalSessionsResult> {
+    const sessions: LocalTranscript[] = []
+    for (const id of options.sessionIds) {
+        const result = await fetchOneTranscriptPaged({ ...options, id })
+        if (!result.success) return { ...result, machineId: options.machine.id }
+        if (result.transcript) sessions.push(result.transcript)
+    }
+    return { success: true, sessions, machineId: options.machine.id }
+}
+
+async function fetchOneTranscriptPaged(options: {
+    source: HubLocalSessionSource
+    engine: SyncEngine
+    machine: Machine
+    cwd?: string | null
+    id: string
+}): Promise<{ success: true; transcript: LocalTranscript | null } | { success: false; error: string }> {
+    let first: LocalTranscript | null = null
+    const messages: LocalTranscript['messages'] = []
+    let offset: number | null = 0
+    while (offset !== null) {
+        const result = await options.engine.listLocalSessionsForMachine(options.machine.id, {
+            flavor: options.source.flavor,
+            cwd: options.cwd ?? null,
+            sessionIds: [options.id],
+            page: { offset, maxBytes: LOCAL_TRANSCRIPT_PAGE_BYTES }
+        })
+        if (!result.success) return result
+        const page = result.sessions.find((s): s is LocalTranscript => 'messages' in s && s.id === options.id)
+        if (!page) return { success: true, transcript: first }
+        first ??= page
+        messages.push(...page.messages)
+        const next = page.page?.nextOffset ?? null
+        if (next !== null && next <= offset) return { success: false, error: `Transcript paging stalled for ${options.id}` }
+        offset = next
+    }
+    if (!first) return { success: true, transcript: null }
+    const { page: _page, ...rest } = first
+    return { success: true, transcript: { ...rest, messages } }
 }
 
 /** Summaries for import list routes. */
