@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -57,6 +57,10 @@ describe('runner log lookup', () => {
     afterEach(() => {
         rmSync(logsDir, { recursive: true, force: true })
         rmSync(join(dir, 'runner.state.json'), { force: true })
+    })
+
+    afterAll(() => {
+        rmSync(dir, { recursive: true, force: true })
     })
 
     it('returns the persisted log without scanning the logs directory', async () => {
