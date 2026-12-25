@@ -81,6 +81,85 @@ function markActive(engine: SyncEngine, sessionId: string, thinking = true): voi
 }
 
 describe('handleSessionChildExited owner guard', () => {
+    it('leaves the first prompt queued when the runner reports exit before native session creation', () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(true)
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(1)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('holds remote OpenCode input across reattachment when session-end was lost', () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(true)
+            markActive(engine, id)
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('holds remote OpenCode input after expiry', () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            engine['sessionCache'].expireInactive(Date.now() + 310_000)
+            expect(engine.getSession(id)?.active).toBe(false)
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(false)
+            markActive(engine, id)
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('holds remote OpenCode input after reservation', async () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+            markActive(engine, id)
+            const reserved = engine.reserveOpenCodeClearSession(id, NAMESPACE)
+            if (reserved.type !== 'success') throw new Error('reservation failed')
+            await engine.sendMessage(id, { text: 'hello', localId: 'pending' })
+            expect(store.messages.getMessages(reserved.sessionId, 10)).toHaveLength(1)
+            expect(engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now()
+            })).toBe(true)
+            markActive(engine, id)
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('marks the current owner inactive instead of waiting for the keep-alive grace', () => {
         const { engine } = createEngine()
         try {
