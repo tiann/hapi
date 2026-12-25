@@ -16,6 +16,7 @@ export class NotificationHub {
     private readonly lastKnownRequests: Map<string, Set<string>> = new Map()
     private readonly notificationDebounce: Map<string, NodeJS.Timeout> = new Map()
     private readonly lastReadyNotificationAt: Map<string, number> = new Map()
+    private readonly piThinking: Map<string, boolean> = new Map()
     /**
      * sessionId -> the `eventId` of the last `lastModelError` we already
      * notified for. Fire ONCE per distinct error event; subsequent
@@ -80,6 +81,7 @@ export class NotificationHub {
         this.notificationDebounce.clear()
         this.lastKnownRequests.clear()
         this.lastReadyNotificationAt.clear()
+        this.piThinking.clear()
         this.lastModelErrorNotifiedId.clear()
         for (const timer of this.modelErrorRetryTimers.values()) {
             clearTimeout(timer)
@@ -107,6 +109,7 @@ export class NotificationHub {
                 return
             }
             this.checkForPermissionNotification(session)
+            this.checkForPiTurnEnd(session)
             // Model-error gating: fire when metadata.lastModelError.eventId
             // differs from what we last notified for this session.
             this.checkForModelErrorNotification(session)
@@ -145,6 +148,7 @@ export class NotificationHub {
         }
         this.lastKnownRequests.delete(sessionId)
         this.lastReadyNotificationAt.delete(sessionId)
+        this.piThinking.delete(sessionId)
         if (removeModelErrorWatermark) {
             this.lastModelErrorNotifiedId.delete(sessionId)
             this.clearModelErrorRetry(sessionId)
@@ -379,6 +383,25 @@ export class NotificationHub {
         }
 
         await this.notifyPermission(session)
+    }
+
+    /**
+     * Pi's launcher posts no `ready` row (it cannot tie a lifecycle to the
+     * prompt that started it), but the hub's `thinking` flag for it is
+     * reliable: the same signal its title suggestions and peer receipts use.
+     * The hub also sets the flag itself while a prompt is only queued; a turn
+     * Pi never confirmed has no end to report. Pi is also idle for a moment
+     * between two queued prompts, which is not the end either.
+     */
+    private checkForPiTurnEnd(session: Session): void {
+        if (session.metadata?.flavor !== 'pi') return
+        const wasThinking = this.piThinking.get(session.id) === true
+        this.piThinking.set(session.id, session.thinking && session.thinkingConfirmed !== false)
+        if (wasThinking && !session.thinking && !this.syncEngine.hasQueuedPrompt(session.id)) {
+            this.sendReadyNotification(session.id).catch((error) => {
+                console.error('[NotificationHub] Failed to send ready notification:', error)
+            })
+        }
     }
 
     private async sendReadyNotification(sessionId: string): Promise<void> {

@@ -1687,6 +1687,11 @@ export class SyncEngine {
         return this.sessionCache.getSession(sessionId) ?? this.sessionCache.refreshSession(sessionId) ?? undefined
     }
 
+    /** A prompt due now that the agent has not taken yet. */
+    hasQueuedPrompt(sessionId: string): boolean {
+        return this.store.messages.getImmediateQueuedLocalMessages(sessionId).length > 0
+    }
+
     getSessionByNamespace(sessionId: string, namespace: string): Session | undefined {
         const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
             ?? this.sessionCache.refreshSession(sessionId)
