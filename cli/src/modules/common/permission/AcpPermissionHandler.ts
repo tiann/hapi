@@ -26,12 +26,12 @@ export type UserAnswer = {
     answers?: Record<string, string[]>
 }
 
-function pickOptionId(request: PermissionRequest, preferredKinds: string[]): string | null {
+function pickOptionId(request: PermissionRequest, preferredKinds: string[], fallbackToFirst = true): string | null {
     for (const kind of preferredKinds) {
         const match = request.options.find((option) => option.kind === kind)
         if (match) return match.optionId
     }
-    return request.options[0]?.optionId ?? null
+    return fallbackToFirst ? request.options[0]?.optionId ?? null : null
 }
 
 function mapDecisionToOutcome(
@@ -47,7 +47,7 @@ function mapDecisionToOutcome(
         const optionId = pickOptionId(request, ['allow_once', 'allow_always'])
         return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
     }
-    const optionId = pickOptionId(request, ['reject_once', 'reject_always'])
+    const optionId = pickOptionId(request, ['reject_once', 'reject_always'], false)
     return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
 }
 
