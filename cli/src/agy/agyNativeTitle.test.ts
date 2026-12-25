@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { readAgyConversationTitle } from './agySessionTitle'
+import { readAgyConversationTitle } from './agyNativeTitle'
 
 describe('readAgyConversationTitle', () => {
     const conversationId = '00000000-0000-4000-8000-000000000001'
