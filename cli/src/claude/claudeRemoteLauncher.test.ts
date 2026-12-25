@@ -29,6 +29,10 @@ const harness = vi.hoisted(() => ({
     compactSummary: null as { summary: string; tokensBefore?: number; tokensAfter?: number } | null
 }))
 
+vi.mock('./ensureClaudeColdResume', () => ({
+    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const })
+}))
+
 vi.mock('./claudeRemote', () => ({
     claudeRemote: async (opts: any) => {
         const { parseSpecialCommand } = await import('@/parsers/specialCommands')
