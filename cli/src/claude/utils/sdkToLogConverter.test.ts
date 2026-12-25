@@ -2,7 +2,12 @@
  * Tests for SDK to Log converter
  */
 
-import { describe, it, expect, beforeEach } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { gitEnv } from '@/utils/git'
 import { SDKToLogConverter, convertSDKToLog } from './sdkToLogConverter'
 import type { SDKMessage, SDKUserMessage, SDKAssistantMessage, SDKSystemMessage, SDKResultMessage } from '@/claude/sdk'
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
@@ -2003,6 +2008,34 @@ describe('SDKToLogConverter', () => {
 
             expect(logMessage).toBeTruthy()
             expect((logMessage as any).mode).toBe('plan')
+        })
+    })
+
+    describe('Git branch', () => {
+        it('comes from cwd when GIT_DIR points at another repository', () => {
+            const root = mkdtempSync(join(tmpdir(), 'hapi-log-branch-'))
+            try {
+                for (const name of ['mine', 'other']) {
+                    const git = (...args: string[]) =>
+                        execFileSync('git', ['-C', join(root, name), ...args], { env: gitEnv() })
+                    execFileSync('git', ['init', '-q', join(root, name)], { env: gitEnv() })
+                    git('symbolic-ref', 'HEAD', `refs/heads/${name}`)
+                    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
+                        'commit', '-q', '--allow-empty', '-m', 'init')
+                }
+                vi.stubEnv('GIT_DIR', join(root, 'other', '.git'))
+
+                const logMessage = new SDKToLogConverter({
+                    sessionId: 'test-session-123',
+                    cwd: join(root, 'mine'),
+                    version: '1.0.0'
+                }).convert({ type: 'user', message: { role: 'user', content: 'hi' } } as SDKUserMessage)
+
+                expect(logMessage?.gitBranch).toBe('mine')
+            } finally {
+                vi.unstubAllEnvs()
+                rmSync(root, { recursive: true, force: true })
+            }
         })
     })
 })

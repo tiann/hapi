@@ -3,6 +3,7 @@ import { promisify } from 'util'
 import type { CommandResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
+import { gitEnv } from '@/utils/git'
 import { validatePath } from '../pathSecurity'
 import { rpcError } from '../rpcResponses'
 
@@ -53,7 +54,8 @@ export async function runGitCommand(
     try {
         const options: ExecFileOptions = {
             cwd,
-            timeout: timeout ?? 10_000
+            timeout: timeout ?? 10_000,
+            env: gitEnv()
         }
         const { stdout, stderr } = await execFileAsync('git', ['-c', 'core.quotePath=false', ...args], options)
         return {
