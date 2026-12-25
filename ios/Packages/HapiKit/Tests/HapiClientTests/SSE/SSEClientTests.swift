@@ -24,7 +24,8 @@ struct SSEClientTests {
         pathObserver: FakePathObserver? = nil,
         transport: FakeTransport = FakeTransport(),
         clock: ManualClock = ManualClock(),
-        foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)? = nil
+        foregroundLivenessProbe: (@Sendable (_ subscriptionId: String?) async -> Bool)? = nil,
+        cloudflareAccess: CloudflareAccess? = nil
     ) async -> Harness {
         let tokenSource = TokenSource(tokens)
         let configuration = SSEClientConfiguration(
@@ -33,7 +34,8 @@ struct SSEClientTests {
             scope: scope,
             visibility: visibility,
             jitterMs: { 0 },
-            foregroundLivenessProbe: foregroundLivenessProbe
+            foregroundLivenessProbe: foregroundLivenessProbe,
+            cloudflareAccess: cloudflareAccess
         )
         let client = SSEClient(
             configuration: configuration,
@@ -55,6 +57,62 @@ struct SSEClientTests {
     }
 
     // MARK: - Handshake
+
+    @Test(arguments: [SSEScope.global, .session("s-42")])
+    func eventStreamsKeepCloudflareAndHapiAuthSeparate(scope: SSEScope) async throws {
+        let hub = try #require(URL(string: "https://hub.test"))
+        let token = "header.payload.signature"
+        let access = try #require(CloudflareAccess(hubURL: hub, token: token))
+        let h = await makeHarness(scope: scope, cloudflareAccess: access)
+        let connection = try #require(await h.transport.nextConnection())
+
+        #expect(connection.request.value(forHTTPHeaderField: "CF-Access-Token") == token)
+        #expect(connection.queryItems["token"] == "tok-1")
+        #expect(!connection.queryItems.values.contains(token))
+        await h.client.stop()
+    }
+
+    @Test(arguments: [false, true])
+    func blockedStreamPromptsForAccessOnlyForGatewayResponses(isHubDenial: Bool) async throws {
+        let hub = try #require(URL(string: "https://hub.test"))
+        let access = try #require(CloudflareAccess(hubURL: hub, token: "header.payload.signature"))
+        let h = await makeHarness(cloudflareAccess: access)
+        let connection = try #require(await h.transport.nextConnection())
+        connection.open(status: 403, headers: ["CF-Ray": "test"])
+        connection.send(isHubDenial ? #"{"error":"Session access denied"}"# : "<html>Access denied</html>")
+        connection.finish()
+        #expect(await waitUntil { h.box.states.contains(.backoff(attempt: 0)) })
+        #expect(h.box.snapshot.contains(.cloudflareSignInRequired) == !isHubDenial)
+        await h.client.stop()
+    }
+
+    @Test func refusalOfATokenRenewedMeanwhileReconnectsWithoutPrompting() async throws {
+        let hub = try #require(URL(string: "https://hub.test"))
+        let oauthHTTP = RecordingPerformer()
+        await oauthHTTP.enqueue(json: #"{"access_token":"oauth:renewed","token_type":"bearer","expires_in":900}"#)
+        let grant = CloudflareOAuthGrant(
+            id: UUID(), hub: hub,
+            tokenEndpoint: try #require(URL(string: "https://team.cloudflareaccess.com/cdn-cgi/access/oauth/token")),
+            clientID: "native", accessToken: "oauth:old", refreshToken: "refresh", expiresAt: .distantFuture
+        )
+        let access = try #require(CloudflareAccess(hubURL: hub, grant: grant,
+                                                   oauthClient: CloudflareManagedOAuth(performer: oauthHTTP)))
+        let h = await makeHarness(cloudflareAccess: access)
+        let refused = try #require(await h.transport.nextConnection())
+        #expect(refused.request.value(forHTTPHeaderField: "CF-Access-Token") == "oauth:old")
+
+        // Another request renews the grant before Access refuses this stream.
+        #expect(try await access.renewManagedOAuth())
+        refused.open(status: 401, headers: [
+            "WWW-Authenticate": #"Bearer resource_metadata="https://hub.test/.well-known/oauth-protected-resource""#
+        ])
+        let retry = try #require(await h.transport.nextConnection())
+
+        #expect(retry.request.value(forHTTPHeaderField: "CF-Access-Token") == "oauth:renewed")
+        #expect(!h.box.snapshot.contains(.cloudflareSignInRequired))
+        #expect(!h.box.states.contains { if case .backoff = $0 { true } else { false } })
+        await h.client.stop()
+    }
 
     @Test func handshakeGatesConnectedState() async throws {
         let h = await makeHarness()

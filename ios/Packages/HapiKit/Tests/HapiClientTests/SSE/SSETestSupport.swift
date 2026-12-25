@@ -116,12 +116,12 @@ final class FakeConnection: @unchecked Sendable {
         terminated.isSet
     }
 
-    func open(status: Int = 200) {
+    func open(status: Int = 200, headers: [String: String]? = nil) {
         let response = HTTPURLResponse(
             url: request.url ?? URL(string: "https://hub.test")!,
             statusCode: status,
             httpVersion: "HTTP/1.1",
-            headerFields: nil
+            headerFields: headers
         )!
         continuation.yield(.connected(response))
     }

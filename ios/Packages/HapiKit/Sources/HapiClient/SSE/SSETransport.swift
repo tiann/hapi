@@ -88,7 +88,7 @@ public struct URLSessionSSETransport: SSETransport {
     /// Bridges delegate callbacks into the stream continuation. URLSession
     /// serializes its delegate callbacks, and the continuation is Sendable,
     /// so the unchecked conformance is safe.
-    private final class StreamingDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class StreamingDelegate: CloudflareAccessRedirectDelegate, URLSessionDataDelegate, @unchecked Sendable {
         private let continuation: AsyncThrowingStream<SSETransportEvent, Error>.Continuation
 
         init(continuation: AsyncThrowingStream<SSETransportEvent, Error>.Continuation) {
@@ -128,7 +128,7 @@ public struct URLSessionSSETransport: SSETransport {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await session.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request, delegate: CloudflareAccessRedirectDelegate())
                     guard let http = response as? HTTPURLResponse else {
                         throw SSETransportError.notHTTP
                     }

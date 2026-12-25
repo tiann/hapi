@@ -102,6 +102,42 @@ final class ManualPairingFormTests: XCTestCase {
         XCTAssertNotNil(form.submission)
     }
 
+    func testSubmittingLinkForAnotherHubDiscardsTheCloudflareTokenBeforePairing() throws {
+        var form = readyForm()
+        form.editCloudflareAccessToken("header.payload.original")
+        form.edit(companion, in: .accessToken)
+
+        XCTAssertNil(form.finalizeSubmission())
+        XCTAssertEqual(form.cloudflareAccessToken, "")
+        XCTAssertTrue(form.didImportLink)
+        XCTAssertEqual(form.passkeyHubURL, "https://hub.example.com")
+        let reviewed = try XCTUnwrap(form.finalizeSubmission())
+        XCTAssertEqual(reviewed.hubURL, "https://hub.example.com")
+        XCTAssertNil(reviewed.cloudflareAccessToken)
+    }
+
+    func testSubmittingLinkForSameNormalizedHubKeepsTheCloudflareToken() throws {
+        var form = readyForm()
+        form.edit("hub.example.com", in: .address)
+        form.editCloudflareAccessToken(" header.payload.signature\n")
+        form.edit(companion, in: .accessToken)
+
+        let submission = try XCTUnwrap(form.finalizeSubmission())
+        XCTAssertEqual(submission.cloudflareAccessToken, "header.payload.signature")
+    }
+
+    func testChangingTheHubSchemeOrPortDiscardsTheCloudflareToken() throws {
+        for address in ["http://original.test", "https://original.test:8443"] {
+            var form = readyForm()
+            form.editCloudflareAccessToken("header.payload.original")
+            form.edit(address, in: .address)
+
+            XCTAssertNil(try XCTUnwrap(form.submission).cloudflareAccessToken)
+            XCTAssertNil(form.finalizeSubmission())
+            XCTAssertEqual(form.cloudflareAccessToken, "")
+        }
+    }
+
     func testEditsAfterImportAreTheOnlySubmissionSource() throws {
         var form = ManualPairingForm()
         form.paste(companion, into: .accessToken)

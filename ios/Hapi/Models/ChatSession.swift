@@ -60,6 +60,7 @@ final class ChatSession {
     /// Fired on every handshake with the fresh subscription id (visibility
     /// reporting).
     @ObservationIgnored private let onHandshake: @MainActor (String?) -> Void
+    @ObservationIgnored private let onCloudflareSignInRequired: @MainActor () -> Void
 
     @ObservationIgnored private var sse: SSEClient?
     @ObservationIgnored private var consumeTask: Task<Void, Never>?
@@ -78,7 +79,8 @@ final class ChatSession {
         registerActive: @escaping @MainActor (ChatSession) -> Void,
         unregisterActive: @escaping @MainActor (ChatSession) -> Void = { _ in },
         saveCursor: @escaping @MainActor (String?) -> Void,
-        onHandshake: @escaping @MainActor (String?) -> Void = { _ in }
+        onHandshake: @escaping @MainActor (String?) -> Void = { _ in },
+        onCloudflareSignInRequired: @escaping @MainActor () -> Void = {}
     ) {
         self.sessionId = sessionId
         self.baseURL = baseURL
@@ -92,6 +94,7 @@ final class ChatSession {
         self.unregisterActive = unregisterActive
         self.saveCursor = saveCursor
         self.onHandshake = onHandshake
+        self.onCloudflareSignInRequired = onCloudflareSignInRequired
     }
 
     // MARK: - Lifecycle
@@ -176,7 +179,8 @@ final class ChatSession {
             scope: .session(sessionId),
             foregroundLivenessProbe: { subscriptionId in
                 await HubSession.probeForegroundLiveness(api: api, subscriptionId: subscriptionId)
-            }
+            },
+            cloudflareAccess: auth.cloudflareAccess
         )
         let client = SSEClient(configuration: configuration, pathObserver: NWPathObserver())
         sse = client
@@ -196,6 +200,9 @@ final class ChatSession {
 
     private func handle(_ event: SSEClientEvent) async {
         switch event {
+        case .cloudflareSignInRequired:
+            onCloudflareSignInRequired()
+            return
         case .stateChanged(let state):
             reconnectNotice.update(state)
             // Transport phases do not change the stores or transcript.

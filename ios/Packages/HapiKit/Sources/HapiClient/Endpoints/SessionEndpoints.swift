@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import HapiProtocol
 
 /// `order` query of `GET /api/sessions`. The default (absent) order is the
@@ -18,7 +21,8 @@ extension APIClient {
     /// `GET /api/sessions`.
     public func listSessions(
         limit: Int? = nil,
-        order: SessionsListOrder? = nil
+        order: SessionsListOrder? = nil,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
     ) async throws -> [SessionSummary] {
         var query: [URLQueryItem] = []
         if let limit {
@@ -27,7 +31,7 @@ extension APIClient {
         if let order {
             query.append(URLQueryItem(name: "order", value: order.rawValue))
         }
-        let response: SessionsResponse = try await request(.get, "/api/sessions", query: query)
+        let response: SessionsResponse = try await request(.get, "/api/sessions", query: query, cachePolicy: cachePolicy)
         return response.sessions
     }
 
