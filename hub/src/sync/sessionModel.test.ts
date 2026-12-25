@@ -4833,6 +4833,7 @@ describe('session model', () => {
                 'tag-1',
                 { path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'codex', codexSessionId: 'thread-X' },
                 {
+                    piExtensionUi: { status: { old: 'from the stopped process' } },
                     requests: {
                         'req-1': { tool: 'Bash', arguments: {} },
                         'req-2': { tool: 'Bash', arguments: {} }
@@ -4868,6 +4869,8 @@ describe('session model', () => {
             expect(state.requests?.['req-3']).toBeDefined()
             // completedRequests has req-1
             expect(state.completedRequests?.['req-1']).toBeDefined()
+            // Display output of the stopped row's process is not carried over
+            expect(state.piExtensionUi).toBeUndefined()
         })
 
         it('merges gemini id duplicates across machines', async () => {

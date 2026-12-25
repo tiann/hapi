@@ -4309,9 +4309,10 @@ export class SessionCache {
 
     private mergeAgentState(oldState: unknown | null, newState: unknown | null): unknown | null {
         if (oldState === null) return newState
-        if (newState === null) return oldState
+        // Display output of the old row's Pi process, which is gone.
+        const { piExtensionUi: _stale, ...oldObj } = oldState as Record<string, unknown>
+        if (newState === null) return oldObj
 
-        const oldObj = oldState as Record<string, unknown>
         const newObj = newState as Record<string, unknown>
 
         const completedRequests = {
