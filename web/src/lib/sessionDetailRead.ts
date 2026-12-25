@@ -60,14 +60,17 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         }
         if (!seen.size) return result
         const session = { ...result.session }
+        const isNewer = (revision: Revision) => isStaleThinkingSnapshot(revision, result.session)
         const repeated = seen.get('active')
         // If the exact tie recurs during verification, retain a confirmed stop
         // over an indistinguishable replayed keepalive until a fresh connect.
-        if (!session.active && repeated?.at === session.activeAt && repeated?.fields.active === true) return result
-        for (const { at, fields } of seen.values()) {
+        if (!session.active && repeated?.at === session.activeAt && repeated?.fields.active === true
+            && !isNewer(repeated.revision)) return result
+        for (const { at, revision, fields } of seen.values()) {
             // Contradictory unclocked observations already triggered verification.
-            // A replay during that verification cannot outrank its snapshot.
-            if (at !== undefined && at >= result.session.activeAt) Object.assign(session, fields)
+            // A replay during that verification cannot outrank its snapshot, unless
+            // its revision proves it is newer.
+            if (isNewer(revision) || (at !== undefined && at >= result.session.activeAt)) Object.assign(session, fields)
         }
         // A queued-turn or tool update may carry no presence clock. It cannot
         // reopen a turn after expiry; only an observed reconnect can do that.

@@ -872,6 +872,27 @@ describe('full session snapshots that arrive late (#2710)', () => {
         unmount()
     })
 
+    it('keeps a reconnect and its queued turn that arrive while a chat fetch is verifying a stop', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const queuedTurn = { thinking: true, thinkingConfirmed: false, activeTurnStartedAt: 4_000, thinkingRevision: 5 }
+        const read = vi.fn(async (): Promise<{ session: Session }> => {
+            receive({ ...ended, active: true, activeAt: 3_000, thinkingRevision: 4 })
+            receive({ ...queuedTurn, hubGeneration: 'process-a' })
+            return { session: { ...captured, ...ended } }
+        }).mockImplementationOnce(async () => {
+            receive(ended)
+            return { session: captured }
+        })
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(read).toHaveBeenCalledTimes(2)
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ ...ended, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...queuedTurn, active: true, activeAt: 3_000, lastNotify: footer })
+        unmount()
+    })
+
     it.each([
         ['a newer revision', { thinkingRevision: 3 }],
         ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
