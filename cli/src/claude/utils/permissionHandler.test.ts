@@ -36,7 +36,7 @@ function createFakeSession() {
         session,
         queueItems,
         getAgentState: () => agentState,
-        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[] }) => rpcHandler!(r),
+        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[]; answers?: Record<string, string[]> }) => rpcHandler!(r),
     };
 }
 
@@ -343,8 +343,8 @@ describe('PermissionHandler — tool call tracking', () => {
     } as any);
     const trackedIds = (handler: PermissionHandler) =>
         (handler as unknown as { toolCalls: { id: string }[] }).toolCalls.map((call) => call.id);
-    const requestPermission = (handler: PermissionHandler, name: string, input: unknown) =>
-        handler.handleToolCall(name, input, { permissionMode: 'default' } as any, { signal: new AbortController().signal });
+    const requestPermission = (handler: PermissionHandler, name: string, input: unknown, toolUseId?: string) =>
+        handler.handleToolCall(name, input, { permissionMode: 'default' } as any, { signal: new AbortController().signal, toolUseId });
 
     it('stops tracking a tool call once its result arrives', () => {
         const { session } = createFakeSession();
@@ -400,6 +400,40 @@ describe('PermissionHandler — tool call tracking', () => {
         await deliverRpcResponse({ id: 'tc-edit', approved: true });
         await expect(result).resolves.toMatchObject({ behavior: 'allow' });
         expect(getAgentState().completedRequests?.['tc-edit']).toMatchObject({ inputInTranscript: true });
+    });
+
+    it('uses the tool call id from the request when Claude filled in input defaults', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const question = { question: 'Which?', header: 'Choice', options: [{ label: 'A', description: 'first' }] };
+
+        // The model left multiSelect out; Claude Code adds it before asking.
+        handler.onMessage(toolUse('tc-ask', 'AskUserQuestion', { questions: [question] }));
+        const asked = { questions: [{ ...question, multiSelect: false }] };
+        const result = requestPermission(handler, 'AskUserQuestion', asked, 'tc-ask');
+
+        expect(getAgentState().requests?.['tc-ask']).toMatchObject({ tool: 'AskUserQuestion', arguments: asked });
+
+        await deliverRpcResponse({ id: 'tc-ask', approved: true, answers: { '0': ['A'] } });
+        await expect(result).resolves.toMatchObject({ behavior: 'allow' });
+    });
+
+    it('keeps identical concurrent calls apart by their tool call ids', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const input = { command: 'npm test' };
+
+        handler.onMessage(toolUse('tc-1', 'Bash', input));
+        handler.onMessage(toolUse('tc-2', 'Bash', input));
+        const first = requestPermission(handler, 'Bash', input, 'tc-1');
+        const second = requestPermission(handler, 'Bash', input, 'tc-2');
+
+        expect(Object.keys(getAgentState().requests ?? {})).toEqual(['tc-1', 'tc-2']);
+
+        await deliverRpcResponse({ id: 'tc-2', approved: false });
+        await deliverRpcResponse({ id: 'tc-1', approved: true });
+        await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+        await expect(second).resolves.toMatchObject({ behavior: 'deny' });
     });
 
     it('does not resolve a request to a call that already finished', async () => {
