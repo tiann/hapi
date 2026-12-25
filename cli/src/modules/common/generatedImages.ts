@@ -25,16 +25,19 @@ export class BoundedFileReadError extends Error {
  * force an unbounded `readFile` allocation. Non-blocking open prevents a FIFO
  * or other special file from hanging the caller before its type can be checked.
  */
-export async function readBoundedRegularFile(path: string, maxBytes: number): Promise<Buffer> {
+export async function readBoundedRegularFile(path: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
     // O_NONBLOCK prevents opening a POSIX FIFO without a writer from hanging
     // the session file RPC before the regular-file check can run. Windows does
     // not expose the same FIFO open semantics, so retain its normal read flag.
     const flags = process.platform === 'win32'
         ? 'r'
         : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
+    signal?.throwIfAborted()
     const handle = await open(path, flags)
     try {
+        signal?.throwIfAborted()
         const info = await handle.stat()
+        signal?.throwIfAborted()
         if (!info.isFile()) {
             throw new BoundedFileReadError('not-regular-file', 'Path is not a regular file')
         }
@@ -44,6 +47,7 @@ export async function readBoundedRegularFile(path: string, maxBytes: number): Pr
         const bytes = Buffer.alloc(info.size)
         for (let offset = 0; offset < bytes.length;) {
             const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+            signal?.throwIfAborted()
             if (bytesRead === 0) {
                 throw new BoundedFileReadError('file-changed', 'File changed while reading', info.size)
             }
