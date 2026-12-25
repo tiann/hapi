@@ -41,7 +41,8 @@ import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecia
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
 import {
     captureCursorCatalogOriginIdentity,
-    readSharedCursorModelsCache,
+    cursorExecutableIdentityEqual,
+    readSharedCursorModelsCacheEnvelope,
     snapshotLiveCatalogCapture,
     type CursorCatalogCapture
 } from '@/modules/common/cursorModelsSharedCache';
@@ -3040,13 +3041,28 @@ function syncCursorModelsFromAcp(
         return;
     }
 
-    const payload = buildCursorModelsSeedPayload(snapshot, readSharedCursorModelsCache());
+    const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
+    // The shared cache can belong to a different Cursor install entirely (a
+    // profile switch, another HAPI process on this machine). Its persisted
+    // liveDiscoveredFamilyBases describe families confirmed for THAT
+    // install, not necessarily this session's -- only trust them when the
+    // envelope's own recorded identity matches this capture's.
+    const envelopeMatchesThisCapture = Boolean(
+        capture
+        && sharedEnvelope
+        && cursorExecutableIdentityEqual(sharedEnvelope.cursorExecutable, capture.cursorExecutable)
+        && (sharedEnvelope.cursorProfile ?? null) === (capture.cursorProfile ?? null)
+    );
+    const liveDiscoveredFamilyBases = envelopeMatchesThisCapture
+        ? (sharedEnvelope?.liveDiscoveredFamilyBases ?? [])
+        : [];
+    const payload = buildCursorModelsSeedPayload(snapshot, sharedEnvelope?.response ?? null, liveDiscoveredFamilyBases);
     setCursorAcpModelsSnapshot({
         ...snapshot,
         cursorExecutable: capture?.cursorExecutable ?? null,
         capturedAt: capture?.capturedAt ?? Date.now()
     });
-    seedCursorModelsCache(payload, capture ?? undefined);
+    seedCursorModelsCache(payload, capture ?? undefined, liveDiscoveredFamilyBases);
 }
 
 export async function cursorAcpRemoteLauncher(

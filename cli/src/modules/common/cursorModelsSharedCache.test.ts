@@ -207,6 +207,64 @@ describe('cursorModelsSharedCache', () => {
         ]);
     });
 
+    test('inherits a persisted live-discovered family on a write that supplies no fresh extraFamilyBases, for the same executable+profile', () => {
+        // Isolates the write layer's own inheritance from enrichment's: no
+        // probe runs here at all, so if writeSharedCursorModelsCache did not
+        // independently carry `existing.liveDiscoveredFamilyBases` forward,
+        // grok-5 (absent from availableModels, same as a retired family)
+        // would be stripped on the second write regardless of what any
+        // caller passed as extraFamilyBases.
+        const binary = join(testHapiHome, 'cursor-agent');
+        writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const identity = cursorExecutableIdentityFromResolvedPath(binary)!;
+        const capture = { capturedAt: Date.now(), cursorExecutable: identity, cursorProfile: '/home/x/.cursor' };
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture, extraFamilyBases: ['grok-5'] });
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+    });
+
+    test('does not inherit persisted live-discovered bases across a different executable', () => {
+        const binaryA = join(testHapiHome, 'cursor-agent-a');
+        writeFileSync(binaryA, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const binaryB = join(testHapiHome, 'cursor-agent-b');
+        writeFileSync(binaryB, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 2)]));
+        const identityA = cursorExecutableIdentityFromResolvedPath(binaryA)!;
+        const identityB = cursorExecutableIdentityFromResolvedPath(binaryB)!;
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture: { capturedAt: Date.now(), cursorExecutable: identityA, cursorProfile: '/home/x/.cursor' }, extraFamilyBases: ['grok-5'] });
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture: { capturedAt: Date.now() + 1000, cursorExecutable: identityB, cursorProfile: '/home/x/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5');
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual([]);
+    });
+
     test('identifies the versions payload behind a Windows launcher shim', () => {
         const root = mkdtempSync(join(tmpdir(), 'hapi-cursor-shim-identity-'));
         try {

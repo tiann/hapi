@@ -43,6 +43,51 @@ function filterCliSkusToAvailableFamilies(
     });
 }
 
+export function cursorExecutableIdentityEqual(
+    a: CursorExecutableIdentity | null | undefined,
+    b: CursorExecutableIdentity | null | undefined
+): boolean {
+    return Boolean(
+        a && b
+        && a.path === b.path
+        && a.realPath === b.realPath
+        && a.mtimeMs === b.mtimeMs
+        && a.size === b.size
+        && a.ino === b.ino
+    );
+}
+
+/**
+ * Whether a write's target identity (executable + profile) is the same
+ * install `existing` was captured for. Determines whether `existing`'s
+ * persisted `liveDiscoveredFamilyBases` still apply -- a different
+ * executable or profile is a different catalog and old live-discovery
+ * evidence does not carry over to it.
+ */
+function cursorCaptureIdentityMatchesExisting(
+    executable: CursorExecutableIdentity | null | undefined,
+    profile: string | null | undefined,
+    existing: SharedCacheEnvelope | null
+): boolean {
+    if (!existing) {
+        return false;
+    }
+    return cursorExecutableIdentityEqual(executable, existing.cursorExecutable)
+        && (profile ?? null) === (existing.cursorProfile ?? null);
+}
+
+function unionFamilyBases(...lists: readonly (readonly string[] | undefined)[]): string[] {
+    const bases = new Set<string>();
+    for (const list of lists) {
+        for (const base of list ?? []) {
+            if (base.length > 0) {
+                bases.add(base);
+            }
+        }
+    }
+    return [...bases];
+}
+
 function mergeCliModelSkuLists(
     ...lists: readonly (readonly { modelId: string; name?: string }[] | undefined)[]
 ): { modelId: string; name?: string }[] {
@@ -92,6 +137,26 @@ type SharedCacheEnvelope = {
     revision?: number;
     cursorExecutable?: CursorExecutableIdentity | null;
     cursorProfile?: string | null;
+    /**
+     * Family bases ever confirmed by a live --list-models probe for this
+     * executable+profile, accumulated across writes rather than recomputed
+     * fresh each time. Every path that rewrites this envelope (enrichment,
+     * an ACP-active republish, a reseed on a new session) independently
+     * filters `cliModelSkus` down to families present in `response.availableModels`;
+     * without this persisted set, a cycle that does not itself run a probe
+     * has no record that an earlier cycle already confirmed a family, and
+     * silently strips its SKU back out even though nothing proved it wrong.
+     *
+     * Only ever grows (union, no removal site) for a given executable+
+     * profile -- a family genuinely retired after being live-discovered once
+     * stays "confirmed" here until the identity itself changes. Accepted:
+     * this preflight's own contract is "reject only what can be proven
+     * wrong" (see ACCEPTED RESIDUAL markers and the 24h cache TTL
+     * elsewhere), so a retired family merely keeps skipping the early,
+     * friendly rejection -- it still fails normally at the Cursor handshake,
+     * same as any id this cache has no opinion on.
+     */
+    liveDiscoveredFamilyBases?: string[];
     response: CursorModelsResponse;
 };
 
@@ -128,6 +193,7 @@ export type SharedCursorModelsCacheEnvelope = {
     revision?: number;
     cursorExecutable: CursorExecutableIdentity | null;
     cursorProfile: string | null;
+    liveDiscoveredFamilyBases: readonly string[];
     response: CursorModelsResponse;
 };
 
@@ -160,6 +226,9 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
             revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
             cursorExecutable: parsed.cursorExecutable ?? null,
             cursorProfile: typeof parsed.cursorProfile === 'string' ? parsed.cursorProfile : null,
+            liveDiscoveredFamilyBases: Array.isArray(parsed.liveDiscoveredFamilyBases)
+                ? parsed.liveDiscoveredFamilyBases.filter((base): base is string => typeof base === 'string')
+                : undefined,
             response
         };
         onSharedCacheReadForTests?.();
@@ -663,6 +732,7 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
         revision: envelope.revision,
         cursorExecutable: envelope.cursorExecutable ?? null,
         cursorProfile: envelope.cursorProfile ?? null,
+        liveDiscoveredFamilyBases: envelope.liveDiscoveredFamilyBases ?? [],
         response: envelope.response
     };
 }
@@ -829,13 +899,31 @@ export function writeSharedCursorModelsCache(
                 return;
             }
             const live = options.capture ?? liveCatalogCapture();
+            const writtenExecutable = options.preserveCapture
+                ? (existing?.cursorExecutable ?? null)
+                : live.cursorExecutable;
+            const writtenProfile = options.preserveCapture
+                ? (existing?.cursorProfile ?? null)
+                : live.cursorProfile;
+            // A cycle that writes this envelope without itself running a
+            // live probe (an ACP-active republish, a reseed on a new
+            // session) has no fresh evidence of its own -- but if the
+            // install this write targets is the SAME one `existing` was
+            // captured for, families `existing` already confirmed are still
+            // valid evidence; nothing in this write proved them wrong, it
+            // just didn't re-check. A different install gets none of that
+            // carried over.
+            const inheritedFamilyBases = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, existing)
+                ? (existing?.liveDiscoveredFamilyBases ?? [])
+                : [];
+            const persistedFamilyBases = unionFamilyBases(inheritedFamilyBases, options.extraFamilyBases);
             // Enrichment writes the whole response. Two processes can share a
             // revision, add different SKUs, and the later write would drop the
             // earlier additions unless the lock unions them first.
             const liveSkus = filterCliSkusToAvailableFamilies(
                 response.cliModelSkus ?? [],
                 response.availableModels,
-                options.extraFamilyBases
+                persistedFamilyBases
             );
             let responseToWrite: CursorModelsResponse = liveSkus.length > 0
                 ? { ...response, cliModelSkus: liveSkus }
@@ -847,7 +935,7 @@ export function writeSharedCursorModelsCache(
                         response.cliModelSkus
                     ),
                     existing.response.availableModels,
-                    options.extraFamilyBases
+                    persistedFamilyBases
                 );
                 responseToWrite = mergedSkus.length > 0
                     ? { ...response, cliModelSkus: mergedSkus }
@@ -871,12 +959,9 @@ export function writeSharedCursorModelsCache(
                 version: SHARED_CACHE_VERSION,
                 capturedAt,
                 revision,
-                cursorExecutable: options.preserveCapture
-                    ? (existing?.cursorExecutable ?? null)
-                    : live.cursorExecutable,
-                cursorProfile: options.preserveCapture
-                    ? (existing?.cursorProfile ?? null)
-                    : live.cursorProfile,
+                cursorExecutable: writtenExecutable,
+                cursorProfile: writtenProfile,
+                liveDiscoveredFamilyBases: persistedFamilyBases,
                 response: responseToWrite
             };
             const tmp = `${path}.${process.pid}.tmp`;
