@@ -5,6 +5,7 @@ import { createSessionScanner } from "./utils/sessionScanner";
 import { isImportableClaudeEntry } from "./utils/transcriptEntry";
 import { BaseLocalLauncher } from "@/modules/common/launcher/BaseLocalLauncher";
 import { applySessionTitleFallback } from './utils/sessionTitleFallback';
+import { resolveClaudeLocalResumeGuardId } from "./utils/claudeResumeGuard";
 import { resolveClaudeLaunchModel } from './utils/claudeSettings';
 import type { RawJSONLines } from './types';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
@@ -63,6 +64,9 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             if (!isImportableClaudeEntry(message)) {
                 return
             }
+            if (typeof message.sessionId === 'string' && message.sessionId.trim().length > 0) {
+                session.noteTranscriptMaterialized(message.sessionId)
+            }
             stampContextWindow(message, session.localContextModel)
             // Native JSONL from the local scanner — preserve chain ids (#2853).
             toolResultImages.send(session.client, message, { nativeChainIds: true })
@@ -97,6 +101,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             const { args: spawnArgs } = deriveSpawnArgs({
                 claudeArgs: session.claudeArgs,
                 sessionId: session.sessionId,
+                resumeSessionId: session.getClaudeResumeSessionId(),
                 intent: session.client.getMetadata()?.claudeRewind,
                 workingDirectory: session.path,
                 startupBoundary: session.startupResumeSessionAt
@@ -108,9 +113,19 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
                 args: session.claudeArgs
             });
             try {
+                const announcedResumeId = session.getClaudeResumeSessionId();
+                const allowUnmaterializedFresh = session.hasUnmaterializedFreshId(announcedResumeId);
+                const forkRequested = spawnArgs?.includes('--fork-session') === true;
+                session.armResumeGuard(
+                    resolveClaudeLocalResumeGuardId(announcedResumeId, spawnArgs),
+                    forkRequested
+                );
                 await claudeLocal({
                     path: session.path,
-                    sessionId: session.sessionId,
+                    sessionId: announcedResumeId,
+                    allowUnmaterializedFresh,
+                    onResumeTranscriptFound: (verifiedId) => session.noteResumeTranscriptFound(verifiedId),
+                    onUnmaterializedFreshStart: () => session.beginUnmaterializedFreshStart(forkRequested),
                     abort: abortSignal,
                     claudeEnvVars: session.claudeEnvVars,
                     claudeArgs: spawnArgs,
@@ -135,6 +150,7 @@ export async function claudeLocalLauncher(session: Session): Promise<'switch' | 
             // materialized, so a later respawn cannot re-fork either way.
             if (isSessionMaterialized(session.sessionId, session.path)) {
                 session.consumeOneTimeFlags();
+                session.noteTranscriptMaterialized(session.sessionId);
             }
             session.consumeStartupResumeSessionAt?.();
         },

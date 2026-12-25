@@ -141,6 +141,13 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
             this.scannedSessions.add(sessionId);
         }
         const { events, nextCursor } = await readSessionLog(filePath, cursor);
+        if (sessionId) {
+            for (const { event } of events) {
+                if (!event.sessionId) {
+                    event.sessionId = sessionId;
+                }
+            }
+        }
         return {
             events,
             nextCursor

@@ -14,8 +14,12 @@ import { PermissionResult } from "./sdk/types";
 import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
 import { filterCatalogAffectingClaudeArgs } from "./sdk/metadataExtractor";
+import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
+import { extractResumeIdFromClaudeArgs, resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { buildCompactCompletionEvent } from "./utils/compactCompletion";
 import { findLatestCompactSummary } from "./utils/compactSummaryLookup";
+
+export { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
 
 export interface CompactSummaryPayload {
     summary: string;
@@ -95,6 +99,12 @@ export async function claudeRemote(opts: {
 
     // Fixed parameters
     sessionId: string | null,
+    /** Fresh SessionStart bound this id before a usable transcript existed. */
+    allowUnmaterializedFresh?: boolean,
+    /** Probe found the resume transcript; the fresh id is now a real resume target. Receives the verified id (source or child) so the caller can tell which one. */
+    onResumeTranscriptFound?: (verifiedId: string) => void,
+    /** Fresh id still has no transcript; this spawn starts without --resume. */
+    onUnmaterializedFreshStart?: () => void,
     path: string,
     mcpServers?: Record<string, any>,
     claudeEnvVars?: Record<string, string>,
@@ -148,45 +158,54 @@ export async function claudeRemote(opts: {
 }) {
     const debugPrefix = '[claudeRemote][async-debug]';
 
-    // Check if session is valid
-    let startFrom = opts.sessionId;
-    if (opts.sessionId && !claudeCheckSession(opts.sessionId, opts.path)) {
-        startFrom = null;
-    }
-    
-    // Extract --resume from claudeArgs if present (for first spawn)
-    if (!startFrom && opts.claudeArgs) {
-        for (let i = 0; i < opts.claudeArgs.length; i++) {
-            if (opts.claudeArgs[i] === '--resume') {
-                // Check if next arg exists and looks like a session ID
-                if (i + 1 < opts.claudeArgs.length) {
-                    const nextArg = opts.claudeArgs[i + 1];
-                    // If next arg doesn't start with dash and contains dashes, it's likely a UUID
-                    if (!nextArg.startsWith('-') && nextArg.includes('-')) {
-                        startFrom = nextArg;
-                        logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
-                        break;
-                    } else {
-                        // Just --resume without UUID - SDK doesn't support this
-                        logger.debug('[claudeRemote] Found --resume without session ID - not supported in remote mode');
-                        break;
-                    }
-                } else {
-                    // --resume at end of args - SDK doesn't support this
-                    logger.debug('[claudeRemote] Found --resume without session ID - not supported in remote mode');
-                    break;
-                }
-            }
-        }
-    }
-
-    // Set environment variables for Claude Code SDK
+    // Apply env first so claudeCheckSession sees the child's CLAUDE_CONFIG_DIR
+    // (transcripts live under that config root, not always ~/.claude).
     if (opts.claudeEnvVars) {
         Object.entries(opts.claudeEnvVars).forEach(([key, value]) => {
             process.env[key] = value;
         });
     }
     process.env.DISABLE_AUTOUPDATER = '1';
+
+    // Resolve the resume target once (same helper the Session mismatch guard uses).
+    const requestedResumeId = resolveClaudeRemoteResumeTarget(opts.sessionId, opts.claudeArgs)
+    const forkSourceId = extractResumeIdFromClaudeArgs(opts.claudeArgs)
+
+    let startFrom = requestedResumeId
+    // A fork can bind the child id before the child transcript exists. The
+    // launcher then retries with that child id, which wins over `--resume
+    // <source>`. Probe the source while the fork flags are still active.
+    if (
+        opts.claudeArgs?.includes('--fork-session')
+        && forkSourceId
+        && startFrom
+        && startFrom !== forkSourceId
+        && !claudeCheckSession(startFrom, opts.path)
+        && claudeCheckSession(forkSourceId, opts.path)
+    ) {
+        logger.debug(`[claudeRemote] Unmaterialized fork child ${startFrom}; retrying from source ${forkSourceId}`);
+        startFrom = forkSourceId
+    }
+    if (startFrom) {
+        if (!claudeCheckSession(startFrom, opts.path)) {
+            // A fresh local SessionStart can bind an id before the first turn
+            // writes a transcript. Remote handoff of that id is a new start,
+            // not a requested resume of a missing conversation.
+            if (opts.allowUnmaterializedFresh && startFrom === opts.sessionId) {
+                logger.debug(`[claudeRemote] Fresh id ${startFrom} has no transcript yet; starting without --resume`);
+                opts.onUnmaterializedFreshStart?.()
+                startFrom = null
+            } else {
+                // Mirror Cursor #841: missing on-disk store must not silently mint B.
+                throw new ClaudeResumeUnavailableError(startFrom)
+            }
+        } else {
+            opts.onResumeTranscriptFound?.(startFrom)
+        }
+        if (startFrom && startFrom !== opts.sessionId) {
+            logger.debug(`[claudeRemote] Found --resume with session ID: ${startFrom}`);
+        }
+    }
 
     // Message-level Fork current passes `--fork-session` via claudeArgs from the runner.
     const forkSession = Boolean(opts.claudeArgs?.includes('--fork-session'));

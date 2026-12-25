@@ -197,8 +197,16 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                         // would resume the cleared session through the stale
                         // --resume flag on claudeArgs.
                         currentSession.consumeOneTimeFlags();
+                        // A prior resume mismatch leaves the guard armed for A.
+                        // /clear is an explicit reset, so adopt the new id.
+                        currentSession.acceptContextReset(sessionId);
+                    } else {
+                        currentSession.onSessionFound(sessionId);
                     }
-                    currentSession.onSessionFound(sessionId);
+                } else {
+                    // Successful --resume reuses the same id, so onSessionFound
+                    // is skipped; still release the mismatch guard for later /clear.
+                    currentSession.confirmResumeSessionId(sessionId);
                 }
             }
 
@@ -511,7 +519,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     const handleNativeInputSubmitted = (nativePromptUuid?: string) => {
         const intent = pendingRewind;
         if (!intent) return;
-        const nativeSessionId = currentSessionRef.current?.sessionId
+        const nativeSessionId = currentSessionRef.current?.getClaudeRewindProofSessionId()
             ?? session.getMetadata()?.claudeSessionId
             ?? null;
         if (!nativeSessionId) return;
@@ -710,6 +718,14 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         const { claudeSession, target } = resolved;
         if (target.isUnmaterializedFork) {
             return rejected('Send a message in this fork first, then rewind')
+        }
+        // After a resume mismatch the live process is B while the next launch
+        // still resumes A. A rewind planned from B would persist B's dropped
+        // UUIDs, then proof/boundary lookup on A would treat them as already
+        // gone and the hub would truncate history Claude never rewound.
+        const launchTarget = claudeSession?.getClaudeResumeSessionId() ?? null
+        if (launchTarget && target.sessionId !== launchTarget) {
+            return rejected('Cannot rewind: live transcript differs from the resume target')
         }
         const promptUuid = session.getMetadata()?.conversationHistoryEntryIds?.[messageLocalId]
         if (!promptUuid) {
