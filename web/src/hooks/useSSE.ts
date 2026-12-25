@@ -25,6 +25,7 @@ import type {
     SessionSummary,
     SyncEvent
 } from '@/types/api'
+import { clearCodexQuestionReceipts } from '@/components/ToolCard/CodexQuestionSubmission'
 import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { observeSessionMembership } from '@/lib/sessionListRead'
 import { queryKeys } from '@/lib/query-keys'
@@ -989,6 +990,7 @@ export function useSSE(options: {
             if (event.type === 'session-added' || event.type === 'session-updated' || event.type === 'session-removed') {
                 if (event.type === 'session-removed') {
                     if (!observeSessionMembership(queryClient, event.sessionId, null, cursor)) return
+                    clearCodexQuestionReceipts(event.sessionId)
                     removeSessionSummary(event.sessionId)
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)
