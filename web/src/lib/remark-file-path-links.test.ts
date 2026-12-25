@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
+import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
 
 type TestNode = {
     type: string
@@ -211,13 +211,77 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
         'C:\\Users\\dev\\project\\handoff.md',
         'D:/work/app/src/main.ts:12',
         'D:/outside/secret.ts#L1',
+        'D:/3d/foo%20bar.md',
     ])('rewrites Windows absolute file link %s to hapi-file-candidate (not premature hapi-file)', (url) => {
         const nodes = transformNodes([linkNode(url)])
         const link = nodes.find((node) => node.type === 'link')!
         const withoutMeta = url.replace(/#.*$/, '').replace(/\?.*$/, '')
-        const expectedPath = withoutMeta.replace(/:\d+(?::\d+)?$/, '')
+        const expectedPath = decodeURIComponent(withoutMeta).replace(/:\d+(?::\d+)?$/, '')
         expect(decodeFilePathHref(link.url as string)).toBeNull()
         expect(link.url).toBe('hapi-file-candidate:' + encodeURIComponent(expectedPath))
+    })
+
+    it.each([
+        ['file:///D:/3d/result.json', '/D:/3d/result.json'],
+        ['file:///D:/3d/foo%20bar/preview.png#L10', '/D:/3d/foo bar/preview.png'],
+        ['file://localhost/C:/Users/dev/docs/handoff.md:12:4', '/C:/Users/dev/docs/handoff.md'],
+        ['file:///D:/3d/report%2520draft.md', '/D:/3d/report%20draft.md'],
+    ])('rewrites local drive-like file URI %s to hapi-file-candidate preserving leading slash', (url, expectedPath) => {
+        const nodes = transformNodes([linkNode(url)])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(link.url).toBe('hapi-file-candidate:' + encodeURIComponent(expectedPath))
+    })
+
+    it('leaves slash-prefixed drive-like path links untouched for workspace-aware handling in <A>', () => {
+        const nodes = transformNodes([linkNode('/D:/reports/report.md')])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(decodeFilePathCandidateHref(link.url as string)).toBeNull()
+        expect(link.url).toBe('/D:/reports/report.md')
+    })
+
+    it('decodes hapi-file-candidate payloads exactly once while normalizing scheme bypasses', () => {
+        expect(
+            decodeFilePathCandidateHref('hapi-file-candidate:' + encodeURIComponent('D:/3d/report%20draft.md'))
+        ).toBe('D:/3d/report%20draft.md')
+        expect(
+            decodeFilePathCandidateHref('hapi%2Dfile%2Dcandidate:' + encodeURIComponent('D:/3d/report%20draft.md'))
+        ).toBe('D:/3d/report%20draft.md')
+        expect(decodeFilePathCandidateHref('hapi-file-candidate:')).toBeNull()
+        expect(decodeFilePathCandidateHref('hapi-file-candidate:D:/3d/%ZZbad.md')).toBeNull()
+    })
+
+    it('marks local POSIX file URIs as candidates for workspace checks', () => {
+        const nodes = transformNodes([linkNode('file:///home/ada/coding/hapi/docs/a.md#section')])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe('/home/ada/coding/hapi/docs/a.md')
+    })
+
+    it.each([
+        ['file:///home/ada/coding/hapi/docs/report%23draft.md', '/home/ada/coding/hapi/docs/report#draft.md'],
+        ['file:///home/ada/coding/hapi/docs/report%3Fdraft.md', '/home/ada/coding/hapi/docs/report?draft.md'],
+        ['file:///home/ada/coding/hapi/docs/report%25draft.md', '/home/ada/coding/hapi/docs/report%draft.md'],
+        ['file:///home/ada/coding/hapi/docs/report%23draft.md#section', '/home/ada/coding/hapi/docs/report#draft.md'],
+        ['file:///workspace/notes.md%3A12', '/workspace/notes.md:12'],
+        ['file:///workspace/notes.md:12', '/workspace/notes.md'],
+        ['file:///workspace/notes.md%3A12:4', '/workspace/notes.md:12'],
+    ])('preserves encoded delimiters when unwrapping local POSIX file URI %s', (url, expectedPath) => {
+        const nodes = transformNodes([linkNode(url)])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe(expectedPath)
+    })
+
+    it.each([
+        'file://remote-server/share/a.md',
+        'file:///D:/3d/unknown.bin',
+        'file:///D:/3d/%ZZbad.md',
+    ])('leaves unsafe or non-allowlisted file URI %s untouched', (url) => {
+        const nodes = transformNodes([linkNode(url)])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(link.url).toBe(url)
     })
 
     it.each([
@@ -262,6 +326,14 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         expect(decodeFilePathHref(link.url as string)).toBeNull()
     })
 
+    it('leaves file URI link references untouched', () => {
+        const reference = { type: 'linkReference', identifier: 'r', children: [{ type: 'text', value: 'Report' }] }
+        const definition = { type: 'definition', identifier: 'r', url: 'file:///workspace/report.md' }
+        const tree = { type: 'root', children: [reference, definition] } as TestNode
+        remarkFilePathLinks({ rewriteExplicitLinks: false })(tree)
+        expect(tree.children).toEqual([reference, definition])
+    })
+
     it('still autolinks directory paths in text and inlineCode', () => {
         const nodes = transformStandalone([
             { type: 'text', value: 'see docs/flow.mmd and ' },
@@ -269,5 +341,50 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         ])
         const links = nodes.filter((node) => node.type === 'link')
         expect(links.map(linkedPath)).toEqual(['docs/flow.mmd', 'web/src/router.tsx'])
+    })
+})
+
+describe('remarkFilePathLinks — link references', () => {
+    function runReference(...urls: string[]): TestNode[] {
+        const tree = {
+            type: 'root',
+            children: [
+                { type: 'linkReference', identifier: 'r', children: [{ type: 'text', value: 'Report' }] },
+                ...urls.map((url) => ({ type: 'definition', identifier: 'r', url })),
+            ],
+        } as TestNode
+        remarkFilePathLinks()(tree)
+        return tree.children ?? []
+    }
+
+    it.each([
+        ['file:///workspace/report.md#sec', '/workspace/report.md'],
+        ['file:///D:/3d/result.json', '/D:/3d/result.json'],
+    ])('resolves a reference to %s without changing its definition', (url, expectedPath) => {
+        const [link, definition] = runReference(url)
+        expect(link.type).toBe('link')
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe(expectedPath)
+        expect(link.children).toEqual([{ type: 'text', value: 'Report' }])
+        expect(definition.url).toBe(url)
+    })
+
+    it('uses the first definition when an identifier is defined twice', () => {
+        const [link] = runReference('file:///workspace/first.md', 'file:///workspace/second.md')
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe('/workspace/first.md')
+        expect(runReference('https://example.com/', 'file:///workspace/second.md')[0].type).toBe('linkReference')
+    })
+
+    it.each([
+        'https://example.com/report.md',
+        'docs/annual%20report.md',
+        'D:/3d/result.json',
+        '/D:/reports/report.md',
+        '/settings',
+        'file://remote-server/share/a.md',
+        'file:///workspace/unknown.bin',
+    ])('leaves references to %s for the renderer', (url) => {
+        const [reference, definition] = runReference(url)
+        expect(reference.type).toBe('linkReference')
+        expect(definition.url).toBe(url)
     })
 })
