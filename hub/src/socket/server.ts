@@ -11,6 +11,7 @@ import { registerTerminalHandlers } from './handlers/terminal'
 import { RpcRegistry } from './rpcRegistry'
 import { SOCKET_MAX_HTTP_BUFFER_SIZE } from './socketLimits'
 import type { BackgroundTask } from '@hapi/protocol/types'
+import type { LiveTextRelay } from '../sse/liveTextRelay'
 import type { SyncEvent } from '../sync/syncEngine'
 import { TerminalRegistry } from './terminalRegistry'
 import { clearUserTerminalBuffer } from './userTerminalBuffer'
@@ -35,6 +36,7 @@ function resolveEnvNumber(name: string, fallback: number): number {
 
 export type SocketServerDeps = {
     store: Store
+    liveText?: LiveTextRelay
     jwtSecret: Uint8Array
     corsOrigins?: string[]
     getSession?: (sessionId: string) => { active: boolean; namespace: string } | null
@@ -128,6 +130,7 @@ export function createSocketServer(deps: SocketServerDeps): {
     cliNs.on('connection', (socket) => registerCliHandlers(socket as CliSocketWithData, {
         io,
         store: deps.store,
+        liveText: deps.liveText,
         rpcRegistry,
         terminalRegistry,
         onSessionAlive: deps.onSessionAlive,

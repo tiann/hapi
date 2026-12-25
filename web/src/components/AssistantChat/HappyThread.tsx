@@ -18,6 +18,7 @@ import {
     type HappyChatContextValue,
     type OlderHistoryLoadResult
 } from '@/components/AssistantChat/context'
+import { LiveText } from '@/components/AssistantChat/LiveText'
 import { HappyAssistantMessage } from '@/components/AssistantChat/messages/AssistantMessage'
 import { HappyUserMessage } from '@/components/AssistantChat/messages/UserMessage'
 import { HappySystemMessage } from '@/components/AssistantChat/messages/SystemMessage'
@@ -3098,6 +3099,7 @@ export function HappyThread(props: {
                             <div ref={messagesRef} className="happy-thread-messages flex flex-col gap-3">
                                 <ThreadMessagesById components={THREAD_MESSAGE_COMPONENTS} />
                             </div>
+                            <LiveText sessionId={props.sessionId} hidden={props.hasMoreNewerMessages} />
                         </div>
                     </div>
                 </ThreadPrimitive.Viewport>

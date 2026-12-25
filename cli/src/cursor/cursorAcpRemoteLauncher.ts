@@ -1726,8 +1726,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                     this.pendingRetryableError = message.text;
                     this.pendingInlineRetryableError = true;
                 }
-                if (!visibleText) return;
-                message = { ...message, text: visibleText };
+                // Part of the error may already be shown live; an empty live text takes it back.
+                if (!visibleText && !message.id) return;
+                message = visibleText ? { ...message, text: visibleText } : { ...message, text: '', live: true };
             }
         }
         // Classify the settled text BEFORE the footer truncation and post-close
@@ -1775,7 +1776,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
 
         switch (message.type) {
             case 'text':
-                // Interim idle snapshots; the settled text arrives at the
+                // Live snapshots; the settled text arrives at the
                 // segment boundary, which is what belongs in the local log.
                 if (message.live) {
                     break;

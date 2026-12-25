@@ -4,13 +4,16 @@ import { randomUUID } from 'node:crypto'
 import { io, type Socket } from 'socket.io-client'
 import axios from 'axios'
 import type { ZodType } from 'zod'
+import { LiveTextPublisher } from './liveText'
 import { logger } from '@/ui/logger'
 import { backoff } from '@/utils/time'
 import { apiValidationError } from '@/utils/errorUtils'
 import { AsyncLock } from '@/utils/lock'
 import type { RawJSONLines } from '@/claude/types'
 import { configuration } from '@/configuration'
-import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
+import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from "@hapi/protocol"
+import { getCompletedLiveStreamIds } from '@hapi/protocol/liveText'
+import { getLiveReasoningStreamId, getTextLiveStreamId } from '@hapi/protocol/messages'
 import type { SessionEndReason } from '@hapi/protocol'
 import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
@@ -136,9 +139,25 @@ import { SESSION_KEEP_ALIVE_INTERVAL_MS } from './keepAlive'
 
 export { SESSION_KEEP_ALIVE_INTERVAL_MS }
 const MAX_PENDING_DROPPABLE_EVENTS = 256
+/** Socket frames still waiting to go out before live text pauses. */
+const MAX_LIVE_TEXT_BACKLOG = 16
+const IDLE_SNAPSHOT_STORE_MS = 1_000
 const MATERIALIZATION_RETRY_MIN_MS = 1_000
 const MATERIALIZATION_RETRY_MAX_MS = 30_000
 const UPDATE_METADATA_ACK_TIMEOUT_MS = 5_000
+
+function buildAgentMessageContent(body: unknown) {
+    return {
+        role: 'agent',
+        content: {
+            type: AGENT_MESSAGE_PAYLOAD_TYPE,
+            data: body
+        },
+        meta: {
+            sentFrom: 'cli'
+        }
+    }
+}
 
 function isTransientMaterializationError(error: unknown): boolean {
     if (!axios.isAxiosError(error)) {
@@ -233,6 +252,12 @@ export class ApiSessionClient extends EventEmitter {
     private sessionEnded = false
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
+    readonly liveText: LiveTextPublisher
+    /** Newest live body per message that has not settled yet. */
+    private readonly openSnapshots = new Map<string, unknown>()
+    /** Messages that were stored before they settled. */
+    private readonly storedSnapshotIds = new Set<string>()
+    private idleSnapshotTimer: ReturnType<typeof setTimeout> | null = null
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
     // Writes raw keystroke(s) from a web viewer into the agent PTY (interactive
     // TUI navigation). Null until the agent is spawned and after it exits.
@@ -310,8 +335,20 @@ export class ApiSessionClient extends EventEmitter {
             onError: (payload) => this.socket.emit('terminal:error', payload)
         })
 
+        this.liveText = new LiveTextPublisher({
+            ready: () => this.state === 'active' && this.socket.connected
+                && (this.socket.io.engine?.writeBuffer.length ?? 0) < MAX_LIVE_TEXT_BACKLOG,
+            delta: (delta) => this.socket.emit('live-text', { sid: this.sessionId, ...delta }),
+            end: (streamId) => this.socket.emit('live-text-end', { sid: this.sessionId, streamId })
+        })
+        this.socket.on('live-text:watch', ({ sessionId, active }) => {
+            if (sessionId === this.sessionId) this.liveText.setWatched(active)
+        })
+
         this.socket.on('connect', () => {
             logger.debug('Socket connected successfully')
+            // The hub announces viewers again on every connection.
+            this.liveText.setWatched(false)
             this.emit('connection-start')
             this.awaitingMaterializedConnection = false
             this.rpcHandlerManager.onSocketConnect(this.socket)
@@ -358,6 +395,7 @@ if (isReconnect) {
             logger.debug('[API] Socket disconnected:', reason)
             this.rpcHandlerManager.onSocketDisconnect()
             this.terminalManager.closeAll()
+            this.liveText.setWatched(false)
             if (!this.allowReconnect) {
                 try {
                     this.socket.io.opts.reconnection = false
@@ -1248,17 +1286,56 @@ if (isReconnect) {
         void this.materialize()
     }
 
+    /**
+     * A `live: true` body is the text so far of a message still being written:
+     * it is shown live and not stored. The settled body with the same id is.
+     * An empty live body takes back what was shown.
+     */
     sendAgentMessage(body: unknown, localId?: string): void {
-        const content = {
-            role: 'agent',
-            content: {
-                type: AGENT_MESSAGE_PAYLOAD_TYPE,
-                data: body
-            },
-            meta: {
-                sentFrom: 'cli'
+        const content = buildAgentMessageContent(body)
+        const textId = getTextLiveStreamId(content)
+        const liveId = textId ?? getLiveReasoningStreamId(content)
+        if (liveId !== null) {
+            const text = isObject(body) && typeof body.message === 'string' ? body.message : ''
+            if (text) {
+                this.openSnapshots.set(liveId, body)
+                // Once stored, showing it live as well would show it twice.
+                if (!this.storedSnapshotIds.has(liveId)) {
+                    this.liveText.update(liveId, textId === null ? 'reasoning' : 'text', text)
+                }
+                // Outside a turn (a background wakeup) nothing may settle the text for hours.
+                if (this.idleSnapshotTimer) clearTimeout(this.idleSnapshotTimer)
+                this.idleSnapshotTimer = setTimeout(() => {
+                    if (!this.latestKeepAlive?.thinking) this.storeOpenSnapshots()
+                }, IDLE_SNAPSHOT_STORE_MS)
+                this.idleSnapshotTimer.unref?.()
+            } else {
+                this.openSnapshots.delete(liveId)
+                this.liveText.discard(liveId)
             }
+            return
         }
+        const completed = getCompletedLiveStreamIds(content)
+        for (const id of completed) {
+            this.openSnapshots.delete(id)
+            this.storedSnapshotIds.delete(id)
+        }
+        this.liveText.complete(completed)
+        this.storeAgentMessage(content, localId)
+    }
+
+    /** Store text that was shown live but never settled, so that it stays in the chat. */
+    private storeOpenSnapshots(): void {
+        if (this.idleSnapshotTimer) clearTimeout(this.idleSnapshotTimer)
+        for (const [id, body] of this.openSnapshots) {
+            this.liveText.complete([id])
+            this.storedSnapshotIds.add(id)
+            this.storeAgentMessage(buildAgentMessageContent(body))
+        }
+        this.openSnapshots.clear()
+    }
+
+    private storeAgentMessage(content: ReturnType<typeof buildAgentMessageContent>, localId?: string): void {
         this.emitOrQueue(() => {
             this.socket.emit('message', {
                 sid: this.sessionId,
@@ -1413,6 +1490,7 @@ if (isReconnect) {
             copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
         }
     ): void {
+        if (this.latestKeepAlive?.thinking && !thinking) this.storeOpenSnapshots()
         this.latestKeepAlive = { thinking, mode, ...(runtime ?? {}) }
         if (this.sessionEnded || this.state !== 'active' || !this.socket.connected) {
             return
@@ -1500,6 +1578,7 @@ if (isReconnect) {
             if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
+        this.storeOpenSnapshots()
         this.sessionEnded = true
         this.emitOrQueue(() => {
             this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
@@ -1822,6 +1901,7 @@ if (isReconnect) {
         if (this.state === 'closed') {
             return
         }
+        this.storeOpenSnapshots()
         this.state = 'closed'
         this.materializationAbortController?.abort()
         this.materializationAbortController = null
