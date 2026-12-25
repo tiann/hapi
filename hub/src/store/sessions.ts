@@ -81,6 +81,8 @@ const SIMPLE_RESUME_TOKENS: readonly NativeSessionIdField[] = getNativeIdFields(
 const HUB_OWNED_METADATA_FIELDS = [
     'codexArchivedFork',
     'codexResumePending',
+    'agyImportedAt',
+    'agyImportedStepIndex',
     'titleSuggestionAutoAttemptedAt',
     'titleSuggestionTurn',
     'promptTitle',

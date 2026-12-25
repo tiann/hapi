@@ -174,6 +174,8 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
         if (metadata[field] !== undefined) preserved[field] = metadata[field]
     }
     if (metadata.claudeSessionIdHistory !== undefined) preserved.claudeSessionIdHistory = metadata.claudeSessionIdHistory
+    if (metadata.agyImportedAt !== undefined) preserved.agyImportedAt = metadata.agyImportedAt
+    if (metadata.agyImportedStepIndex !== undefined) preserved.agyImportedStepIndex = metadata.agyImportedStepIndex
     if (metadata.codexRuntime !== undefined) preserved.codexRuntime = metadata.codexRuntime
     if (metadata.codexSourceSessionId !== undefined) preserved.codexSourceSessionId = metadata.codexSourceSessionId
     if (metadata.cursorSessionProtocol !== undefined) preserved.cursorSessionProtocol = metadata.cursorSessionProtocol

@@ -38,6 +38,7 @@ export type LocalSessionNativeIdKey =
     | 'opencodeSessionId'
     | 'claudeSessionId'
     | 'claudeSessionIdHistory'
+    | 'agySessionId'
     | 'codexSessionId'
     | 'codexSourceSessionId'
 
@@ -58,6 +59,8 @@ export type HubLocalSessionSource = {
         | { strategy: 'contentPrefix'; compareKey?: (content: unknown) => string | null }
     /** Lifecycle stamped on create. */
     lifecycleOnCreate: 'archived' | 'imported'
+    /** When true, refuse importing without a validated workspace path (never fall back to dirname(file)). */
+    requireWorkingDirectory?: boolean
     /** Multi-import loop policy. */
     batch: 'continue' | 'stopOnFirstError'
     /** Flavor-only import progress metadata key (Pi). */
@@ -88,8 +91,10 @@ export type HubLocalSessionSource = {
     requiredMachineCapability?: MachineCapability
     /** Codex request flag yolo -> metadata.preferredPermissionMode. */
     requestMetadata?: (body: Record<string, unknown>) => Record<string, unknown>
+    /** Fetch transcripts independently in byte-bounded pages so large batches never hit socket caps. */
+    pagedTranscriptFetch?: boolean
     /** Optional hub-owned timestamp used to label imported sessions. */
-    importTimestampKey?: 'codexImportedAt'
+    importTimestampKey?: 'codexImportedAt' | 'agyImportedAt'
 }
 
 /** True when the machine advertises the source's required capability. */
@@ -233,6 +238,21 @@ export const CLAUDE_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
     importLimit: 200,
     localIdPrefix: 'claude:',
     requiredMachineCapability: MACHINE_CAPABILITIES.LocalSessionImport
+}
+
+export const AGY_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {
+    flavor: 'agy',
+    displayName: 'Antigravity',
+    importTimestampKey: 'agyImportedAt',
+    routeBase: 'agy',
+    nativeIdKeys: ['agySessionId'],
+    match: { strategy: 'anchored' },
+    lifecycleOnCreate: 'archived',
+    requireWorkingDirectory: true,
+    batch: 'continue',
+    importLimit: 200,
+    pagedTranscriptFetch: true,
+    requiredMachineCapability: MACHINE_CAPABILITIES.AgyImportedResume
 }
 
 export const CODEX_LOCAL_SESSION_SOURCE: HubLocalSessionSource = {

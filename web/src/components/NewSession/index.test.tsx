@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
     opencodeVariantsEnabled: false,
     piDialogSelection: ['pi-native-1'] as string[],
     claudeDialogSelection: ['claude-native-1'] as string[],
+    agyDialogSelection: ['agy-native-1'] as string[],
     piModels: [] as PiModelSummary[],
     piModelsLoading: false,
     piModelsError: null as string | null,
@@ -232,9 +233,19 @@ vi.mock('@/components/ClaudeSessionImportDialog', () => ({
         </button>
     ) : null
 }))
+vi.mock('@/components/AgySessionImportDialog', () => ({
+    AgySessionImportDialog: (props: { isOpen: boolean; sessions: Array<{ id: string }>; onConfirm: (ids: string[]) => Promise<void> }) => props.isOpen ? (
+        <button type="button" data-testid="select-agy-history" disabled={props.sessions.length === 0} onClick={() => void props.onConfirm(mocks.agyDialogSelection)}>
+            select agy history
+        </button>
+    ) : null
+}))
 vi.mock('./DirectorySection', () => ({
-    DirectorySection: (props: { onDirectoryChange: (value: string) => void }) => (
-        <button type="button" data-testid="change-directory" onClick={() => props.onDirectoryChange('C:\\other')} />
+    DirectorySection: (props: { directory: string; isDisabled: boolean; onDirectoryChange: (value: string) => void }) => (
+        <>
+            <input data-testid="directory-input" value={props.directory} disabled={props.isDisabled} readOnly />
+            <button type="button" data-testid="change-directory" onClick={() => props.onDirectoryChange('C:\\other')} />
+        </>
     )
 }))
 vi.mock('./MachineSelector', () => ({
@@ -249,7 +260,15 @@ vi.mock('./MachineSelector', () => ({
         </select>
     )
 }))
-vi.mock('./SessionTypeSelector', () => ({ SessionTypeSelector: () => null }))
+vi.mock('./SessionTypeSelector', () => ({
+    SessionTypeSelector: (props: { onSessionTypeChange: (type: 'simple' | 'worktree') => void }) => (
+        <div data-testid="session-type-selector">
+            <button type="button" data-testid="select-worktree" onClick={() => props.onSessionTypeChange('worktree')}>
+                worktree
+            </button>
+        </div>
+    )
+}))
 vi.mock('./PermissionField', () => ({
     PermissionField: (props: {
         agent: string
@@ -414,6 +433,8 @@ describe('NewSession launch preferences', () => {
         mocks.opencodeVariantsLoading = false
         mocks.opencodeVariantsEnabled = false
         mocks.piDialogSelection = ['pi-native-1']
+        mocks.claudeDialogSelection = ['claude-native-1']
+        mocks.agyDialogSelection = ['agy-native-1']
         mocks.piModels = []
         mocks.piModelsLoading = false
         mocks.piModelsError = null
@@ -1438,6 +1459,268 @@ describe('NewSession launch preferences', () => {
         })
         expect(calls).toEqual(['import', 'reopen'])
         expect(mocks.spawnSession).not.toHaveBeenCalled()
+    })
+
+    it('sends only history identity to importAgySessions and passes settings on reopen for first continuation, continuedInHapi, and 404 fallback', async () => {
+        savePreferredAgent('agy')
+        mocks.agyModels = [
+            { modelId: 'gemini-3.6-flash-low', name: 'Gemini 3.6 Flash (Low)' },
+            { modelId: 'gemini-3.6-flash-high', name: 'Gemini 3.6 Flash (High)' }
+        ]
+        savePreferredLaunchSettings('machine-1', 'agy', { effort: 'high', modelReasoningEffort: 'default' })
+        const calls: string[] = []
+        const agyApi = {
+            getAgySessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [
+                    {
+                        id: 'agy-native-1',
+                        title: 'Existing AGY session',
+                        cwd: 'C:\\repo',
+                        file: 'C:\\.gemini\\antigravity-cli\\brain\\agy-native-1\\.system_generated\\logs\\transcript.jsonl',
+                        modifiedAt: 1,
+                        messageCount: 2
+                    },
+                    {
+                        id: 'agy-continued',
+                        title: 'Continued AGY session',
+                        cwd: 'C:\\repo',
+                        hapiSessionId: 'hapi-agy-continued',
+                        continuedInHapi: true,
+                        file: 'C:\\.gemini\\antigravity-cli\\brain\\agy-continued\\.system_generated\\logs\\transcript.jsonl',
+                        modifiedAt: 2,
+                        messageCount: 4
+                    }
+                ]
+            }),
+            importAgySessions: vi.fn().mockImplementation(async () => {
+                calls.push('import')
+                return {
+                    success: true,
+                    machineId: 'machine-1',
+                    results: [{ agySessionId: 'agy-native-1', hapiSessionId: 'hapi-agy-1', action: 'created', appended: 2 }]
+                }
+            }),
+            reopenSession: vi.fn().mockImplementation(async (sessionId: string) => {
+                calls.push('reopen')
+                return { sessionId }
+            })
+        } as unknown as ApiClient
+
+        const view = renderWithQuery(
+            <NewSession
+                api={agyApi}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'agyImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-agy-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-agy-history'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.change(screen.getByTestId('agy-model-select'), { target: { value: 'gemini-3.6-flash' } })
+        fireEvent.change(screen.getByTestId('agy-effort-options'), { target: { value: 'high' } })
+        fireEvent.click(screen.getByTestId('permission-mode-plan'))
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-agy-1'))
+        expect(agyApi.importAgySessions).toHaveBeenCalledWith({
+            sessionIds: ['agy-native-1'],
+            cwd: 'C:\\repo',
+            machineId: 'machine-1'
+        })
+        expect(agyApi.reopenSession).toHaveBeenCalledWith('hapi-agy-1', {
+            model: 'gemini-3.6-flash',
+            effort: 'high',
+            permissionMode: 'plan'
+        })
+        expect(calls).toEqual(['import', 'reopen'])
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+
+        // Already continued in HAPI -> direct reopenSession with launch config, no re-import.
+        calls.length = 0
+        mocks.onSuccess.mockReset()
+        mocks.agyDialogSelection = ['agy-continued']
+        fireEvent.click(screen.getByRole('button', { name: 'agyImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-agy-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-agy-history'))
+        await waitFor(() => expect(screen.getByText('agyImport.inline.continuedInHapi')).toBeInTheDocument())
+        fireEvent.click(screen.getByTestId('create'))
+
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-agy-continued'))
+        expect(calls).toEqual(['reopen'])
+        expect(agyApi.reopenSession).toHaveBeenLastCalledWith('hapi-agy-continued', {
+            model: 'gemini-3.6-flash',
+            effort: 'high',
+            permissionMode: 'plan'
+        })
+
+        // 404 fallback -> importAgySessions sends only identity/workspace/machine; reopenSession carries settings.
+        calls.length = 0
+        mocks.onSuccess.mockReset()
+        ;(agyApi.reopenSession as ReturnType<typeof vi.fn>)
+            .mockRejectedValueOnce(new ApiError('Session not found', 404))
+            .mockImplementationOnce(async (sessionId: string) => {
+                calls.push('reopen-fallback')
+                return { sessionId }
+            })
+        ;(agyApi.importAgySessions as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+            calls.push('import-fallback')
+            return {
+                success: true,
+                machineId: 'machine-1',
+                results: [{ agySessionId: 'agy-continued', hapiSessionId: 'hapi-agy-recreated', action: 'created', appended: 4 }]
+            }
+        })
+        view.rerender(
+            <NewSession
+                api={agyApi}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-agy-recreated'))
+        expect(calls).toEqual(['import-fallback', 'reopen-fallback'])
+        expect(agyApi.importAgySessions).toHaveBeenLastCalledWith({
+            sessionIds: ['agy-continued'],
+            cwd: 'C:\\repo',
+            machineId: 'machine-1'
+        })
+        expect(agyApi.reopenSession).toHaveBeenLastCalledWith('hapi-agy-recreated', {
+            model: 'gemini-3.6-flash',
+            effort: 'high',
+            permissionMode: 'plan'
+        })
+    })
+
+    it('blocks single-session Antigravity continue when acpResumeSupported is false while allowing bulk archive import', async () => {
+        savePreferredAgent('agy')
+        mocks.agyDialogSelection = ['agy-legacy-1']
+        const agyApi = {
+            getAgySessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                sessions: [
+                    { id: 'agy-legacy-1', title: 'Legacy 1', cwd: 'C:\\repo', acpResumeSupported: false },
+                    { id: 'agy-legacy-2', title: 'Legacy 2', cwd: 'C:\\repo', acpResumeSupported: false }
+                ]
+            }),
+            importAgySessions: vi.fn().mockResolvedValue({
+                success: true,
+                machineId: 'machine-1',
+                results: [
+                    { agySessionId: 'agy-legacy-1', hapiSessionId: 'hapi-1', action: 'created', appended: 1 },
+                    { agySessionId: 'agy-legacy-2', hapiSessionId: 'hapi-2', action: 'created', appended: 1 }
+                ]
+            }),
+            reopenSession: vi.fn()
+        } as unknown as ApiClient
+
+        renderWithQuery(
+            <NewSession
+                api={agyApi}
+                machines={[machine]}
+                initialMachineId="machine-1"
+                initialDirectory="C:\\repo"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'agyImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-agy-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-agy-history'))
+
+        await waitFor(() => {
+            expect(screen.getByText('agyImport.error.acpRequired')).toBeInTheDocument()
+            expect(screen.getByTestId('create')).toBeDisabled()
+        })
+
+        mocks.agyDialogSelection = ['agy-legacy-1', 'agy-legacy-2']
+        fireEvent.click(screen.getByRole('button', { name: 'agyImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-agy-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-agy-history'))
+
+        await waitFor(() => expect(agyApi.importAgySessions).toHaveBeenCalledWith({
+            sessionIds: ['agy-legacy-1', 'agy-legacy-2'],
+            cwd: 'C:\\repo',
+            machineId: 'machine-1'
+        }))
+        expect(agyApi.reopenSession).not.toHaveBeenCalled()
+    })
+
+    it('clears the selected AGY history when its runner changes and validates savedCwd while hiding SessionTypeSelector', async () => {
+        savePreferredAgent('agy')
+        mocks.agyDialogSelection = ['agy-transcript-only']
+        mocks.checkPathsExists.mockImplementation(async (paths: string[]) => ({
+            exists: Object.fromEntries(paths.map((p) => [p, p === 'C:\\saved-proj-a'])),
+            outsideWorkspaceRoots: []
+        }))
+        const agyApi = {
+            getAgySessions: vi.fn().mockResolvedValue({
+                success: true,
+                sessions: [{
+                    id: 'agy-transcript-only',
+                    title: 'Transcript-only history',
+                    cwd: null,
+                    savedCwd: 'C:\\saved-proj-a',
+                    hapiSessionId: 'hapi-agy-saved',
+                    file: 'C:\\brain\\agy-transcript-only\\transcript.jsonl',
+                    modifiedAt: 100,
+                    messageCount: 2
+                }],
+                machineId: 'machine-1'
+            }),
+            importAgySessions: vi.fn().mockResolvedValue({
+                success: true,
+                results: [{ agySessionId: 'agy-transcript-only', hapiSessionId: 'hapi-agy-saved', action: 'unchanged', appended: 0 }]
+            }),
+            reopenSession: vi.fn().mockResolvedValue({ sessionId: 'hapi-agy-saved' })
+        } as unknown as ApiClient
+
+        const form = (runner: Machine) => (
+            <NewSession
+                api={agyApi}
+                machines={[runner]}
+                initialDirectory="C:\\form-proj-b"
+                onSuccess={mocks.onSuccess}
+                onCancel={() => {}}
+            />
+        )
+        const view = renderWithQuery(form(machine))
+
+        expect(screen.getByTestId('session-type-selector')).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('select-worktree'))
+        fireEvent.click(screen.getByRole('button', { name: 'agyImport.inline.choose' }))
+        await waitFor(() => expect(screen.getByTestId('select-agy-history')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('select-agy-history'))
+
+        await waitFor(() => {
+            expect(screen.queryByTestId('session-type-selector')).not.toBeInTheDocument()
+            expect(screen.getByTestId('directory-input')).toHaveValue('C:\\saved-proj-a')
+            expect(screen.getByTestId('directory-input')).toBeDisabled()
+        })
+
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.onSuccess).toHaveBeenCalledWith('hapi-agy-saved'))
+        expect(mocks.checkPathsExists).toHaveBeenCalledWith(['C:\\saved-proj-a'])
+        expect(agyApi.importAgySessions).toHaveBeenCalledWith({
+            sessionIds: ['agy-transcript-only'],
+            cwd: 'C:\\saved-proj-a',
+            machineId: 'machine-1'
+        })
+
+        view.rerender(form({ ...machine, id: 'replacement' }))
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'agyImport.inline.clear' })).toBeNull())
     })
 
     it('discards a stale Pi scan after switching machines', async () => {

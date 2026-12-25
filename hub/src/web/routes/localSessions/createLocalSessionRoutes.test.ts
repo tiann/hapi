@@ -263,6 +263,52 @@ describe('generic local session routes', () => {
         expect(calls).toHaveLength(0)
     })
 
+    it('rejects invalid collaborationMode values with 400 before fetching transcripts', async () => {
+        const { app, calls } = harness()
+        for (const invalidMode of ['auto', '', 123, { mode: 'plan' }]) {
+            const response = await app.request('/api/codex/import-sessions', {
+                method: 'POST',
+                body: JSON.stringify({ sessionIds: ['codex-1'], collaborationMode: invalidMode })
+            })
+            expect(response.status).toBe(400)
+            const body = await response.json() as { success: boolean; error?: string }
+            expect(body).toMatchObject({ success: false, error: 'Invalid collaborationMode' })
+        }
+        expect(calls).toHaveLength(0)
+    })
+
+    it('accepts default, plan, and null collaborationMode values', async () => {
+        for (const validMode of ['default', 'plan', null] as const) {
+            const codex: LocalTranscript = {
+                flavor: 'codex',
+                id: 'codex-1',
+                title: 'Codex session',
+                lastUserMessage: 'hello',
+                cwd: '/tmp/project',
+                file: '/tmp/codex-1.jsonl',
+                modifiedAt: 1,
+                messages: [{
+                    id: 'codex:u1',
+                    createdAt: 1,
+                    content: { role: 'user', content: { type: 'text', text: 'hello' }, meta: { sentFrom: 'cli' } },
+                    anchor: 'u1'
+                }]
+            }
+            const { app, store, appliedConfigs } = harness({
+                sources: [CODEX_LOCAL_SESSION_SOURCE],
+                summaries: [codex],
+                transcripts: [codex]
+            })
+            stores.push(store)
+            const response = await app.request('/api/codex/import-sessions', {
+                method: 'POST',
+                body: JSON.stringify({ sessionIds: ['codex-1'], collaborationMode: validMode })
+            })
+            expect(response.status).toBe(200)
+            expect(appliedConfigs).toEqual(validMode === null ? [] : [{ collaborationMode: validMode }])
+        }
+    })
+
 })
 
 describe('fetchLocalTranscripts', () => {

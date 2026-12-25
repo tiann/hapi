@@ -10,6 +10,9 @@ export type LocalSessionSourceListParams = {
     cwd: string | null
     /** Null -> summaries only; otherwise transcripts for exactly these ids. */
     sessionIds: string[] | null
+    messageOffset?: number
+    maxResponseBytes?: number
+    isSessionWithinWorkspaceRoots?: (session: { cwd?: string | null }) => Promise<boolean>
 }
 
 export type LocalSessionSourceListItem = LocalTranscriptSummary | LocalTranscript
