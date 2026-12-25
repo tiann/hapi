@@ -101,10 +101,24 @@ export type PendingRequest = {
     nonBlocking?: boolean
 }
 
+type PendingRequestRef = Pick<PendingRequest, 'id' | 'kind' | 'since' | 'nonBlocking'> & {
+    /** Tool name for input requests, including questions and plan approvals. */
+    tool?: string
+}
+
+function toPendingRequestRef({ id, kind, since, nonBlocking, tool }: PendingRequest): PendingRequestRef {
+    return { id, kind, since, ...(kind === 'input' ? { tool } : {}), ...(nonBlocking ? { nonBlocking } : {}) }
+}
+
 /** Whether a request asks the user to answer something (a question, a plan)
  *  or to allow a tool. */
 export function classifyKind(tool: string): PendingRequestKind {
     return INPUT_REQUEST_TOOLS.has(tool) ? 'input' : 'permission'
+}
+
+export function isOperatorQuestionTool(tool: string): boolean {
+    return tool === 'AskUserQuestion' || tool === 'ask_user_question'
+        || tool === 'CursorAskQuestion' || tool === 'request_user_input'
 }
 
 /** `arguments.isBlocking === false` on Codex's own async question tool.
@@ -228,7 +242,8 @@ export type SessionSummary = {
      *  oldest few, so an overflow prompt had no identity and fell back to a
      *  synthetic one — a dismissal then stopped matching the moment the real
      *  request entered the capped slice. Ids are small; the bodies are not. */
-    pendingRequestRefs?: Array<{ id: string; kind: PendingRequestKind; since: number; nonBlocking?: boolean }>
+    pendingRequestRefs?: PendingRequestRef[]
+    firstPendingQuestionId?: string | null
     backgroundTaskCount: number
     /**
      * Hub-derived "open tool work exists in the transcript tail" (work-scoped
@@ -324,6 +339,21 @@ export function computePendingRequestsCount(agentState: AgentState | null | unde
     return agentState?.requests ? Object.keys(agentState.requests).length : 0
 }
 
+/** The earliest answerable question, even when previews are full of blocking approvals. */
+export function computeFirstPendingQuestionId(agentState: AgentState | null | undefined, fallbackSince: number): string | null {
+    let firstId: string | null = null
+    let firstSince = 0
+    for (const [id, request] of Object.entries(agentState?.requests ?? {})) {
+        if (!isOperatorQuestionTool(request.tool)) continue
+        const since = request.createdAt ?? fallbackSince
+        if (firstId === null || since < firstSince || (since === firstSince && id.localeCompare(firstId) < 0)) {
+            firstId = id
+            firstSince = since
+        }
+    }
+    return firstId
+}
+
 /**
  * Newest request time across ALL pending requests, uncapped (0 when none).
  *
@@ -366,10 +396,10 @@ export function computePendingRequestRefs(
     agentState: AgentState | null | undefined,
     fallbackSince: number,
     dismissedKeys?: ReadonlySet<string>
-): Array<{ id: string; kind: PendingRequestKind; since: number; nonBlocking?: boolean }> {
+): PendingRequestRef[] {
     const all = computePendingRequests(agentState, fallbackSince, Number.MAX_SAFE_INTEGER)
     if (all.length <= PENDING_REQUEST_REFS_CAP) {
-        return all.slice(0, PENDING_REQUEST_REFS_CAP).map(({ id, kind, since, nonBlocking }) => ({ id, kind, since, ...(nonBlocking ? { nonBlocking } : {}) }))
+        return all.slice(0, PENDING_REQUEST_REFS_CAP).map(toPendingRequestRef)
     }
     // Oldest-first truncation alone drops whichever request happens to be
     // newest once the cap is full — even an undismissed QUESTION, if 200
@@ -413,7 +443,7 @@ export function computePendingRequestRefs(
     // prioritized selection) keeps the returned order chronological.
     return all
         .filter((request) => selectedIds.has(request.id))
-        .map(({ id, kind, since, nonBlocking }) => ({ id, kind, since, ...(nonBlocking ? { nonBlocking } : {}) }))
+        .map(toPendingRequestRef)
 }
 
 export function computePendingRequestsNewestAt(
@@ -529,6 +559,7 @@ export function toSessionSummary(
         pendingRequestsCount: computePendingRequestsCount(session.agentState),
         pendingRequestKinds: computePendingRequestKinds(session.agentState),
         pendingRequests: computePendingRequests(session.agentState, session.updatedAt),
+        firstPendingQuestionId: computeFirstPendingQuestionId(session.agentState, session.updatedAt),
         pendingRequestsNewestAt: computePendingRequestsNewestAt(session.agentState, session.updatedAt),
         pendingRequestRefs: computePendingRequestRefs(
             session.agentState,

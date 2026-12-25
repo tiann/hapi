@@ -309,6 +309,7 @@ export function reconcileDelayedListSession(
                 pendingRequestsCount: prior.pendingRequestsCount,
                 pendingRequestKinds: prior.pendingRequestKinds,
                 pendingRequests: prior.pendingRequests,
+                firstPendingQuestionId: prior.firstPendingQuestionId,
                 pendingRequestsNewestAt: prior.pendingRequestsNewestAt,
                 agentStateVersion: prior.agentStateVersion
             }

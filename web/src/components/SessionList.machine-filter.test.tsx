@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -698,4 +698,483 @@ describe('SessionList session filter menu', () => {
         expect(screen.getByRole('button', { name: SEARCH_LABEL })).toBeTruthy()
     })
 
+})
+
+
+describe('session search keyboard navigation', () => {
+    it('floats the existing search field and opens the highlighted filtered session', () => {
+        const onSelect = vi.fn()
+        const onClose = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[
+                    makeSession({ id: 'prod', updatedAt: 300, metadata: { path: '/work/vela', name: 'Production' } }),
+                    makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
+                    makeSession({ id: 'other', updatedAt: 100, metadata: { path: '/work/other', name: 'Other' } }),
+                ]}
+                searchDialog={{ shortcut: 'mod+k', onClose, onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+
+        const dialog = screen.getByRole('dialog', { name: 'Search sessions' })
+        const input = within(dialog).getByRole('searchbox')
+        expect(document.activeElement).toBe(input)
+        fireEvent.change(input, { target: { value: 'vela' } })
+        expect(within(dialog).queryByRole('button', { name: /^other\b/i })).toBeNull()
+
+        const rows = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button.session-list-item'))
+        expect(rows).toHaveLength(2)
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(rows[0].hasAttribute('data-search-highlighted')).toBe(true)
+        expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent(rows[0].dataset.searchResultLabel!)
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(rows[1].hasAttribute('data-search-highlighted')).toBe(true)
+        expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent(rows[1].dataset.searchResultLabel!)
+        expect(input).toHaveFocus()
+        fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyDown(input, { key: 'Enter', repeat: true })
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith(rows[1].closest('[data-session-row-id]')?.getAttribute('data-session-row-id'), undefined, undefined)
+        fireEvent.keyDown(input, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('dismisses a result menu before closing the search dialog on Escape', async () => {
+        const session = makeSession({ id: 'menu', active: true, metadata: { path: '/work/a', name: 'Project menu' } })
+        const onClose = vi.fn()
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose, onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+        const row = dialog.getByRole('button', { name: /^Project menu\b/ })
+        fireEvent.contextMenu(row)
+        const menu = dialog.getByRole('menu')
+        fireEvent.keyDown(menu, { key: 'Escape' })
+        expect(dialog.queryByRole('menu')).toBeNull()
+        expect(onClose).not.toHaveBeenCalled()
+        expect(input).toHaveValue('project')
+        await waitFor(() => expect(row).toHaveFocus())
+
+        input.focus()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith('menu', undefined, undefined)
+
+        const project = dialog.getByTitle('/work/a')
+        project.focus()
+        fireEvent.keyDown(project, { key: 'F10', shiftKey: true })
+        fireEvent.keyDown(dialog.getByRole('menu'), { key: 'Escape' })
+        expect(dialog.queryByRole('menu')).toBeNull()
+        expect(onClose).not.toHaveBeenCalled()
+        expect(input).toHaveValue('project')
+        await waitFor(() => expect(project).toHaveFocus())
+        fireEvent.keyDown(project, { key: 'Escape' })
+        expect(onClose).toHaveBeenCalledOnce()
+    })
+
+    it('opens the focused message result for the selected session with a pending question', async () => {
+        const session = makeSession({
+            id: 'current', active: true, metadata: { path: '/work/project', name: 'Current session' },
+            pendingRequestsCount: 1, pendingRequestKinds: ['input'],
+            pendingRequests: [{ id: 'pending-question', kind: 'input', tool: 'AskUserQuestion', since: 1 }],
+        })
+        const api = {
+            searchSessionContent: vi.fn().mockResolvedValue({
+                results: [{ session, match: { messageId: 'matching-message', snippet: 'Release notes', truncated: false } }],
+                hasPotentiallyIncompleteResults: false,
+            }),
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        const onSelect = vi.fn()
+        renderWithProviders(<SessionList
+            sessions={[session]} selectedSessionId={session.id}
+            searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+            onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+        />)
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'release' } })
+        const hit = await dialog.findByRole('button', { name: /Current session.*Release notes/ })
+        fireEvent.contextMenu(hit)
+        const menu = dialog.getByRole('menu')
+        fireEvent.keyDown(menu, { key: 'Escape' })
+        await waitFor(() => expect(hit).toHaveFocus())
+        expect(fireEvent.keyDown(hit, { key: 'Enter' })).toBe(false)
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyUp(hit, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(session.id, 'matching-message', 'release')
+    })
+
+    it('keeps the highlighted message identity across refreshes and refuses to open a replacement', async () => {
+        const sessions = ['first', 'second'].map(id => makeSession({
+            id, active: true, metadata: { path: '/work/project', name: 'Same title' }
+        }))
+        const matches = sessions.map(session => ({
+            session, match: { messageId: 'match-' + session.id, snippet: 'Same text', truncated: false }
+        }))
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: matches, hasPotentiallyIncompleteResults: false,
+        })
+        const api = {
+            searchSessionContent,
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        const onSelect = vi.fn()
+        let refresh: () => void = () => {}
+        function Search() {
+            const [revision, setRevision] = useState(1)
+            refresh = () => setRevision(previous => previous + 1)
+            return <SessionList
+                sessions={sessions.map(session => ({ ...session, contentRevision: revision }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()}
+                isLoading={false} api={api}
+            />
+        }
+        renderWithProviders(<Search />)
+        const input = screen.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'text' } })
+        await screen.findAllByRole('button', { name: /Same title.*Same text/ })
+        const dialog = screen.getByRole('dialog')
+        const status = within(dialog).getByTestId('search-result-announcement')
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(status).toHaveTextContent('1/2')
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(status).toHaveTextContent('2/2')
+        const highlighted = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!
+        const selectedId = highlighted.dataset.sessionId
+
+        searchSessionContent.mockRejectedValueOnce(new Error('Temporary search failure'))
+        act(refresh)
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(status).toBeEmptyDOMElement())
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
+
+        searchSessionContent.mockResolvedValue({
+            results: [...matches].reverse(), hasPotentiallyIncompleteResults: false,
+        })
+        act(refresh)
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(3))
+        await waitFor(() => expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-session-id', selectedId))
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith(selectedId, 'match-' + selectedId, 'text')
+
+        searchSessionContent.mockResolvedValue({
+            results: matches.filter(entry => entry.session.id !== selectedId), hasPotentiallyIncompleteResults: false,
+        })
+        act(refresh)
+        await waitFor(() => expect(searchSessionContent).toHaveBeenCalledTimes(4))
+        await waitFor(() => expect(within(dialog).getAllByRole('button', { name: /Same title.*Same text/ })).toHaveLength(1))
+        expect(status).toBeEmptyDOMElement()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledTimes(1)
+    })
+
+    it('reconciles results across Rename, live updates, and disappearing matches', () => {
+        const first = makeSession({ id: 'first', updatedAt: 200, metadata: { path: '/work/a', name: 'Project alpha' } })
+        const second = makeSession({ id: 'second', updatedAt: 100, metadata: { path: '/work/b', name: 'Project beta' } })
+        const onSelect = vi.fn()
+        const api = { renameSession: vi.fn().mockResolvedValue(undefined) } as unknown as ApiClient
+        let update: (sessions: SessionSummary[]) => void = () => {}
+        function Search() {
+            const [sessions, setSessions] = useState([first, second])
+            update = setSessions
+            return <SessionList
+                sessions={sessions} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()}
+                isLoading={false} api={api}
+            />
+        }
+        renderWithProviders(<Search />)
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        const highlighted = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!
+        const firstKey = highlighted.dataset.searchResultKey
+        fireEvent.contextMenu(highlighted)
+        fireEvent.click(within(dialog).getByRole('menuitem', { name: 'Rename' }))
+        expect(dialog).toHaveAttribute('aria-hidden', 'true')
+
+        act(() => update([first, second].map(session => session.id === highlighted.dataset.sessionId
+            ? session : { ...session, updatedAt: session.updatedAt + 1 })))
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-search-result-key', firstKey)
+
+        act(() => update([{ ...first, metadata: { ...first.metadata!, path: '/work/c' } }, second]))
+        expect(dialog.querySelector('[data-search-highlighted]')).toHaveAttribute('data-search-result-key', firstKey)
+        expect(within(dialog).getByTestId('search-result-announcement')).not.toBeEmptyDOMElement()
+
+        const selectedId = dialog.querySelector<HTMLButtonElement>('[data-search-highlighted]')!.dataset.sessionId
+        act(() => update([first, second].map(session => session.id === selectedId ? {
+            ...session, metadata: { ...session.metadata!, name: 'Renamed' },
+        } : session)))
+        expect(within(dialog).getByTestId('search-result-announcement')).toBeEmptyDOMElement()
+        expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
+        act(() => update([first, second]))
+        expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).not.toHaveBeenCalled()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledOnce()
+    })
+
+    it('skips a group leader that is visible only to give a message match context', async () => {
+        const leader = makeSession({ id: 'leader', active: true, metadata: { path: '/work/a', name: 'Project lead' } })
+        const member = makeSession({
+            id: 'member', active: true, metadata: { path: '/work/a', name: 'Worker', groupLeaderId: leader.id },
+        })
+        const onSelect = vi.fn()
+        const api = {
+            searchSessionContent: vi.fn().mockResolvedValue({
+                results: [{ session: member, match: { messageId: 'worker-match', snippet: 'budget report', truncated: false } }],
+                hasPotentiallyIncompleteResults: false,
+            }),
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        renderWithProviders(
+            <SessionList
+                sessions={[leader, member]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'budget' } })
+        const match = await within(dialog).findByRole('button', { name: /Worker.*budget report/i })
+        const leaderRow = within(dialog).getByRole('button', { name: /Project lead/i })
+        expect(leaderRow).toBeVisible()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(match).toHaveAttribute('data-search-highlighted')
+        expect(within(dialog).getByTestId('search-result-announcement')).toHaveTextContent('1/1')
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith('member', 'worker-match', 'budget')
+        leaderRow.focus()
+        fireEvent.keyDown(leaderRow, { key: 'Enter' })
+        fireEvent.keyUp(leaderRow, { key: 'Enter' })
+        expect(onSelect).toHaveBeenLastCalledWith('leader', undefined, 'budget')
+    })
+
+    it('keeps machine selection within the dialog and skips a leader from a filtered machine', () => {
+        const filterKey = 'hapi-session-list-machine-filter'
+        window.localStorage.setItem(filterKey, 'machine-2')
+        const leader = makeSession({
+            id: 'leader', active: true, metadata: { path: '/work/a', name: 'Project lead', machineId: 'machine-1' },
+        })
+        const member = makeSession({
+            id: 'member', active: true,
+            metadata: { path: '/work/a', name: 'Project worker', machineId: 'machine-2', groupLeaderId: leader.id },
+        })
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[leader, member]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const machineBar = dialog.getByRole('group', { name: 'Filter sessions by machine' })
+        expect(machineBar.classList.contains('max-md:hidden')).toBe(false)
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+        expect(dialog.getByRole('button', { name: /Project lead/i })).toBeVisible()
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        expect(dialog.getByRole('button', { name: /Project worker/i })).toHaveAttribute('data-search-highlighted')
+        expect(dialog.getByTestId('search-result-announcement')).toHaveTextContent('1/1')
+        fireEvent.keyDown(input, { key: 'Enter' })
+        fireEvent.keyUp(input, { key: 'Enter' })
+        expect(onSelect).toHaveBeenCalledWith('member', undefined, undefined)
+
+        fireEvent.click(within(machineBar).getByRole('button', { name: /All/ }))
+        expect(input).toHaveValue('project')
+        expect(window.localStorage.getItem(filterKey)).toBe('machine-2')
+        expect(dialog.getByTestId('search-result-announcement')).toHaveTextContent(/\/2/)
+    })
+
+    it('searches archived and read sessions without changing the sidebar view', async () => {
+        localStorage.setItem('hapi-session-list-status', 'active')
+        localStorage.setItem('hapi-session-list-unread-only', 'true')
+        const session = makeSession({
+            id: 'old', active: false, metadata: { path: '/work/a', name: 'Archived project' },
+            contentRevision: 2, readState: { readRevision: 2, manualUnread: false, version: 1 },
+        })
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: [{ session, match: { messageId: 'archived-match', snippet: 'older context', truncated: false } }],
+            hasPotentiallyIncompleteResults: false,
+        })
+        const api = {
+            searchSessionContent,
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={api}
+            />
+        )
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'archived' } })
+        expect(screen.getByRole('button', { name: /Archived project/i })).toBeVisible()
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        fireEvent.change(input, { target: { value: 'older' } })
+        expect(await screen.findByRole('button', { name: /Archived project.*older context/i })).toBeVisible()
+        expect(searchSessionContent).toHaveBeenCalledWith('older', expect.any(Number), expect.any(AbortSignal), ['old'])
+        expect(localStorage.getItem('hapi-session-list-status')).toBe('active')
+        expect(localStorage.getItem('hapi-session-list-unread-only')).toBe('true')
+    })
+
+    it('keeps the sidebar query when a result is clicked', () => {
+        renderSessionList([
+            makeSession({ id: 'dev', updatedAt: 200, metadata: { path: '/work/vela', name: 'Developer' } }),
+            makeSession({ id: 'other', updatedAt: 100, metadata: { path: '/work/other', name: 'Other' } }),
+        ])
+
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'vela' } })
+        expect(screen.queryByRole('button', { name: /^other\b/i })).toBeNull()
+
+        fireEvent.click(screen.getByRole('button', { name: /Developer/ }))
+
+        expect(screen.getByRole('searchbox')).toHaveValue('vela')
+        expect(screen.queryByRole('button', { name: /^other\b/i })).toBeNull()
+    })
+
+    it('uses the configured dialog shortcut to cycle scope while preserving the query', () => {
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela' } })]}
+                searchDialog={{ shortcut: 'alt+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+        const scope = screen.getByTestId('session-list-search-scope')
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'vela' } })
+
+        fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        expect(scope).toHaveAttribute('data-search-scope', 'metadata')
+
+        fireEvent.keyDown(scope, { key: 'k', altKey: true })
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+        expect(input).toHaveFocus()
+        expect(input).toHaveValue('vela')
+
+        fireEvent.keyDown(input, { key: 'k', altKey: true, repeat: true })
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+
+        fireEvent.keyDown(input, { key: 'k', altKey: true })
+        expect(scope).toHaveAttribute('data-search-scope', 'metadata')
+        expect(input).toHaveValue('vela')
+    })
+
+    it('preserves reverse Tab navigation for a composer-only search shortcut', () => {
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela' } })]}
+                searchDialog={{ shortcut: 'shift+Tab', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={null}
+            />
+        )
+        const scope = screen.getByTestId('session-list-search-scope')
+        const input = screen.getByRole('searchbox')
+        fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })
+        expect(scope).toHaveAttribute('data-search-scope', 'metadata')
+        fireEvent.click(scope)
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+    })
+
+    it('keeps the first-use scope tip in the sidebar and outside the modal flow', () => {
+        const session = makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela' } })
+        const modal = renderWithProviders(
+            <SessionList
+                sessions={[session]} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        expect(screen.getByTestId('session-list-search-scope')).toHaveAttribute('data-search-scope', 'content')
+        expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull()
+        expect(window.localStorage.getItem('hapi.fue.v1.session-list-search-scope')).toBeNull()
+        modal.unmount()
+
+        renderSessionList([session])
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        expect(screen.getByRole('button', { name: 'Got it' })).toBeVisible()
+    })
+
+    it.each(['sidebar', 'dialog'])('passes the matching message to session selection from the %s', async (surface) => {
+        const session = makeSession({ id: 'dev', active: true, metadata: { path: '/work/vela', name: 'Developer' } })
+        const onSelect = vi.fn()
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: [{ session, match: { messageId: 'message-1', snippet: 'Update the budget', truncated: false } }],
+            hasPotentiallyIncompleteResults: false,
+        })
+        const api = {
+            searchSessionContent,
+            getFeatures: vi.fn().mockResolvedValue({ githubPrAwareness: { enabled: false, source: 'default' } }),
+        } as unknown as ApiClient
+        renderWithProviders(
+            <SessionList
+                sessions={[session]}
+                searchDialog={surface === 'dialog' ? { shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() } : undefined}
+                onSelect={onSelect}
+                onNewSession={vi.fn()}
+                onRefresh={vi.fn()}
+                isLoading={false}
+                api={api}
+            />
+        )
+        if (surface === 'sidebar') fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const input = screen.getByRole('searchbox')
+        if (surface === 'dialog') fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+        else fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        fireEvent.change(input, { target: { value: 'budget' } })
+        const result = await screen.findByRole('button', { name: /Developer.*Update the budget/ })
+        if (surface === 'dialog') {
+            fireEvent.keyDown(input, { key: 'ArrowDown' })
+            expect(within(screen.getByRole('dialog')).getByTestId('search-result-announcement')).toHaveTextContent('Developer: Update the budget')
+            fireEvent.keyDown(input, { key: 'Enter' })
+            fireEvent.keyUp(input, { key: 'Enter' })
+        } else fireEvent.click(result)
+        expect(onSelect).toHaveBeenCalledWith('dev', 'message-1', 'budget')
+    })
 })

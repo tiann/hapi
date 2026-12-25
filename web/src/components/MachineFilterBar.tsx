@@ -99,13 +99,15 @@ export function MachineFilterBar(props: {
     totalCount: number
     value: string | null
     onChange: (id: string | null) => void
+    showOnSmallScreens?: boolean
 }) {
     const { t } = useTranslation()
     return (
         <div
             role="group"
             aria-label={t('sessions.machineFilter.label')}
-            className="flex flex-wrap items-center gap-1.5 px-2 pb-2 max-md:hidden"
+            className={cn('flex flex-wrap items-center gap-1.5 px-2 pb-2',
+                props.showOnSmallScreens ? 'max-md:flex-nowrap max-md:overflow-x-auto' : 'max-md:hidden')}
         >
             <button
                 type="button"

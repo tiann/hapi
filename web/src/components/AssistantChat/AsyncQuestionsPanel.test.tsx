@@ -33,6 +33,39 @@ function expand() {
 }
 
 describe('AsyncQuestionsPanel', () => {
+    it('focuses the requested answer without losing the other question draft', async () => {
+        const { container, props, rerender } = setup({ first: question('First', 1), second: question('Second', 2) })
+        rerender(<AsyncQuestionsPanel {...props} targetRequestId="first" targetVersion={1} focusAnswer />)
+        const first = container.querySelector('[data-pending-request-id="first"] textarea')!
+        await waitFor(() => expect(first).toHaveFocus())
+        fireEvent.change(first, { target: { value: 'Draft for the first question' } })
+
+        rerender(<AsyncQuestionsPanel {...props} targetRequestId="second" targetVersion={2} focusAnswer />)
+        await waitFor(() => expect(container.querySelector('[data-pending-request-id="second"] textarea')).toHaveFocus())
+        expect(first).toHaveValue('Draft for the first question')
+    })
+
+    it('focuses the first choice even when an answer note already exists', async () => {
+        const request = question('Choose a region', 1)
+        const { props, rerender } = setup({
+            choose: {
+                ...request,
+                arguments: {
+                    ...request.arguments,
+                    questions: [{
+                        ...request.arguments.questions[0],
+                        options: [{ label: 'Europe' }, { label: 'Asia' }],
+                        prefill: 'Existing note'
+                    }]
+                }
+            }
+        })
+        rerender(<AsyncQuestionsPanel {...props} targetRequestId="choose" targetVersion={1} focusAnswer />)
+        await waitFor(() => expect(screen.getByRole('radio', { name: 'Europe' })).toHaveFocus())
+        expect(screen.getByRole('textbox')).toHaveValue('Existing note')
+        expect(screen.getByRole('radio', { name: 'Europe' })).not.toBeChecked()
+    })
+
     it('lists every optional question in time order without requiring transcript messages', () => {
         setup({
             later: question('Later question', 20),

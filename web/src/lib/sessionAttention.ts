@@ -5,7 +5,7 @@ import {
     getNotifyBlockReason
 } from '@hapi/protocol'
 import type { SessionSummary } from '@/types/api'
-import { hasUnseenContent } from '@/lib/sessionLastSeen'
+import { getSessionLastSeenAt, getSessionManualUnreadAt, hasUnseenContent } from '@/lib/sessionLastSeen'
 
 export type SessionAttention =
     | { kind: 'permission' }
@@ -27,6 +27,13 @@ export function sessionIsUnread(
         : hasManualUnreadMarker(options.manualUnreadAt)
     return manualUnread
         || hasUnseenContent(summary, Math.max(options.lastSeenAt, summary.readState?.readRevision ?? 0))
+}
+
+export function isSessionUnreadInList(summary: SessionSummary): boolean {
+    return sessionIsUnread(summary, {
+        lastSeenAt: getSessionLastSeenAt(summary.id),
+        manualUnreadAt: getSessionManualUnreadAt(summary.id, summary.readState)
+    })
 }
 
 export function classifySessionAttention(

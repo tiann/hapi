@@ -4,6 +4,7 @@ import type { AgentState } from '@/types/api'
 import type { ChatToolCall } from '@/chat/types'
 import { RequestUserInputFooter } from '@/components/ToolCard/RequestUserInputFooter'
 import { isAsyncRequestUserInput, parseRequestUserInputInput } from '@/components/ToolCard/requestUserInput'
+import { focusQuestionAnswer } from '@/lib/focusQuestionAnswer'
 import { useTranslation } from '@/lib/use-translation'
 
 /** Read live requests, not the paginated transcript: old questions remain reachable. */
@@ -15,6 +16,7 @@ export function AsyncQuestionsPanel(props: {
     onRefresh: () => void
     targetRequestId?: string
     targetVersion?: number
+    focusAnswer?: boolean
     onTargetConsumed?: () => void
 }) {
     const { t } = useTranslation()
@@ -37,14 +39,24 @@ export function AsyncQuestionsPanel(props: {
     useEffect(() => {
         const targetRequestId = props.targetRequestId
         if (!targetRequestId || !requests.some(([id]) => id === targetRequestId)) return
-        setExpanded(true)
+        if (!expanded) {
+            setExpanded(true)
+            return
+        }
         setHighlightedRequestId(targetRequestId)
         const openTimer = window.setTimeout(() => {
             const target = requestRefs.current.get(targetRequestId)
             if (!target) return
             target.open = true
-            target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-            target.focus({ preventScroll: true })
+            if (props.focusAnswer) {
+                const answer = focusQuestionAnswer(target, targetRequestId)
+                if (!answer) target.focus({ preventScroll: true })
+                const scrollTarget = answer ?? target
+                scrollTarget.scrollIntoView?.({ block: 'center' })
+            } else {
+                target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+                target.focus({ preventScroll: true })
+            }
             props.onTargetConsumed?.()
         }, 0)
         if (highlightTimerRef.current !== null) {
@@ -57,7 +69,7 @@ export function AsyncQuestionsPanel(props: {
         return () => {
             window.clearTimeout(openTimer)
         }
-    }, [props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds])
+    }, [expanded, props.focusAnswer, props.onTargetConsumed, props.targetRequestId, props.targetVersion, requestIds])
 
     if (requests.length === 0) return null
 

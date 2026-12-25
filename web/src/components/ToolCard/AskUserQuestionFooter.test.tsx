@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import type { ChatToolCall } from '@/chat/types'
+import { focusQuestionAnswer } from '@/lib/focusQuestionAnswer'
 
 vi.mock('@/hooks/usePlatform', () => ({
     usePlatform: () => ({ haptic: { notification: vi.fn(), selection: vi.fn() } })
@@ -71,6 +72,27 @@ function SessionKeyedWrapper(props: { sessionId: string; tool: ChatToolCall }) {
 }
 
 describe('AskUserQuestionFooter draft persistence (hapi#1734)', () => {
+    it('focuses and preserves a text-only answer without requiring Other to be selected', async () => {
+        const tool = {
+            ...makeTool('free-text'),
+            input: { questions: [{ question: 'What should I use?', options: [], allowFreeText: true }] },
+        }
+        const first = renderFooter('text-session', tool)
+        const field = screen.getByRole('textbox')
+        expect(screen.queryByRole('radio')).toBeNull()
+        expect(focusQuestionAnswer(first.container, 'permission-1')).toBe(field)
+        expect(field).toHaveFocus()
+        fireEvent.change(field, { target: { value: 'Saved answer' } })
+        first.unmount()
+
+        const { approvePermission } = renderFooter('text-session', tool)
+        expect(screen.getByRole('textbox')).toHaveValue('Saved answer')
+        fireEvent.click(screen.getByRole('button', { name: 'tool.submit' }))
+        await vi.waitFor(() => expect(approvePermission).toHaveBeenCalledWith(
+            'text-session', 'permission-1', expect.objectContaining({ answers: { '0': ['Saved answer'] } })
+        ))
+    })
+
     it('restores an in-progress answer after a session-switch remount', () => {
         const tool = makeTool('tool-1')
         const { rerender } = render(<SessionKeyedWrapper sessionId="session-A" tool={tool} />)

@@ -158,6 +158,7 @@ function renderSearchThread(options: {
     initialTargetMessageId?: string
     initialTargetMessageQuery?: string
     targetHighlightKind?: 'search' | 'pending-request'
+    targetQuestionFocusId?: string
     searchRequestId?: number
     onLoadMessageContext: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed: () => void
@@ -215,6 +216,7 @@ function renderSearchThread(options: {
                     initialTargetMessageId={targetMessageId ?? undefined}
                     initialTargetMessageQuery={options.initialTargetMessageQuery}
                     targetHighlightKind={options.targetHighlightKind}
+                    targetQuestionFocusId={options.targetQuestionFocusId}
                     searchRequestId={options.searchRequestId}
                     onLoadMessageContext={options.onLoadMessageContext}
                     onInitialTargetConsumed={options.onInitialTargetConsumed}
@@ -930,6 +932,45 @@ describe('search target loading', () => {
         expect(onLoadMessageContext).not.toHaveBeenCalled()
         expect(onInitialTargetConsumed).toHaveBeenCalledOnce()
     })
+    it('waits for the answer control when a pending question anchor renders first', async () => {
+        const onInitialTargetConsumed = vi.fn()
+        const onLoadMessageContext = vi.fn().mockResolvedValue(false)
+        searchTargetTestState.extras = { messagesVersion: 1, historyVersion: 0 }
+        let showAnswer = false
+        searchTargetTestState.renderMessages = () => (
+            <div data-hapi-source-message-id="tool-call:question-tool">
+                <details>
+                    <summary>Question details</summary>
+                    {showAnswer ? (
+                        <div data-question-request-id="question-request">
+                            <textarea aria-label="Answer" />
+                        </div>
+                    ) : null}
+                </details>
+            </div>
+        )
+        const { renderHappyThread } = renderSearchThread({
+            initialTargetMessageId: 'tool-call:question-tool',
+            targetHighlightKind: 'pending-request',
+            targetQuestionFocusId: 'question-request',
+            onLoadMessageContext,
+            onInitialTargetConsumed,
+            messagesVersion: 1,
+            historyVersion: 0,
+            rawMessagesCount: 1,
+        })
+        const result = render(renderHappyThread())
+        expect(onInitialTargetConsumed).not.toHaveBeenCalled()
+        showAnswer = true
+        result.rerender(renderHappyThread())
+
+        act(() => { vi.advanceTimersByTime(75) })
+        expect(result.getByRole('textbox', { name: 'Answer' })).toHaveFocus()
+        expect(result.container.querySelector('details')).toHaveAttribute('open')
+        expect(onInitialTargetConsumed).toHaveBeenCalledOnce()
+        expect(onLoadMessageContext).not.toHaveBeenCalled()
+    })
+
     it('clears a fallback card highlight when the search target is dismissed', async () => {
         const onLoadMessageContext = vi.fn().mockResolvedValue(true)
         const onInitialTargetConsumed = vi.fn()

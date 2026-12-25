@@ -668,13 +668,17 @@ type PendingRequestNavigation = {
     requestId: string
     version: number
     fromRoute: boolean
+    focusAnswer?: boolean
 }
 
 type PendingRequestTarget = {
     messageId: string
     version: number
     fromRoute: boolean
+    questionFocusId?: string
 }
+
+const emptyPendingRequestIds: ReadonlySet<string> = new Set()
 
 type SessionChatProps = {
     checkingSession?: boolean
@@ -740,6 +744,7 @@ type SessionChatProps = {
     initialTargetMessageQuery?: string
     searchRequestId?: number
     initialPendingRequestId?: string
+    focusInitialQuestion?: boolean
     onInitialPendingRequestConsumed?: () => void
     onLoadMessageContext?: (messageId: string) => Promise<boolean>
     onInitialTargetConsumed?: () => void
@@ -849,10 +854,14 @@ function SessionChatInner(props: SessionChatProps) {
     const pendingRequestSequenceRef = useRef(0)
     const [pendingRequestNavigation, setPendingRequestNavigation] = useState<PendingRequestNavigation | null>(() =>
         props.initialPendingRequestId
-            ? { requestId: props.initialPendingRequestId, version: 1, fromRoute: true }
+            ? { requestId: props.initialPendingRequestId, version: 1, fromRoute: true, focusAnswer: props.focusInitialQuestion }
             : null
     )
-    const [livePendingRequestId, setLivePendingRequestId] = useState<string | null>(props.initialPendingRequestId ?? null)
+    const [visitedInlineRequests, setVisitedInlineRequests] = useState(() => ({
+        sessionId: props.session.id, ids: emptyPendingRequestIds,
+    }))
+    const livePendingRequestIds = visitedInlineRequests.sessionId === props.session.id
+        ? visitedInlineRequests.ids : emptyPendingRequestIds
     const [pendingMessageTarget, setPendingMessageTarget] = useState<PendingRequestTarget | null>(null)
     const [pendingAsyncTarget, setPendingAsyncTarget] = useState<PendingRequestNavigation | null>(null)
     useEffect(() => {
@@ -865,14 +874,14 @@ function SessionChatInner(props: SessionChatProps) {
 
     useEffect(() => {
         if (!props.initialPendingRequestId) return
-        setLivePendingRequestId(props.initialPendingRequestId)
         pendingRequestSequenceRef.current += 1
         setPendingRequestNavigation({
             requestId: props.initialPendingRequestId,
             version: pendingRequestSequenceRef.current,
             fromRoute: true,
+            focusAnswer: props.focusInitialQuestion,
         })
-    }, [props.initialPendingRequestId])
+    }, [props.focusInitialQuestion, props.initialPendingRequestId])
 
     const consumePendingRequestNavigation = useCallback((fromRoute: boolean) => {
         setPendingRequestNavigation(null)
@@ -882,7 +891,6 @@ function SessionChatInner(props: SessionChatProps) {
     }, [props.onInitialPendingRequestConsumed])
 
     const locatePendingRequest = useCallback((requestId: string) => {
-        setLivePendingRequestId(requestId)
         pendingRequestSequenceRef.current += 1
         setPendingRequestNavigation({
             requestId,
@@ -920,9 +928,13 @@ function SessionChatInner(props: SessionChatProps) {
         if (!pendingRequestNavigation) return
         const request = props.session.agentState?.requests?.[pendingRequestNavigation.requestId]
         if (!request) {
-            setLivePendingRequestId(null)
+            if (pendingRequestNavigation.focusAnswer && props.checkingSession) return
             consumePendingRequestNavigation(pendingRequestNavigation.fromRoute)
             return
+        }
+        if (pendingRequestNavigation.focusAnswer) {
+            setTerminalVisible(false)
+            setOutlineOpen(false)
         }
         const target = getPendingRequestNavigationTarget(
             pendingRequestNavigation.requestId,
@@ -935,17 +947,27 @@ function SessionChatInner(props: SessionChatProps) {
             return
         }
         setPendingAsyncTarget(null)
+        const requestId = pendingRequestNavigation.requestId
+        setVisitedInlineRequests(previous => {
+            const ids = previous.sessionId === props.session.id ? previous.ids : emptyPendingRequestIds
+            return ids.has(requestId) ? previous : { sessionId: props.session.id, ids: new Set([...ids, requestId]) }
+        })
         setPendingMessageTarget({
             messageId: target.messageId,
             version: pendingRequestNavigation.version,
             fromRoute: pendingRequestNavigation.fromRoute,
+            questionFocusId: pendingRequestNavigation.focusAnswer ? pendingRequestNavigation.requestId : undefined,
         })
-    }, [consumePendingRequestNavigation, pendingRequestNavigation, props.session.agentState?.requests])
+    }, [consumePendingRequestNavigation, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests, props.session.id])
     useEffect(() => {
-        if (livePendingRequestId && !props.session.agentState?.requests?.[livePendingRequestId]) {
-            setLivePendingRequestId(null)
-        }
-    }, [livePendingRequestId, props.session.agentState?.requests])
+        if (props.checkingSession) return
+        const requests = props.session.agentState?.requests
+        setVisitedInlineRequests(previous => {
+            if (previous.sessionId !== props.session.id) return previous
+            const pending = [...previous.ids].filter(requestId => requests?.[requestId])
+            return pending.length === previous.ids.size ? previous : { ...previous, ids: new Set(pending) }
+        })
+    }, [props.checkingSession, props.session.agentState?.requests, props.session.id])
     const [cursorSelectedBase, setCursorSelectedBase] = useState('auto')
     // Serialize Cursor setModel RPCs so drill-down default apply cannot finish
     // after a later explicit variant click and overwrite it.
@@ -1820,9 +1842,9 @@ function SessionChatInner(props: SessionChatProps) {
     const reduced = useMemo(
         () => reduceChatBlocks(normalizedMessages, props.session.agentState, {
             goalStateMessages: normalizedGoalStateMessages,
-            pendingRequestTargetId: livePendingRequestId ?? undefined
+            pendingRequestTargetIds: livePendingRequestIds
         }),
-        [normalizedMessages, normalizedGoalStateMessages, props.session.agentState, livePendingRequestId]
+        [normalizedMessages, normalizedGoalStateMessages, props.session.agentState, livePendingRequestIds]
     )
     const reconciled = useMemo(
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
@@ -2539,6 +2561,7 @@ function SessionChatInner(props: SessionChatProps) {
                         initialTargetMessageId={pendingMessageTarget?.messageId ?? props.initialTargetMessageId}
                         initialTargetMessageQuery={pendingMessageTarget ? undefined : props.initialTargetMessageQuery}
                         targetHighlightKind={pendingMessageTarget ? 'pending-request' : 'search'}
+                        targetQuestionFocusId={pendingMessageTarget?.questionFocusId}
                         searchRequestId={(props.searchRequestId ?? 0) + (pendingMessageTarget?.version ?? 0)}
                         onLoadMessageContext={props.onLoadMessageContext}
                         onInitialTargetConsumed={pendingMessageTarget
@@ -2582,6 +2605,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 onRefresh={props.onRefresh}
                                 targetRequestId={pendingAsyncTarget?.requestId}
                                 targetVersion={pendingAsyncTarget?.version}
+                                focusAnswer={pendingAsyncTarget?.focusAnswer}
                                 onTargetConsumed={consumeAsyncPendingRequestTarget}
                             />
                             {/*

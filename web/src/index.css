@@ -671,6 +671,11 @@ html:has(.chat-scroll-y) #root {
     padding-left: 8px;
 }
 
+.session-list-item[data-search-highlighted] {
+    outline: 2px solid var(--app-link);
+    outline-offset: -2px;
+}
+
 /*
  * Open-session position mark on the left scrollbar gutter.
  * Purely visual — `pointer-events: none` so it never intercepts a track click

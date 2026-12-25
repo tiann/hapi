@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
     compareSessionSummaries,
+    computeFirstPendingQuestionId,
     computePendingRequestKinds,
     computePendingRequests,
     computePendingRequestsCount,
@@ -623,6 +624,7 @@ export function useSSE(options: {
                             pendingRequestsCount: existing.pendingRequestsCount,
                             pendingRequestKinds: existing.pendingRequestKinds,
                             pendingRequests: existing.pendingRequests,
+                            firstPendingQuestionId: existing.firstPendingQuestionId,
                             pendingRequestsNewestAt: existing.pendingRequestsNewestAt,
                             agentStateVersion: existing.agentStateVersion
                         }
@@ -768,6 +770,7 @@ export function useSSE(options: {
                     nextSummary.pendingRequestsCount = computePendingRequestsCount(patch.agentState.value)
                     nextSummary.pendingRequestKinds = computePendingRequestKinds(patch.agentState.value)
                     nextSummary.pendingRequests = computePendingRequests(patch.agentState.value, nextSummary.updatedAt)
+                    nextSummary.firstPendingQuestionId = computeFirstPendingQuestionId(patch.agentState.value, nextSummary.updatedAt)
                     // Recomputed with the rest: `pendingRequests` is capped, so a
                     // stale watermark would keep a prompt that arrived after an
                     // acknowledgement suppressed until the next full refresh.
