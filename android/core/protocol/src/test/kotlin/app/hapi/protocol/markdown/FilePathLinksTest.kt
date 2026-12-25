@@ -68,6 +68,25 @@ class FilePathLinksTest {
     }
 
     @Test
+    fun `links paths with more than one dot as a whole`() {
+        val links = MarkdownTransforms.detectFilePathLinks(
+            "see web/src/App.test.tsx:42, web/vite.config.ts, docs/v1.2/intro.md and types/api.d.ts.",
+        )
+
+        assertEquals(
+            listOf("web/src/App.test.tsx", "web/vite.config.ts", "docs/v1.2/intro.md", "types/api.d.ts"),
+            links.map { it.path },
+        )
+        assertEquals(42, links[0].line)
+    }
+
+    @Test
+    fun `does not link the start of a longer file name`() {
+        assertTrue(MarkdownTransforms.detectFilePathLinks("copy config/.env.example").isEmpty())
+        assertTrue(MarkdownTransforms.detectFilePathLinks("open dist/chart.js.map").isEmpty())
+    }
+
+    @Test
     fun `bare names with allowlisted extensions link (web parity)`() {
         // Same behavior as the web plugin: `Node.js` has an allowlisted
         // extension and links; the extension allowlist (no org/com/io) is what
@@ -106,6 +125,15 @@ class FilePathLinksTest {
         val link = MarkdownTransforms.matchWholeFilePath("web/src/foo.tsx")
 
         assertEquals("web/src/foo.tsx", link?.path)
+    }
+
+    @Test
+    fun `whole-value code span paths with more than one dot link`() {
+        val link = MarkdownTransforms.matchWholeFilePath("web/src/App.test.tsx:42")
+
+        assertEquals("web/src/App.test.tsx", link?.path)
+        assertEquals(42, link?.line)
+        assertEquals("app/[...slug]/page.tsx", MarkdownTransforms.matchWholeFilePath("app/[...slug]/page.tsx")?.path)
     }
 
     @Test
