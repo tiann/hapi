@@ -163,10 +163,12 @@ internal fun ChatHost(
             latestOpenSession(targetId)
         }
     }
+    val basePath = state.basePath
+    val scopedMedia = remember(media, basePath) { media.copy(workspacePath = { basePath }) }
     CompositionLocalProvider(
         LocalChatInspection provides actions,
         LocalChatInteractions provides interactions,
-        LocalChatMedia provides media,
+        LocalChatMedia provides scopedMedia,
         LocalMarkdownRenderCache provides viewModel.markdownCache,
         LocalMarkdownLinkHandler provides rememberChatLinkHandler(
             onOpenFile = openFile,
