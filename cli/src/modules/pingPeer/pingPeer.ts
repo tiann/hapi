@@ -56,7 +56,7 @@ export class PingPeerError extends Error {
  * surface refuse earlier, but any other caller (stale --tools bridge, shell
  * `hapi ping-peer` from a wrapped agent) lands here and fails loudly.
  */
-function assertPeerToolsEnabled(): void {
+export function assertPeerToolsEnabled(): void {
     if (isPeerToolsDisabled()) {
         throw new PingPeerError(
             'disabled',
@@ -69,7 +69,11 @@ export type PingPeerSessionSummary = {
     id: string
     active: boolean
     thinking?: boolean
-    agentState?: { steeringActive?: boolean; controlledByUser?: boolean } | null
+    agentState?: {
+        steeringActive?: boolean
+        controlledByUser?: boolean
+        requests?: Record<string, { tool: string; arguments?: unknown }> | null
+    } | null
     updatedAt?: number
     metadata?: {
         name?: string
@@ -287,7 +291,7 @@ export function resolveSessionByPrefix(
     return matches[0]!
 }
 
-async function listSessions(
+export async function listSessions(
     apiUrl: string,
     jwt: string,
     http: AxiosInstance,
@@ -334,7 +338,7 @@ async function listSessions(
     return sessions as PingPeerSessionSummary[]
 }
 
-async function getSession(
+export async function getSession(
     apiUrl: string,
     jwt: string,
     sessionId: string,
@@ -1088,6 +1092,7 @@ export type InspectPeerResult = {
     /** Hostname (or machine id prefix) the peer runs on. */
     machine: string | null
     lifecycleState: string | null
+    pendingRequests: Array<{ id: string; tool: string; arguments: string }>
     updatedAt: number | null
     messages: InspectPeerMessage[]
 }
@@ -1095,6 +1100,7 @@ export type InspectPeerResult = {
 const DEFAULT_INSPECT_MESSAGE_LIMIT = 30
 const MAX_INSPECT_MESSAGE_LIMIT = 100
 const MAX_SNIPPET_CHARS = 1_200
+const MAX_REQUEST_ARGUMENTS_CHARS = 4_000
 
 function clampInspectMessageLimit(raw: number | undefined): number {
     const n = raw ?? DEFAULT_INSPECT_MESSAGE_LIMIT
@@ -1234,6 +1240,11 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
         path: typeof meta?.path === 'string' ? meta.path : null,
         machine: resolveMachineLabel(meta?.machineId, machineLabels) ?? null,
         lifecycleState: typeof meta?.lifecycleState === 'string' ? meta.lifecycleState : null,
+        pendingRequests: Object.entries(live.agentState?.requests ?? {}).map(([id, request]) => ({
+            id,
+            tool: request.tool,
+            arguments: formatRequestArguments(request.arguments)
+        })),
         updatedAt: typeof live.updatedAt === 'number'
             ? live.updatedAt
             : typeof matched.updatedAt === 'number'
@@ -1241,6 +1252,13 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
                 : null,
         messages
     }
+}
+
+function formatRequestArguments(value: unknown): string {
+    const text = JSON.stringify(value) ?? ''
+    return text.length > MAX_REQUEST_ARGUMENTS_CHARS
+        ? `${text.slice(0, MAX_REQUEST_ARGUMENTS_CHARS)}… (${text.length} characters in total)`
+        : text
 }
 
 /** Human/agent-readable report for MCP tool results and CLI stdout. */
@@ -1256,6 +1274,7 @@ export function formatInspectPeerReport(result: InspectPeerResult): string {
         `machine: ${result.machine ?? '(unknown)'}`,
         `cwd: ${result.path ?? '(unknown)'}`,
         `updatedAt: ${result.updatedAt ?? '(unknown)'}`,
+        ...result.pendingRequests.map((request) => terminalText(`pending request ${request.id}: ${request.tool} ${request.arguments}`)),
         `messages (text snippets, newest page): ${result.messages.length}`
     ]
     if (result.messages.length === 0) {

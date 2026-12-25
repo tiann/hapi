@@ -41,6 +41,7 @@ import {
 import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol/modes';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
 import { isPeerToolsDisabled, PEER_TOOL_NAMES } from '@/modules/common/peerTools';
+import { SESSION_CONTROL_TOOLS } from '@/modules/sessionControl/sessionControlMcp';
 import {
   overlayOwnerAllowsDisplayLinks,
   overlayOwnerGenerationStillLive,
@@ -73,6 +74,8 @@ const DEFAULT_TOOL_NAMES = [
   'ping_peer',
   'inspect_peer',
   'spawn_peer',
+  'answer_peer_permission',
+  'delete_peer',
   SESSION_JOB_TOOL_NAME,
   SESSION_WAITING_TOOL_NAME,
 ];
@@ -683,6 +686,21 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
           }
         }
       );
+    }
+
+    for (const { name, config } of SESSION_CONTROL_TOOLS) {
+      if (!toolNames.has(name)) continue;
+      server.registerTool<any, any>(name, config, async (args: Record<string, unknown>) => {
+        try {
+          const client = await ensureHttpClient();
+          return await client.callTool({ name, arguments: args }) as any;
+        } catch (error) {
+          return {
+            content: [{ type: 'text' as const, text: `${name} failed: ${error instanceof Error ? error.message : String(error)}` }],
+            isError: true,
+          };
+        }
+      });
     }
 
     const inspectPeerInputSchema: z.ZodTypeAny = z.object({

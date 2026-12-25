@@ -728,7 +728,9 @@ setInterval(() => {}, 1000)
 
         // Defaults include peer + session_job tools from upstream; link_pr stays opt-in.
         expect([...harness.tools.keys()].sort()).toEqual([
+            'answer_peer_permission',
             'change_title',
+            'delete_peer',
             'display_image',
             'display_media',
             'display_video',
@@ -892,6 +894,8 @@ setInterval(() => {}, 1000)
             'session_waiting',
             'ping_peer',
             'spawn_peer',
+            'answer_peer_permission',
+            'delete_peer',
             'inspect_peer',
             'list_peers',
             'search_peers',

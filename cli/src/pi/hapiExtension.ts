@@ -46,12 +46,16 @@ const PEER_TOOL_NAMES = Object.freeze({
     ping: 'mcp__hapi__ping_peer',
     spawn: 'mcp__hapi__spawn_peer',
     list: 'mcp__hapi__list_peers',
-    search: 'mcp__hapi__search_peers'
+    search: 'mcp__hapi__search_peers',
+    answer: 'mcp__hapi__answer_peer_permission',
+    remove: 'mcp__hapi__delete_peer'
 });
 const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
-    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?'
+    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?',
+    [PEER_TOOL_NAMES.answer]: 'Answer a permission request of another HAPI session?',
+    [PEER_TOOL_NAMES.remove]: 'Permanently delete another HAPI session?'
 });
 const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
