@@ -1,12 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useTranslation, type Locale } from '@/lib/use-translation'
-
-const locales: { value: Locale; label: string }[] = [
-  { value: 'en', label: 'English' },
-  { value: 'zh-CN', label: '简体中文' },
-  { value: 'ru', label: 'Русский' },
-  { value: 'ja', label: '日本語' },
-]
+import { localeOptions } from '@/lib/locale-options'
 
 function LanguageIcon() {
   return (
@@ -107,7 +101,7 @@ export function LanguageSwitcher() {
           role="listbox"
           aria-label={t('language.title')}
         >
-          {locales.map((loc) => {
+          {localeOptions.map((loc) => {
             const isSelected = locale === loc.value
             return (
               <button

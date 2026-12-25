@@ -1,8 +1,9 @@
 import { createContext, useEffect, useState, useCallback, type ReactNode } from 'react'
 import { getTelegramWebApp, isTelegramEnvironment } from '@/hooks/useTelegram'
-import { en, zhCN, ru, ja } from './locales'
+import { en, zhCN, ru, ja, uk } from './locales'
+import type { Locale } from './locale-options'
 
-export type Locale = 'en' | 'zh-CN' | 'ru' | 'ja'
+export type { Locale } from './locale-options'
 
 export type Translations = Record<string, string>
 
@@ -14,7 +15,7 @@ export type I18nContextValue = {
 
 export const I18nContext = createContext<I18nContextValue | null>(null)
 
-const locales: Record<Locale, Translations> = { en, 'zh-CN': zhCN, ru, ja }
+const locales: Record<Locale, Translations> = { en, 'zh-CN': zhCN, ru, ja, uk }
 
 /**
  * Map a BCP-47-ish language tag (`ru`, `ru-RU`, `zh-Hans`, `en-US`) onto a
@@ -26,6 +27,7 @@ export function normalizeLocaleTag(tag: string | null | undefined): Locale | nul
   if (!lower) return null
   if (lower === 'ru' || lower.startsWith('ru-')) return 'ru'
   if (lower === 'ja' || lower.startsWith('ja-')) return 'ja'
+  if (lower === 'uk' || lower.startsWith('uk-')) return 'uk'
   if (lower === 'zh' || lower.startsWith('zh-')) return 'zh-CN'
   if (lower === 'en' || lower.startsWith('en-')) return 'en'
   return null
