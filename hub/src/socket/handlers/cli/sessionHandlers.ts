@@ -3,9 +3,11 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
 import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, PermissionMode } from '@hapi/protocol/types'
+import { getCompletedLiveStreamIds, LiveTextDeltaSchema, LiveTextStreamIdSchema } from '@hapi/protocol/liveText'
 import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
+import type { LiveTextRelay } from '../../../sse/liveTextRelay'
 import { forgetSteerSentAt, takeSteerSentAt } from '../../../sync/steerSentAt'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
@@ -119,8 +121,12 @@ function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown 
     return next
 }
 
+const liveTextSchema = LiveTextDeltaSchema.extend({ sid: z.string() })
+const liveTextEndSchema = z.object({ sid: z.string(), streamId: LiveTextStreamIdSchema })
+
 export type SessionHandlersDeps = {
     store: Store
+    liveText?: LiveTextRelay
     resolveSessionAccess: ResolveSessionAccess
     emitAccessError: EmitAccessError
     onSessionAlive?: (payload: SessionAlivePayload) => void
@@ -143,7 +149,7 @@ export type SessionHandlersDeps = {
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
-    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
+    const { store, liveText, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
 
     socket.on('native-queue-message', data => {
         const parsed = z.object({ sid: z.string(), localId: z.string().min(1), text: z.string().nullable() }).safeParse(data)
@@ -167,6 +173,19 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             const message = store.messages.syncNativeQueuedMessage(sid, localId, text)
             onWebappEvent?.({ type: 'message-received', sessionId: sid, message })
         }
+    })
+
+    socket.on('live-text', (data: unknown) => {
+        const parsed = liveTextSchema.safeParse(data)
+        if (!parsed.success || !resolveSessionAccess(parsed.data.sid).ok) return
+        const { sid, ...delta } = parsed.data
+        liveText?.handleDelta(sid, delta, socket.id)
+    })
+
+    socket.on('live-text-end', (data: unknown) => {
+        const parsed = liveTextEndSchema.safeParse(data)
+        if (!parsed.success || !resolveSessionAccess(parsed.data.sid).ok) return
+        liveText?.handleEnd(parsed.data.sid, parsed.data.streamId)
     })
 
     socket.on('message', (data: unknown) => {
@@ -220,6 +239,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             ? store.messages.upsertToolCallMessage(sid, content, callId, localId, createdAt)
             : store.messages.addMessageSweepingLiveSnapshots(sid, content, localId, undefined, createdAt)
         const msg = stored.message
+        liveText?.handleCompleted(sid, getCompletedLiveStreamIds(content))
         // A merged row keeps its first snapshot's createdAt for stable
         // ordering, but derived todo/team versions must strictly advance
         // (setSessionTodos/setSessionTeamState gate on *_updated_at < candidate),

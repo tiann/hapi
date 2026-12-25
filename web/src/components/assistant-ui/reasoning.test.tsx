@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, fireEvent, act, cleanup, screen } from '@testing-library/react'
 import React from 'react'
+import { applyLiveText, completeLiveText, rememberPanelOpen } from '@/lib/live-text-store'
 
 // ReasoningGroup consumes assistant-ui message state. Mock it so the message
 // status and per-part status can be controlled per test.
@@ -8,7 +9,7 @@ const { mockMessage, onNestedScrollFollowChange } = vi.hoisted(() => ({
     mockMessage: {
         status: null as { type: string } | null,
         content: [] as { type: string }[],
-        parts: [] as { type: string; status: { type: string } }[],
+        parts: [] as { type: string; status: { type: string }; sourceMessageId?: string }[],
     },
     onNestedScrollFollowChange: vi.fn(),
 }))
@@ -128,6 +129,20 @@ describe('ReasoningGroup', () => {
         expect(isCollapsed(container)).toBe(false)
     })
 
+    it('opens as the reader left the live panel that it replaces', () => {
+        window.localStorage.setItem(STORAGE_KEY, 'true')
+        // The live panel was mounted first, so the shared preference is loaded.
+        renderGroup().unmount()
+        applyLiveText('s', { streamId: 'r', kind: 'reasoning', offset: 0, text: 'thinking' })
+        rememberPanelOpen('r', true)
+        completeLiveText('s', { id: 'm', content: { role: 'agent', content: { type: 'codex', data: { type: 'reasoning', id: 'r' } } } })
+        mockMessage.parts = [{ type: 'reasoning', status: { type: 'complete' }, sourceMessageId: 'm' }]
+        const { container } = renderGroup()
+        expect(isCollapsed(container)).toBe(false)
+        fireEvent.click(container.querySelector('button')!)
+        expect(isCollapsed(container)).toBe(true)
+    })
+
     it('stays collapsed while streaming when the preference is enabled', () => {
         window.localStorage.setItem(STORAGE_KEY, 'true')
         const { container, rerender } = renderGroup()
@@ -198,6 +213,22 @@ describe('ReasoningGroup', () => {
         expect(scroll.scrollTop).toBe(700)
     })
 
+    it('keeps following when more text arrived before the scroll event', () => {
+        setStreaming()
+        const view = renderGroup()
+        const scroll = view.container.querySelector('[data-hapi-nested-scroll]') as HTMLDivElement
+        let scrollHeight = 500
+        Object.defineProperties(scroll, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: 100 },
+        })
+        scroll.scrollTop = 400
+        scrollHeight = 700
+        fireEvent.scroll(scroll)
+        expect(onNestedScrollFollowChange).toHaveBeenLastCalledWith(true)
+        expect(scroll.scrollTop).toBe(700)
+    })
+
     it('stops following new output after the user scrolls away from the bottom', () => {
         setStreaming()
         const { container, rerender } = renderGroup()
@@ -207,6 +238,8 @@ describe('ReasoningGroup', () => {
             scrollHeight: { configurable: true, get: () => scrollHeight },
             clientHeight: { configurable: true, get: () => 100 },
         })
+        scroll.scrollTop = 400
+        fireEvent.scroll(scroll)
         scroll.scrollTop = 100
         fireEvent.scroll(scroll)
 
@@ -227,6 +260,8 @@ describe('ReasoningGroup', () => {
             scrollHeight: { configurable: true, value: 500 },
             clientHeight: { configurable: true, value: 100 },
         })
+        scroll.scrollTop = 400
+        fireEvent.scroll(scroll)
         scroll.scrollTop = 100
         fireEvent.scroll(scroll)
         expect(onNestedScrollFollowChange).toHaveBeenLastCalledWith(false)
