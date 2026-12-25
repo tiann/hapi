@@ -1115,6 +1115,19 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                         : mode
                     this.currentOperatingMode = startingMode
                     this.session.setOperatingMode(startingMode)
+                    // An explicit --museai-mode/MUSEAI_MODE choice that got
+                    // overridden by what the adapter actually started in is
+                    // otherwise silent to the chat user — only the warn log
+                    // above sees it. Only fires for an explicit choice (not
+                    // a silently-unapplied stored preference), and only when
+                    // the outcome actually differs from what was asked for.
+                    if (explicitMode !== undefined && startingMode !== mode) {
+                        const modeLabel = (id: string) => id === 'cloud_muse' ? 'Cloud Muse' : 'Local coding'
+                        this.messageBuffer.addMessage(
+                            `Muse.ai could not switch to ${modeLabel(mode)}; running in ${modeLabel(startingMode)} instead.`,
+                            'status'
+                        )
+                    }
                 } else {
                     // Prefer the adapter's own report of its current mode —
                     // but only when it differs from the mode that was just

@@ -160,6 +160,50 @@ describe('MuseaiRemoteLauncher', () => {
         expect(session.setOperatingMode).not.toHaveBeenCalledWith('cloud_muse')
     })
 
+    it('tells the chat when an explicit startup mode choice is rejected, not just the runner log', async () => {
+        // Regression: the previous test's correction is silent to the web
+        // user — only logger.warn sees the rejection, so a user who
+        // explicitly asked for Cloud Muse sees the launch "succeed" into
+        // Local coding with no explanation anywhere they'd look.
+        harness.modeState = { availableModeIds: ['cloud_muse', 'local_coding'], currentModeId: 'local_coding' }
+        harness.setModeError = new Error('adapter rejected the switch')
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {
+            operatingMode: 'cloud_muse',
+            explicitOperatingMode: 'cloud_muse'
+        })
+        const lines = new Set<string>()
+        ;(launcher as unknown as {
+            messageBuffer: { onUpdate: (listener: (messages: Array<{ content: string }>) => void) => void }
+        }).messageBuffer.onUpdate((messages) => {
+            for (const message of messages) lines.add(message.content)
+        })
+
+        await launcher.launch()
+
+        expect([...lines]).toContain('Muse.ai could not switch to Cloud Muse; running in Local coding instead.')
+    })
+
+    it('stays silent when the mismatch comes from the universal default, not an explicit choice', async () => {
+        // The earlier "confirms via RPC" test covers this exact mismatch
+        // with no explicit mode requested — it must not also start
+        // narrating every ordinary default-vs-observed reconciliation.
+        harness.modeState = { availableModeIds: ['cloud_muse', 'local_coding'], currentModeId: 'local_coding' }
+        harness.setModeError = new Error('adapter rejected the switch')
+        const session = createSession()
+        const launcher = new MuseaiRemoteLauncher(session as never, {})
+        const lines = new Set<string>()
+        ;(launcher as unknown as {
+            messageBuffer: { onUpdate: (listener: (messages: Array<{ content: string }>) => void) => void }
+        }).messageBuffer.onUpdate((messages) => {
+            for (const message of messages) lines.add(message.content)
+        })
+
+        await launcher.launch()
+
+        expect([...lines]).not.toContain('Muse.ai could not switch to Cloud Muse; running in Local coding instead.')
+    })
+
     it('preserves the mode observed through the modes block on reopen, not the stale stored preference', async () => {
         // Regression: museai-acp v0.2.1 reports its current mode exclusively
         // through the ACP-standard top-level `modes` block
