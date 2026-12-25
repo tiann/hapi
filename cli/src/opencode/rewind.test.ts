@@ -114,6 +114,103 @@ describe('OpenCode same-native-ID durable rewind', () => {
         expect(f.gate.isBlocked()).toBe(false);
     });
 
+    it('passes the rewind time recorded before the native stage request on the fresh path', async () => {
+        const f = fixture();
+        const stageAt = 1_720_000_000_000;
+        let now = stageAt;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const transport = f.request.getMockImplementation()!;
+            f.request.mockImplementation(async (path, init) => {
+                if (path.endsWith('/revert/stage')) now = stageAt + 1_000;
+                if (path.endsWith('/revert/commit')) now = stageAt + 5_000;
+                return transport(path, init);
+            });
+            expect(await f.rewind.execute(operation)).toMatchObject({ success: true });
+            expect(f.consumeCommitted).toHaveBeenCalledTimes(1);
+            expect(f.consumeCommitted).toHaveBeenCalledWith({ operationId: 'operation', rewindIssuedAtMs: stageAt });
+        } finally { nowSpy.mockRestore(); }
+    });
+
+    it('passes the rewind time recorded before the native stage request when a peer already applied the prefix', async () => {
+        const f = fixture();
+        const stageAt = 1_720_000_000_000;
+        let now = stageAt;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const transport = f.request.getMockImplementation()!;
+            let consumed = false;
+            f.request.mockImplementation(async (path, init) => {
+                if (consumed && path.endsWith('/session/native')) return Response.json({ data: { id: 'native' } });
+                if (path.endsWith('/revert/stage')) now = stageAt + 5_000;
+                const response = await transport(path, init);
+                if (path.endsWith('/revert/stage')) { consumed = true; f.setRows(rows.slice(0, 2)); }
+                return response;
+            });
+            expect(await f.rewind.execute(operation)).toMatchObject({ success: true });
+            expect(f.request.mock.calls.some(([path]) => path.endsWith('/revert/commit'))).toBe(false);
+            expect(f.consumeCommitted).toHaveBeenCalledTimes(1);
+            expect(f.consumeCommitted).toHaveBeenCalledWith({ operationId: 'operation', rewindIssuedAtMs: stageAt });
+        } finally { nowSpy.mockRestore(); }
+    });
+
+    it('passes the recorded rewind time to committed consumption on the recovery path', async () => {
+        const f = fixture();
+        const rewindAt = 1_720_000_000_000;
+        let now = rewindAt;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            f.consumeCommitted.mockRejectedValueOnce(new Error('consumption interrupted'));
+            expect(await f.rewind.execute(operation)).toMatchObject({ outcome: 'unknown' });
+            expect(f.rewind.readIntent()).toMatchObject({ phase: 'unknown', rewindIssuedAt: rewindAt });
+            f.setAuthoritative({ ...operation, phase: 'committed' });
+            now = rewindAt + 5_000;
+            expect(await f.rewind.recover({ ...operation, phase: 'committed' })).toMatchObject({ success: true });
+            expect(f.consumeCommitted).toHaveBeenNthCalledWith(1, { operationId: 'operation', rewindIssuedAtMs: rewindAt });
+            expect(f.consumeCommitted).toHaveBeenNthCalledWith(2, { operationId: 'operation', rewindIssuedAtMs: rewindAt });
+        } finally { nowSpy.mockRestore(); }
+    });
+
+    it('passes the rewind time recorded at preparation to committed consumption when recovery settles a pre-stage journal as applied', async () => {
+        const f = fixture();
+        const preparedAt = 1_720_000_000_000;
+        let now = preparedAt;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            f.report.mockRejectedValueOnce(new Error('prepared ACK lost'));
+            expect(await f.rewind.execute(operation)).toMatchObject({ outcome: 'unknown' });
+            expect(f.rewind.readIntent()).toMatchObject({ phase: 'unknown', rewindIssuedAt: preparedAt });
+            // A peer already applied the rewind: the native projection is the
+            // retained prefix, so the recovery settles the journal as applied.
+            f.setRows(rows.slice(0, 2));
+            now = preparedAt + 10_000;
+            expect(await f.rewind.recover({ ...operation, phase: 'unknown' })).toMatchObject({ success: true });
+            expect(f.consumeCommitted).toHaveBeenCalledTimes(1);
+            expect(f.consumeCommitted).toHaveBeenCalledWith({ operationId: 'operation', rewindIssuedAtMs: preparedAt });
+        } finally { nowSpy.mockRestore(); }
+    });
+
+    it('passes an undefined rewind time to committed consumption for a journal written without one', async () => {
+        const f = fixture();
+        const rewindAt = 1_720_000_000_000;
+        let now = rewindAt;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            f.consumeCommitted.mockRejectedValueOnce(new Error('consumption interrupted'));
+            expect(await f.rewind.execute(operation)).toMatchObject({ outcome: 'unknown' });
+            // An older build persisted the journal without a recorded time.
+            const journal = f.rewind.readIntent()!;
+            const path = join(dirname(journal.backupPath), 'intent.json');
+            const legacy = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+            delete legacy.rewindIssuedAt;
+            writeFileSync(path, JSON.stringify(legacy));
+            f.setAuthoritative({ ...operation, phase: 'committed' });
+            now = rewindAt + 5_000;
+            expect(await f.rewind.recover({ ...operation, phase: 'committed' })).toMatchObject({ success: true });
+            expect(f.consumeCommitted).toHaveBeenNthCalledWith(2, { operationId: 'operation', rewindIssuedAtMs: undefined });
+        } finally { nowSpy.mockRestore(); }
+    });
+
     it('finalizes the journal on Windows where a directory fsync is unavailable', async () => {
         const f = fixture();
         const restore = stubWindowsDirectoryFsync();

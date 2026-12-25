@@ -355,7 +355,7 @@ function extractAudienceField(value: unknown): string[] {
  *   - null     — non-array, mixed types, multiple diffs, or unknown block type;
  *                caller should pass through the original value unchanged
  */
-function normalizeAcpToolContent(content: unknown): string | object | null {
+export function normalizeAcpToolContent(content: unknown): string | object | null {
     if (!Array.isArray(content)) {
         return null;
     }
@@ -429,7 +429,7 @@ function isMetadataOnlyRawOutput(rawOutput: unknown): rawOutput is { metadata: u
  * When rawOutput carries only `metadata` and content normalizes, the
  * normalized content becomes the output and the metadata is kept next to it.
  */
-function resolveToolResultOutput(rawOutput: unknown, content: unknown): unknown {
+export function resolveToolResultOutput(rawOutput: unknown, content: unknown): unknown {
     if (rawOutput !== undefined) {
         if (isMetadataOnlyRawOutput(rawOutput)) {
             const normalized = normalizeAcpToolContent(content);

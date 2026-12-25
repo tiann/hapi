@@ -95,6 +95,11 @@ const harness = vi.hoisted(() => ({
     deferSteerState: null as Promise<void> | null,
     steerStateCalls: [] as Array<{ localIds: string[]; state: string }>,
     steerStateResult: true as boolean,
+    // Backfill send wiring controls: the reconciler's onMessage/
+    // onAcknowledgeSentLocalIds route through the session client
+    // (acknowledged send + consumed ack).
+    backfillClientActive: true as boolean,
+    backfillSendResult: 'stored' as 'stored' | 'deferred' | 'unconfirmed',
     promptGeneration: 1,
     abortSoftSteersCalls: 0,
     // Explicit override for isPromptRequestInFlight(); null keeps the
@@ -467,6 +472,34 @@ vi.mock('@/ui/logger', () => ({
     }
 }));
 
+// Inert fake for the v2-storage tool-call reconciler: records construction
+// options and lifecycle calls so wiring tests can observe them without a
+// real OpenCode database. Behavior of the reconciler itself is pinned in
+// utils/opencodeToolCallReconciler.test.ts.
+const reconcilerHarness = vi.hoisted(() => ({
+    instances: [] as Array<{ options: Record<string, unknown> }>,
+    markSeen: vi.fn(),
+    start: vi.fn(async () => {}),
+    stop: vi.fn(),
+    tickAfterPrompt: vi.fn(async () => {}),
+    noteRewindCommitted: vi.fn()
+}));
+
+vi.mock('./utils/opencodeToolCallReconciler', () => ({
+    OpencodeToolCallReconciler: class {
+        options: Record<string, unknown>;
+        constructor(options: Record<string, unknown>) {
+            this.options = options;
+            reconcilerHarness.instances.push({ options });
+        }
+        markSeen = reconcilerHarness.markSeen;
+        start = reconcilerHarness.start;
+        stop = reconcilerHarness.stop;
+        tickAfterPrompt = reconcilerHarness.tickAfterPrompt;
+        noteRewindCommitted = reconcilerHarness.noteRewindCommitted;
+    }
+}));
+
 import { opencodeRemoteLauncher, selectAbortStatusMessage } from './opencodeRemoteLauncher';
 
 afterEach(() => {
@@ -618,6 +651,11 @@ function createSessionStub(
     });
     const pushKeepAlive = vi.fn();
     const emitMessagesConsumedCalls: Array<{ localIds: string[]; options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean } }> = [];
+    const backfillSendCalls: Array<{
+        call: unknown; result: unknown;
+        callLocalId: string; resultLocalId: string;
+        callCreatedAt: number; resultCreatedAt: number;
+    }> = [];
     const thinkingChangeCalls: boolean[] = [];
     const steerIndeterminateCalls: string[][] = [];
     const agentState: Record<string, unknown> = {};
@@ -664,6 +702,18 @@ function createSessionStub(
         },
         emitMessagesConsumed(localIds: string[], options?: { clearQueuedThinkingGrace?: boolean; steered?: boolean }) {
             emitMessagesConsumedCalls.push({ localIds, options });
+        },
+        sendBackfilledToolCallPair(pair: {
+            call: unknown; result: unknown;
+            callLocalId: string; resultLocalId: string;
+            callCreatedAt: number; resultCreatedAt: number;
+            nativeMessageId: string;
+        }) {
+            backfillSendCalls.push(pair);
+            return harness.backfillSendResult;
+        },
+        isActive() {
+            return harness.backfillClientActive;
         },
         emitSteerIndeterminate(localIds: string[]) {
             steerIndeterminateCalls.push(localIds);
@@ -713,7 +763,7 @@ function createSessionStub(
         }
     };
 
-    return { killHandlers, session, sessionEvents, sentAgentMessages, deliveryEvents, agentMessages: sentAgentMessages, claudeSessionMessages, rpcHandlers, setModel, setModelReasoningEffort, pushKeepAlive, emitMessagesConsumedCalls, thinkingChangeCalls, steeringActiveCalls, steerIndeterminateCalls, steerStateImpl };
+    return { killHandlers, session, sessionEvents, sentAgentMessages, deliveryEvents, agentMessages: sentAgentMessages, claudeSessionMessages, rpcHandlers, setModel, setModelReasoningEffort, pushKeepAlive, emitMessagesConsumedCalls, backfillSendCalls, thinkingChangeCalls, steeringActiveCalls, steerIndeterminateCalls, steerStateImpl };
 
 }
 
@@ -733,6 +783,12 @@ function createClearMode(): OpencodeMode {
 }
 
 afterEach(async () => {
+    reconcilerHarness.instances.length = 0;
+    reconcilerHarness.markSeen.mockClear();
+    reconcilerHarness.start.mockClear();
+    reconcilerHarness.stop.mockClear();
+    reconcilerHarness.tickAfterPrompt.mockClear();
+    reconcilerHarness.noteRewindCommitted.mockClear();
     harness.transcriptFetchImpl = null;
     harness.setModelArgs = [];
     harness.setConfigOptionArgs = [];
@@ -2213,6 +2269,11 @@ describe('opencodeRemoteLauncher inline model switch', () => {
                 reservationVersion: 1, sourceTranscriptHash: 'a'.repeat(64), phase: 'reserved' };
             harness.clientMetadata!.opencodeRewind = operation;
             expect(await rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'two', opencodeRewind: operation })).toMatchObject({ success: true });
+            // The committed rewind is reported to the tool-call reconciler:
+            // its next pass retires the shown occurrences the rewind
+            // orphaned (and binds the surviving ones first).
+            expect(reconcilerHarness.noteRewindCommitted).toHaveBeenCalledTimes(1);
+            expect(reconcilerHarness.noteRewindCommitted).toHaveBeenCalledWith('same-wrapper-operation', expect.any(Number));
             await rpcHandlers.get('switch')!({ to: 'local' });
             expect(await pending).toBe('switch');
             expect(gate.isBlocked()).toBe(false);
@@ -8565,6 +8626,187 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         expect(sessionEvents).toContainEqual({ type: 'ready' });
     });
 
+    it('starts the tool-call reconciler for the native v2 session and stops it on teardown', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        const { session } = createSessionStub([{ message: 'v2 reconciler wiring', mode: createMode() }]);
+
+        await opencodeRemoteLauncher(session as never);
+
+        expect(reconcilerHarness.instances).toHaveLength(1);
+        const options = reconcilerHarness.instances[0]!.options as Record<string, unknown>;
+        // The reconciler scope is the launcher's native root session — the
+        // ACP session id itself.
+        expect(options.rootSessionId).toBe('acp-session-1');
+        expect(typeof options.attachedAtMs).toBe('number');
+        expect(reconcilerHarness.start).toHaveBeenCalledTimes(1);
+        expect(reconcilerHarness.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('feeds every shown ACP tool event into the reconciler dedupe set and ticks after the prompt', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        const { session } = createSessionStub([{ message: 'v2 tool events', mode: createMode() }]);
+
+        const launcherPromise = opencodeRemoteLauncher(session as never);
+        while (!harness.promptOnMessage) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        // Root and child tool events arrive under lifetime ids
+        // (`<agentToolCallId>#<uuid>`; a child's agent id keeps OpenCode's
+        // `<childSessionId>:<callId>` prefix).
+        harness.promptOnMessage({ type: 'tool_call', id: 'acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'Shell', input: { command: 'ls' }, status: 'in_progress' });
+        harness.promptOnMessage({ type: 'tool_result', id: 'acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'ok', status: 'completed' });
+        harness.promptOnMessage({ type: 'tool_call', id: 'child-ses:acp-child-call#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e', name: 'Read', input: {}, status: 'completed' });
+        await launcherPromise;
+
+        // Every shown tool event is handed to the dedupe set under the id the
+        // ACP path emitted (the lifetime-id → native-id parsing is the
+        // reconciler's own behavior, pinned in its test file).
+        expect(reconcilerHarness.markSeen).toHaveBeenCalledWith('acp-call#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b');
+        expect(reconcilerHarness.markSeen).toHaveBeenCalledWith('child-ses:acp-child-call#9b1c2d3e-4f5a-4b6c-8d7e-0f1a2b3c4d5e');
+        expect(reconcilerHarness.tickAfterPrompt).toHaveBeenCalled();
+        // The tick gate is the launcher's own: false once the turn settled
+        // and the runtime gate is free.
+        const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+        expect(options.isRuntimeBusy()).toBe(false);
+    });
+
+    it('reports the running prompt through the reconciler tick gate', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        let resolvePrompt: (() => void) | null = null;
+        harness.promptImpl = () => new Promise<void>((resolve) => {
+            resolvePrompt = resolve;
+        });
+        const { session } = createSessionStub([{ message: 'v2 running gate', mode: createMode() }]);
+
+        const launcherPromise = opencodeRemoteLauncher(session as never);
+        try {
+            await vi.waitFor(() => expect(reconcilerHarness.instances).toHaveLength(1));
+            const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+            await vi.waitFor(() => expect(options.isRuntimeBusy()).toBe(true));
+            resolvePrompt!();
+        } finally {
+            await launcherPromise;
+        }
+        const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+        expect(options.isRuntimeBusy()).toBe(false);
+    });
+
+    it('holds the backfill tick gate while a rewind owns the runtime', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        const gate = new OpenCodeRuntimeGate();
+        const { session } = createSessionStub([], { keepOpen: true });
+
+        const launcherPromise = opencodeRemoteLauncher({ ...session, runtimeGate: gate } as never);
+        try {
+            await vi.waitFor(() => expect(reconcilerHarness.instances).toHaveLength(1));
+            const options = reconcilerHarness.instances[0]!.options as { isRuntimeBusy: () => boolean };
+            // The initial entry fence opens once the first reconciliation
+            // settles; from there the gate is free until a rewind reserves
+            // it — emitting mid-rewind would make the hub reject the
+            // applied report (the transcript hash and max seq moved).
+            await vi.waitFor(() => expect(gate.isBlocked()).toBe(false));
+            expect(options.isRuntimeBusy()).toBe(false);
+            gate.reserve();
+            expect(options.isRuntimeBusy()).toBe(true);
+            gate.release();
+            expect(options.isRuntimeBusy()).toBe(false);
+        } finally {
+            gate.release();
+            session.queue.close();
+            await launcherPromise;
+        }
+    });
+
+    it('routes backfill pair sends through the acknowledged client path and acknowledges sent local ids through messages-consumed', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'fixture-password';
+        harness.backfillClientActive = true;
+        harness.backfillSendResult = 'stored';
+        const { session, emitMessagesConsumedCalls, backfillSendCalls } = createSessionStub([{ message: 'v2 backfill wiring', mode: createMode() }]);
+
+        await opencodeRemoteLauncher(session as never);
+
+        expect(reconcilerHarness.instances).toHaveLength(1);
+        const options = reconcilerHarness.instances[0]!.options as {
+            onPair: (pair: {
+                call: unknown; callCreatedAt: number; callLocalId: string;
+                result: unknown; resultCreatedAt: number; resultLocalId: string;
+                nativeMessageId: string;
+            }) => Promise<unknown>;
+            onAcknowledgeSentLocalIds: (localIds: string[]) => void;
+        };
+
+        // A backfilled send goes through the acknowledged pair path under
+        // the reconciler's stable local ids — the call and its result travel
+        // together in one send — converted like any agent message, and the
+        // hub outcome flows back to the reconciler.
+        await expect(options.onPair({
+            call: { type: 'tool_call', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: { command: 'echo hi' }, status: 'completed' },
+            callCreatedAt: 1234,
+            callLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            result: { type: 'tool_result', id: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', status: 'completed' },
+            resultCreatedAt: 1334,
+            resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            nativeMessageId: 'native-msg-1'
+        })).resolves.toBe('stored');
+        expect(backfillSendCalls).toEqual([{
+            call: { type: 'tool-call', name: 'shell', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', input: { command: 'echo hi' }, status: 'completed' },
+            result: { type: 'tool-call-result', callId: 'call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', is_error: false },
+            callLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            resultLocalId: 'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            callCreatedAt: 1234,
+            resultCreatedAt: 1334,
+            nativeMessageId: 'native-msg-1'
+        }]);
+
+        // A client that is not active never reaches the hub: the pass is
+        // deferred (not an ack timeout), so it does not advance the
+        // reconciler's resend backoff for a hub that never acks.
+        harness.backfillClientActive = false;
+        await expect(options.onPair({
+            call: { type: 'tool_call', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', name: 'shell', input: {}, status: 'completed' },
+            callCreatedAt: 5678,
+            callLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            result: { type: 'tool_result', id: 'call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b', output: 'done', status: 'completed' },
+            resultCreatedAt: 5778,
+            resultLocalId: 'opencode-backfill:call-2#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result',
+            nativeMessageId: 'native-msg-2'
+        })).resolves.toBe('deferred');
+        expect(backfillSendCalls).toHaveLength(1);
+
+        // After an unconfirmed streak, the call's sent local ids are
+        // acknowledged as consumed once, so a hub that stored them without
+        // acking still shows them invoked.
+        options.onAcknowledgeSentLocalIds([
+            'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+            'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+        ]);
+        expect(emitMessagesConsumedCalls).toEqual([{
+            localIds: [
+                'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:call',
+                'opencode-backfill:call-1#3f0e8b9a-1d2c-4e5f-8a9b-0c1d2e3f4a5b:result'
+            ],
+            options: undefined
+        }]);
+    });
+
+    it('does not start the reconciler for v1 storage', async () => {
+        const { session } = createSessionStub([{ message: 'v1 has no reconciler', mode: createMode() }]);
+
+        await opencodeRemoteLauncher(session as never);
+
+        expect(reconcilerHarness.instances).toHaveLength(0);
+    });
+
 
     beforeEach(() => {
         harness.eventStreamOptions = [];
@@ -8573,6 +8815,8 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
 
     afterEach(async () => {
         harness.detectedVersion = null;
+        harness.backfillClientActive = true;
+        harness.backfillSendResult = 'stored';
         harness.loopbackListeners = [];
         harness.discoveredPort = null;
         harness.discoveredPassword = null;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test'
+import type { Database } from 'bun:sqlite'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store, type StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -1279,5 +1280,293 @@ describe('updates sent without an acknowledgement', () => {
         })).not.toThrow()
 
         expect(store.sessions.getSession(session.id)?.agentState).toBeNull()
+    })
+})
+
+describe('backfilled tool-call pair storage', () => {
+    function rewindOperation(phase: string) {
+        return {
+            operationId: 'op-1',
+            nativeSessionId: 'native-1',
+            workerId: 'worker-1',
+            requestedLocalId: 'boundary-1',
+            nativeMessageId: 'native-msg-1',
+            cutoffSeq: 1,
+            sourceEpoch: 0,
+            sourceMaxSeq: 4,
+            reservationVersion: 1,
+            sourceTranscriptHash: 'a'.repeat(64),
+            phase
+        }
+    }
+
+    // The resolve stub reads the live row on every call, like the production
+    // fresh resolve: the fence must see a reservation written after the
+    // session was created.
+    function harness(tag: string, phase?: string) {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(tag, {}, null, 'default')
+        if (phase !== undefined) {
+            const current = store.sessions.getSessionByNamespace(session.id, 'default')!
+            store.sessions.updateSessionMetadata(session.id, { opencodeRewind: rewindOperation(phase) }, current.metadataVersion, 'default')
+        }
+        const socket = new FakeSocket()
+        const events: SyncEvent[] = []
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default') as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') },
+            onWebappEvent: event => events.push(event)
+        })
+        return { store, session, socket, events }
+    }
+
+    function backfillEnvelope(data: unknown): unknown {
+        return {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data
+            },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        }
+    }
+
+    function pairFor(sid: string, callCreatedAt: number, resultCreatedAt: number, callId = 'call-1'): {
+        sid: string
+        call: unknown
+        result: unknown
+        callLocalId: string
+        resultLocalId: string
+        callCreatedAt: number
+        resultCreatedAt: number
+        nativeMessageId?: string
+    } {
+        return {
+            sid,
+            call: backfillEnvelope({ type: 'tool-call', callId, name: 'shell', input: { command: 'echo hi' }, status: 'completed' }),
+            result: backfillEnvelope({ type: 'tool-call-result', callId, output: 'done' }),
+            callLocalId: `opencode-backfill:${callId}:call`,
+            resultLocalId: `opencode-backfill:${callId}:result`,
+            callCreatedAt,
+            resultCreatedAt,
+            nativeMessageId: 'native-msg-1'
+        }
+    }
+
+    it.each(['reserved', 'prepared', 'unknown'])('defers the pair while the rewind is %s', phase => {
+        const { store, session, socket } = harness('backfill-defer', phase)
+        const acks: unknown[] = []
+        const createdAt = Date.now() - 1000
+        socket.trigger('backfill-tool-call', pairFor(session.id, createdAt, createdAt + 100), ack => acks.push(ack))
+
+        // The pair is fenced: acknowledged as deferred, never stored, and
+        // not broadcast — the CLI retries it once the rewind settles.
+        expect(acks).toEqual([{ result: 'deferred' }])
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+        expect(socket.roomEvents).toHaveLength(0)
+        store.close()
+    })
+
+    it.each([
+        ['committed', 'committed' as const],
+        ['rejected', 'rejected' as const],
+        ['absent', undefined]
+    ])('stores the pair and acks it stored when the rewind is %s', (_name, phase) => {
+        const { store, session, socket, events } = harness('backfill-store', phase)
+        const acks: unknown[] = []
+        const createdAt = Date.now() - 5000
+        socket.trigger('backfill-tool-call', pairFor(session.id, createdAt, createdAt + 100), ack => acks.push(ack))
+
+        expect(acks).toEqual([{ result: 'stored' }])
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows).toHaveLength(2)
+        // The local ids are only resend keys: the CLI never emits the
+        // messages-consumed ack that flips invoked_at for a localId row, so
+        // both rows are stored already invoked at their stamped createdAt —
+        // like a localId-less insert — instead of sitting queued forever.
+        expect(rows[0]!.invokedAt).toBe(createdAt)
+        expect(rows[1]!.invokedAt).toBe(createdAt + 100)
+        expect(store.messages.getUninvokedLocalMessages(session.id)).toHaveLength(0)
+        // The marker is part of the stored content, not stripped on the way
+        // in: the rows stay self-describing as backfill provenance.
+        expect(rows[0]!.content).toMatchObject({ meta: { isBackfilledToolCall: true, nativeMessageId: 'native-msg-1' } })
+        expect(rows[1]!.content).toMatchObject({ meta: { isBackfilledToolCall: true, nativeMessageId: 'native-msg-1' } })
+        // Both rows were published after the commit: one room update and one
+        // webapp message-received event each.
+        expect(socket.roomEvents.filter(event => event.event === 'update')).toHaveLength(2)
+        expect(events.filter(event => event.type === 'message-received')).toHaveLength(2)
+        store.close()
+    })
+
+    it('stores neither row when the second insert fails', () => {
+        const { store, session, socket } = harness('backfill-atomic')
+        // Fail the second messages insert at the database level: the pair's
+        // transaction must roll the first row back too — a call can never
+        // sit in the transcript without its result.
+        const db = (store as unknown as { db: Database }).db
+        db.exec(`
+            CREATE TRIGGER fail_second_backfill_row
+            BEFORE INSERT ON messages
+            WHEN (SELECT count(*) FROM messages) >= 1
+            BEGIN
+                SELECT RAISE(ABORT, 'forced second backfill row failure');
+            END
+        `)
+        const acks: unknown[] = []
+        const createdAt = Date.now() - 1000
+
+        expect(() => socket.trigger('backfill-tool-call', pairFor(session.id, createdAt, createdAt + 100), ack => acks.push(ack))).not.toThrow()
+
+        // The storage failure is swallowed without an acknowledgement: the
+        // CLI's pair stays unconfirmed and is resent later. Neither half is
+        // stored, and nothing is published.
+        expect(acks).toEqual([])
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+        expect(socket.roomEvents).toHaveLength(0)
+        store.close()
+    })
+
+    it('acks a resent pair stored once and stores nothing new', () => {
+        const { store, session, socket } = harness('backfill-resend-once')
+        // The CLI resends a pair whose acknowledgement was lost under the
+        // SAME local ids: the (session, localId) pairs store once, and the
+        // resend is acknowledged stored so the CLI stops retrying.
+        const createdAt = Date.now() - 1000
+        const acks: unknown[] = []
+        socket.trigger('backfill-tool-call', pairFor(session.id, createdAt, createdAt + 100), ack => acks.push(ack))
+        socket.trigger('backfill-tool-call', pairFor(session.id, createdAt, createdAt + 100), ack => acks.push(ack))
+
+        expect(acks).toEqual([{ result: 'stored' }, { result: 'stored' }])
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(2)
+        // The resend stored nothing new, so it publishes nothing.
+        expect(socket.roomEvents).toHaveLength(2)
+        store.close()
+    })
+
+    it('inserts the result when only the call row already exists', () => {
+        const { store, session, socket } = harness('backfill-call-only')
+        // A half-stored legacy state: only the call row exists, under the
+        // pair's own call local id. The resent pair inserts the result
+        // alongside it instead of orphaning it.
+        const createdAt = Date.now() - 1000
+        const pair = pairFor(session.id, createdAt, createdAt + 100)
+        store.messages.addMessage(session.id, pair.call, pair.callLocalId, undefined, pair.callCreatedAt, undefined, { invokedAtInsert: true })
+        const acks: unknown[] = []
+
+        socket.trigger('backfill-tool-call', pair, ack => acks.push(ack))
+
+        expect(acks).toEqual([{ result: 'stored' }])
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows).toHaveLength(2)
+        expect(rows[1]!.invokedAt).toBe(createdAt + 100)
+        // Only the newly inserted result row is published.
+        expect(socket.roomEvents).toHaveLength(1)
+        store.close()
+    })
+
+    it('leaves an unmarked local-id message on the queued ack path', () => {
+        const { store, session, socket } = harness('backfill-unmarked-invoked')
+        socket.trigger('message', {
+            sid: session.id,
+            message: toolCallResultContent('call-1', 'done'),
+            localId: 'opencode-backfill:call-1:result',
+            createdAt: Date.now() - 1000
+        })
+
+        // The invoked-at-insert behavior belongs to the backfill pair event
+        // only: an ordinary row with a localId keeps the queued (uninvoked)
+        // ack path.
+        const rows = store.messages.getAllMessages(session.id)
+        expect(rows).toHaveLength(1)
+        expect(rows[0]!.invokedAt).toBeNull()
+        store.close()
+    })
+})
+
+describe('a backfill pair whose acknowledgement is not a function', () => {
+    function harness(tag: string, phase?: string) {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession(tag, {}, null, 'default')
+        if (phase !== undefined) {
+            const current = store.sessions.getSessionByNamespace(session.id, 'default')!
+            const operation = {
+                operationId: 'op-1',
+                nativeSessionId: 'native-1',
+                workerId: 'worker-1',
+                requestedLocalId: 'boundary-1',
+                nativeMessageId: 'native-msg-1',
+                cutoffSeq: 1,
+                sourceEpoch: 0,
+                sourceMaxSeq: 4,
+                reservationVersion: 1,
+                sourceTranscriptHash: 'a'.repeat(64),
+                phase
+            }
+            store.sessions.updateSessionMetadata(session.id, { opencodeRewind: operation }, current.metadataVersion, 'default')
+        }
+        const socket = new FakeSocket()
+        registerSessionHandlers(socket as unknown as CliSocketWithData, {
+            store,
+            resolveSessionAccess: () => ({ ok: true, value: store.sessions.getSessionByNamespace(session.id, 'default') as StoredSession }),
+            emitAccessError: () => { throw new Error('unexpected access error') }
+        })
+        return { store, session, socket }
+    }
+
+    // The acknowledgement is the client's to send; a non-function second
+    // argument must not throw inside the handler in either branch (same
+    // guard as the metadata handler), it must not take the hub down.
+    const notAFunction = 'not-a-function' as unknown as (response: unknown) => void
+
+    function pairFor(sid: string): { sid: string; call: unknown; result: unknown; callLocalId: string; resultLocalId: string; callCreatedAt: number; resultCreatedAt: number; nativeMessageId: string } {
+        const callId = 'call-1'
+        return {
+            sid,
+            call: {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'tool-call', callId, name: 'shell', input: { command: 'echo hi' }, status: 'completed' }
+                },
+                meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+            },
+            result: {
+                role: 'agent',
+                content: {
+                    type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                    data: { type: 'tool-call-result', callId, output: 'done' }
+                },
+                meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+            },
+            callLocalId: `opencode-backfill:${callId}:call`,
+            resultLocalId: `opencode-backfill:${callId}:result`,
+            callCreatedAt: Date.now() - 1000,
+            resultCreatedAt: Date.now() - 900,
+            nativeMessageId: 'native-msg-1'
+        }
+    }
+
+    it('is stored and broadcast normally on the stored branch', () => {
+        const { store, session, socket } = harness('backfill-ack-stored-not-function')
+
+        expect(() => socket.trigger('backfill-tool-call', pairFor(session.id), notAFunction)).not.toThrow()
+
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(2)
+        // The broadcast still goes out: the invalid ack must not stop the
+        // live update after the rows are stored.
+        expect(socket.roomEvents).toHaveLength(2)
+        store.close()
+    })
+
+    it('is dropped without throwing on the deferred branch', () => {
+        const { store, session, socket } = harness('backfill-ack-deferred-not-function', 'reserved')
+
+        expect(() => socket.trigger('backfill-tool-call', pairFor(session.id), notAFunction)).not.toThrow()
+
+        // The fence still drops the pair: never stored, never broadcast.
+        expect(store.messages.getAllMessages(session.id)).toHaveLength(0)
+        expect(socket.roomEvents).toHaveLength(0)
+        store.close()
     })
 })

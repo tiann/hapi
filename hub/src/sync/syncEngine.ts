@@ -44,6 +44,7 @@ import {
     waitUntilSessionActive,
 } from './sessionJobWake'
 import { SessionReceiptService } from './sessionReceiptService'
+import { isOpenCodeRewindPending } from './opencodeRewindPolicy'
 import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
@@ -54,6 +55,7 @@ import { createTitleSuggestionService, type TitleSuggestionService } from './tit
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
 import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { backfillPartnerLocalId, backfillRowNativeMessageId, isBackfillLocalId } from '../store/messages'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
@@ -240,6 +242,48 @@ type DerivedNotifyState = {
 }
 function positionAtOrBefore(a: NotifyPosition, b: NotifyPosition): boolean {
     return a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1])
+}
+
+/** Drops each backfill row the prefix holds without its partner row. The two
+ *  rows of a backfilled pair are stored at separate runner-clock positions,
+ *  so a positional prefix can end between them; a pair must be copied whole
+ *  or not at all. Rows without a partner local id (every non-backfill row)
+ *  are untouched. */
+function dropBackfillRowsWithoutPartner<T extends { localId: string | null }>(prefix: T[]): T[] {
+    const localIds = new Set(prefix.flatMap((row) => (row.localId ? [row.localId] : [])))
+    return prefix.filter((row) => {
+        const partnerLocalId = row.localId ? backfillPartnerLocalId(row.localId) : null
+        return partnerLocalId === null || localIds.has(partnerLocalId)
+    })
+}
+
+/** The native message ids in the source session's verified history
+ *  checkpoint, or null when the checkpoint is unverified — an OpenCode fork
+ *  then treats every backfill row like one it cannot map. */
+function openCodeForkCheckpointIds(metadata: Session['metadata']): ReadonlySet<string> | null {
+    const checkpoint = metadata?.opencodeHistoryCheckpoint
+    if (!checkpoint || !metadata?.opencodeSessionId
+        || checkpoint.sessionId !== metadata.opencodeSessionId
+        || checkpoint.localMessageIds === undefined
+        || checkpoint.localPublicationPending) return null
+    return new Set(checkpoint.messageIds)
+}
+
+/** An OpenCode fork never copies a backfill row whose decoded native id the
+ *  source session's verified checkpoint knows: both rows of a pair share
+ *  that id, so a pair is dropped whole. Rows the checkpoint cannot map —
+ *  every non-backfill row, and backfill rows without a native id or with an
+ *  id the checkpoint does not know — keep the positional selection, and no
+ *  copied id is rewritten. */
+function dropCheckpointBackfillRows<T extends StoredMessage>(
+    prefix: T[],
+    checkpointIds: ReadonlySet<string>
+): T[] {
+    return prefix.filter((row) => {
+        if (row.localId === null || !isBackfillLocalId(row.localId)) return true
+        const nativeId = backfillRowNativeMessageId(row.content)
+        return nativeId === undefined || !checkpointIds.has(nativeId)
+    })
 }
 
 function normalizeUserMessageText(value: string): string | undefined {
@@ -4247,7 +4291,23 @@ export class SyncEngine {
         }
         const toRow = (message: StoredMessage): ForkPreviewRow =>
             ({ id: message.id, seq: message.seq, localId: message.localId, content: message.content, createdAt: message.createdAt, invokedAt: message.invokedAt })
-        const keptTail = resolved.prefix.slice(-FORK_PREVIEW_TAIL_ROWS).map(toRow)
+        // A backfilled tool call and its result are stored at separate
+        // runner-clock positions, so a fork drops a backfill row whose
+        // partner row the prefix does not also hold; the preview must offer
+        // the same rows the fork would copy. An OpenCode fork additionally
+        // never copies a backfill row whose native id the source session's
+        // verified checkpoint knows: both rows of a pair share that id, so
+        // the pair drops whole. A rewind keeps rows positionally.
+        const positionalPrefix = dropBackfillRowsWithoutPartner(resolved.prefix)
+        const checkpointIds = mode !== 'rewind' && flavor === 'opencode'
+            ? openCodeForkCheckpointIds(source.metadata)
+            : null
+        const prefix = mode === 'rewind'
+            ? resolved.prefix
+            : checkpointIds
+                ? dropCheckpointBackfillRows(positionalPrefix, checkpointIds)
+                : positionalPrefix
+        const keptTail = prefix.slice(-FORK_PREVIEW_TAIL_ROWS).map(toRow)
         const excluded = mode === 'rewind'
             ? resolved.excluded.slice(0, FORK_PREVIEW_TAIL_ROWS).map(toRow)
             : resolved.excluded.slice(0, 1).map(toRow)
@@ -4264,7 +4324,7 @@ export class SyncEngine {
             },
             keptTail,
             excluded,
-            counts: { kept: resolved.prefix.length, excluded: resolved.excluded.length }
+            counts: { kept: prefix.length, excluded: resolved.excluded.length }
         }
         return { type: 'success', preview }
     }
@@ -4379,14 +4439,30 @@ export class SyncEngine {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
         const childId = randomUUID()
-        let prefix
+        const checkpointIds = flavor === 'opencode'
+            ? openCodeForkCheckpointIds(source.metadata)
+            : null
+        const rows = this.store.messages.getAllMessages(sessionId)
+        let positionalPrefix
         try {
-            prefix = resolveForkBoundary(this.store.messages.getAllMessages(sessionId), {
+            positionalPrefix = resolveForkBoundary(rows, {
                 mode: messageLocalId ? 'message' : 'current',
                 messageLocalId
             }).prefix
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+        }
+        // A backfilled tool call and its result are stored at separate
+        // runner-clock positions, so the positional prefix can end between
+        // them: a backfill row whose partner row the prefix does not also
+        // hold is dropped, so a pair is copied whole or not at all. An
+        // OpenCode fork additionally never copies a backfill row whose
+        // native id the source session's verified checkpoint knows: both
+        // rows of a pair share that id, so the pair drops whole, and no
+        // copied id is rewritten.
+        let prefix = dropBackfillRowsWithoutPartner(positionalPrefix)
+        if (checkpointIds) {
+            prefix = dropCheckpointBackfillRows(prefix, checkpointIds)
         }
         const copiedLocalIds = new Set(
             prefix.flatMap((message) => (message.localId ? [message.localId] : []))
@@ -4910,8 +4986,7 @@ export class SyncEngine {
     }
 
     private openCodeRewindPending(sessionId: string): boolean {
-        const phase = (this.store.sessions.getSession(sessionId)?.metadata as Session['metadata'])?.opencodeRewind?.phase
-        return phase === 'reserved' || phase === 'prepared' || phase === 'unknown'
+        return isOpenCodeRewindPending(this.store.sessions.getSession(sessionId)?.metadata)
     }
 
     private async rewindOpenCode(session: Session, namespace: string, localId: string): Promise<{ type: 'success' } | { type: 'error'; message: string }> {
@@ -5007,7 +5082,10 @@ export class SyncEngine {
                         if (nextIndex >= 0) indexes[local] = nextIndex
                     }
                     if (JSON.stringify(Object.entries(indexes).sort()) !== JSON.stringify(Object.entries(report.indexes ?? {}).sort())) throw new Error('Retained locator mismatch')
-                    this.store.messages.truncateOpenCodeRewind(sessionId, op.cutoffSeq, hubBoundary.id)
+                    this.store.messages.truncateOpenCodeRewind(sessionId, op.cutoffSeq, hubBoundary.id, {
+                        known: new Set(source!.messageIds),
+                        retained: new Set(checkpoint.messageIds)
+                    })
                     next = { ...op, phase: 'committed' }
                     nextMetadata = { ...metadata, opencodeHistoryCheckpoint: checkpoint, conversationHistoryIndexes: indexes,
                         conversationHistoryPoints: Object.fromEntries(Object.keys(indexes).map(key => [key, true as const])) }

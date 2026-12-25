@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import type { OpenCodeRewindOperation } from '@hapi/protocol/schemas'
 import type { OpenCodeRewindReport } from '@hapi/protocol/apiTypes'
 import { OpenCodeRewind, OpenCodeRuntimeGate } from '../opencode/rewind'
@@ -2559,5 +2560,118 @@ describe('ApiSessionClient after session-end', () => {
         } finally {
             client.close()
         }
+    })
+})
+
+describe('ApiSessionClient backfilled tool-call pairs', () => {
+    const call = { type: 'tool-call', callId: 'call-1#3f0e8b9a', name: 'shell', input: { command: 'echo hi' }, status: 'completed' }
+    const result = { type: 'tool-call-result', callId: 'call-1#3f0e8b9a', output: 'done' }
+    const callLocalId = 'opencode-backfill:call-1#3f0e8b9a:call'
+    const resultLocalId = 'opencode-backfill:call-1#3f0e8b9a:result'
+    const nativeMessageId = 'native-msg-1'
+
+    function connectedClient() {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default' }))
+        const socket = socketHarness.sockets[0]!
+        return { client, socket }
+    }
+
+    it('sends the call and its result as one pair under their local ids and resolves a stored ack', async () => {
+        const { client, socket } = connectedClient()
+        const sends: Array<{ event: string; payload: unknown }> = []
+        socket.emitWithAckImpl = async (event, payload) => {
+            sends.push({ event, payload })
+            return { result: 'stored' }
+        }
+        const callCreatedAt = Date.now() - 2000
+        const resultCreatedAt = Date.now() - 1000
+
+        await expect(client.sendBackfilledToolCallPair({
+            call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt, nativeMessageId
+        })).resolves.toBe('stored')
+
+        // One event carries the whole pair: the two halves never travel
+        // separately, so a stop can no longer leave the call stored without
+        // its result.
+        expect(sends.map(entry => entry.event)).toEqual(['backfill-tool-call'])
+        const payload = sends[0]!.payload as {
+            sid: string
+            call: { content: { type: string; data: unknown }; meta: Record<string, unknown> }
+            result: { content: { type: string; data: unknown }; meta: Record<string, unknown> }
+            callLocalId: string
+            resultLocalId: string
+            callCreatedAt: number
+            resultCreatedAt: number
+            nativeMessageId: string
+        }
+        // The payload carries both resend keys, the part's own timestamps and
+        // its native message id, under the envelopes the hub stores as rows.
+        expect(payload.sid).toBe(client.sessionId)
+        expect(payload.callLocalId).toBe(callLocalId)
+        expect(payload.resultLocalId).toBe(resultLocalId)
+        expect(payload.callCreatedAt).toBe(callCreatedAt)
+        expect(payload.resultCreatedAt).toBe(resultCreatedAt)
+        expect(payload.nativeMessageId).toBe(nativeMessageId)
+        expect(payload.call.content).toMatchObject({ type: AGENT_MESSAGE_PAYLOAD_TYPE, data: call })
+        expect(payload.result.content).toMatchObject({ type: AGENT_MESSAGE_PAYLOAD_TYPE, data: result })
+        expect(payload.call.meta).toMatchObject({ sentFrom: 'cli', isBackfilledToolCall: true })
+        expect(payload.result.meta).toMatchObject({ sentFrom: 'cli', isBackfilledToolCall: true })
+        // The success path never emits messages-consumed: the hub stores the
+        // rows already invoked, and the ack alone stops the retries.
+        expect(socket.emitted.some(entry => entry.event === 'messages-consumed')).toBe(false)
+        client.close()
+    })
+
+    it('resolves a deferred ack as deferred', async () => {
+        const { client, socket } = connectedClient()
+        socket.emitWithAckImpl = async () => ({ result: 'deferred' })
+        await expect(client.sendBackfilledToolCallPair({
+            call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2, nativeMessageId
+        })).resolves.toBe('deferred')
+        client.close()
+    })
+
+    it('resolves unconfirmed when the acknowledgement times out', async () => {
+        const { client, socket } = connectedClient()
+        // A hub that never acks (one predating the pair event): the emit
+        // times out after the backfill ack timeout. Nothing is stored —
+        // without the handler the pair never reaches storage, so no half
+        // card can appear.
+        socket.emitWithAckImpl = () => new Promise(() => {})
+        vi.useFakeTimers()
+        try {
+            const sending = client.sendBackfilledToolCallPair({
+                call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2, nativeMessageId
+            })
+            await vi.advanceTimersByTimeAsync(5_000)
+            await expect(sending).resolves.toBe('unconfirmed')
+        } finally {
+            vi.useRealTimers()
+            client.close()
+        }
+    })
+
+    it('resolves deferred without emitting when the client is active but the socket is disconnected', async () => {
+        const { client, socket } = connectedClient()
+        let pairEmits = 0
+        socket.emitWithAckImpl = async (event) => {
+            if (event === 'backfill-tool-call') pairEmits += 1
+            return { result: 'stored' }
+        }
+        // Hub restart: the client stays attached while socket.io reconnects.
+        // A send that cannot reach the hub is deferred, not unconfirmed —
+        // 'unconfirmed' would burn the caller's retry budget for a send
+        // that was never made.
+        expect(client.isActive()).toBe(true)
+        socket.connected = false
+
+        await expect(client.sendBackfilledToolCallPair({
+            call, result, callLocalId, resultLocalId, callCreatedAt: 1, resultCreatedAt: 2, nativeMessageId
+        })).resolves.toBe('deferred')
+        expect(pairEmits).toBe(0)
+        expect(socket.timeoutEmits.some(entry => entry.event === 'backfill-tool-call')).toBe(false)
+        client.close()
     })
 })

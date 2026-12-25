@@ -7,6 +7,7 @@ import { prepareCached } from './statementCache'
 import type { StoredMessage } from './types'
 import {
     addMessage,
+    type AddMessageOptions,
     upsertToolCallMessage,
     getLiveToolWork,
     syncNativeQueuedMessage,
@@ -46,6 +47,9 @@ import {
     copyMessageToSession as copyStoredMessageToSession,
     copyMessagesToSession as copyStoredMessagesToSession,
     addMessageSweepingLiveSnapshots,
+    addBackfilledToolCallPair,
+    type BackfillPairRowInput,
+    type AddBackfilledToolCallPairResult,
     deleteLiveTextSnapshots,
     getAllMessages,
     getInvokedMessages,
@@ -79,29 +83,38 @@ export class MessageStore {
         this.db = db
     }
 
-    truncateOpenCodeRewind(sessionId: string, cutoffSeq: number, boundaryId: string): number {
-        return truncateOpenCodeRewind(this.db, sessionId, cutoffSeq, boundaryId)
+    truncateOpenCodeRewind(sessionId: string, cutoffSeq: number, boundaryId: string, nativeMessageIds?: { known: ReadonlySet<string>; retained: ReadonlySet<string> }): number {
+        return truncateOpenCodeRewind(this.db, sessionId, cutoffSeq, boundaryId, nativeMessageIds)
     }
 
-    addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number, receivedAt?: number): StoredMessage {
-        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt, receivedAt)
+    addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number, receivedAt?: number, options?: AddMessageOptions): StoredMessage {
+        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt, receivedAt, options)
     }
     addMessageSweepingLiveSnapshots(
         sessionId: string,
         content: unknown,
         localId?: string,
         scheduledAt?: number | null,
-        createdAt?: number
+        createdAt?: number,
+        options?: AddMessageOptions
     ): AddMessageSweepResult {
-        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt)
+        return addMessageSweepingLiveSnapshots(this.db, sessionId, content, localId, scheduledAt, createdAt, options)
+    }
+
+    addBackfilledToolCallPair(
+        sessionId: string,
+        call: BackfillPairRowInput,
+        result: BackfillPairRowInput
+    ): AddBackfilledToolCallPairResult {
+        return addBackfilledToolCallPair(this.db, sessionId, call, result)
     }
 
     deleteLiveTextSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
         return deleteLiveTextSnapshots(this.db, sessionId, streamId, keepMessageId)
     }
 
-    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
-        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number, options?: AddMessageOptions): UpsertToolCallResult {
+        return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt, options)
     }
 
     /** Whether the session tail still holds unsettled tool work (see

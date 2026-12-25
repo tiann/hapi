@@ -147,6 +147,19 @@ export type CopyStoredMessageInput = Pick<
     'content' | 'createdAt' | 'localId' | 'invokedAt' | 'scheduledAt' | 'deliveryState'
 > & Partial<Pick<StoredMessage, 'receivedAt' | 'agentDelivered'>>
 
+export type AddMessageOptions = {
+    /**
+     * Insert the row already invoked at its stamped createdAt even though it
+     * carries a localId. The CLI's v2-storage backfill messages carry a local
+     * id purely so a resend of a lost acknowledgement returns the row the hub
+     * already holds instead of appending a duplicate — the CLI never emits
+     * the messages-consumed ack that flips invoked_at for a localId row, so
+     * without this the row would sit uninvoked (queued) forever. Inert on a
+     * resend: an existing (session_id, local_id) row is returned untouched.
+     */
+    invokedAtInsert?: boolean
+}
+
 export function addMessage(
     db: Database,
     sessionId: string,
@@ -154,7 +167,8 @@ export function addMessage(
     localId?: string,
     scheduledAt?: number | null,
     createdAt?: number,
-    receivedAt?: number
+    receivedAt?: number,
+    options?: AddMessageOptions
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -196,8 +210,9 @@ export function addMessage(
     // of being stuck in the queued floating bar forever. Stamped with `stampedAt` (the
     // client-provided createdAt when present) rather than server-now so getMessagesByPosition's
     // COALESCE(invoked_at, created_at) sort reflects the transcript's own jsonl order instead of
-    // hub arrival order.
-    const invokedAt = localId ? null : stampedAt
+    // hub arrival order. `invokedAtInsert` is the same statement for a localId-carrying row
+    // whose ack path the sender never uses (v2-storage backfill rows): insert them invoked too.
+    const invokedAt = localId && !options?.invokedAtInsert ? null : stampedAt
 
     return db.transaction(() => {
         const previousHead = getNewestMessagePosition(db, sessionId)
@@ -767,12 +782,13 @@ export function upsertToolCallMessage(
     content: unknown,
     callId: string,
     localId?: string,
-    createdAt?: number
+    createdAt?: number,
+    options?: AddMessageOptions
 ): UpsertToolCallResult {
     return db.transaction(() => {
         const existing = findLiveToolCallRow(db, sessionId, callId)
         if (!existing) {
-            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt), updated: false }
+            return { message: addMessage(db, sessionId, content, localId, undefined, createdAt, undefined, options), updated: false }
         }
         const storedContent = decodeMessageContent(existing.content)
         const mergedContent = truncateOversizedMessageContent(mergeToolCallContent(storedContent, content))
@@ -1263,10 +1279,11 @@ export function addMessageSweepingLiveSnapshots(
     content: unknown,
     localId?: string,
     scheduledAt?: number | null,
-    createdAt?: number
+    createdAt?: number,
+    options?: AddMessageOptions
 ): AddMessageSweepResult {
     return db.transaction(() => {
-        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
+        const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt, undefined, options)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
         const textStreamId = getTextStreamId(content)
@@ -1285,6 +1302,53 @@ export function addMessageSweepingLiveSnapshots(
             bumpMessageEpoch(db, sessionId)
         }
         return { message, updated: false as const, sweptSnapshots }
+    })()
+}
+
+export type BackfillPairRowInput = {
+    /** Full agent-message envelope stored as the row's content. */
+    content: unknown
+    /** Stable resend key: the (session, localId) pair stores once. */
+    localId: string
+    /** Epoch ms the row is stored invoked at (the part's own timestamp). */
+    createdAt: number
+}
+
+export type AddBackfilledToolCallPairResult = {
+    call: StoredMessage
+    result: StoredMessage
+    /** True when this transaction inserted the row; false when the local id
+     *  already held one, returned untouched. */
+    callInserted: boolean
+    resultInserted: boolean
+}
+
+/** Store one backfilled tool call and its result in ONE transaction.
+ *
+ *  The two rows are one unit of work: a call without its result leaves a
+ *  completed card with no output, and the CLI retries the pair under the
+ *  same local ids, so the insert is deduplicated by them (an existing row is
+ *  returned untouched — a resend of a pair whose acknowledgement was lost
+ *  stores nothing new) and both rows land already invoked at their stamped
+ *  createdAt, like a localId-less insert (the CLI never emits the
+ *  messages-consumed ack for these). A failure while inserting either row
+ *  rolls the transaction back, leaving neither half behind. */
+export function addBackfilledToolCallPair(
+    db: Database,
+    sessionId: string,
+    call: BackfillPairRowInput,
+    result: BackfillPairRowInput
+): AddBackfilledToolCallPairResult {
+    return db.transaction(() => {
+        const callExisted = Boolean(prepareCached(db,
+            'SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+        ).get(sessionId, call.localId))
+        const callRow = addMessage(db, sessionId, call.content, call.localId, undefined, call.createdAt, undefined, { invokedAtInsert: true })
+        const resultExisted = Boolean(prepareCached(db,
+            'SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+        ).get(sessionId, result.localId))
+        const resultRow = addMessage(db, sessionId, result.content, result.localId, undefined, result.createdAt, undefined, { invokedAtInsert: true })
+        return { call: callRow, result: resultRow, callInserted: !callExisted, resultInserted: !resultExisted }
     })()
 }
 
@@ -2131,31 +2195,146 @@ export function mergeSessionMessages(
     })()
 }
 
+const BACKFILL_LOCAL_ID_PREFIX = 'opencode-backfill:'
+const BACKFILL_CALL_SUFFIX = ':call'
+const BACKFILL_RESULT_SUFFIX = ':result'
+
+/** True when a local id marks one half of a backfilled tool call pair. */
+export function isBackfillLocalId(localId: string): boolean {
+    return localId.startsWith(BACKFILL_LOCAL_ID_PREFIX)
+}
+
+export function backfillPartnerLocalId(localId: string): string | null {
+    if (!localId.startsWith(BACKFILL_LOCAL_ID_PREFIX)) return null
+    if (localId.endsWith(BACKFILL_CALL_SUFFIX) && localId.length > BACKFILL_LOCAL_ID_PREFIX.length + BACKFILL_CALL_SUFFIX.length) {
+        return `${localId.slice(0, -BACKFILL_CALL_SUFFIX.length)}${BACKFILL_RESULT_SUFFIX}`
+    }
+    if (localId.endsWith(BACKFILL_RESULT_SUFFIX) && localId.length > BACKFILL_LOCAL_ID_PREFIX.length + BACKFILL_RESULT_SUFFIX.length) {
+        return `${localId.slice(0, -BACKFILL_RESULT_SUFFIX.length)}${BACKFILL_CALL_SUFFIX}`
+    }
+    return null
+}
+
+/** The native message id a backfill row records in its content meta, or
+ *  undefined when the row predates native ids or its content is not an
+ *  envelope. Read from the decoded content instead of a SQL json_extract:
+ *  compressed rows store content as a zstd BLOB, which SQLite's JSON
+ *  functions reject. */
+export function backfillRowNativeMessageId(content: unknown): string | undefined {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return undefined
+    const meta = (content as Record<string, unknown>).meta
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return undefined
+    const nativeMessageId = (meta as Record<string, unknown>).nativeMessageId
+    return typeof nativeMessageId === 'string' && nativeMessageId.length > 0 ? nativeMessageId : undefined
+}
+
+function backfillNativeMessageId(content: string | Uint8Array): string | undefined {
+    return backfillRowNativeMessageId(decodeMessageContent(content))
+}
+
+/** Record the native message id in the stored content's meta, alongside the
+ *  other backfill provenance, on both halves alike. The rewind cut reads it
+ *  back to keep or drop the pair with the native message it came from. */
+export function withBackfillNativeMessageId(content: unknown, nativeMessageId: string): unknown {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return content
+    const envelope = content as Record<string, unknown>
+    const existing = envelope.meta && typeof envelope.meta === 'object' && !Array.isArray(envelope.meta)
+        ? envelope.meta as Record<string, unknown>
+        : {}
+    return { ...envelope, meta: { ...existing, nativeMessageId } }
+}
+
 /**
- * Truncate the invocation-ordered suffix at the boundary identified by seq.
- * Bumps message epoch so web clients reset their window.
+ * Truncate the invocation-ordered suffix at the boundary identified by seq,
+ * and bump message epoch so web clients reset their window.
+ *
+ * The positional cut is one SQL DELETE. When the session's native message ids
+ * are supplied, a backfilled tool-call pair travels with its native message
+ * only when the pair's native id is one the session's own checkpoint knows:
+ * a known pair is kept whole when its native message is retained and deleted
+ * whole when it is not, wherever its timestamps fall. A pair whose native id
+ * the checkpoint does not know — for example one copied verbatim from a fork
+ * source — and a pair without a native message id keep the positional
+ * behavior, where a half-cut pair takes its partner with it. Only backfill
+ * rows are read and decoded.
  */
-export function truncateOpenCodeRewind(db: Database, sessionId: string, cutoffSeq: number, boundaryId: string): number {
+export function truncateOpenCodeRewind(
+    db: Database,
+    sessionId: string,
+    cutoffSeq: number,
+    boundaryId: string,
+    nativeMessageIds?: { known: ReadonlySet<string>; retained: ReadonlySet<string> }
+): number {
     return db.transaction(() => {
         const target = prepareCached(db, `
             SELECT seq, COALESCE(invoked_at, created_at) AS position_at
             FROM messages WHERE session_id = ? AND id = ? AND seq = ?
         `).get(sessionId, boundaryId, cutoffSeq) as { seq: number; position_at: number } | undefined
         if (!target) throw new Error('Rewind boundary not found')
+
+        const deleteById = prepareCached(db, 'DELETE FROM messages WHERE session_id = ? AND id = ?')
+        const deletedIds = new Set<string>()
+        const keptIds: string[] = []
+        if (nativeMessageIds !== undefined) {
+            // Only backfill rows are read and decoded. A pair travels with its
+            // native message only when that id belongs to this session's own
+            // checkpoint: a known retained message keeps its rows wherever
+            // they sit, a known dropped message takes its rows even from
+            // beyond the cut, and an unknown id falls back to the positional
+            // cut below.
+            const backfillRows = prepareCached(db, `
+                SELECT id, content FROM messages
+                WHERE session_id = ? AND local_id LIKE 'opencode-backfill:%'
+            `).all(sessionId) as Array<{ id: string; content: string | Uint8Array }>
+            for (const row of backfillRows) {
+                const nativeId = backfillNativeMessageId(row.content)
+                if (nativeId === undefined) continue
+                if (!nativeMessageIds.known.has(nativeId)) continue
+                if (nativeMessageIds.retained.has(nativeId)) {
+                    keptIds.push(row.id)
+                } else {
+                    deleteById.run(sessionId, row.id)
+                    deletedIds.add(row.id)
+                }
+            }
+        }
+
+        // Positional cut: one DELETE keeps long sessions cheap. Kept backfill
+        // rows are excluded from it because runner-clock position cannot decide
+        // their fate; a half-cut row's partner outside the cut is found below.
+        const keptJson = JSON.stringify(keptIds)
         const deletedRows = prepareCached(db, `
-            SELECT id FROM messages WHERE session_id = ? AND (
+            SELECT id, local_id FROM messages WHERE session_id = ? AND (
                 COALESCE(invoked_at, created_at) > ?
                 OR (COALESCE(invoked_at, created_at) = ? AND seq >= ?)
-            )
-        `).all(sessionId, target.position_at, target.position_at, target.seq) as Array<{ id: string }>
+            ) AND id NOT IN (SELECT value FROM json_each(?))
+        `).all(sessionId, target.position_at, target.position_at, target.seq, keptJson) as Array<{ id: string; local_id: string | null }>
+        const kept = new Set(keptIds)
+        const positionalIds = new Set(deletedRows.map(row => row.id))
+        const partnerIds: string[] = []
+        if (deletedRows.length > 0) {
+            const selectPartner = prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1')
+            for (const row of deletedRows) {
+                if (!row.local_id) continue
+                const partnerLocalId = backfillPartnerLocalId(row.local_id)
+                if (!partnerLocalId) continue
+                const partner = selectPartner.get(sessionId, partnerLocalId) as { id: string } | undefined
+                if (partner && !positionalIds.has(partner.id) && !kept.has(partner.id) && !deletedIds.has(partner.id)) {
+                    deletedIds.add(partner.id)
+                    partnerIds.push(partner.id)
+                }
+            }
+        }
         prepareCached(db, `
             DELETE FROM messages WHERE session_id = ? AND (
                 COALESCE(invoked_at, created_at) > ?
                 OR (COALESCE(invoked_at, created_at) = ? AND seq >= ?)
-            )
-        `).run(sessionId, target.position_at, target.position_at, target.seq)
+            ) AND id NOT IN (SELECT value FROM json_each(?))
+        `).run(sessionId, target.position_at, target.position_at, target.seq, keptJson)
+        for (const row of deletedRows) deletedIds.add(row.id)
+        for (const id of partnerIds) deleteById.run(sessionId, id)
         invalidateMessageContentSearchInjectedTurnCache(db, [sessionId])
-        for (const row of deletedRows) removeMessageContentSearchIndex(db, row.id)
+        for (const id of deletedIds) removeMessageContentSearchIndex(db, id)
         prepareCached(db, `UPDATE sessions SET read_revision = content_revision, read_state_version = read_state_version + 1
             WHERE id = ? AND read_revision < content_revision AND NOT EXISTS (
                 SELECT 1 FROM messages WHERE session_id = sessions.id AND content_revision > sessions.read_revision

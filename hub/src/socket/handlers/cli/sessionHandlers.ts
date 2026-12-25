@@ -1,4 +1,4 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import type { ClientToServerEvents, MessageSendAck } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hapi/protocol'
@@ -6,6 +6,7 @@ import type { AgentState, BackgroundTask, CodexCollaborationMode, Metadata, Perm
 import { getToolCallId, isRedundantGoalStatusEventContent } from '@hapi/protocol/messages'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
+import { isOpenCodeRewindPending } from '../../../sync/opencodeRewindPolicy'
 import { forgetSteerSentAt, takeSteerSentAt } from '../../../sync/steerSentAt'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
 import { extractTeamStateFromMessageContent, applyTeamStateDelta } from '../../../sync/teams'
@@ -17,6 +18,7 @@ import type { AccessErrorReason, AccessResult } from './types'
 import { getConfiguration } from '../../../configuration'
 import { stripExternalRefsWhenAwarenessDisabled, externalRefsInMetadataValid } from '../../../sync/externalRefsPolicy'
 import { cliMetadataWaitingValid } from '../../../sync/waitingMetadataPolicy'
+import { withBackfillNativeMessageId } from '../../../store/messages'
 
 export { cliMetadataWaitingValid }
 
@@ -112,12 +114,22 @@ function preserveHubOwnedMetadata(incoming: unknown, current: unknown): unknown 
         if (Object.prototype.hasOwnProperty.call(existing, key)) next[key] = existing[key]
         else delete next[key]
     }
-    const rewind = existing.opencodeRewind as { phase?: string } | undefined
-    if (rewind && ['reserved', 'prepared', 'unknown'].includes(rewind.phase ?? '')) {
+    if (isOpenCodeRewindPending(existing)) {
         for (const key of ['opencodeHistoryCheckpoint', 'conversationHistoryIndexes', 'conversationHistoryPoints']) next[key] = existing[key]
     }
     return next
 }
+
+const backfillToolCallSchema = z.object({
+    sid: z.string(),
+    call: z.unknown(),
+    result: z.unknown(),
+    callLocalId: z.string().min(1),
+    resultLocalId: z.string().min(1),
+    callCreatedAt: z.number(),
+    resultCreatedAt: z.number(),
+    nativeMessageId: z.string().min(1)
+})
 
 export type SessionHandlersDeps = {
     store: Store
@@ -334,6 +346,103 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 ...(msg.contentRevision ? { contentRevision: msg.contentRevision } : {})
             }
         })
+    })
+
+    // The CLI's v2-storage backfill sends one call/result pair per stored
+    // part through this acknowledged event, never the two halves separately:
+    // the pair stores in one transaction, so a socket drop or a launcher
+    // restart between the two can no longer leave a completed card without
+    // its output.
+    socket.on('backfill-tool-call', (data: unknown, ack?: (response: MessageSendAck) => void) => {
+        // The acknowledgement is the client's to send; one that is not a
+        // function must not throw inside the handler in either the deferral
+        // or the stored branch (same guard as the metadata handler below).
+        const reply = typeof ack === 'function' ? ack : undefined
+        const parsed = backfillToolCallSchema.safeParse(data)
+        if (!parsed.success) {
+            return
+        }
+        const { sid, call, result, callLocalId, resultLocalId, callCreatedAt, resultCreatedAt, nativeMessageId } = parsed.data
+        // Backfill fence: the pair must not be stored while an OpenCode
+        // rewind owns the transcript — the changed transcript fails the
+        // reservation's source-hash check at preparation. Resolve fresh (the
+        // access memo can be ≤1s stale, which would miss a reservation made
+        // just now) and keep the check and the store inside this synchronous
+        // handler step, so no await runs between the fence and the
+        // transaction and a reservation cannot slip between them.
+        const sessionAccess = resolveSessionAccess(sid, { fresh: true })
+        if (!sessionAccess.ok) {
+            emitAccessError('session', sid, sessionAccess.reason)
+            return
+        }
+        if (isOpenCodeRewindPending(sessionAccess.value.metadata)) {
+            // Acknowledge the deferral so the CLI keeps the pair unseen and
+            // resends it once the rewind settles.
+            reply?.({ result: 'deferred' })
+            return
+        }
+        // Both rows store in ONE transaction, already invoked at their
+        // stamped createdAt and deduplicated by their stable local ids: a
+        // resend whose acknowledgement was lost returns the rows the hub
+        // already holds (both existing: ack stored; only the call existing:
+        // the result inserts alongside it), and a failure on either insert
+        // leaves neither behind. A hub predating this event never acks: the
+        // pair stays unconfirmed and nothing is stored (no half card), and
+        // the CLI retries it under the same local ids.
+        try {
+            const stored = store.messages.addBackfilledToolCallPair(sid, {
+                content: withBackfillNativeMessageId(call, nativeMessageId),
+                localId: callLocalId,
+                createdAt: callCreatedAt
+            }, {
+                content: withBackfillNativeMessageId(result, nativeMessageId),
+                localId: resultLocalId,
+                createdAt: resultCreatedAt
+            })
+            // Publish the newly stored rows only after the commit, then ack;
+            // a resend that stored nothing new publishes nothing.
+            for (const row of [
+                ...(stored.callInserted ? [stored.call] : []),
+                ...(stored.resultInserted ? [stored.result] : [])
+            ]) {
+                onAgentProgress?.(sid, row.createdAt)
+                socket.to(`session:${sid}`).emit('update', {
+                    id: randomUUID(),
+                    seq: row.seq,
+                    createdAt: Date.now(),
+                    body: {
+                        t: 'new-message' as const,
+                        sid,
+                        message: {
+                            id: row.id,
+                            seq: row.seq,
+                            createdAt: row.createdAt,
+                            localId: row.localId,
+                            content: row.content
+                        }
+                    }
+                })
+                onWebappEvent?.({
+                    type: 'message-received',
+                    sessionId: sid,
+                    message: {
+                        id: row.id,
+                        seq: row.seq,
+                        localId: row.localId,
+                        content: row.content,
+                        createdAt: row.createdAt,
+                        receivedAt: row.receivedAt,
+                        invokedAt: row.invokedAt,
+                        ...(row.contentRevision ? { contentRevision: row.contentRevision } : {})
+                    }
+                })
+            }
+            reply?.({ result: 'stored' })
+        } catch (error) {
+            // Nothing is acked: the CLI's pair stays unconfirmed and the
+            // next pass resends it under the same local ids.
+            console.error('addBackfilledToolCallPair failed', error)
+        }
     })
 
     const handleUpdateMetadata: UpdateMetadataHandler = (data, cb) => {

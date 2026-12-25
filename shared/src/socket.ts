@@ -252,12 +252,42 @@ export interface ServerToClientEvents {
     error: (data: { message: string; code?: SocketErrorReason; scope?: 'session' | 'machine'; id?: string }) => void
 }
 
+/**
+ * Hub answer to an acknowledged `backfill-tool-call` emit. The hub fences
+ * the pair while an OpenCode rewind is pending, so the CLI needs to know
+ * whether both rows were stored or must be resent together.
+ */
+export type MessageSendAck = { result: 'stored' } | { result: 'deferred' }
+
+/**
+ * One backfilled OpenCode tool call and its result, sent together so the
+ * hub stores both rows in one transaction: a socket drop or a launcher
+ * restart can no longer split the pair and leave a card without its output.
+ * `call`/`result` are the full agent-message envelopes the hub stores as the
+ * rows' content; the local ids are the stable resend keys the hub dedupes
+ * on; the createdAt values are the part's own timestamps, and the hub stores
+ * both rows already invoked at them. nativeMessageId is the native part's
+ * message id, stored on both rows so a rewind can keep or drop the pair with
+ * the native message it came from.
+ */
+export type BackfillToolCallSend = {
+    sid: string
+    call: unknown
+    result: unknown
+    callLocalId: string
+    resultLocalId: string
+    callCreatedAt: number
+    resultCreatedAt: number
+    nativeMessageId: string
+}
+
 export interface ClientToServerEvents {
     // createdAt: optional client-provided timestamp (epoch ms) for the entry's
     // own origin time (e.g. a Claude transcript entry's timestamp). Currently
     // only honored by the hub for agent messages (no localId) — see
     // messages.ts addMessage. Absent -> hub falls back to Date.now().
     message: (data: { sid: string; message: unknown; localId?: string; createdAt?: number }) => void
+    'backfill-tool-call': (data: BackfillToolCallSend, ack?: (response: MessageSendAck) => void) => void
     'session-alive': (data: {
         sid: string
         time: number

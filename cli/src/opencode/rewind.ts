@@ -15,6 +15,11 @@ type Intent = {
     nativeProcess?: { pid: number; startMarker: string };
     ownerProcess?: { pid: number; startMarker: string };
     ownerWorkerId: string;
+    /** When the rewind was prepared, recorded when the intent is first saved,
+     *  before any native request: any call created after that point and before
+     *  the commit is erased by the commit to the boundary, so starting the
+     *  reconciler window there never adds a stale call. */
+    rewindIssuedAt?: number;
     lastError?: string;
 };
 
@@ -189,7 +194,7 @@ type Options = {
     sourceCheckpoint: () => Checkpoint | undefined; sourceIndexes: () => Record<string, number>;
     requestsFromPreviousWorkerCannotRun: () => boolean;
     nativeProcess?: { pid: number; startMarker: string };
-    consumeCommitted?: () => Promise<void>;
+    consumeCommitted?: (commit: { operationId: string; rewindIssuedAtMs: number | undefined }) => Promise<void>;
     previousWorkerCannotRun?: (owner: { pid: number; startMarker: string }) => boolean;
 };
 
@@ -295,7 +300,7 @@ export class OpenCodeRewind {
     private async consumeAndFinalize(intent: Intent) {
         let consumptionError: unknown;
         let consumptionFailed = false;
-        try { await this.options.consumeCommitted?.(); } catch (error) { consumptionFailed = true; consumptionError = error; }
+        try { await this.options.consumeCommitted?.({ operationId: intent.operation.operationId, rewindIssuedAtMs: intent.rewindIssuedAt }); } catch (error) { consumptionFailed = true; consumptionError = error; }
         try {
             const current = await this.options.getAuthoritativeOperation();
             if (!current) throw new Error('OpenCode committed rewind metadata is unavailable');
@@ -425,7 +430,7 @@ export class OpenCodeRewind {
             intent = { operation, phase: 'prepared', source: read.rows, prefix, sourceHash: hashObject(read.rows), prefixHash: hashObject(prefix),
                 backupPath, checkpoint: { sessionId: operation.nativeSessionId, messageIds: prefix.map(r => r.id), userMessageIds: users, localMessageIds: [] },
                 indexes: retained, pendingRequest: false, nativeProcess: this.options.nativeProcess, ownerWorkerId: this.options.workerId,
-                ownerProcess: { pid: operation.workerPid!, startMarker: operation.workerStartMarker! } };
+                ownerProcess: { pid: operation.workerPid!, startMarker: operation.workerStartMarker! }, rewindIssuedAt: Date.now() };
             this.save(intent);
             const prepared = await this.options.report({ operation, phase: 'prepared', sourceHash: intent.sourceHash, prefixHash: intent.prefixHash });
             if (prepared.phase !== 'prepared' || !sameOperation(prepared, operation)) throw new Error('Hub preparation unconfirmed');
@@ -440,7 +445,7 @@ export class OpenCodeRewind {
             if (!staged.idle) return await this.unknown(intent, 'New native input while staging');
             if (!staged.staged && this.samePrefix(intent.prefix, staged.rows)) return await this.settle(intent);
             if (staged.staged !== operation.nativeMessageId || hashObject(staged.rows) !== intent.sourceHash) return await this.unknown(intent, 'Native stage ownership changed');
-            intent.phase = 'commit-issued'; intent.pendingRequest = true; this.save(intent);
+            intent.rewindIssuedAt ??= Date.now(); intent.phase = 'commit-issued'; intent.pendingRequest = true; this.save(intent);
             await this.request(`${session}/revert/commit`, {});
             intent.pendingRequest = false; this.save(intent);
             return await this.settle(intent);
@@ -561,7 +566,7 @@ export class OpenCodeRewind {
                 // A recovery can itself lose an ACK. Its new request belongs
                 // to this server generation, not the already-dead old cohort.
                 intent.nativeProcess = this.options.nativeProcess;
-                intent.phase = 'commit-issued'; intent.pendingRequest = true; this.save(intent);
+                intent.rewindIssuedAt ??= Date.now(); intent.phase = 'commit-issued'; intent.pendingRequest = true; this.save(intent);
                 await this.request(`/api/session/${encodeURIComponent(operation.nativeSessionId)}/revert/commit`, {});
                 intent.pendingRequest = false; this.save(intent);
             }

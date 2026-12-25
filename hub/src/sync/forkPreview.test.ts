@@ -94,6 +94,69 @@ describe('fork preview', () => {
         expect(response.counts).toEqual({ kept: 2, excluded: 2 })
     })
 
+    it('drops a backfill pair the cut straddles from the kept tail', async () => {
+        const { store, source, preview } = fixture()
+        const backfill = (kind: 'call' | 'result') => ({
+            role: 'agent',
+            content: { type: 'backfill', kind },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true }
+        })
+        // The call sits before the u2 boundary and its result after it, so a
+        // fork copying the prefix would hold the call without its partner.
+        const boundaryAt = store.messages.getAllMessages(source.id).find(message => message.localId === 'u2')!.invokedAt!
+        store.messages.addBackfilledToolCallPair(
+            source.id,
+            { content: backfill('call'), localId: 'opencode-backfill:preview-straddled:call', createdAt: boundaryAt - 1_000 },
+            { content: backfill('result'), localId: 'opencode-backfill:preview-straddled:result', createdAt: boundaryAt + 1_000 }
+        )
+        const response = expectPreview(await preview('message', 'u2'))
+        expect(response.keptTail.map((row) => row.localId)).toEqual(['u1', 'a1'])
+        expect(response.counts).toEqual({ kept: 2, excluded: 3 })
+    })
+
+    it('does not count the backfilled pairs the checkpoint maps', async () => {
+        const store = new Store(':memory:')
+        const engine = trackEngine(store, new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never))
+        const source = engine.getOrCreateSession('source', {
+            path: '/tmp/work', host: 'test', machineId: 'machine', hostPid: 42, flavor: 'opencode',
+            opencodeSessionId: 'acp-1',
+            conversationHistoryIndexes: { u1: 0, u2: 1 },
+            opencodeHistoryCheckpoint: { sessionId: 'acp-1', messageIds: ['n_u1', 'n_a1', 'n_u2', 'n_a2'], userMessageIds: ['n_u1', 'n_u2'], localMessageIds: [] },
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true, rewindToMessage: true } }
+        }, { controlledByUser: false }, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote' })
+        const backfill = (kind: 'call' | 'result', nativeMessageId: string) => ({
+            role: 'agent',
+            content: { type: 'backfill', kind },
+            meta: { sentFrom: 'cli', isBackfilledToolCall: true, nativeMessageId }
+        })
+        const addInvoked = (localId: string) => {
+            store.messages.addMessage(source.id, { role: 'user', content: localId }, localId)
+            store.messages.markMessagesInvoked(source.id, [localId], Date.now())
+        }
+        addInvoked('u1')
+        // A pair stored before the boundary row by the lagging runner clock.
+        const boundaryAt = store.messages.getAllMessages(source.id).find(message => message.localId === 'u1')!.invokedAt!
+        store.messages.addBackfilledToolCallPair(
+            source.id,
+            { content: backfill('call', 'n_a2'), localId: 'opencode-backfill:discarded:call', createdAt: boundaryAt + 1_000 },
+            { content: backfill('result', 'n_a2'), localId: 'opencode-backfill:discarded:result', createdAt: boundaryAt + 2_000 }
+        )
+        addInvoked('u2')
+        // A pair stored after the boundary row.
+        store.messages.addBackfilledToolCallPair(
+            source.id,
+            { content: backfill('call', 'n_a1'), localId: 'opencode-backfill:kept:call', createdAt: boundaryAt + 5_000 },
+            { content: backfill('result', 'n_a1'), localId: 'opencode-backfill:kept:result', createdAt: boundaryAt + 6_000 }
+        )
+        const response = expectPreview(await engine.forkPreview(source.id, 'default', 'message', 'u2'))
+        // The preview offers exactly the rows the fork would copy: both
+        // pairs carry native ids the source checkpoint knows, so neither is
+        // offered, wherever its rows sit.
+        expect(response.keptTail.map((row) => row.localId)).toEqual(['u1'])
+        expect(response.counts).toEqual({ kept: 1, excluded: 3 })
+    })
+
     it('resolves a running Codex current intent to latestCompleted and fails closed without a preview-capable runner', async () => {
         const { preview } = fixture({ thinking: true, capabilities: { conversationHistory: { forkCurrent: true, forkLatestCompleted: true } } })
         const result = await preview('current')
