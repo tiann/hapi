@@ -16,6 +16,7 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
+import type { MachineListState } from '@/hooks/queries/useMachines'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useMutationState } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
@@ -2902,6 +2903,28 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+function SessionFilterError({ message, onRetry, compact }: {
+    message: string
+    onRetry?: () => Promise<unknown> | void
+    compact?: boolean
+}) {
+    const { t } = useTranslation()
+    return (
+        <div role="alert" className={`flex items-center gap-2 px-4 text-center text-sm text-[var(--app-hint)] ${compact ? 'justify-center py-2' : 'flex-col py-8'}`}>
+            {message}
+            {onRetry ? (
+                <button
+                    type="button"
+                    onClick={() => { void onRetry() }}
+                    className="rounded-md px-2 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
+                >
+                    {t('sessions.filter.retry')}
+                </button>
+            ) : null}
+        </div>
+    )
+}
+
 export function SessionList(props: {
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2918,6 +2941,8 @@ export function SessionList(props: {
     titleSuggestionAvailable?: boolean
     machineLabelsById?: Record<string, string>
     machinesById?: Record<string, Machine>
+    machineListState?: MachineListState
+    onRetryMachines?: () => Promise<unknown> | void
     selectedSessionId?: string | null
 }) {
     const { t } = useTranslation()
@@ -3240,6 +3265,19 @@ export function SessionList(props: {
         () => prepareSidebarSessions(props.sessions, selectedSessionId),
         [props.sessions, selectedSessionId]
     )
+    const machineListState = listView.onlineMachinesOnly ? props.machineListState ?? 'ready' : 'ready'
+    const onlineMachines = listView.onlineMachinesOnly ? props.machinesById : undefined
+    const filterByOnlineMachine = useCallback((sessions: SessionSummary[]) => {
+        if (!listView.onlineMachinesOnly) return sessions
+        return sessions.filter(session => {
+            const machineId = session.metadata?.machineId
+            return machineId && onlineMachines?.[machineId]?.active
+        })
+    }, [listView.onlineMachinesOnly, onlineMachines])
+    const machineScopedSessions = useMemo(
+        () => filterByOnlineMachine(sidebarSessions),
+        [sidebarSessions, filterByOnlineMachine]
+    )
     const readableSessions = useMemo(
         () => props.sessions.filter(session => shouldShowSessionInSidebar(session, selectedSessionId)),
         [props.sessions, selectedSessionId]
@@ -3274,8 +3312,8 @@ export function SessionList(props: {
         setRevealBlockedSessionId(null)
     }, [blockedDialogSessionId, revealBlockedSessionId, flashBlockedSessionId, pendingBlockedScrollId])
     const allSessions = useMemo(
-        () => filterSessionsForListStatus(sidebarSessions, listView.status, filterExemptId),
-        [sidebarSessions, filterExemptId, listView.status]
+        () => filterSessionsForListStatus(machineScopedSessions, listView.status, filterExemptId),
+        [machineScopedSessions, filterExemptId, listView.status]
     )
     const unreadSessionCount = useMemo(
         () => getUnreadSessionCount(readableSessions),
@@ -3315,7 +3353,7 @@ export function SessionList(props: {
                 const results = (contentSearchResponse?.results ?? []).map(
                     (result) => sessionsById.get(result.session.id) ?? result.session
                 )
-                const prepared = prepareSidebarSessions(results, filterExemptId)
+                const prepared = filterByOnlineMachine(prepareSidebarSessions(results, filterExemptId))
                 const byStatus = filterSessionsForListStatus(prepared, listView.status, filterExemptId)
                 const unreadFiltered = listView.unreadOnly
                     ? filterUnreadSessionsOnly(byStatus, isSessionUnread, filterExemptId)
@@ -3342,7 +3380,7 @@ export function SessionList(props: {
             }
             return matched
         },
-        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
+        [allSessions, contentSearchActive, contentSearchResponse, sessionsById, filterByOnlineMachine, hasTextQuery, isFiltering, normalizedQuery, searchMatchMode, searchScoreIndex, filterExemptId, listView.status, listView.unreadOnly, isSessionUnread, machineLabelsById, timeScopedSessions, timeRange?.start, timeRange?.end] // eslint-disable-line react-hooks/exhaustive-deps
     )
     const contentSnippetBySessionId = useMemo(() => {
         const snippets = new Map<string, string>()
@@ -3400,7 +3438,7 @@ export function SessionList(props: {
         : null
     const singleMachineItem = machineFilters.length === 1
         ? machineFilterItems[0]
-        : soleRegisteredMachine
+        : soleRegisteredMachine && (!listView.onlineMachinesOnly || soleRegisteredMachine.active)
             ? {
                 id: soleRegisteredMachine.id,
                 label: resolveMachineLabel(soleRegisteredMachine.id),
@@ -3599,14 +3637,18 @@ export function SessionList(props: {
         }
         // `filterExemptId` is `revealBlockedSessionId ?? selectedSessionId`
         // — see `restoreSelectedSessionExemption`'s own doc comment for why
-        // the two are not interchangeable. Restoring from `sidebarSessions`,
+        // the two are not interchangeable. Restoring from `machineScopedSessions`,
         // not `visibleSessions`: the saved "Active sessions only" status
         // filter (`listView.status`) already ran against the CURRENT
         // `filterExemptId` upstream of `visibleSessions`, so a jump that
         // just replaced the selected session's exemption can have already
         // erased it from `visibleSessions` too, with nothing left there to
         // restore (#1717 cold-review round 29).
-        return restoreSelectedSessionExemption(filtered, sidebarSessions, selectedSessionId, filterExemptId)
+        if (listView.onlineMachinesOnly && revealBlockedSessionId && !filtered.some(session => session.id === revealBlockedSessionId)) {
+            const target = sidebarSessions.find(session => session.id === revealBlockedSessionId)
+            if (target) filtered = [...filtered, target]
+        }
+        return restoreSelectedSessionExemption(filtered, machineScopedSessions, selectedSessionId, filterExemptId)
     }, [
         showBlockedOnly,
         isScratchlistStatusLoading,
@@ -3620,6 +3662,9 @@ export function SessionList(props: {
         showWorkingOnly,
         listView.unreadOnly,
         visibleSessions,
+        listView.onlineMachinesOnly,
+        revealBlockedSessionId,
+        machineScopedSessions,
         sidebarSessions
     ])
     const machineFilteredSessions = useMemo(
@@ -3885,6 +3930,7 @@ export function SessionList(props: {
         isFiltering,
         listView.unreadOnly,
         listView.status,
+        listView.onlineMachinesOnly,
         showScratchlistOnly,
         showActiveOnly,
         showWorkingOnly,
@@ -3988,11 +4034,14 @@ export function SessionList(props: {
     )
 
     // Opening a member reopens a list that was folded by hand earlier.
+    const lastSelectedMember = useRef<{ id: string; leaderId: string } | null>(null)
     const selectedMemberLeaderId = selectedSessionId
         ? sessionGroupLayout.leaderIdByMember.get(selectedSessionId)
         : undefined
     useEffect(() => {
-        if (!selectedMemberLeaderId) return
+        if (lastSelectedMember.current?.id !== selectedSessionId) lastSelectedMember.current = null
+        if (!selectedSessionId || !selectedMemberLeaderId || lastSelectedMember.current?.leaderId === selectedMemberLeaderId) return
+        lastSelectedMember.current = { id: selectedSessionId, leaderId: selectedMemberLeaderId }
         setMemberListOverrides(prev => {
             if (prev.get(selectedMemberLeaderId) !== false) return prev
             const next = new Map(prev)
@@ -4703,9 +4752,9 @@ export function SessionList(props: {
             if (prev.size === 0) return prev
             const next = new Map(prev)
             const knownKeys = new Set<string>()
-            for (const g of allGroups) {
-                knownKeys.add(g.key)
-                knownKeys.add(`sessions::${g.key}`)
+            for (const projectKey of projectSessionsByKey.keys()) {
+                knownKeys.add(projectKey)
+                knownKeys.add(`sessions::${projectKey}`)
             }
             let changed = false
             for (const key of next.keys()) {
@@ -4716,24 +4765,23 @@ export function SessionList(props: {
             }
             return changed ? next : prev
         })
-    }, [allGroups])
+    }, [projectSessionsByKey])
 
     // Clean up reveal caps for groups that no longer exist.
     useEffect(() => {
         setSessionVisibleCounts(prev => {
             if (prev.size === 0) return prev
-            const knownKeys = new Set(allGroups.map(g => g.key))
             const next = new Map(prev)
             let changed = false
             for (const key of next.keys()) {
-                if (!knownKeys.has(key)) {
+                if (!projectSessionsByKey.has(key)) {
                     next.delete(key)
                     changed = true
                 }
             }
             return changed ? next : prev
         })
-    }, [allGroups])
+    }, [projectSessionsByKey])
 
     // The search control unmounts when the list empties; reset the expansion so
     // it cannot suppress header actions (or re-expand on its own when sessions
@@ -4743,6 +4791,9 @@ export function SessionList(props: {
         if (!showSearch) setSearchExpanded(false)
     }, [showSearch])
 
+    const hasSessionRows = groups.length > 0 || runningSessionTotal > 0
+        || globalPinnedSessions.length > 0 || blockedSectionSessions.length > 0
+    const showMachineLoading = machineListState === 'loading' || (machineListState === 'refreshing' && !hasSessionRows)
     const showHeaderRow = showSearch || renderHeader || Boolean(props.headerActions) || Boolean(props.toolbarExtras?.length)
     const sessionListRef = useRef<HTMLDivElement>(null)
 
@@ -4826,14 +4877,14 @@ export function SessionList(props: {
     const pullStateRef = useRef<PullToRefreshState>('idle')
     const [isRefreshing, setIsRefreshing] = useState(false)
     const isRefreshingRef = useRef(false)
-    const onRefreshRef = useRef(props.onRefresh)
-    const scratchlistFilterEnabledRef = useRef(showScratchlistOnly)
-    const refetchScratchlistSessionIdsRef = useRef(refetchScratchlistSessionIds)
-    useEffect(() => {
-        onRefreshRef.current = props.onRefresh
-        scratchlistFilterEnabledRef.current = showScratchlistOnly
-        refetchScratchlistSessionIdsRef.current = refetchScratchlistSessionIds
-    }, [props.onRefresh, refetchScratchlistSessionIds, showScratchlistOnly])
+    const refreshList = useEffectEvent(() => {
+        const refreshes = [Promise.resolve(props.onRefresh())]
+        if (showScratchlistOnly) refreshes.push(refetchScratchlistSessionIds())
+        if (listView.onlineMachinesOnly && machineListState !== 'loading' && machineListState !== 'refreshing' && props.onRetryMachines) {
+            void props.onRetryMachines()
+        }
+        return Promise.all(refreshes)
+    })
 
     // Visual-only tick on the session-list scroll rail showing where the open
     // session sits in the whole list. `pointer-events: none` so it never
@@ -4982,11 +5033,7 @@ export function SessionList(props: {
             }
             isRefreshingRef.current = true
             setIsRefreshing(true)
-            const refreshes = [Promise.resolve(onRefreshRef.current())]
-            if (scratchlistFilterEnabledRef.current) {
-                refreshes.push(refetchScratchlistSessionIdsRef.current())
-            }
-            void Promise.all(refreshes).finally(() => {
+            void refreshList().finally(() => {
                 isRefreshingRef.current = false
                 setIsRefreshing(false)
             })
@@ -5675,16 +5722,7 @@ export function SessionList(props: {
                 ) : null}
 
                 {props.sessions.length > 0 && scratchlistStatusError && showScratchlistOnly ? (
-                    <div role="alert" className="flex flex-col items-center gap-2 px-4 py-8 text-center text-sm text-[var(--app-hint)]">
-                        {t('sessions.filter.error')}
-                        <button
-                            type="button"
-                            onClick={() => { void refetchScratchlistSessionIds() }}
-                            className="rounded-md px-2 py-1 text-[var(--app-link)] hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
-                        >
-                            {t('sessions.filter.retry')}
-                        </button>
-                    </div>
+                    <SessionFilterError message={t('sessions.filter.error')} onRetry={refetchScratchlistSessionIds} />
                 ) : null}
 
                 {props.sessions.length > 0 && contentSearchLoading ? (
@@ -5714,7 +5752,19 @@ export function SessionList(props: {
                     </div>
                 ) : null}
 
-                {props.sessions.length > 0 && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || showBlockedOnly) && groups.length === 0 && runningSessionTotal === 0 && globalPinnedSessions.length === 0 && blockedSectionSessions.length === 0 ? (
+                {props.sessions.length > 0 && showMachineLoading ? (
+                    <div role="status" className={cn('px-4 text-center text-sm text-[var(--app-hint)]', hasSessionRows ? 'py-2' : 'py-8')}>
+                        {t('loading.machines')}
+                    </div>
+                ) : null}
+                {props.sessions.length > 0 && (machineListState === 'error' || machineListState === 'stale') ? (
+                    <SessionFilterError
+                        message={t(machineListState === 'stale' ? 'sessions.filter.machinesStale' : 'sessions.filter.machinesError')}
+                        onRetry={props.onRetryMachines}
+                        compact={machineListState === 'stale'}
+                    />
+                ) : null}
+                {props.sessions.length > 0 && machineListState === 'ready' && !hasSessionRows && !contentSearchLoading && !contentSearchError && !contentSearchHasIncompleteResults && !isScratchlistStatusLoading && !scratchlistStatusError && (isFiltering || activeMachineFilter !== null || listView.status !== 'all' || listView.unreadOnly || listView.onlineMachinesOnly || showBlockedOnly) ? (
                     <div className="px-4 py-8 text-center text-sm text-[var(--app-hint)]">
                         {contentSearchActive
                             ? contentSearchReady

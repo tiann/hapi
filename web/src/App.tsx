@@ -19,7 +19,7 @@ import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePush
 import { usePageZoomGuard } from '@/hooks/usePageZoomGuard'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
-import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
+import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
@@ -308,7 +308,7 @@ function AppInner() {
         // what the replay just delivered. First connects and long gaps arrive
         // with resumed=false and take the resync path.
         if (invalidationKeys.length === 0) {
-            return
+            return invalidationKeys
         }
 
         // Increment token to track this specific connection
@@ -324,7 +324,7 @@ function AppInner() {
             startSync()
         }
         const invalidations = [
-            ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+            ...invalidationKeys.map((queryKey) => resyncAppQuery(queryClient, queryKey)),
             refreshAllAgyCatalogs(queryClient)
         ]
         const refreshMessages = (selectedSessionId && api)
@@ -340,6 +340,7 @@ function AppInner() {
                     endSync()
                 }
             })
+        return invalidationKeys
     }, [api, queryClient, refreshHubHealth, selectedSessionId, startSync, endSync, reportSseConnect])
 
     const handleSseDisconnect = useCallback((reason: string) => {

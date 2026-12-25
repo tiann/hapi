@@ -1,3 +1,5 @@
+import { randomId } from '@/lib/randomId'
+
 /**
  * True when `url` is neither HTTPS nor loopback -- the one shape of origin that's too exposed
  * for a long-lived, hub-unrevocable third-party credential (the GitHub PAT) to touch, per the
@@ -31,6 +33,12 @@ export class AuthProxyRedirectError extends Error {
 }
 
 export async function fetchThroughAuthProxy(input: string, init?: RequestInit): Promise<Response> {
+    if (init?.cache === 'no-store' && (init.method ?? 'GET').toUpperCase() === 'GET' && globalThis.navigator?.serviceWorker?.controller) {
+        const url = new URL(input, window.location.href)
+        url.searchParams.append('hapi_request', randomId())
+        input = url.href
+    }
+
     const first = await fetch(input, { ...init, redirect: 'manual' })
     if (first.type !== 'opaqueredirect') {
         return first

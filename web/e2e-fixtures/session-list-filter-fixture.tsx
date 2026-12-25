@@ -5,7 +5,7 @@ import type { ApiClient } from '../src/api/client'
 import { SessionList } from '../src/components/SessionList'
 import { I18nProvider } from '../src/lib/i18n-context'
 import { ToastProvider } from '../src/lib/toast-context'
-import type { SessionSummary } from '../src/types/api'
+import type { Machine, SessionSummary } from '../src/types/api'
 import '../src/index.css'
 
 const lang = new URLSearchParams(location.search).get('lang')
@@ -32,12 +32,16 @@ const sessions = [
 const api = {
     getScratchlistSessionIds: async () => sessions.filter(s => s.id !== 'no-draft').map(s => s.id),
 } as unknown as ApiClient
+const machinesById = {
+    mint: { id: 'mint', active: true } as Machine
+}
 function Fixture() {
     const [selected, setSelected] = useState<string | null>(null)
     return <main style={{ width: 'min(440px, 100vw)', height: '100vh', display: 'flex', flexDirection: 'column' }}>
         <SessionList sessions={sessions} selectedSessionId={selected} onSelect={setSelected}
             onNewSession={() => {}} onRefresh={() => {}} isLoading={false} api={api}
             machineLabelsById={{ mint: 'Mint', server: 'Server' }}
+            machinesById={machinesById}
             headerActions={<button type="button" aria-label="Settings">⚙</button>} />
     </main>
 }

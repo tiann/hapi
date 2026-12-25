@@ -54,6 +54,31 @@ for (const width of [1280, 393, 320]) {
 test.beforeEach(async ({ page }) => {
     await page.clock.setFixedTime(new Date(2026, 10, 9, 15))
 })
+for (const width of [1280, 393, 320]) {
+    test(`online machines only keeps history and survives reload at ${width}px`, async ({ page }) => {
+        await open(page, width)
+        const trigger = page.getByRole('button', { name: 'Sort and filter', exact: true })
+        const menu = page.getByRole('menu', { name: 'Sort and filter' })
+        const toggle = menu.getByRole('menuitemcheckbox', { name: 'Online machines only' })
+        const server = page.getByRole('button', { name: /Server draft/ })
+        await expect(server).toBeVisible()
+        await trigger.click()
+        await expect(toggle).not.toBeChecked()
+        await expect(menu.getByRole('menuitemradio', { name: 'Server (1)' })).toBeVisible()
+        await toggle.click()
+        await expect(menu).toBeInViewport({ ratio: 1 })
+        await expect(menu.getByRole('menuitemradio', { name: 'Server (1)' })).toHaveCount(0)
+        await expect(server).toHaveCount(0)
+        await expect(page.getByRole('button', { name: /Archived draft/ })).toBeVisible()
+        await page.reload()
+        await trigger.click()
+        await expect(toggle).toBeChecked()
+        await expect(server).toHaveCount(0)
+        await menu.getByRole('menuitem', { name: 'Reset to default' }).click()
+        await expect(toggle).not.toBeChecked()
+        await expect(server).toBeVisible()
+    })
+}
 test('Chinese mobile menu and keyboard calendar return focus to the date row', async ({ page }) => {
     await open(page, 393, 'zh-CN')
     await page.getByRole('button', { name: '排序与筛选', exact: true }).click()
