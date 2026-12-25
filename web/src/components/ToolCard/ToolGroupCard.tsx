@@ -194,6 +194,7 @@ export function ToolGroupCard(props: {
     const { t } = useTranslation()
     const ctx = useHappyChatContext()
     const [open, setOpen] = useState(props.block.defaultOpen)
+    const manuallyToggled = useRef(false)
     const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
     const [isHydratingHistory, setIsHydratingHistory] = useState(false)
     const [historyExhausted, setHistoryExhausted] = useState(false)
@@ -210,6 +211,7 @@ export function ToolGroupCard(props: {
 
     useEffect(() => {
         hydrationRunRef.current += 1
+        manuallyToggled.current = false
         setOpen(props.block.defaultOpen)
         setSelectedToolId(null)
         setIsHydratingHistory(false)
@@ -246,7 +248,9 @@ export function ToolGroupCard(props: {
         hydrationRunRef.current = runId
         setHistoryExhausted(false)
         setIsHydratingHistory(true)
-        void ctx.loadOlderMessagesPreservingScroll()
+        void ctx.loadOlderMessagesPreservingScroll({
+            preserveTail: props.block.defaultOpen && !manuallyToggled.current
+        })
             .then((result) => {
                 if (hydrationRunRef.current !== runId) return
                 setIsHydratingHistory(false)
@@ -261,6 +265,7 @@ export function ToolGroupCard(props: {
             })
     }, [
         open,
+        props.block.defaultOpen,
         props.block.needsOlderHistory,
         ctx.hasMoreMessages,
         ctx.isSyncingTail,
@@ -306,7 +311,10 @@ export function ToolGroupCard(props: {
             >
                 <button
                     type="button"
-                    onClick={() => setOpen((value) => !value)}
+                    onClick={() => {
+                        manuallyToggled.current = true
+                        setOpen((value) => !value)
+                    }}
                     className="w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                     aria-expanded={open}
                 >

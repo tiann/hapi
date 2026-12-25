@@ -3,6 +3,7 @@ import { normalizeDecryptedMessage } from '@/chat/normalize'
 import { reduceChatBlocks } from '@/chat/reducer'
 import type { NormalizedMessage } from '@/chat/types'
 import { aggregateResponseGroups } from '@/lib/assistant-runtime'
+import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliation'
 import { buildVisibleChatBlocks } from '@/chat/toolGroups'
 import type { ApiClient } from '@/api/client'
 import type { DecryptedMessage, MessageContextResponse, MessagesResponse } from '@/types/api'
@@ -1478,6 +1479,178 @@ it('fetches one older context page before first paint when the cold page is tool
 })
 
 describe('history view and older pagination', () => {
+    it.each([700, OLDER_LOAD_WINDOW_SIZE])('retains a %i-row older window across live updates and reconnect until returning to tail', async (size) => {
+        const id = sessionId('retain-older-' + size)
+        const rows = Array.from({ length: size }, (_, i) => makeAgentMessage({ id: `row-${i}`, seq: i + 1, at: i + 1 }))
+        const latest = makeAgentMessage({ id: 'live', seq: size + 2, at: size + 2 })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse(rows.slice(-200), {
+                epoch: 1, hasMore: true, nextBeforeAt: size - 199, nextBeforeSeq: size - 199
+            }))
+            .mockResolvedValueOnce(beforeResponse(rows.slice(0, -200), {
+                epoch: 1, nextBeforeAt: 1, nextBeforeSeq: 1
+            }))
+            .mockResolvedValue(latestResponse([latest], { epoch: 1 }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+        await fetchOlderMessages(api, id)
+        ingestIncomingMessages(id, [makeAgentRunMessage('trace', size + 1, size + 1)])
+        ingestIncomingMessages(id, [latest])
+        const expected = [...rows.map(row => row.id), 'trace']
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(expected)
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+
+        const retained = getMessageWindowState(id)
+        await Promise.all([recoverWindowAfterGapResume(api, id), reconcileQueuedStateAfterConnect(api, id)])
+        expect(getMessages).toHaveBeenCalledTimes(3)
+        expect(getMessageWindowState(id).messages).toBe(retained.messages)
+        expect(getMessageWindowState(id)).toMatchObject({
+            epoch: 1, requiresLatestReset: true, viewMode: 'history', tailRevision: retained.tailRevision
+        })
+
+        setMessageViewMode(id, 'tail')
+        await syncTailMessages(api, id)
+        expect(getMessages).toHaveBeenCalledTimes(4)
+        expect(getMessages).toHaveBeenLastCalledWith(id, { limit: 200 })
+        expect(getMessageWindowState(id).messages.map(row => row.id)).toEqual(['live'])
+    })
+
+    async function seedTrimmedHistory(id: string) {
+        const removed = makeAgentMessage({ id: 'removed', seq: 1, at: 1 })
+        await syncTailMessages(createApi(async () => latestResponse([removed], { epoch: 0 })), id)
+        setMessageViewMode(id, 'history')
+        ingestIncomingMessages(id, Array.from({ length: HISTORY_WINDOW_SIZE }, (_, i) =>
+            makeAgentMessage({ id: `later-${i}`, seq: i + 2, at: i + 2 })
+        ))
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+    }
+
+    it.each([
+        { path: 'gap recovery', reconnect: recoverWindowAfterGapResume },
+        { path: 'queue reconciliation', reconnect: reconcileQueuedStateAfterConnect }
+    ])(
+        'replaces trimmed history after a missed rewind via $path', async ({ reconnect }) => {
+            const id = sessionId('trimmed-rewind')
+            await seedTrimmedHistory(id)
+            const fresh = makeAgentMessage({ id: 'fresh', seq: 1, at: 2 })
+            const getMessages = vi.fn(async () => latestResponse([fresh], { epoch: 1 }))
+
+            await reconnect(createApi(getMessages), id)
+
+            expect(getMessageWindowState(id).epoch).toBe(1)
+            expect(getMessageWindowState(id).messages).toEqual([fresh])
+            expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+            expect(getMessages).toHaveBeenCalledTimes(1)
+        }
+    )
+
+    it('honors an explicit reset even when the history epoch matches', async () => {
+        const id = sessionId('trimmed-reset')
+        await seedTrimmedHistory(id)
+        const api = createApi(async () => latestResponse([], { epoch: 0, reset: true }))
+
+        await recoverWindowAfterGapResume(api, id)
+
+        expect(getMessageWindowState(id)).toMatchObject({ epoch: 0, messages: [], requiresLatestReset: false })
+    })
+
+    it('lets a jump to tail supersede a history epoch check and ignores its late response', async () => {
+        const id = sessionId('trimmed-jump')
+        await seedTrimmedHistory(id)
+        const check = deferred<MessagesResponse>()
+        const fresh = makeAgentMessage({ id: 'fresh', seq: 1, at: 3 })
+        const getMessages = vi.fn().mockReturnValueOnce(check.promise)
+            .mockResolvedValueOnce(latestResponse([fresh], { epoch: 2 }))
+        const api = createApi(getMessages)
+        const recovery = recoverWindowAfterGapResume(api, id)
+
+        setMessageViewMode(id, 'tail')
+        const jump = syncTailMessages(api, id, { ensureAfterCurrent: true })
+        expect(getMessages).toHaveBeenCalledTimes(2)
+        await jump
+        expect(getMessageWindowState(id).messages).toEqual([fresh])
+
+        check.resolve(latestResponse([], { epoch: 1 }))
+        await recovery
+        expect(getMessageWindowState(id)).toMatchObject({
+            viewMode: 'tail', epoch: 2, messages: [fresh], requiresLatestReset: false, isSyncingTail: false
+        })
+    })
+
+    it('waits for a superseding tail sync before taking the queue snapshot', async () => {
+        const id = sessionId('trimmed-queue-jump')
+        await seedTrimmedHistory(id)
+        const check = deferred<MessagesResponse>()
+        const tail = deferred<MessagesResponse>()
+        const api = createApi(vi.fn().mockReturnValueOnce(check.promise).mockReturnValueOnce(tail.promise))
+        api.getQueuedState = vi.fn(async () => ({ queuedLocalIds: ['q'], invokedLocalMessages: [] }))
+        const recovery = recoverWindowAfterGapResume(api, id)
+        const reconciliation = reconcileQueuedStateAfterConnect(api, id)
+        setMessageViewMode(id, 'tail')
+        const jump = syncTailMessages(api, id, { ensureAfterCurrent: true })
+
+        check.resolve(latestResponse([], { epoch: 0 }))
+        await recovery
+        const queued = makeUserMessage({ id: 'queued', localId: 'q', seq: 700, invokedAt: null })
+        tail.resolve(latestResponse([queued], { epoch: 1 }))
+        await Promise.all([jump, reconciliation])
+        expect(api.getQueuedState).toHaveBeenCalledWith(id, ['q'])
+    })
+
+    it('cancels the history epoch check when a search target takes ownership', async () => {
+        const id = sessionId('trimmed-search')
+        await seedTrimmedHistory(id)
+        const retained = getMessageWindowState(id).messages
+        const check = deferred<MessagesResponse>()
+        const api = createApi(vi.fn(() => check.promise))
+        const recovery = recoverWindowAfterGapResume(api, id)
+        setMessageWindowTargetLock(id, true)
+        await recoverWindowAfterGapResume(api, id)
+        await reconcileQueuedStateAfterConnect(api, id)
+        check.resolve(latestResponse([], { epoch: 1 }))
+        await recovery
+
+        expect(api.getMessages).toHaveBeenCalledTimes(1)
+        expect(getMessageWindowState(id).messages).toBe(retained)
+        expect(getMessageWindowState(id).isSyncingTail).toBe(false)
+    })
+
+    it('shares the history epoch check before reconciling queued rows', async () => {
+        const id = sessionId('trimmed-queued')
+        await seedTrimmedHistory(id)
+        const queued = makeUserMessage({ id: 'queued', localId: 'q', seq: 700, invokedAt: null })
+        ingestIncomingMessages(id, [queued])
+        const check = deferred<MessagesResponse>()
+        const getMessages = vi.fn(() => check.promise)
+        const api = createApi(getMessages)
+        api.getQueuedState = vi.fn(async () => ({ queuedLocalIds: [], invokedLocalMessages: [] }))
+        const recovery = recoverWindowAfterGapResume(api, id)
+        const reconciliation = reconcileQueuedStateAfterConnect(api, id)
+        expect(api.getQueuedState).not.toHaveBeenCalled()
+        check.resolve(latestResponse([], { epoch: 0 }))
+        await Promise.all([recovery, reconciliation])
+
+        expect(getMessages).toHaveBeenCalledTimes(1)
+        expect(api.getQueuedState).toHaveBeenCalledWith(id, ['q'])
+        expect(getQueuedReconcileCandidateLocalIds(id)).toEqual([])
+        expect(getMessageWindowState(id).messages[0]?.id).toBe('removed')
+    })
+
+    it('retries a failed history epoch check without replacing the window on failure', async () => {
+        const id = sessionId('trimmed-retry')
+        await seedTrimmedHistory(id)
+        const retained = getMessageWindowState(id).messages
+        const api = createApi(vi.fn().mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce(latestResponse([], { epoch: 1 })))
+
+        await recoverWindowAfterGapResume(api, id)
+        expect(getMessageWindowState(id).messages).toBe(retained)
+        expect(getMessageWindowState(id)).toMatchObject({ warning: 'offline', isSyncingTail: false })
+        await recoverWindowAfterGapResume(api, id)
+        expect(getMessageWindowState(id)).toMatchObject({ epoch: 1, messages: [], warning: null })
+    })
+
     it('appends while reading history, then compacts at the tail', () => {
         const id = sessionId('history-unseen')
         const initial = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) =>

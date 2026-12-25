@@ -39,7 +39,7 @@ export type HappyChatContextValue = {
     isSyncingTail: boolean
     isLoadingMoreMessages: boolean
     onNestedScrollFollowChange?: (followLatest: boolean) => void
-    loadOlderMessagesPreservingScroll: () => Promise<OlderHistoryLoadResult>
+    loadOlderMessagesPreservingScroll: (options?: { preserveTail: boolean }) => Promise<OlderHistoryLoadResult>
 }
 
 const HappyChatContext = createContext<HappyChatContextValue | null>(null)
