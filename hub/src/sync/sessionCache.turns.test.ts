@@ -15,12 +15,35 @@ function setup() {
         null,
         'default'
     )
-    return { store, cache, session }
+    return { store, cache, session, events }
 }
 
 function turns(store: Store) {
     return store.turns.list('default', 0, Date.now() + 60_000)
 }
+
+it('sends active and thinking with every patch that carries a thinking revision (#2710)', () => {
+    const { store, cache, session, events } = setup()
+    try {
+        const now = Date.now()
+        cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+        cache.markMessageQueued(session.id, now)
+        cache.handleSessionEnd({ sid: session.id, time: now })
+        cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+        events.length = 0
+        cache.noteTurnPromptDelivered(session.id, now)
+        expect(events).toHaveLength(1)
+        cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+        cache.markMessageQueued(session.id, now + 1)
+        cache.expireInactive(now + 10 * 60_000)
+
+        const patches = events.flatMap((event) => event.type === 'session-updated' ? [event.data as Record<string, unknown>] : [])
+            .filter((data) => data.thinkingRevision !== undefined)
+        expect(patches.map((data) => [data.active, data.thinking])).toEqual([[true, true], [true, false], [true, true], [false, false]])
+    } finally {
+        store.close()
+    }
+})
 
 describe('SessionCache turn recording', () => {
     it('records a turn from thinking on to thinking off', () => {
