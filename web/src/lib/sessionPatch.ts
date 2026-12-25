@@ -194,8 +194,9 @@ export function isStaleThinkingSnapshot(
 
 /**
  * Merge a full session snapshot into the cached detail Session. The hub bumps
- * `thinkingRevision` whenever it changes presence or the turn start too, so a
- * stale snapshot loses the same fields as in `applySessionDetailPatch`.
+ * `thinkingRevision` whenever it changes presence or the turn start too, and
+ * when it resets background work as a session ends, so a stale snapshot must
+ * not bring any of them back.
  */
 export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming: Session): Session {
     return {
@@ -208,7 +209,10 @@ export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming
                 thinking: cached.thinking,
                 thinkingConfirmed: cached.thinkingConfirmed,
                 thinkingAt: cached.thinkingAt,
-                thinkingRevision: cached.thinkingRevision
+                thinkingRevision: cached.thinkingRevision,
+                backgroundTaskCount: cached.backgroundTaskCount,
+                backgroundTasks: cached.backgroundTasks,
+                derivedToolWork: cached.derivedToolWork
             }
             : {}),
         contentRevision: Math.max(cached?.contentRevision ?? 0, incoming.contentRevision ?? 0),

@@ -786,13 +786,38 @@ describe('full session snapshots that arrive late (#2710)', () => {
         unmount()
     })
 
-    it('does not bring an ended session back in the chat', () => {
-        const { chat, listRow, unmount } = renderRunningSession()
-        receive({ active: false, thinking: false, thinkingRevision: 3, hubGeneration: 'process-a' })
-        receive(snapshot({}))
+    const ended = {
+        active: false, activeAt: 1_000, thinking: false, activeTurnStartedAt: null,
+        thinkingRevision: 3, hubGeneration: 'process-a',
+        backgroundTaskCount: 0, backgroundTasks: [], derivedToolWork: false
+    }
+    const working = {
+        backgroundTaskCount: 1, backgroundTasks: [{ id: 'task-1', type: 'shell', description: 'build' }], derivedToolWork: true
+    }
 
-        expect(chat().active).toBe(false)
+    it('does not bring an ended session or its background work back in the chat', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive(ended)
+        receive(snapshot({ ...working, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...ended, lastNotify: footer })
         expect(listRow().active).toBe(false)
+        unmount()
+    })
+
+    it('does not let a chat fetch already under way bring the session back', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const read = vi.fn(async (): Promise<{ session: Session }> => ({ session: { ...captured, ...ended } }))
+            .mockImplementationOnce(async () => {
+                receive(ended)
+                receive(snapshot({ ...working, lastNotify: footer }))
+                expect(chat().lastNotify).toEqual(footer)
+                return { session: captured }
+            })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject(ended)
         unmount()
     })
 
