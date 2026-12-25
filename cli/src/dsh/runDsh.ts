@@ -136,14 +136,22 @@ export async function runDsh(opts: {
         onAfterApply: syncSessionMode
     })
 
+    let lifecycleClosing = false
     const lifecycle = createRunnerLifecycle({
         session,
         logTag: 'dsh',
         stopKeepAlive: () => sessionRef.current?.stopKeepAlive(),
-        onBeforeClose: () => launcherRef.current?.kill()
+        onBeforeClose: () => {
+            lifecycleClosing = true
+            return launcherRef.current?.close()
+        }
     })
     lifecycle.registerProcessHandlers()
     registerKillSessionHandler(session.rpcHandlerManager, lifecycle, session)
+    if (lifecycleClosing) {
+        await lifecycle.cleanupAndExit()
+        return
+    }
     registerLocalHandoffHandler(session.rpcHandlerManager, lifecycle)
 
     const dshSession = new DshSession({
@@ -202,7 +210,7 @@ export async function runDsh(opts: {
         crashed = true
         lifecycle.markCrash(error)
     } finally {
-        if (!crashed) lifecycle.setSessionEndReason('completed')
+        if (!crashed && !lifecycleClosing) lifecycle.setSessionEndReason('completed')
         await lifecycle.cleanupAndExit()
     }
 }

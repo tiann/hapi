@@ -216,7 +216,7 @@ describe.skipIf(!await isServerHealthy())('Runner Integration Tests', { timeout:
 
   function expectNoExitTombstone(sessionId: string, pid: number): void {
     const exits: string[] = existsSync(verifiedExitFile)
-      ? JSON.parse(readFileSync(verifiedExitFile, 'utf8'))
+      ? (JSON.parse(readFileSync(verifiedExitFile, 'utf8')) as Array<{ id: string }>).map(record => record.id)
       : [];
     expect(exits).not.toContain(sessionId);
     expect(exits).not.toContain(`PID-${pid}`);
