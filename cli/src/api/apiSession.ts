@@ -224,6 +224,7 @@ export class ApiSessionClient extends EventEmitter {
     private hasConnectedOnce = false
     // Replayed on (re)connect: a volatile heartbeat sent while disconnected is dropped (#2053).
     private latestKeepAlive: Omit<Parameters<ClientToServerEvents['session-alive']>[0], 'sid' | 'time'> | null = null
+    private lastSentKeepAlive: string | null = null
     /**
      * Set once session-end is sent. The hub marks a session active on every
      * session-alive, so nothing may send one afterwards: not a late heartbeat,
@@ -338,6 +339,7 @@ if (isReconnect) {
             })
             this.hasConnectedOnce = true
             if (this.sessionEnded) return
+            this.lastSentKeepAlive = JSON.stringify(this.latestKeepAlive)
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
                 time: Date.now(),
@@ -1417,7 +1419,13 @@ if (isReconnect) {
         if (this.sessionEnded || this.state !== 'active' || !this.socket.connected) {
             return
         }
-        this.socket.volatile.emit('session-alive', {
+        // Volatile packets are discarded whenever the transport is mid-write, which is
+        // usual at a turn's start and end. Only an unchanged repeat may be lost.
+        const key = JSON.stringify(this.latestKeepAlive)
+        const unchanged = key === this.lastSentKeepAlive
+        this.lastSentKeepAlive = key
+        const target = unchanged ? this.socket.volatile : this.socket
+        target.emit('session-alive', {
             sid: this.sessionId,
             time: Date.now(),
             ...this.latestKeepAlive

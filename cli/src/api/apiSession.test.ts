@@ -14,6 +14,7 @@ const socketHarness = vi.hoisted(() => ({
     sockets: [] as Array<{
         connected: boolean
         connectCalls: number
+        dropVolatile?: boolean
         connectImmediately: boolean
         emitted: Array<{ event: string; args: unknown[] }>
         listeners: Map<string, Array<(...args: any[]) => void>>
@@ -108,7 +109,11 @@ vi.mock('socket.io-client', () => ({
             }
         }
         Object.assign(socket, {
-            volatile: socket,
+            volatile: {
+                emit: (event: string, ...args: unknown[]) => {
+                    if (!state.dropVolatile) state.emitted.push({ event, args })
+                }
+            },
             io: { opts: { reconnection: true } }
         })
         socketHarness.sockets.push(state)
@@ -2098,6 +2103,29 @@ describe('ApiSessionClient runtime heartbeat', () => {
         expect(socket.emitted.filter((entry) => entry.event === 'session-alive').map((entry) => entry.args[0])).toEqual([
             { sid: client.sessionId, time: expect.any(Number), thinking: true, mode: 'remote', permissionMode: 'bypassPermissions' }
         ])
+        client.close()
+    })
+
+    it('delivers state changes when the transport is busy, and only lets repeated heartbeats drop', () => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.dropVolatile = true
+        socket.emitted.length = 0
+
+        client.keepAlive(false, 'remote')
+        client.keepAlive(true, 'remote')
+        client.keepAlive(true, 'remote')
+        client.keepAlive(false, 'remote')
+        // A turn that starts offline is replayed on connect; its end must still arrive.
+        socket.connected = false
+        client.keepAlive(true, 'remote')
+        socket.triggerConnect()
+        client.keepAlive(false, 'remote')
+
+        expect(socket.emitted
+            .filter((entry) => entry.event === 'session-alive')
+            .map((entry) => (entry.args[0] as { thinking: boolean }).thinking)).toEqual([false, true, false, true, false])
         client.close()
     })
 
