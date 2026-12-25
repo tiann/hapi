@@ -3198,6 +3198,144 @@ describe('session model', () => {
         }
     })
 
+    it('does not restore archive metadata when a Cursor ACP merge readiness check times out', async () => {
+        // readyResult:'timeout' means every poll up to the deadline still
+        // saw the spawned session active - unlike 'ended', this is not a
+        // confirmation that nothing is running, and this sub-case (unlike
+        // the PTY/Pi branches above it) has no termination check of its
+        // own. Must default to ambiguous, not "safe to restore".
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const oldSession = engine.getOrCreateSession('cursor-acp-timeout-old', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'cursor',
+                cursorSessionId: 'cursor-csid-timeout', cursorSessionProtocol: 'acp',
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            const spawnedSession = engine.getOrCreateSession('cursor-acp-timeout-spawned', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'cursor',
+                cursorSessionId: 'cursor-csid-timeout', cursorSessionProtocol: 'acp'
+            }, null, 'default')
+            const spawnedSessionId = spawnedSession.id
+
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'success', sessionId: spawnedSessionId })
+            ;(engine as any).rpcGateway.getCursorChatStoreStatus = async () => ({ onDisk: true, store: 'acp' })
+            ;(engine as any).waitForSessionActive = async () => true
+            ;(engine as any).waitForSessionReady = async () => 'timeout'
+
+            const result = await engine.resumeSession(oldSession.id, 'default')
+
+            expect(result).toMatchObject({ type: 'error', rollbackSafe: false })
+            expect(engine.getSessionByNamespace(oldSession.id, 'default')?.metadata?.lifecycleState).not.toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('does not restore archive metadata when a Cursor ACP merge of a confirmed-active child fails', async () => {
+        // By the time mergeSessions runs, spawnedSessionId has already
+        // passed waitForSessionReady - it is confirmed active. A failure in
+        // the merge write itself must never be read as license to restore
+        // 'archived' over a live child sitting under the unmerged new id.
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const oldSession = engine.getOrCreateSession('cursor-acp-merge-fail-old', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'cursor',
+                cursorSessionId: 'cursor-csid-merge-fail', cursorSessionProtocol: 'acp',
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            const spawnedSession = engine.getOrCreateSession('cursor-acp-merge-fail-spawned', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'cursor',
+                cursorSessionId: 'cursor-csid-merge-fail', cursorSessionProtocol: 'acp'
+            }, null, 'default')
+            const spawnedSessionId = spawnedSession.id
+
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                engine.handleSessionAlive({ sid: spawnedSessionId, time: Date.now() })
+                return { type: 'success', sessionId: spawnedSessionId }
+            }
+            ;(engine as any).rpcGateway.getCursorChatStoreStatus = async () => ({ onDisk: true, store: 'acp' })
+            ;(engine as any).waitForSessionActive = async () => true
+            ;(engine as any).waitForSessionReady = async () => 'ready'
+            const sessionCache = (engine as any).sessionCache
+            sessionCache.mergeSessions = async () => { throw new Error('merge write failed') }
+
+            const result = await engine.resumeSession(oldSession.id, 'default')
+
+            expect(result).toMatchObject({ type: 'error', rollbackSafe: false })
+            expect(engine.getSessionByNamespace(oldSession.id, 'default')?.metadata?.lifecycleState).not.toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('restores archive metadata when reopen of a plain archived session hits a confirmed pre-launch rejection', async () => {
+        // reopenSessionUnlocked's plain isArchived branch (non-Pi, non-PTY,
+        // no codexResumePending) is a THIRD, independently hand-duplicated
+        // copy of the snapshot/restore pattern the codexResumePending branch
+        // and resumeSession()'s own wrapper also carry - it was never
+        // directly exercised through engine.reopenSession() by any existing
+        // test, so a bug introduced in this copy alone would go uncaught.
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('claude-reopen-plain-archived', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+                claudeSessionId: 'native-thread-1',
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+
+            const result = await engine.reopenSession(session.id, 'default')
+
+            expect(result.type).toBe('error')
+            expect(engine.getSessionByNamespace(session.id, 'default')?.metadata?.lifecycleState).toBe('archived')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('restores archive metadata and reason when reopen hits a confirmed exit before the startup webhook', async () => {
+        // childExited:true is a confirmed fact distinct from
+        // childStarted:false: the runner observed this OS process's own
+        // exit event before its startup webhook arrived, so the archived
+        // row must get the same restore treatment as a pre-exec rejection
+        // - the attempted wrapper has genuinely exited either way.
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const session = engine.getOrCreateSession('claude-reopen-exited-before-webhook', {
+                path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+                claudeSessionId: 'native-thread-1',
+                lifecycleState: 'archived', archivedBy: 'user', archiveReason: 'manual'
+            }, null, 'default')
+            engine.getOrCreateMachine('machine-1', { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' }, null, 'default')
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            ;(engine as any).rpcGateway.spawnSession = async () => ({ type: 'error', message: 'exited before webhook', childExited: true })
+
+            const result = await engine.reopenSession(session.id, 'default')
+
+            expect(result.type).toBe('error')
+            const after = engine.getSessionByNamespace(session.id, 'default')
+            expect(after?.metadata?.lifecycleState).toBe('archived')
+            expect(after?.metadata?.archivedBy).toBe('user')
+            expect(after?.metadata?.archiveReason).toBe('manual')
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('does not dedup-merge when ACP spawn ends without session-ready', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(

@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, probeProcessLiveness, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -41,7 +41,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
-import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
+import { validateWorkspaceDirectory, resolveApprovedNewDirectoryCreation, isResumeSpawn, describeDirectoryCreatedMessage, describeCwdSpawnError } from './validateWorkspaceDirectory';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
@@ -446,7 +446,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
-    const pidToErrorAwaiter = new Map<number, (errorMessage: string) => void>();
+    const pidToErrorAwaiter = new Map<number, (errorMessage: string, confirmedExit?: boolean) => void>();
     // existingSessionId identifies the HAPI row, not a permanent spawn request.
     // Keep the dedupe entry only while this runner still owns the child PID.
     const existingSessionIdByChildPid = new Map<number, string>();
@@ -657,7 +657,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
-      const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
+      const { directory, sessionId, machineId } = options;
+      const isResumeSpawnRequest = isResumeSpawn(options);
+      const approvedNewDirectoryCreation = resolveApprovedNewDirectoryCreation(options);
       const agent = options.agent ?? 'claude';
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
@@ -716,6 +718,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             type: 'requestToApproveDirectoryCreation',
             directory,
             childStarted: false,
+            ...(isResumeSpawnRequest ? { isResume: true } : {}),
           };
         }
         if (validation.type === 'error') {
@@ -911,7 +914,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (spawnErrorBeforePidCheck) {
             details.push(formatSpawnError(spawnErrorBeforePidCheck));
           }
-          const errorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          const baseErrorMessage = `Failed to spawn HAPI process - no PID returned (${details.join('; ')})`;
+          // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+          // not found" - the OS process never starts either way, so this is
+          // the common no-PID case for a workspace that vanished between
+          // validation and spawn. Check the cwd directly rather than leaving
+          // the diagnostic naming only the agent binary.
+          const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
           logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
           reportSpawnOutcomeToHub?.({
             type: 'error',
@@ -923,7 +932,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           await maybeCleanupWorktree('no-pid');
           return {
             type: 'error',
-            errorMessage
+            errorMessage,
+            childStarted: false
           };
         }
         happyProcess.removeListener('error', captureSpawnErrorBeforePidCheck);
@@ -998,7 +1008,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           requestedHappySessionId: options.existingSessionId ?? options.reservedSessionId ?? options.sessionId,
           childProcess: happyProcess,
           directoryCreated,
-          message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
+          message: directoryCreated ? describeDirectoryCreatedMessage(directory, isResumeSpawnRequest) : undefined
         };
 
         pidToTrackedSession.set(pid, trackedSession);
@@ -1028,7 +1038,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
+            // The 'exit' event is a confirmed fact: this OS process ran and
+            // has genuinely stopped. Distinct from childStarted:false (never
+            // ran at all) - the hub needs both to decide when an archive
+            // rollback is safe.
+            errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'), true);
           }
           onChildExited(pid);
         });
@@ -1039,7 +1053,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (errorAwaiter) {
             pidToErrorAwaiter.delete(pid);
             pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('process-error-before-webhook'));
+            // A spawn ENOENT is ambiguous between "binary not found" and "cwd
+            // not found" - Node names the command either way. Check the cwd
+            // directly so a workspace that vanished between validation and
+            // spawn (e.g. a worktree removed in that window) is reported by
+            // path, not confused for a missing agent executable.
+            errorAwaiter(describeCwdSpawnError(spawnDirectory, buildWebhookFailureMessage('process-error-before-webhook')));
           }
           // A ChildProcess error is not itself proof that the OS process exited.
           // Keep tracking a live PID so machine StopSession can still terminate it.
@@ -1074,9 +1093,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pidToAwaiter.delete(pid); pidToErrorAwaiter.delete(pid);
             recoverableStartup.confirm(session);
           });
-          pidToErrorAwaiter.set(pid, message => {
+          pidToErrorAwaiter.set(pid, (message, confirmedExit) => {
             pidToAwaiter.delete(pid); pidToErrorAwaiter.delete(pid);
-            recoverableStartup.fail(message);
+            recoverableStartup.fail(message, confirmedExit);
           });
         }
         const spawnResult = recoverableStartup ? await recoverableStartup.result : await new Promise<SpawnSessionResult>((resolve) => {
@@ -1144,7 +1163,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               logStderrTail();
               resolve({
                 type: 'error',
-                errorMessage: buildWebhookFailureMessage('timeout')
+                errorMessage: buildWebhookFailureMessage('timeout'),
+                // Require both: the root pid confirmed exited (not just
+                // isProcessAlive's Windows-unknown collapsed to falsy), AND
+                // treeDead - a scan_failed tree collection (e.g. no pgrep)
+                // leaves treeDead false even if the root died, because
+                // grandchildren were never verified. Reporting childExited
+                // off the root alone would let an unverified agent
+                // subprocess keep running while the hub treats the session
+                // as confirmed-not-running.
+                ...(treeDead && probeProcessLiveness(pid) === 'exited' ? { childExited: true } : {})
               });
             })();
           }, webhookTimeoutMs);
@@ -1159,11 +1187,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               sessionId: completedSession.happySessionId!
             });
           });
-          pidToErrorAwaiter.set(pid, (errorMessage) => {
+          pidToErrorAwaiter.set(pid, (errorMessage, confirmedExit) => {
             clearTimeout(timeout);
             resolve({
               type: 'error',
-              errorMessage
+              errorMessage,
+              ...(confirmedExit ? { childExited: true } : {})
             });
           });
         });
@@ -1183,19 +1212,33 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
         return spawnResult;
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
+        const rawErrorMessage = error instanceof Error ? error.message : String(error);
+        const baseErrorMessage = `Failed to spawn session: ${rawErrorMessage}`;
+        // This catch wraps the whole spawn+webhook-wait flow, so an
+        // intermediate throw (e.g. a file operation against spawnDirectory)
+        // can land here with the same binary-vs-cwd ENOENT ambiguity as the
+        // no-PID and process 'error' paths above - check the cwd directly
+        // rather than leaving this one generic diagnostic unchecked.
+        const errorMessage = describeCwdSpawnError(spawnDirectory, baseErrorMessage);
         logger.debug('[RUNNER RUN] Failed to spawn session:', error);
         await cleanupCopiedCodexConfig('exception');
         await maybeCleanupWorktree('exception');
         reportSpawnOutcomeToHub?.({
           type: 'error',
           details: {
-            message: `Failed to spawn session: ${errorMessage}`
+            message: errorMessage
           }
         });
+        // happyProcess only gets a real pid once the OS process check above
+        // (the no-PID branch) has already passed and returned separately -
+        // so if we land here with no pid, this throw fired before that
+        // point and no child could have started. A throw AFTER the child
+        // has a pid (e.g. a later file operation failing) must stay
+        // ambiguous: the child may still be running.
         return {
           type: 'error',
-          errorMessage: `Failed to spawn session: ${errorMessage}`
+          errorMessage,
+          ...(happyProcess?.pid ? {} : { childStarted: false })
         };
       }
     };

@@ -43,12 +43,12 @@ export function waitForRecoverableStartup<T>(options: {
             if (late) options.onLateReady(session);
             resolve({ type: 'success', sessionId: options.sessionId(session) });
         },
-        fail(errorMessage: string): void {
+        fail(errorMessage: string, confirmedExit?: boolean): void {
             if (phase === 'finished') return;
             const late = phase === 'unconfirmed';
             phase = 'finished'; clearTimeout(timer);
             if (late) options.onLateFailure?.(errorMessage);
-            resolve({ type: 'error', errorMessage });
+            resolve({ type: 'error', errorMessage, ...(confirmedExit ? { childExited: true } : {}) });
         },
     };
 }

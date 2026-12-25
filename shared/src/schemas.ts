@@ -431,7 +431,11 @@ export const MetadataSchema = z.object({
     codexArchivedFork: z.object({
         operationId: z.string().uuid(), childSessionId: z.string().uuid(),
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
-        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
+        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional(),
+        // Set only when the runner's own spawn response confirmed childStarted:false.
+        // Lets a later 'unknown' stop result be read as "confirmed never started"
+        // instead of guessed from session-row state.
+        spawnConfirmedRejected: z.boolean().optional()
     }).optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
