@@ -96,10 +96,12 @@ describe('pi peer MCP integration', () => {
 
     it('registers the HAPI MCP URL as a direct Pi MCP server', () => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        vi.stubEnv('HAPI_MCP_TOKEN', 'session-token');
         const harness = loadExtension();
 
         expect(harness.registerMcpServer).toHaveBeenCalledWith('hapi', {
             url: 'http://127.0.0.1:12345/',
+            headers: { Authorization: 'Bearer session-token' },
             exposure: 'direct',
             description: 'HAPI peer-session tools for this HAPI session',
         });
@@ -224,6 +226,7 @@ describe('pi peer MCP integration', () => {
 
     it('executes direct peer tools by proxying to the MCP HTTP server', async () => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
+        vi.stubEnv('HAPI_MCP_TOKEN', 'session-token');
         const harness = loadExtension({ registerMcpServer: false });
         const listTool = harness.registeredTools.get('mcp__hapi__list_peers');
         expect(listTool).toBeDefined();
@@ -248,6 +251,9 @@ describe('pi peer MCP integration', () => {
             isError: false,
         });
         expect(fetchMock).toHaveBeenCalledTimes(2);
+        for (const [, init] of fetchMock.mock.calls) {
+            expect(init.headers).toMatchObject({ Authorization: 'Bearer session-token' });
+        }
     });
 
     it('propagates cancellation signal to fetch calls', async () => {

@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
-import { writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { promisify } from 'node:util'
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
 import { upsertSessionExternalRef } from '@/api/upsertSessionExternalRef'
 import { fetchGithubPrAwarenessEnabled } from '@/api/fetchGithubPrAwareness'
@@ -27,6 +31,12 @@ vi.mock('@/api/fetchGithubPrAwareness', () => ({
 
 const mockUpsertSessionExternalRef = vi.mocked(upsertSessionExternalRef)
 const mockFetchGithubPrAwarenessEnabled = vi.mocked(fetchGithubPrAwarenessEnabled)
+
+function mcpTransport(server: { url: string; token: string }): StreamableHTTPClientTransport {
+    return new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: { Authorization: `Bearer ${server.token}` } },
+    })
+}
 
 type ToolResult = {
     content?: Array<{ type: string; text?: string }>
@@ -86,7 +96,7 @@ describe('startHappyServer skill_lookup', () => {
             { name: 'hapi-skill-lookup-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return client
     }
 
@@ -161,7 +171,7 @@ describe('startHappyServer skill_lookup', () => {
         stopServer = server.stop
         const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
         client = mcp
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
 
         await mcp.callTool({
             name: 'change_title',
@@ -188,7 +198,7 @@ describe('startHappyServer skill_lookup', () => {
         stopServer = server.stop
         const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
         client = mcp
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
 
         updateMetadata.mockImplementation(() => { throw new Error('update failed') })
         const result = await mcp.callTool({
@@ -217,7 +227,7 @@ describe('startHappyServer skill_lookup', () => {
         const server = await startHappyServer(sessionClient, { ...options, onChangeTitle })
         stopServer = server.stop
         client = new Client({ name: 'hapi-title-test', version: '1.0.0' })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
 
         updateMetadata.mockClear()
         const result = await client.callTool({ name: 'change_title', arguments: { title } }) as ToolResult
@@ -488,7 +498,7 @@ describe('startHappyServer skill_lookup', () => {
         const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
         client = mcp
 
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         const tools = await mcp.listTools()
 
         expect(server.toolNames).toEqual([
@@ -535,7 +545,7 @@ describe('startHappyServer link_pr', () => {
         const server = await startHappyServer(sessionClient, { enableChangeTitle: false, enableLinkPr: true })
         stopServer = server.stop
         mcp = new Client({ name: 'hapi-link-pr-test', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         return mcp
     }
 
@@ -792,7 +802,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         expect(server.toolNames).toContain('link_pr')
 
         mcp = new Client({ name: 'hapi-awareness-dynamic', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
 
         const offTools = await mcp.listTools()
         expect(offTools.tools.map((tool) => tool.name)).not.toContain('link_pr')
@@ -845,7 +855,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         stopServer = server.stop
 
         mcp = new Client({ name: 'hapi-awareness-idempotent', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         await mcp.listTools()
 
         let listChanged = 0
@@ -877,7 +887,7 @@ describe('startHappyServer dynamic link_pr awareness', () => {
         stopServer = server.stop
 
         mcp = new Client({ name: 'hapi-awareness-poll', version: '1.0.0' })
-        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await mcp.connect(mcpTransport(server))
         const baseline = await mcp.listTools()
         expect(baseline.tools.map((tool) => tool.name)).not.toContain('link_pr')
 
@@ -914,7 +924,7 @@ describe('startHappyServer change_title', () => {
             { name: 'hapi-change-title-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return client
     }
 
@@ -1266,7 +1276,7 @@ describe('startHappyServer peer tools kill switch', () => {
             { name: 'hapi-peer-tools-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return { url: server.url, toolNames: server.toolNames }
     }
 
@@ -1372,7 +1382,7 @@ describe('startHappyServer display_links', () => {
             { name: 'hapi-display-links-test', version: '1.0.0' },
             { capabilities: {} }
         )
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
         return client
     }
 
@@ -1430,6 +1440,142 @@ describe('startHappyServer display_links', () => {
         expect(result.content?.[0]?.text).toMatch(/unauthorized/i)
         expect(sendAgentMessage).not.toHaveBeenCalled()
     })
+
+    it('rejects MCP requests without the session credential before dispatch (#3091)', async () => {
+        const { readDisplayLinksToken } = await import('./displayLinksAuth')
+        const { mcpServerFilePath } = await import('./mcpServerCredential')
+        const sessionClient = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Auth', path: '/tmp', flavor: 'claude' }),
+            updateMetadata: vi.fn(),
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, { enableLinkPr: false })
+        stopServer = server.stop
+        const request = (headers: Record<string, string>, method = 'initialize') => fetch(server.url, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json, text/event-stream',
+                ...headers,
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: 1,
+                method,
+                params: method === 'initialize'
+                    ? { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'probe', version: '0' } }
+                    : {},
+            }),
+        })
+
+        expect((await request({})).status).toBe(401)
+        expect((await request({ Authorization: 'Bearer wrong' })).status).toBe(401)
+
+        // The long-lived display-links token must not open the MCP tools.
+        expect((await request({ Authorization: `Bearer ${readDisplayLinksToken(TEST_SESSION_ID)}` })).status).toBe(401)
+
+        const serverFile = mcpServerFilePath(TEST_SESSION_ID)
+        expect(JSON.parse(readFileSync(serverFile, 'utf8'))).toEqual({ url: server.url, token: server.token })
+        if (process.platform !== 'win32') expect(statSync(serverFile).mode & 0o777).toBe(0o600)
+
+        const Authorization = `Bearer ${server.token}`
+        const accepted = await request({ Authorization })
+        expect(accepted.status).toBe(200)
+
+        // Knowing a live MCP session id is not enough either.
+        const mcpSessionId = accepted.headers.get('mcp-session-id')!
+        expect((await request({ 'mcp-session-id': mcpSessionId }, 'tools/list')).status).toBe(401)
+        expect((await request({ 'mcp-session-id': mcpSessionId, Authorization }, 'tools/list')).status).toBe(200)
+    })
+
+    it('removes its credential file on stop, but not the one of a newer server', async () => {
+        const session = {
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => null,
+            updateMetadata: vi.fn(),
+        } as unknown as ApiSessionClient
+        const older = await startHappyServer(session, { enableLinkPr: false })
+        const newer = await startHappyServer(session, { enableLinkPr: false })
+        older.stop()
+        expect(JSON.parse(readFileSync(newer.credentialFile, 'utf8')).url).toBe(newer.url)
+        newer.stop()
+        expect(existsSync(newer.credentialFile)).toBe(false)
+    })
+
+    it('closes the listener when no credential file can be written', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'hapi-no-credential-'))
+        const file = join(root, 'not-a-directory')
+        writeFileSync(file, '')
+        const listeners = () => process.getActiveResourcesInfo().filter((name) => name === 'TCPServerWrap').length
+        const before = listeners()
+        for (const name of ['HAPI_HOME', 'TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, file)
+        try {
+            await expect(startHappyServer({
+                sessionId: TEST_SESSION_ID,
+                updateMetadata: vi.fn(),
+            } as unknown as ApiSessionClient, { enableLinkPr: false })).rejects.toThrow()
+            await vi.waitFor(() => expect(listeners()).toBe(before))
+        } finally {
+            vi.unstubAllEnvs()
+            await rm(root, { recursive: true, force: true })
+        }
+    })
+
+    it('accepts the hapi-display-image.mjs shell fallback (#3091)', async () => {
+        sendAgentMessage = vi.fn()
+        const server = await startHappyServer({
+            sessionId: TEST_SESSION_ID,
+            getMetadata: () => ({ name: 'Media', path: '/tmp', flavor: 'claude' }),
+            updateMetadata: vi.fn(),
+            sendAgentMessage,
+        } as unknown as ApiSessionClient, { enableLinkPr: false })
+        stopServer = server.stop
+        // Hub metadata can name a port that another process has since taken.
+        const staleHits: string[] = []
+        const stale = createServer((req, res) => {
+            staleHits.push(req.url ?? '')
+            res.statusCode = 500
+            res.end()
+        })
+        await new Promise<void>((resolve) => stale.listen(0, '127.0.0.1', resolve))
+        const staleUrl = `http://127.0.0.1:${(stale.address() as AddressInfo).port}/`
+        const hub = createServer((req, res) => {
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify(req.url === '/api/auth'
+                ? { token: 'jwt' }
+                : { session: { id: TEST_SESSION_ID, metadata: { hapiMcpUrl: staleUrl } } }))
+        })
+        await new Promise<void>((resolve) => hub.listen(0, '127.0.0.1', resolve))
+        const root = await mkdtemp(join(tmpdir(), 'hapi-display-image-'))
+        const file = join(root, 'pixel.png')
+        writeFileSync(file, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+        // Bun's isolated linker installs the MCP SDK under cli/ only, so run a copy
+        // of the script where that install resolves.
+        const cliDir = join(import.meta.dirname, '../../..')
+        const script = join(root, 'hapi-display-image.mjs')
+        await copyFile(join(cliDir, '../scripts/tooling/hapi-display-image.mjs'), script)
+        await symlink(join(cliDir, 'node_modules'), join(root, 'node_modules'), 'junction')
+        try {
+            const { stdout } = await promisify(execFile)('bun', [
+                script, '--hapi-home', join(dirname(server.credentialFile), '../..'), file,
+            ], {
+                env: {
+                    ...process.env,
+                    HAPI_HOST: `http://127.0.0.1:${(hub.address() as AddressInfo).port}`,
+                    HAPI_HOME: join(root, 'not-the-home'),
+                    HAPI_SESSION_ID: TEST_SESSION_ID,
+                    CLI_API_TOKEN: 'test',
+                },
+            })
+            expect(JSON.parse(stdout).isError).not.toBe(true)
+            expect(sendAgentMessage).toHaveBeenCalledTimes(1)
+            expect(staleHits).toEqual([])
+        } finally {
+            await new Promise((resolve) => hub.close(resolve))
+            await new Promise((resolve) => stale.close(resolve))
+            await rm(root, { recursive: true, force: true })
+        }
+    }, 20_000)
 
     it('answers GET /display-links health before MCP dispatch (no paint, session id)', async () => {
         const { DISPLAY_LINKS_LOCAL_PATH } = await import('@hapi/protocol')
@@ -1558,6 +1704,9 @@ describe('startHappyServer display_links', () => {
             expect(body.ok).toBe(false)
             expect(body.error).toMatch(/credential unavailable/i)
             expect(sendAgentMessage).not.toHaveBeenCalled()
+            // The bridge still gets a usable credential, outside HAPI_HOME.
+            expect(server.credentialFile.startsWith(root)).toBe(false)
+            expect(JSON.parse(readFileSync(server.credentialFile, 'utf8'))).toEqual({ url: server.url, token: server.token })
         } finally {
             if (previousHome === undefined) delete process.env.HAPI_HOME
             else process.env.HAPI_HOME = previousHome
@@ -1729,7 +1878,7 @@ describe('startHappyServer default tool budget', () => {
         const server = await startHappyServer(sessionClient, { awarenessPollMs: 0 })
         stopServer = server.stop
         client = new Client({ name: 'hapi-tool-budget-test', version: '1.0.0' }, { capabilities: {} })
-        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        await client.connect(mcpTransport(server))
 
         const tools = await client.listTools()
         const names = tools.tools.map((tool) => tool.name).sort()

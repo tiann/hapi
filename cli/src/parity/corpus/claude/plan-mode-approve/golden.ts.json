@@ -1858,7 +1858,7 @@
         "stream-json",
         "--replay-user-messages",
         "--mcp-config",
-        "{\"mcpServers\":{\"hapi\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:<port:1>/\"}}}"
+        "{\"mcpServers\":{\"hapi\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:<port:1>/\",\"headers\":{\"Authorization\":\"Bearer ${HAPI_MCP_TOKEN}\"}}}}"
       ],
       "completed": 2,
       "env": {
@@ -1871,6 +1871,7 @@
         "HAPI_CLI_EXECUTABLE": "<lib>/bin/hapi.cjs",
         "HAPI_HOME": "<tmp>/hapi",
         "HAPI_HOSTNAME": "parity",
+        "HAPI_MCP_TOKEN": "<mcp-token>",
         "HAPI_RUNNER_HTTP_TIMEOUT": "120000",
         "HAPI_SESSION_ID": "<uuid:1>",
         "HOME": "<tmp>",
@@ -1942,7 +1943,7 @@
         "stream-json",
         "--replay-user-messages",
         "--mcp-config",
-        "{\"mcpServers\":{\"hapi\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:<port:1>/\"}}}"
+        "{\"mcpServers\":{\"hapi\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:<port:1>/\",\"headers\":{\"Authorization\":\"Bearer ${HAPI_MCP_TOKEN}\"}}}}"
       ],
       "completed": 1,
       "env": {
@@ -1955,6 +1956,7 @@
         "HAPI_CLI_EXECUTABLE": "<lib>/bin/hapi.cjs",
         "HAPI_HOME": "<tmp>/hapi",
         "HAPI_HOSTNAME": "parity",
+        "HAPI_MCP_TOKEN": "<mcp-token>",
         "HAPI_RUNNER_HTTP_TIMEOUT": "120000",
         "HAPI_SESSION_ID": "<uuid:1>",
         "HOME": "<tmp>",

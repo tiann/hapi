@@ -105,6 +105,10 @@ export async function buildHapiMcpBridge(
         'mcp',
         '--url',
         happyServer.url,
+        // Path only: the bridge reads the credential from this 0600 file. Agents
+        // may drop HAPI_HOME from the bridge's env, so it cannot derive the path.
+        '--credential-file',
+        happyServer.credentialFile,
         '--tools',
         happyServer.toolNames.join(','),
         '--hapi-session-id',

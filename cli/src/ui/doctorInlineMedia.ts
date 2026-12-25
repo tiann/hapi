@@ -5,6 +5,7 @@
 import chalk from 'chalk'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { resolveHapiHomeDir } from '@/configuration'
 import { isBunCompiled, projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
 import { buildDisplayLinksToolName } from '@hapi/protocol'
@@ -205,7 +206,11 @@ export function formatInlineMediaCommand(
 ): string {
     const scriptDir = resolve(scriptPath, '..', '..', '..')
     const q = shellSingleQuote
-    return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
+    // The helper reads the session credential from HAPI_HOME. Pass it resolved: a
+    // relative value would change meaning after the cd, and an argument works in
+    // PowerShell too, unlike `VAR=value command`.
+    const home = process.env.HAPI_HOME ? `--hapi-home ${q(resolveHapiHomeDir())} ` : ''
+    return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${home}${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
 function bridgeFromSession(

@@ -89,6 +89,7 @@ export function normalize(rows: Row[], facts: ProcessFacts, launches: unknown[],
         if (typeof value !== 'string') return value
         if (key === 'request_id') return token(requests, value, 'req')
         if (key === 'PATH') { assert.equal(value, process.env.PATH); return '<path>' }
+        if (key === 'HAPI_MCP_TOKEN') { assert.match(value, /^[a-f\d]{64}$/); return '<mcp-token>' }
         if (key === 'HAPI_API_URL') { assert.equal(value, facts.apiUrl); return '<hub>' }
         if (key === 'hapiMcpUrl') assert.equal(value, 'http://127.0.0.1:' + facts.mcpPort + '/')
         return value.replaceAll(facts.out, '<tmp>').replaceAll(facts.cli, '<lib>')

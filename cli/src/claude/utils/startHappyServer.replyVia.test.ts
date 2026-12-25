@@ -34,7 +34,9 @@ function sessionClient(): ApiSessionClient {
 async function connect() {
     const server = await startHappyServer(sessionClient(), {})
     const mcp = new Client({ name: 'hapi-reply-via-test', version: '1.0.0' }, { capabilities: {} })
-    await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers: { Authorization: `Bearer ${server.token}` } }
+    }))
     return { mcp, server }
 }
 
