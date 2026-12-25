@@ -248,6 +248,8 @@ export interface QueryOptions {
      * Claude starts processing it. Requires a streaming prompt.
      */
     replayUserMessages?: boolean
+    /** Also emit `stream_event` messages while Claude is still writing. */
+    includePartialMessages?: boolean
     canCallTool?: CanCallToolCallback
     promptFailureCleanupTimeoutMs?: number
 }

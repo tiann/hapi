@@ -15,6 +15,18 @@ class MarkdownRenderCacheTest {
         assertNotSame(first, cache.document("one"))
     }
 
+    @Test fun `text still being written evicts nothing until it is stored`() {
+        val cache = MarkdownRenderCache(maxCost = 32)
+        val stored = cache.document("one")
+        cache.prepareLive(listOf("two"))
+        val live = cache.document("two")
+        assertSame(stored, cache.cached("one"))
+        cache.prepare(setOf("two"))
+        cache.prepareLive(emptyList())
+        cache.prepareLive(emptyList())
+        assertSame(live, cache.cached("two"))
+    }
+
     @Test fun `oversize trees render but do not enter the shared cache`() {
         val cache = MarkdownRenderCache(maxCost = 8)
         cache.document("long document")

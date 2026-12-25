@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { io, type Socket } from 'socket.io-client'
 import axios from 'axios'
 import type { ZodType } from 'zod'
+import { LiveTextPublisher } from './liveText'
 import { logger } from '@/ui/logger'
 import { backoff } from '@/utils/time'
 import { apiValidationError } from '@/utils/errorUtils'
@@ -136,6 +137,8 @@ import { SESSION_KEEP_ALIVE_INTERVAL_MS } from './keepAlive'
 
 export { SESSION_KEEP_ALIVE_INTERVAL_MS }
 const MAX_PENDING_DROPPABLE_EVENTS = 256
+/** Socket frames still waiting to go out before live text pauses. */
+const MAX_LIVE_TEXT_BACKLOG = 16
 const MATERIALIZATION_RETRY_MIN_MS = 1_000
 const MATERIALIZATION_RETRY_MAX_MS = 30_000
 const UPDATE_METADATA_ACK_TIMEOUT_MS = 5_000
@@ -233,6 +236,7 @@ export class ApiSessionClient extends EventEmitter {
     private sessionEnded = false
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
+    readonly liveText: LiveTextPublisher
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
     // Writes raw keystroke(s) from a web viewer into the agent PTY (interactive
     // TUI navigation). Null until the agent is spawned and after it exits.
@@ -310,8 +314,20 @@ export class ApiSessionClient extends EventEmitter {
             onError: (payload) => this.socket.emit('terminal:error', payload)
         })
 
+        this.liveText = new LiveTextPublisher({
+            ready: () => this.state === 'active' && this.socket.connected
+                && (this.socket.io.engine?.writeBuffer.length ?? 0) < MAX_LIVE_TEXT_BACKLOG,
+            delta: (delta) => this.socket.emit('live-text', { sid: this.sessionId, ...delta }),
+            end: (streamId) => this.socket.emit('live-text-end', { sid: this.sessionId, streamId })
+        })
+        this.socket.on('live-text:watch', ({ sessionId, active }) => {
+            if (sessionId === this.sessionId) this.liveText.setWatched(active)
+        })
+
         this.socket.on('connect', () => {
             logger.debug('Socket connected successfully')
+            // The hub announces viewers again on every connection.
+            this.liveText.setWatched(false)
             this.emit('connection-start')
             this.awaitingMaterializedConnection = false
             this.rpcHandlerManager.onSocketConnect(this.socket)
@@ -358,6 +374,7 @@ if (isReconnect) {
             logger.debug('[API] Socket disconnected:', reason)
             this.rpcHandlerManager.onSocketDisconnect()
             this.terminalManager.closeAll()
+            this.liveText.setWatched(false)
             if (!this.allowReconnect) {
                 try {
                     this.socket.io.opts.reconnection = false

@@ -60,8 +60,8 @@ fun AgentTextBlockView(block: AgentTextBlock, modifier: Modifier = Modifier) {
  * not the answer.
  */
 @Composable
-fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Modifier) {
-    var expanded by rememberSaveable(block.id) { mutableStateOf(false) }
+fun AgentReasoningBlockView(block: AgentReasoningBlock, modifier: Modifier = Modifier, rowKey: String = block.id) {
+    var expanded by rememberSaveable(rowKey) { mutableStateOf(false) }
     val secondary = MaterialTheme.hapi.textSecondary
     val hairline = MaterialTheme.hapi.divider
     val chevronRotation by animateFloatAsState(if (expanded) 90f else 0f, label = "reasoning-chevron")

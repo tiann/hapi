@@ -37,6 +37,7 @@ import app.hapi.companion.feature.sessions.resolveCursorReopenGate
 import app.hapi.data.api.ApiError
 import app.hapi.data.api.ChatSessionApi
 import app.hapi.data.sse.ConnectionState
+import app.hapi.data.sse.EngineEvent
 import app.hapi.data.sse.OutageNotice
 import app.hapi.data.sse.SseEngine
 import app.hapi.data.sse.SseSubscriptionKey
@@ -76,12 +77,15 @@ import app.hapi.protocol.chat.getInputStringAny
 import app.hapi.protocol.chat.normalizeDecryptedMessage
 import app.hapi.protocol.chat.reduceChatBlocks
 import app.hapi.protocol.chat.toTeamRosterModel
+import app.hapi.protocol.window.LiveText
+import app.hapi.protocol.window.LiveTextStream
 import app.hapi.protocol.window.MessageStatus
 import app.hapi.protocol.window.MessageWindowState
 import app.hapi.protocol.window.MessageViewMode
 import app.hapi.protocol.window.OlderLoadOutcome
 import app.hapi.protocol.window.WindowMessage
 import app.hapi.protocol.window.asWindowMessage
+import app.hapi.protocol.window.completedLiveStreamIds
 import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AttachmentMetadata
@@ -96,6 +100,7 @@ import app.hapi.protocol.wire.Session
 import app.hapi.protocol.wire.SessionReadState
 import app.hapi.protocol.wire.SessionSummary
 import app.hapi.protocol.wire.SlashCommand
+import app.hapi.protocol.wire.SyncEvent
 import app.hapi.protocol.wire.ScratchlistAttachment
 import app.hapi.protocol.wire.ScratchlistEntry
 import app.hapi.protocol.wire.arrayOrNull
@@ -198,6 +203,10 @@ data class ChatUiState(
     /** Workspace root, for path display in tool cards. */
     val basePath: String?,
     val blocks: List<VisibleChatBlock>,
+    /** Text the agent is still writing, shown after [blocks]. Not part of the stored conversation. */
+    val liveBlocks: List<VisibleChatBlock> = emptyList(),
+    /** Block id → id of the live text whose transcript row it took over. */
+    val liveRowIds: Map<String, String> = emptyMap(),
     /** Per-request optimistic permission state, keyed by request id. */
     val permissionOverrides: Map<String, PermissionRowOverride>,
     val hasMore: Boolean,
@@ -955,6 +964,16 @@ class ChatViewModel(
     private var previousGroups: List<ToolGroupBlock> = emptyList()
     internal val markdownCache = MarkdownRenderCache()
     private var previousMarkdownSources = emptySet<String>()
+    /** Fed by the session pipe; [buildUiState] turns it into transcript rows. */
+    private val liveText = MutableStateFlow(LiveText())
+    private var storedInputs: PipelineInputs? = null
+    private var storedState: ChatUiState? = null
+    private var replacedIn: MessageWindowState? = null
+    private var replacedOf = emptyList<String>()
+    private var replaced = emptyMap<String, String>()
+    private var liveStreams = emptyList<LiveTextStream>()
+    private var liveBlocks = emptyList<VisibleChatBlock>()
+    private var liveRowIds = emptyMap<String, String>()
     // Latest fork boundary computed while the window reached the live tail
     // (web `rememberedTailBoundary`); reused while browsing older pages.
     private var rememberedTailBoundary: TailBoundaryMemory? = null
@@ -985,16 +1004,26 @@ class ChatViewModel(
                 permissionOverrides,
                 translateInputByDefault,
                 historyActionPending,
-            ) { values: Array<Any?> -> pipelineInputs(values) }
+                liveText,
+            ) { values: Array<Any?> -> pipelineInputs(values) to values[8] as LiveText }
         }
         // The web samples pipeline runs through React batching; here: emit the
         // first value immediately, then at most one (latest) run per interval.
         .conflate()
         .transform { inputs ->
             emit(inputs)
-            delay(pipelineIntervalMs)
+            // Long live text is parsed and laid out again as a whole, so it
+            // updates less often. A stored message or a user action ends the wait.
+            val (stored, live) = inputs
+            repeat(minOf(4, 1 + live.streams.sumOf { it.text.length } / 10_000)) {
+                delay(pipelineIntervalMs)
+                if (windowStore.value?.state?.value !== stored.window ||
+                    permissionOverrides.value !== stored.permissionOverrides ||
+                    historyActionPending.value != stored.historyActionPending
+                ) return@transform
+            }
         }
-        .map(::buildUiState)
+        .map { (inputs, live) -> buildUiState(inputs, live) }
         .flowOn(pipelineDispatcher)
         .stateIn(scope, SharingStarted.Eagerly, initialState())
 
@@ -1334,7 +1363,10 @@ class ChatViewModel(
             sseJob = scope.launch {
                 sseEngine.events(subscriptionKey)
                     .onSubscription { sseEngine.subscribe(subscriptionKey) }
-                    .collect { router.route(subscriptionKey, it) }
+                    .collect {
+                        applyLiveText(it)
+                        router.route(subscriptionKey, it)
+                    }
             }
 
             launch(workerContext) {
@@ -3661,7 +3693,84 @@ class ChatViewModel(
         tailRevision = 0,
     )
 
-    private fun buildUiState(inputs: PipelineInputs): ChatUiState {
+    private fun applyLiveText(event: EngineEvent) {
+        if (event is EngineEvent.Handshake) {
+            if (liveText.value.streams.isEmpty()) return
+            liveText.update(LiveText::markStale)
+            updateLiveTextLater(LiveText::removeStale)
+            return
+        }
+        when (val sync = (event as EngineEvent.Sync).event) {
+            is SyncEvent.MessageDelta -> if (sync.sessionId == sessionId) liveText.update { it.apply(sync) }
+            is SyncEvent.MessageDeltaEnd -> if (sync.sessionId == sessionId) liveText.update { it.end(sync.streamId) }
+            is SyncEvent.MessageReceived -> if (sync.sessionId == sessionId) {
+                val replaced = completedLiveStreamIds(sync.message.content)
+                if (liveText.value.streams.any { it.id in replaced }) {
+                    updateLiveTextLater { live -> replaced.fold(live, LiveText::end) }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * The transcript hides live text in the same update that shows its
+     * message. This removes what is left, also when the window has no place
+     * for that message.
+     */
+    private fun updateLiveTextLater(change: (LiveText) -> LiveText) {
+        scope.launch {
+            delay(LIVE_TEXT_CLEANUP_MS)
+            liveText.update(change)
+        }
+    }
+
+    private fun buildUiState(inputs: PipelineInputs, live: LiveText): ChatUiState {
+        // Live text changes up to ten times a second; the stored part is reused.
+        val stored = storedState?.takeIf { storedInputs == inputs }
+            ?: buildStoredState(inputs).also { storedInputs = inputs; storedState = it }
+        // Only a new message or a new stream changes this, not the text itself.
+        val streamIds = live.streams.map { it.id }
+        if (replacedIn !== inputs.window || replacedOf != streamIds) {
+            replacedIn = inputs.window
+            replacedOf = streamIds
+            replaced = live.replacements(inputs.window.messages)
+        }
+        adoptLiveRows(replaced, stored.blocks)
+        // A trimmed window ends before the newest messages, so live text
+        // would follow the wrong row.
+        val streams = if (inputs.window.requiresLatestReset) emptyList()
+            else live.streams.filter { it.id !in replaced && it.text.isNotEmpty() }
+        if (streams != liveStreams) {
+            liveStreams = streams
+            liveBlocks = streams.map(LiveTextStream::toBlock)
+        }
+        // Also without a change, so that the cache lets go of the previous version.
+        markdownCache.prepareLive(streams.map { it.text })
+        return stored.copy(
+            liveBlocks = liveBlocks,
+            liveRowIds = liveRowIds,
+            isInitialLoading = stored.isInitialLoading && liveBlocks.isEmpty(),
+            loadFailed = stored.loadFailed && liveBlocks.isEmpty(),
+        )
+    }
+
+    /**
+     * Claude's message ids differ from its stream ids. The message takes over
+     * the live row, with its reading position and its open reasoning panel.
+     */
+    private fun adoptLiveRows(replaced: Map<String, String>, blocks: List<VisibleChatBlock>) {
+        for (live in liveBlocks) {
+            val messageId = replaced[live.stableId] ?: continue
+            val block = blocks.firstOrNull {
+                it.contentKind == live.contentKind && it.stableId.startsWith("$messageId:") && it.stableId !in liveRowIds
+            } ?: continue
+            val ids = blocks.mapTo(HashSet()) { it.stableId }
+            liveRowIds = liveRowIds.filterKeys { it in ids } + (block.stableId to live.stableId)
+        }
+    }
+
+    private fun buildStoredState(inputs: PipelineInputs): ChatUiState {
         val window = inputs.window
 
         // Queued-not-yet-invoked rows belong to the composer bar, not the
@@ -3729,7 +3838,7 @@ class ChatViewModel(
                 else -> null
             }
         }.toSet()
-        // buildUiState runs on pipelineDispatcher, before these rows reach UI.
+        // buildStoredState runs on pipelineDispatcher, before these rows reach UI.
         markdownCache.prepare(sources - previousMarkdownSources)
         previousMarkdownSources = sources
 
@@ -3942,6 +4051,8 @@ class ChatViewModel(
     companion object {
         /** Web-equivalent render batching for the pipeline (the "sample(100ms)"). */
         internal const val PIPELINE_INTERVAL_MS: Long = 100
+
+        private const val LIVE_TEXT_CLEANUP_MS: Long = 1_500
 
         internal const val DRAFT_SAVE_DEBOUNCE_MS: Long = 300
 

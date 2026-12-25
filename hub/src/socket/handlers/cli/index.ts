@@ -2,6 +2,7 @@ import type { BackgroundTask, CodexCollaborationMode, PermissionMode } from '@ha
 import type { Store, StoredMachine, StoredSession } from '../../../store'
 import type { RpcRegistry } from '../../rpcRegistry'
 import type { SyncEvent } from '../../../sync/syncEngine'
+import type { LiveTextRelay } from '../../../sse/liveTextRelay'
 import type { TerminalRegistry } from '../../terminalRegistry'
 import type { CliSocketWithData, SocketServer } from '../../socketTypes'
 import type { AccessErrorReason, AccessResult } from './types'
@@ -41,6 +42,7 @@ type MachineAlivePayload = {
 export type CliHandlersDeps = {
     io: SocketServer
     store: Store
+    liveText?: LiveTextRelay
     rpcRegistry: RpcRegistry
     terminalRegistry: TerminalRegistry
     onSessionAlive?: (payload: SessionAlivePayload) => void
@@ -87,7 +89,7 @@ const SESSION_ACCESS_CACHE_TTL_MS = 1_000
 const SESSION_ACCESS_CACHE_MAX_SESSIONS = 64
 
 export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlersDeps): void {
-    const { io, store, rpcRegistry, terminalRegistry, onSessionAlive, onSessionReady, onSessionEnd, onMachineAlive, onSessionChildExited, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
+    const { io, store, liveText, rpcRegistry, terminalRegistry, onSessionAlive, onSessionReady, onSessionEnd, onMachineAlive, onSessionChildExited, onWebappEvent, onBackgroundTasks, onSessionActivity, onAgentProgress, onSweepImmediateQueued, onMessagesConsumed, onPromptDelivered, onMaintenanceTurn } = deps
     const terminalNamespace = io.of('/terminal')
     const namespace = typeof socket.data.namespace === 'string' ? socket.data.namespace : null
 
@@ -156,6 +158,10 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     const sessionId = typeof auth?.sessionId === 'string' ? auth.sessionId : null
     if (sessionId && resolveSessionAccess(sessionId).ok) {
         socket.join(`session:${sessionId}`)
+        // The CLI that writes this session answers with its open streams from the start.
+        if (liveText?.isWatched(sessionId)) socket.emit('live-text:watch', { sessionId, active: true })
+        // Nobody is reading what a lost connection left behind, and this CLI does not know about it.
+        else liveText?.clear(sessionId)
     }
 
     const machineId = typeof auth?.machineId === 'string' ? auth.machineId : null
@@ -175,6 +181,7 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     registerRpcHandlers(socket, rpcRegistry)
     registerSessionHandlers(socket, {
         store,
+        liveText,
         resolveSessionAccess,
         emitAccessError,
         onSessionAlive,
