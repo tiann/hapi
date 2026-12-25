@@ -1,4 +1,4 @@
-import { withNativeSessionId } from '@hapi/protocol';
+import { withNativeSessionId, type AgyModelSummary } from '@hapi/protocol';
 import { ApiClient, ApiSessionClient } from '@/lib';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { AgentSessionBase } from '@/agent/sessionBase';
@@ -19,8 +19,8 @@ type LocalLaunchFailure = {
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
-    /** Set by runAgy: adopts the model `agy acp` reports when none was requested. */
-    adoptReportedModel: (modelId: string) => void = () => {};
+    /** Set by runAgy: adopts the model `agy acp` reports when none was requested (or reconciles un-normalized labels). */
+    adoptReportedModel: (modelId: string | null, availableModels?: readonly AgyModelSummary[]) => void = () => {};
 
     constructor(opts: {
         api: ApiClient;
