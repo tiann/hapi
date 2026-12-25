@@ -12,6 +12,7 @@ import {
     OPENAI_TRANSCRIPTION_MODEL,
     VOICE_AGENT_NAME,
     buildVoiceAgentConfig,
+    isOpenAILiveModelId,
     listConfiguredTranscriptionProviders,
     listConfiguredVoiceBackends,
     resolveHubVoiceBackend
@@ -23,6 +24,8 @@ import {
     getTranscriptionCredentialStatus,
     updateTranscriptionCredentials,
 } from '../../config/providerCredentials'
+import { getSettingsFile, readSettingsOrThrowCached, updateSettings } from '../../config/settings'
+import { DEFAULT_OPENAI_LIVE_MODEL } from '@hapi/protocol/voice'
 import { getConfiguration } from '../../configuration'
 
 function buildVoiceWsUrl(base: string, pathname: string): string {
@@ -68,6 +71,25 @@ const MAX_TRANSCRIPTION_BODY_BYTES = MAX_TRANSCRIPTION_BYTES + 1024 * 1024
 const TRANSCRIPTION_TIMEOUT_MS = 120_000
 const REALTIME_TOKEN_TIMEOUT_MS = 15_000
 const MAX_REALTIME_TOKEN_BODY_BYTES = 8 * 1024
+const OPENAI_LIVE_MODELS_CACHE_MS = 60_000
+const openAILiveModelsSchema = z.object({
+    data: z.array(z.object({ id: z.string(), shutdown_date: z.string().nullish() }))
+})
+type OpenAILiveModelsCache = { apiKey: string; expiresAt: number | null; models: Promise<string[]> }
+
+async function fetchOpenAILiveModels(apiKey: string): Promise<string[]> {
+    const response = await fetch('https://api.openai.com/v1/models', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw new Error('OpenAI model discovery failed')
+
+    const { data } = openAILiveModelsSchema.parse(await response.json())
+    return [...new Set(data
+        .filter(({ id, shutdown_date }) => !shutdown_date && isOpenAILiveModelId(id))
+        .map(({ id }) => id))].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+}
 
 function trimTrailingSlash(value: string): string {
     return value.replace(/\/+$/, '')
@@ -513,6 +535,7 @@ const transcriptionCredentialsUpdateSchema = z.object({
 export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const resolveDataDir = () => options.dataDir ?? getConfiguration().dataDir
+    let openAILiveModelsCache: OpenAILiveModelsCache | undefined
 
     // Hub default backend + all backends with credentials configured
     app.get('/voice/backend', (c) => {
@@ -625,6 +648,61 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
             wsUrl: wsProxyUrl, // Always proxy — env WS URLs are upstream-only (server-side)
             baseUrl: process.env.GEMINI_API_BASE || undefined
         })
+    })
+
+    app.get('/voice/openai-live-model-preference', async (c) => {
+        c.header('Cache-Control', 'no-store')
+        const settings = await readSettingsOrThrowCached(getSettingsFile(resolveDataDir()))
+        const stored = settings.openAILiveModels?.[c.get('namespace')]
+        return c.json({ model: isOpenAILiveModelId(stored) ? stored : DEFAULT_OPENAI_LIVE_MODEL })
+    })
+
+    app.put('/voice/openai-live-model-preference', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const model: unknown = body?.model
+        if (!isOpenAILiveModelId(model)) return c.json({ error: 'Invalid GPT-Live model ID' }, 400)
+        const namespace = c.get('namespace')
+        await updateSettings(getSettingsFile(resolveDataDir()), (settings) => ({
+            settings: { ...settings, openAILiveModels: { ...settings.openAILiveModels, [namespace]: model } },
+            result: undefined
+        }))
+        return c.json({ model })
+    })
+
+    app.get('/voice/openai-live-models', async (c) => {
+        const apiKey = getProviderEnvironment().OPENAI_API_KEY?.trim()
+        c.header('Cache-Control', 'no-store')
+        if (!apiKey) {
+            openAILiveModelsCache = undefined
+            return c.json({ error: 'OpenAI API key not configured' }, 400)
+        }
+
+        const refresh = c.req.query('refresh') === '1'
+        let cached = openAILiveModelsCache
+        if (cached?.apiKey !== apiKey || (cached.expiresAt !== null && (refresh || cached.expiresAt <= Date.now()))) {
+            const entry: OpenAILiveModelsCache = {
+                apiKey, expiresAt: null, models: fetchOpenAILiveModels(apiKey)
+            }
+            cached = entry
+            openAILiveModelsCache = entry
+            void entry.models.then(() => {
+                entry.expiresAt = Date.now() + OPENAI_LIVE_MODELS_CACHE_MS
+            }, () => {
+                if (openAILiveModelsCache === entry) openAILiveModelsCache = undefined
+            })
+        }
+        try {
+            return c.json({ models: await cached.models })
+        } catch {
+            return c.json({ error: 'OpenAI model discovery failed' }, 502)
+        }
+    })
+
+    app.post('/voice/openai-live-connection', (c) => {
+        if (!getProviderEnvironment().OPENAI_API_KEY?.trim()) {
+            return c.json({ error: 'OpenAI API key not configured' }, 400)
+        }
+        return c.json({ wsUrl: '/api/voice/openai-live-ws' })
     })
 
     // Check Qwen (DashScope) availability for Qwen Realtime voice sessions

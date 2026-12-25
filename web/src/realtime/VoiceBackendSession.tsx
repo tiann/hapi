@@ -14,6 +14,10 @@ const QwenVoiceSession = lazy(() =>
     import('./QwenVoiceSession').then((m) => ({ default: m.QwenVoiceSession }))
 )
 
+const OpenAILiveVoiceSession = lazy(() =>
+    import('./OpenAILiveVoiceSession').then(m => ({ default: m.OpenAILiveVoiceSession }))
+)
+
 export type VoiceBackendSessionProps = RealtimeVoiceSessionProps & {
     api: ApiClient
     onReadyChange?: (ready: boolean) => void
@@ -75,6 +79,14 @@ export function VoiceBackendSession(props: VoiceBackendSessionProps) {
         return (
             <Suspense fallback={null}>
                 <QwenVoiceSession {...props} onRegistered={handleRegistered} />
+            </Suspense>
+        )
+    }
+
+    if (backend === 'openai-live') {
+        return (
+            <Suspense fallback={null}>
+                <OpenAILiveVoiceSession {...props} onRegistered={handleRegistered} />
             </Suspense>
         )
     }

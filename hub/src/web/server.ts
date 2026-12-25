@@ -1,3 +1,4 @@
+import { createOpenAILiveProxy } from './openaiLiveProxy'
 import { Hono } from 'hono'
 import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
@@ -8,13 +9,15 @@ import { existsSync, statSync, readdirSync, readFileSync } from 'node:fs'
 import { serveStatic } from 'hono/bun'
 import { getConfiguration } from '../configuration'
 import { APP_VERSION, FOLLOW_SESSION_REDIRECTS_HEADER, PROTOCOL_VERSION } from '@hapi/protocol'
-import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
+import { buildGeminiLiveSetupMessage, isOpenAILiveModelId, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
 import { getProviderEnvironment } from '../config/providerCredentials'
 import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
+import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
+import { verifyWebJwt } from './authTokens'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
 import {
@@ -713,6 +716,7 @@ export async function startWebServer(options: {
     // Wrap socket.io websocket handler to also support Gemini/Qwen proxy connections
     const originalWsHandler = socketHandler.websocket
     const geminiProxyHandler = createGeminiProxyWebSocketHandler()
+    const openaiLive = createOpenAILiveProxy()
     const qwenProxyHandler = createQwenProxyWebSocketHandler()
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -730,9 +734,11 @@ export async function startWebServer(options: {
             perMessageDeflate: true,
             open(ws: unknown) {
                 applyDefaultWsCompression(ws as ServerWebSocket<unknown>)
-                const wsAny = ws as ServerWebSocket<{ _qwenProxy?: boolean; _geminiProxy?: boolean }>
+                const wsAny = ws as ServerWebSocket<{ _qwenProxy?: boolean; _geminiProxy?: boolean; _openaiLive?: boolean }>
                 if (wsAny.data?._geminiProxy) {
                     geminiProxyHandler.open(wsAny)
+                } else if (wsAny.data?._openaiLive) {
+                    openaiLive.open(wsAny)
                 } else if (wsAny.data?._qwenProxy) {
                     qwenProxyHandler.open(wsAny)
                 } else {
@@ -740,9 +746,11 @@ export async function startWebServer(options: {
                 }
             },
             message(ws: unknown, message: unknown) {
-                const wsAny = ws as ServerWebSocket<{ _qwenProxy?: boolean; _geminiProxy?: boolean }>
+                const wsAny = ws as ServerWebSocket<{ _qwenProxy?: boolean; _geminiProxy?: boolean; _openaiLive?: boolean }>
                 if (wsAny.data?._geminiProxy) {
                     geminiProxyHandler.message(wsAny, message as string)
+                } else if (wsAny.data?._openaiLive) {
+                    openaiLive.message(wsAny, message as string | Buffer)
                 } else if (wsAny.data?._qwenProxy) {
                     qwenProxyHandler.message(wsAny, message as string)
                 } else {
@@ -750,9 +758,11 @@ export async function startWebServer(options: {
                 }
             },
             close(ws: unknown, code: number, reason: string) {
-                const wsAny = ws as ServerWebSocket<{ _qwenProxy?: boolean; _geminiProxy?: boolean }>
+                const wsAny = ws as ServerWebSocket<{ _qwenProxy?: boolean; _geminiProxy?: boolean; _openaiLive?: boolean }>
                 if (wsAny.data?._geminiProxy) {
                     geminiProxyHandler.close(wsAny, code, reason)
+                } else if (wsAny.data?._openaiLive) {
+                    openaiLive.close(wsAny)
                 } else if (wsAny.data?._qwenProxy) {
                     qwenProxyHandler.close(wsAny, code, reason)
                 } else {
@@ -768,16 +778,45 @@ export async function startWebServer(options: {
 
             // Voice WebSocket proxies — require JWT auth via query param
             // (browser WebSocket API cannot set custom headers)
-            if (url.pathname === '/api/voice/gemini-ws' || url.pathname === '/api/voice/qwen-ws') {
+            let openAILiveNamespace: string | undefined
+            if (url.pathname === '/api/voice/gemini-ws' || url.pathname === '/api/voice/qwen-ws' || url.pathname === '/api/voice/openai-live-ws') {
                 const token = url.searchParams.get('token')
                 if (!token) {
                     return new Response('Missing authorization token', { status: 401 })
                 }
                 try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                    if (url.pathname === '/api/voice/openai-live-ws') {
+                        const claims = await verifyWebJwt(options.jwtSecret, token)
+                        if (!claims) return new Response('Invalid token payload', { status: 401 })
+                        openAILiveNamespace = claims.ns
+                    } else {
+                        await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                    }
                 } catch {
                     return new Response('Invalid token', { status: 401 })
                 }
+            }
+
+            if (url.pathname === '/api/voice/openai-live-ws') {
+                const apiKey = getProviderEnvironment().OPENAI_API_KEY?.trim()
+                if (!apiKey) return new Response('OpenAI API key not configured', { status: 400 })
+                const settings = await readSettingsOrThrowCached(getSettingsFile(configuration.dataDir))
+                const storedModel = openAILiveNamespace === undefined ? undefined : settings.openAILiveModels?.[openAILiveNamespace]
+                const model = isOpenAILiveModelId(storedModel) ? storedModel : url.searchParams.get('model')
+                if (model !== null && !isOpenAILiveModelId(model)) {
+                    return new Response('Invalid GPT-Live model ID', { status: 400 })
+                }
+                const upgraded = (server as unknown as { upgrade: (req: Request, opts: unknown) => boolean }).upgrade(req, {
+                    data: {
+                        _openaiLive: true,
+                        apiKey,
+                        model: model ?? undefined,
+                        voice: url.searchParams.get('voice'),
+                        language: url.searchParams.get('language') ?? undefined
+                    }
+                })
+                if (!upgraded) return new Response('WebSocket upgrade failed', { status: 500 })
+                return undefined as unknown as Response
             }
 
             // Gemini Live WebSocket proxy

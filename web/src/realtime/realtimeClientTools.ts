@@ -63,9 +63,9 @@ export const realtimeClientTools = {
      * Process a permission request from Claude Code
      */
     processPermissionRequest: async (parameters: unknown) => {
-        const params = parameters as { decision?: string }
+        const params = parameters as { decision?: string; request_id?: unknown } | null
 
-        if (!params.decision || (params.decision !== 'allow' && params.decision !== 'deny')) {
+        if (params?.decision !== 'allow' && params?.decision !== 'deny') {
             console.error('[Voice] Invalid decision parameter:', parameters)
             return "error (invalid decision parameter, expected 'allow' or 'deny')"
         }
@@ -78,7 +78,8 @@ export const realtimeClientTools = {
             return 'error (no active session)'
         }
 
-        if (!sessionStore) {
+        const activeStore = sessionStore
+        if (!activeStore) {
             console.error('[Voice] Session store not registered')
             return 'error (session store not available)'
         }
@@ -88,21 +89,27 @@ export const realtimeClientTools = {
         }
 
         // Get the current session to check for permission requests
-        const session = await sessionStore.getSession(sessionId)
+        const session = await activeStore.getSession(sessionId)
         const requests = session?.agentState?.requests
+        if (getCurrentRealtimeSessionId() !== sessionId) {
+            return 'The active coding session changed. Ask the user again.'
+        }
 
         if (!requests || Object.keys(requests).length === 0) {
             console.error('[Voice] No active permission request')
             return 'error (no active permission request)'
         }
 
-        const requestId = Object.keys(requests)[0]
+        const requestId = params.request_id === undefined ? Object.keys(requests)[0] : params.request_id
+        if (typeof requestId !== 'string' || !Object.prototype.hasOwnProperty.call(requests, requestId)) {
+            return 'That permission request is no longer pending. Ask the user which pending request they want to handle.'
+        }
 
         try {
             if (decision === 'allow') {
-                await sessionStore.approvePermission(sessionId, requestId)
+                await activeStore.approvePermission(sessionId, requestId)
             } else {
-                await sessionStore.denyPermission(sessionId, requestId)
+                await activeStore.denyPermission(sessionId, requestId)
             }
             return "done [DO NOT say anything else, simply say 'done']"
         } catch (error) {

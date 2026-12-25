@@ -2008,6 +2008,27 @@ export class ApiClient {
         })
     }
 
+    fetchOpenAILiveModelPreference(signal?: AbortSignal): Promise<{ model: string }> {
+        return this.request('/api/voice/openai-live-model-preference', { signal })
+    }
+
+    saveOpenAILiveModelPreference(model: string): Promise<{ model: string }> {
+        return this.request('/api/voice/openai-live-model-preference', { method: 'PUT', body: JSON.stringify({ model }) })
+    }
+
+    async fetchOpenAILiveModels(signal?: AbortSignal, refresh = false): Promise<{ models: string[] }> {
+        const path = refresh ? '/api/voice/openai-live-models?refresh=1' : '/api/voice/openai-live-models'
+        return await this.request(path, { signal })
+    }
+
+    async fetchOpenAILiveConnection(): Promise<{ wsUrl: string }> {
+        const { wsUrl } = await this.request<{ wsUrl: string }>('/api/voice/openai-live-connection', { method: 'POST' })
+        const url = new URL(wsUrl, this.baseUrl ?? window.location.origin)
+        if (url.protocol === 'https:') url.protocol = 'wss:'
+        if (url.protocol === 'http:') url.protocol = 'ws:'
+        return { wsUrl: url.toString() }
+    }
+
     async fetchQwenToken(): Promise<{
         allowed: boolean
         wsUrl?: string

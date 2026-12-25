@@ -1,4 +1,4 @@
-import { describe, expect, it, mock, test, afterEach } from 'bun:test'
+import { describe, expect, it, mock, spyOn, test, afterEach } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,8 +11,8 @@ import { resetProviderCredentialEnvLocksForTests } from '../../config/providerCr
 
 const JWT_SECRET = new TextEncoder().encode('test-secret')
 
-async function authHeaders() {
-    const token = await new SignJWT({ uid: 1, ns: 'default' })
+async function authHeaders(namespace = 'default') {
+    const token = await new SignJWT({ uid: 1, ns: namespace })
         .setProtectedHeader({ alg: 'HS256' })
         .setIssuedAt()
         .setExpirationTime('1h')
@@ -23,9 +23,121 @@ async function authHeaders() {
 function createApp(dataDir?: string) {
     const app = new Hono<WebAppEnv>()
     app.use('*', createAuthMiddleware(JWT_SECRET))
-    app.route('/api', createVoiceRoutes(dataDir ? { dataDir } : {}))
+    app.route('/api', createVoiceRoutes({ dataDir }))
     return app
 }
+
+test('shares a saved GPT-Live model within one namespace across clients', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hapi-live-preference-'))
+    writeFileSync(join(dir, 'settings.json'), '{}')
+    try {
+        const app = createApp(dir)
+        const path = '/api/voice/openai-live-model-preference'
+        expect((await app.request(path)).status).toBe(401)
+        const headers = { ...await authHeaders('team'), 'Content-Type': 'application/json' }
+        const saved = await app.request(path, { method: 'PUT', headers, body: JSON.stringify({ model: 'gpt-live-1.2' }) })
+        expect(saved.status).toBe(200)
+        const otherClient = createApp(dir)
+        expect(await (await otherClient.request(path, { headers: await authHeaders('team') })).json()).toEqual({ model: 'gpt-live-1.2' })
+        expect(await (await otherClient.request(path, { headers: await authHeaders() })).json()).toEqual({ model: 'gpt-live-1.1' })
+        expect((await app.request(path, { method: 'PUT', headers, body: JSON.stringify({ model: 'gpt-live-transcribe' }) })).status).toBe(400)
+    } finally {
+        rmSync(dir, { recursive: true, force: true })
+    }
+})
+
+test('GPT-Live model discovery filters, caches, and refreshes the project catalog', async () => {
+    const app = createApp()
+    const path = '/api/voice/openai-live-models'
+    const previous = process.env.OPENAI_API_KEY
+    const upstream = spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [
+        { id: 'gpt-live-1.9' },
+        { id: 'gpt-live-1.10' },
+        { id: 'gpt-live-1.10' },
+        { id: 'gpt-live-transcribe' },
+        { id: 'gpt-realtime-2.1' },
+        { id: 'gpt-live-1', shutdown_date: '2027-06-01' },
+    ] }))
+    try {
+        process.env.OPENAI_API_KEY = 'test-live-key'
+        expect((await app.request(path)).status).toBe(401)
+        expect(upstream).not.toHaveBeenCalled()
+
+        const headers = await authHeaders()
+        const responses = await Promise.all([app.request(path, { headers }), app.request(path, { headers })])
+        for (const response of responses) {
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ models: ['gpt-live-1.10', 'gpt-live-1.9'] })
+        }
+        expect(upstream).toHaveBeenCalledTimes(1)
+        expect(upstream).toHaveBeenCalledWith('https://api.openai.com/v1/models', expect.objectContaining({
+            headers: { Authorization: 'Bearer test-live-key' }
+        }))
+
+        upstream.mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-live-1.11' }] }))
+        const updated = await app.request(path + '?refresh=1', { headers })
+        expect(await updated.json()).toEqual({ models: ['gpt-live-1.11'] })
+        expect(await (await app.request(path, { headers })).json()).toEqual({ models: ['gpt-live-1.11'] })
+        expect(upstream).toHaveBeenCalledTimes(2)
+
+        process.env.OPENAI_API_KEY = 'new-live-key'
+        upstream.mockResolvedValueOnce(new Response('private provider error', { status: 503 }))
+        const failed = await app.request(path, { headers })
+        expect(failed.status).toBe(502)
+        expect(await failed.json()).toEqual({ error: 'OpenAI model discovery failed' })
+        upstream.mockResolvedValueOnce(Response.json({ data: [{ id: 'gpt-live-1.12' }] }))
+        const recovered = await app.request(path, { headers })
+        expect(await recovered.json()).toEqual({ models: ['gpt-live-1.12'] })
+        expect(upstream).toHaveBeenCalledTimes(4)
+    } finally {
+        upstream.mockRestore()
+        if (previous === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previous
+    }
+})
+
+test('OpenAI Live connection requires auth and returns only the Hub proxy URL', async () => {
+    const app = createApp()
+    const path = '/api/voice/openai-live-connection'
+    expect((await app.request(path, { method: 'POST' })).status).toBe(401)
+    const previous = process.env.OPENAI_API_KEY
+    try {
+        const headers = await authHeaders()
+        delete process.env.OPENAI_API_KEY
+        expect((await app.request(path, { method: 'POST', headers })).status).toBe(400)
+        process.env.OPENAI_API_KEY = 'server-only-openai-key'
+        const response = await app.request(path, { method: 'POST', headers })
+        expect(response.status).toBe(200)
+        const body = await response.json() as { wsUrl: string }
+        expect(Object.keys(body)).toEqual(['wsUrl'])
+        expect(body.wsUrl).toBe('/api/voice/openai-live-ws')
+        expect(body.wsUrl).not.toContain('server-only-openai-key')
+    } finally {
+        if (previous === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previous
+    }
+})
+
+test('OpenAI Live returns a Hub path with a separately hosted web frontend', async () => {
+    const app = createApp()
+    const previous = process.env.OPENAI_API_KEY
+    const previousPublicUrl = process.env.HAPI_PUBLIC_URL
+    try {
+        process.env.OPENAI_API_KEY = 'test-provider-key'
+        process.env.HAPI_PUBLIC_URL = 'https://frontend.example.test'
+        const response = await app.request('http://internal.test/api/voice/openai-live-connection', {
+            method: 'POST',
+            headers: await authHeaders(),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({ wsUrl: '/api/voice/openai-live-ws' })
+    } finally {
+        if (previous === undefined) delete process.env.OPENAI_API_KEY
+        else process.env.OPENAI_API_KEY = previous
+        if (previousPublicUrl === undefined) delete process.env.HAPI_PUBLIC_URL
+        else process.env.HAPI_PUBLIC_URL = previousPublicUrl
+    }
+})
 
 describe('GET /api/voice/voices', () => {
     it('returns 401 without auth', async () => {

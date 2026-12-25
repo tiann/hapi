@@ -6,6 +6,7 @@ import {
     GEMINI_LIVE_VOICE_OPTIONS,
     LEGACY_ELEVENLABS_VOICE_STORAGE_KEY,
     QWEN_REALTIME_VOICE_OPTIONS,
+    OPENAI_LIVE_VOICE_OPTIONS,
     VOICE_BACKEND_PREFERENCE_STORAGE_KEY,
     VOICE_PICKER_STORAGE_KEYS,
     type VoicePickerOption
@@ -23,13 +24,7 @@ export function migrateLegacyElevenLabsVoiceId(): void {
 }
 
 export function getVoiceStorageKey(backend: VoiceBackendType): string {
-    if (backend === 'gemini-live') {
-        return VOICE_PICKER_STORAGE_KEYS['gemini-live']
-    }
-    if (backend === 'qwen-realtime') {
-        return VOICE_PICKER_STORAGE_KEYS['qwen-realtime']
-    }
-    return VOICE_PICKER_STORAGE_KEYS.elevenlabs
+    return VOICE_PICKER_STORAGE_KEYS[backend]
 }
 
 export function readStoredVoiceSelection(backend: VoiceBackendType): string | null {
@@ -74,5 +69,6 @@ export function getStaticVoiceOptions(backend: VoiceBackendType): readonly Voice
     if (backend === 'qwen-realtime') {
         return QWEN_REALTIME_VOICE_OPTIONS
     }
+    if (backend === 'openai-live') return OPENAI_LIVE_VOICE_OPTIONS
     return []
 }
