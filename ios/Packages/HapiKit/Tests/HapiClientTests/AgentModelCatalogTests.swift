@@ -190,6 +190,80 @@ struct AgentSessionConfigTests {
             == "b")
     }
 
+    @Test func cursorBasesWithSeveralIdsBecomeGroupsOfExactAdvertisedIds() {
+        let response = AgentModelsResponse(success: true, availableModels: [
+            // A metadata-only Fast wire next to the live non-Fast one: each leaf
+            // sends its own advertised id, never a CLI SKU.
+            AgentModelSummary(modelId: "composer-2.5", name: "Composer 2.5"),
+            AgentModelSummary(modelId: "composer-2.5[fast=false]"),
+            AgentModelSummary(modelId: "composer-2.5[fast=true]"),
+            AgentModelSummary(modelId: "gpt-5.5", name: "GPT-5.5"),
+            AgentModelSummary(modelId: "opus[fast=true]"),
+            AgentModelSummary(modelId: "opus[]"),
+        ], cliModelSkus: [
+            AgentModelSummary(modelId: "auto", name: "Auto"),
+            AgentModelSummary(modelId: "composer-2.5-fast", name: "Composer 2.5 Fast"),
+            AgentModelSummary(modelId: "gpt-5.5-high-fast", name: "GPT-5.5 High Fast"),
+        ])
+        let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "composer-2.5[fast=true]")
+        #expect(options == [
+            CatalogOption(value: "auto", label: "Auto"),
+            // Several ids: a group, whose own value is never selectable.
+            CatalogOption(value: "composer-2.5", label: "Composer 2.5", variants: [
+                CatalogOption(value: "composer-2.5", label: "Composer 2.5"),
+                CatalogOption(value: "composer-2.5[fast=false]", label: "fast=false"),
+                CatalogOption(value: "composer-2.5[fast=true]", label: "fast=true"),
+            ]),
+            // One id: the row applies that exact id.
+            CatalogOption(value: "gpt-5.5", label: "GPT-5.5"),
+            CatalogOption(value: "opus", label: "opus", variants: [
+                CatalogOption(value: "opus[fast=true]", label: "fast=true"),
+                CatalogOption(value: "opus[]", label: "opus[]"),
+            ]),
+        ])
+        #expect(options.selectable.map(\.value) == [
+            "auto", "composer-2.5", "composer-2.5[fast=false]", "composer-2.5[fast=true]",
+            "gpt-5.5", "opus[fast=true]", "opus[]",
+        ])
+        // Outside the submenu a params-only variant keeps its model name.
+        #expect(options.selectionLabel(for: "composer-2.5[fast=true]") == "Composer 2.5 · fast=true")
+        #expect(options.selectionLabel(for: "opus[fast=true]") == "opus · fast=true")
+        #expect(options.selectionLabel(for: "composer-2.5") == "Composer 2.5")
+        #expect(options.selectionLabel(for: "opus[]") == "opus[]")
+        #expect(options.selectionLabel(for: "gpt-5.5") == "GPT-5.5")
+        #expect(options.selectionLabel(for: "composer-2.5-fast") == nil)
+        // A stale current SKU shows as its raw id, not as a variant.
+        #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt-5.5-high-fast")[1]
+            == CatalogOption(value: "gpt-5.5-high-fast", label: "gpt-5.5-high-fast"))
+    }
+
+    @Test func cursorGroupsKeepAdvertisedNamesWithoutABareRow() {
+        let response = AgentModelsResponse(success: true, availableModels: [
+            AgentModelSummary(modelId: "opus[effort=high]", name: "Claude Opus 4.8"),
+            AgentModelSummary(modelId: "opus[effort=low]", name: "Claude Opus 4.8"),
+            AgentModelSummary(modelId: "gpt[fast=false]", name: "GPT-5.5"),
+            AgentModelSummary(modelId: "gpt[fast=true]", name: "GPT-5.5 Fast"),
+        ])
+        let options = AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "auto")
+        #expect(options == [
+            CatalogOption(value: "auto", label: "Auto"),
+            CatalogOption(value: "opus", label: "Claude Opus 4.8", variants: [
+                CatalogOption(value: "opus[effort=high]", label: "effort=high"),
+                CatalogOption(value: "opus[effort=low]", label: "effort=low"),
+            ]),
+            CatalogOption(value: "gpt", label: "gpt", variants: [
+                CatalogOption(value: "gpt[fast=false]", label: "GPT-5.5 · fast=false"),
+                CatalogOption(value: "gpt[fast=true]", label: "GPT-5.5 Fast · fast=true"),
+            ]),
+        ])
+        // A running bare base id is its group, not a second row; no variant is implied.
+        #expect(AgentModelCatalog.sessionModelOptions(flavor: .cursor, response: response, currentModel: "gpt") == options)
+        #expect(options.selectionLabel(for: "gpt") == nil)
+        #expect(options.selectionLabel(for: "opus[effort=low]") == "Claude Opus 4.8 · effort=low")
+        // A variant that carries its own name needs no group name in front.
+        #expect(options.selectionLabel(for: "gpt[fast=true]") == "GPT-5.5 Fast · fast=true")
+    }
+
     @Test func discoveredFlavorsStayHiddenUntilLoadedAndWhileInactive() {
         let idle = buildSessionConfigState(detail: detail(flavor: "kimi"), summary: nil, codexModels: .idle)
         #expect(idle.modelOptions == nil)

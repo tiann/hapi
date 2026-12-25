@@ -194,7 +194,7 @@ public enum AgentModelCatalog {
             options = [CatalogOption(value: nil, label: "Auto")] + rows
         case .cursor:
             // Cursor's Auto is an explicit wire id.
-            options = rows.isEmpty ? [] : [CatalogOption(value: "auto", label: "Auto")] + rows
+            options = rows.isEmpty ? [] : [CatalogOption(value: "auto", label: "Auto")] + cursorModelGroups(response)
         case .grok, .kimi:
             options = [CatalogOption(value: nil, label: "Default")] + rows
         default:
@@ -204,10 +204,11 @@ public enum AgentModelCatalog {
     }
 
     /// `withCurrentModelOption`: an unlisted current model stays visible,
-    /// right after the Default/Auto row.
+    /// right after the Default/Auto row. A group already shows its base id.
     public static func withCurrentModelOption(_ options: [CatalogOption], current: String?) -> [CatalogOption] {
         guard !options.isEmpty, let current, !current.isEmpty, current != "auto",
-              !options.contains(where: { $0.value == current }) else { return options }
+              !options.contains(where: { $0.value == current }),
+              !options.selectable.contains(where: { $0.value == current }) else { return options }
         let first = options[0].value
         var next = options
         next.insert(CatalogOption(value: current, label: current), at: first == nil || first == "auto" ? 1 : 0)
@@ -293,6 +294,48 @@ public enum AgentModelCatalog {
         if lower == "auto" || lower == "default" { return false }
         if trimmed == "default[]" || trimmed.contains("[") { return true }
         return cursorCliSkuBaseId(trimmed) == trimmed
+    }
+
+    /// Advertised ACP ids grouped by base. A base with one id is a plain row
+    /// carrying that id; several become a submenu of their exact ids (a bare
+    /// base id included), so a model change only ever sends an advertised id
+    /// the user picked. CLI SKUs are never offered or substituted.
+    static func cursorModelGroups(_ response: AgentModelsResponse) -> [CatalogOption] {
+        var bases: [String] = []
+        var rows: [String: [AgentModelSummary]] = [:]
+        for model in listedModels(response, flavor: .cursor) {
+            let base = String(model.modelId.prefix { $0 != "[" })
+            if rows[base] == nil { bases.append(base) }
+            rows[base, default: []].append(model)
+        }
+        return bases.map { base -> CatalogOption in
+            let variants = rows[base] ?? []
+            if variants.count == 1 {
+                return CatalogOption(value: variants[0].modelId, label: modelLabel(variants[0], flavor: .cursor))
+            }
+            // Without a named bare row, a name every variant shares names the group.
+            let names = Set(variants.map(\.name))
+            let groupName = variants.first { $0.modelId == base }?.name
+                ?? (names.count == 1 ? variants[0].name : nil)
+            return CatalogOption(
+                value: base,
+                label: groupName ?? base,
+                variants: variants.map { variant in
+                    // `base[params]` rows show their params, after their own name
+                    // when the group does not carry it (search matches labels).
+                    let params = variant.modelId.dropFirst(base.count).trimmingCharacters(in: ["[", "]"])
+                    let label: String
+                    if params.isEmpty {
+                        label = modelLabel(variant, flavor: .cursor)
+                    } else if let name = variant.name, name != groupName {
+                        label = "\(name) · \(params)"
+                    } else {
+                        label = params
+                    }
+                    return CatalogOption(value: variant.modelId, label: label)
+                }
+            )
+        }
     }
 
     private static func cursorCliSkuBaseId(_ slug: String) -> String {
