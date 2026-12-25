@@ -387,7 +387,8 @@ async function verifyCursorStore(args: {
                 env: probeEnv,
                 hapiHome: tmpRoot,
                 agentLookupHome,
-                timeoutMs: DEFAULT_INIT_TIMEOUT_MS
+                timeoutMs: DEFAULT_INIT_TIMEOUT_MS,
+                cwd: args.cwd
             }
             return new AcpVerifyProbe(opts)
         })

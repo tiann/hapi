@@ -13,17 +13,30 @@ describe('createCursorAcpBackend', () => {
         const backend = createCursorAcpBackend({ cwd: '/tmp' });
         const internal = backend as unknown as { transport: null; options?: unknown };
         // Backend stores args on the transport after initialize; inspect via build helper.
-        expect(buildCursorAcpArgs({})).toEqual(['acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp' })).toEqual(['--trust', '--workspace', '/tmp', 'acp']);
         expect(CURSOR_ACP_REQUIRED_MESSAGE).toContain('agent help acp');
         expect(internal).toBeTruthy();
+    });
+
+    it('passes --trust --workspace before any other flags, then acp last', () => {
+        expect(buildCursorAcpArgs({ cwd: '/tmp/proj' })).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp/proj',
+            'acp'
+        ]);
     });
 
     it('passes --model before acp when a concrete model is requested', () => {
         expect(
             buildCursorAcpArgs({
+                cwd: '/tmp',
                 model: 'composer-2.5[fast=true]'
             })
         ).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
             '--model',
             'composer-2.5[fast=true]',
             'acp'
@@ -31,24 +44,42 @@ describe('createCursorAcpBackend', () => {
     });
 
     it('pins CLI auto with --model auto', () => {
-        expect(buildCursorAcpArgs({ model: 'auto' })).toEqual(['--model', 'auto', 'acp']);
-        expect(buildCursorAcpArgs({ model: 'default[]' })).toEqual(['--model', 'auto', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', model: 'auto' })).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
+            '--model',
+            'auto',
+            'acp'
+        ]);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', model: 'default[]' })).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
+            '--model',
+            'auto',
+            'acp'
+        ]);
     });
 
     it('omits --model when spawn model is unset', () => {
-        expect(buildCursorAcpArgs({ model: null })).toEqual(['acp']);
-        expect(buildCursorAcpArgs({})).toEqual(['acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', model: null })).toEqual(['--trust', '--workspace', '/tmp', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp' })).toEqual(['--trust', '--workspace', '/tmp', 'acp']);
     });
 
-    it('adds --auto-review, --worktree, and --add-dir before acp', () => {
+    it('adds --auto-review, --worktree, and --add-dir after --trust/--workspace, before acp', () => {
         expect(
             buildCursorAcpArgs({
+                cwd: '/tmp',
                 autoReview: true,
                 worktree: 'feature-x',
                 addDirs: ['/tmp/a', ' /tmp/b '],
                 model: 'composer-2.5'
             })
         ).toEqual([
+            '--trust',
+            '--workspace',
+            '/tmp',
             '--auto-review',
             '--worktree',
             'feature-x',
@@ -63,8 +94,68 @@ describe('createCursorAcpBackend', () => {
     });
 
     it('emits bare --worktree when name is omitted', () => {
-        expect(buildCursorAcpArgs({ worktree: true })).toEqual(['--worktree', 'acp']);
-        expect(buildCursorAcpArgs({ worktree: '' })).toEqual(['--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', worktree: true })).toEqual(['--trust', '--workspace', '/tmp', '--worktree', 'acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', worktree: '' })).toEqual(['--trust', '--workspace', '/tmp', '--worktree', 'acp']);
+    });
+
+    it('omits --trust/--workspace when trustWorkspace is false', () => {
+        expect(buildCursorAcpArgs({ cwd: '/tmp', trustWorkspace: false })).toEqual(['acp']);
+        expect(buildCursorAcpArgs({ cwd: '/tmp', trustWorkspace: false, model: 'composer-2.5' })).toEqual([
+            '--model',
+            'composer-2.5',
+            'acp'
+        ]);
+    });
+
+    it('quotes a --workspace value containing a space on win32 (shell:true cmd.exe join has no per-arg quoting)', () => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        try {
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Program Files\\Cursor\\project' })).toEqual([
+                '--trust',
+                '--workspace',
+                '"C:\\Program Files\\Cursor\\project"',
+                'acp'
+            ]);
+        } finally {
+            Object.defineProperty(process, 'platform', original!);
+        }
+    });
+
+    it('leaves --workspace unquoted on win32 when the path has no special characters', () => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        try {
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Users\\hapi\\project' })).toEqual([
+                '--trust',
+                '--workspace',
+                'C:\\Users\\hapi\\project',
+                'acp'
+            ]);
+        } finally {
+            Object.defineProperty(process, 'platform', original!);
+        }
+    });
+
+    it('allows % and ! in a win32 --workspace value — ordinary Windows path characters, not arbitrary command text', () => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform');
+        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+        try {
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Users\\hapi\\100% done' })).toEqual([
+                '--trust',
+                '--workspace',
+                '"C:\\Users\\hapi\\100% done"',
+                'acp'
+            ]);
+            expect(buildCursorAcpArgs({ cwd: 'C:\\Users\\hapi\\cool!app' })).toEqual([
+                '--trust',
+                '--workspace',
+                'C:\\Users\\hapi\\cool!app',
+                'acp'
+            ]);
+        } finally {
+            Object.defineProperty(process, 'platform', original!);
+        }
     });
 });
 

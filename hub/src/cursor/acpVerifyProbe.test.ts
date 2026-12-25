@@ -12,7 +12,28 @@ import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { AcpVerifyProbe, tryAcquireAcpActiveLock } from './acpVerifyProbe'
+import { AcpVerifyProbe, tryAcquireAcpActiveLock, windowsWorkspacePathQuote } from './acpVerifyProbe'
+
+describe('windowsWorkspacePathQuote (tiann/hapi#3011 Major: cmd.exe shell:true has no per-arg quoting)', () => {
+    it('quotes a workspace path containing a space', () => {
+        expect(windowsWorkspacePathQuote('C:\\Program Files\\Cursor\\project')).toBe(
+            '"C:\\Program Files\\Cursor\\project"'
+        )
+    })
+
+    it('leaves a plain path unquoted', () => {
+        expect(windowsWorkspacePathQuote('C:\\Users\\hapi\\project')).toBe('C:\\Users\\hapi\\project')
+    })
+
+    it('allows % and ! — ordinary in real Windows directory names, unlike the hook-command quoter', () => {
+        expect(windowsWorkspacePathQuote('C:\\Users\\hapi\\100% done')).toBe('"C:\\Users\\hapi\\100% done"')
+        expect(windowsWorkspacePathQuote('C:\\Users\\hapi\\cool!app')).toBe('C:\\Users\\hapi\\cool!app')
+    })
+
+    it('still rejects CR/LF, which are not valid in real Windows paths', () => {
+        expect(() => windowsWorkspacePathQuote('C:\\Users\\hapi\\proj\r\nect')).toThrow()
+    })
+})
 
 describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)', () => {
     let hapiHome: string
