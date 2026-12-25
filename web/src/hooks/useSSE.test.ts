@@ -901,6 +901,44 @@ describe('full session snapshots that arrive late (#2710)', () => {
     })
 
     it.each([
+        ['in order', [ended, reconnect]],
+        ['out of order', [reconnect, ended]]
+    ])('does not bring background work back when a stop and a reconnect arrive %s during a chat fetch', async (_name, updates) => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(working)
+        const captured = chat()
+        const started = { derivedToolWork: true }
+        const read = vi.fn(async (): Promise<{ session: Session }> => ({
+            session: { ...captured, ...ended, ...reconnect, ...started }
+        })).mockImplementationOnce(async () => {
+            updates.forEach(receive)
+            receive(started)
+            return { session: captured }
+        })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject({ ...reconnect, backgroundTaskCount: 0, backgroundTasks: [], ...started })
+        expect(read).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
+    it('drops ended background work even if the session restarts again while a chat fetch is verified', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(working)
+        const captured = chat()
+        const read = vi.fn(async () => {
+            receive(reconnect)
+            receive(ended)
+            return { session: captured }
+        })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject({ ...reconnect, backgroundTaskCount: 0, backgroundTasks: [], derivedToolWork: false })
+        expect(read).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
+    it.each([
         ['reconnect patch', reconnect],
         // Resuming moves presence but not the revision.
         ['resume snapshot', snapshot({ ...ended, active: true, activeAt: 3_000 })],
