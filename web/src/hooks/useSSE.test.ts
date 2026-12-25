@@ -896,7 +896,7 @@ describe('full session snapshots that arrive late (#2710)', () => {
         queryClient.setQueryData(queryKeys.session('session-1'), result)
         receive(snapshot({ ...ended, lastNotify: footer }))
 
-        expect(chat()).toMatchObject({ ...queuedTurn, lastNotify: footer })
+        expect(chat()).toMatchObject({ ...queuedTurn, activeAt: 3_000, lastNotify: footer })
         unmount()
     })
 

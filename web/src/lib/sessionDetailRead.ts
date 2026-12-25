@@ -25,11 +25,12 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
     const seen = new Map<typeof keys[number], { at?: number; revision: Revision; fields: LivePatch }>()
     let newest: Revision = {}
     const observe: Observer = patch => {
-        // A late snapshot can share its clock with newer events (#2710).
-        if (isStaleThinkingSnapshot(newest, patch)) return
+        // A late event can share its clock with newer ones (#2710). Only its
+        // clock still counts, because the hub never lowers `activeAt`.
+        const stale = isStaleThinkingSnapshot(newest, patch)
         const revision = { thinkingRevision: patch.thinkingRevision, hubGeneration: patch.hubGeneration }
-        if (patch.thinkingRevision !== undefined) newest = revision
-        for (const key of keys) {
+        if (!stale && patch.thinkingRevision !== undefined) newest = revision
+        for (const key of stale ? ['activeAt'] as const : keys) {
             const value = patch[key]
             if (value === undefined) continue
             const at = patch.activeAt
