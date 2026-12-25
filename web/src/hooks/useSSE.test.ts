@@ -911,6 +911,8 @@ describe('full session snapshots that arrive late (#2710)', () => {
         receive(queuedTurn)
         receive(update)
         expect(chat()).toMatchObject(queuedTurn)
+        // A late snapshot still moves the clock forward; a late patch does not.
+        if ('id' in update) expect(chat().activeAt).toBe(update.activeAt)
 
         receive({ ...ended, activeAt: update.activeAt, thinkingRevision: 6 })
         receive(update)

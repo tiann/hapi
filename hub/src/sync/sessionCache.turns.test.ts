@@ -22,7 +22,7 @@ function turns(store: Store) {
     return store.turns.list('default', 0, Date.now() + 60_000)
 }
 
-it('sends active with every patch that carries a thinking revision (#2710)', () => {
+it('sends active and thinking with every patch that carries a thinking revision (#2710)', () => {
     const { store, cache, session, events } = setup()
     try {
         const now = Date.now()
@@ -39,7 +39,7 @@ it('sends active with every patch that carries a thinking revision (#2710)', () 
 
         const patches = events.flatMap((event) => event.type === 'session-updated' ? [event.data as Record<string, unknown>] : [])
             .filter((data) => data.thinkingRevision !== undefined)
-        expect(patches.map((data) => data.active)).toEqual([true, true, true, false])
+        expect(patches.map((data) => [data.active, data.thinking])).toEqual([[true, true], [true, false], [true, true], [false, false]])
     } finally {
         store.close()
     }

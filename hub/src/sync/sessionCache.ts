@@ -1195,8 +1195,8 @@ export class SessionCache {
     // time reads.
     //
     // Clients order `active` by this revision too, so every patch that carries
-    // it must send `active`. Without it, they stay offline when such a patch
-    // overtakes the update that brought the session back (#2710).
+    // it must send `active` and `thinking`. Without them, they keep the old
+    // state when such a patch overtakes the update that changed it (#2710).
     private bumpThinkingRevision(session: Session): void {
         session.thinkingRevision = (session.thinkingRevision ?? 0) + 1
     }
@@ -1453,6 +1453,9 @@ export class SessionCache {
             sessionId,
             data: {
                 active: session.active,
+                thinking: session.thinking,
+                thinkingAt: session.thinkingAt,
+                thinkingConfirmed: session.thinkingConfirmed,
                 activeTurnStartedAt: deliveredAt,
                 thinkingRevision: session.thinkingRevision,
                 hubGeneration: this.hubGeneration

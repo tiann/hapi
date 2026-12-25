@@ -204,7 +204,8 @@ export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming
         ...(cached !== undefined && isStaleThinkingSnapshot(cached, incoming)
             ? {
                 active: cached.active,
-                activeAt: cached.activeAt,
+                // Only moves forward, and a queued turn's patch leaves it out.
+                activeAt: Math.max(cached.activeAt, incoming.activeAt),
                 activeTurnStartedAt: cached.activeTurnStartedAt,
                 thinking: cached.thinking,
                 thinkingConfirmed: cached.thinkingConfirmed,
