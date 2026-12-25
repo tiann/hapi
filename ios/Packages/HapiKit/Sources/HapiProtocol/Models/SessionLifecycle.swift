@@ -19,7 +19,9 @@ public extension SessionSummary {
 
     /// Same liveness the hub archive route accepts (`web/src/components/ProjectGroupRow.tsx`).
     var isArchivable: Bool {
-        active || SessionLifecycle.isLive(metadata?.lifecycleState)
+        active
+            || SessionLifecycle.isLive(metadata?.lifecycleState)
+            || metadata?.archiveCleanupUnconfirmed == true
     }
 
     /// True when the hub created the row recently and its agent has not connected yet.

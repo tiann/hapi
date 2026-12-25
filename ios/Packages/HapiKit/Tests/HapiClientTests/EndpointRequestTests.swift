@@ -349,4 +349,24 @@ struct EndpointRequestTests {
         #expect(!raw.contains(#"name="language""#))
         #expect(raw.contains(#"name="mode""#) && raw.contains("standard"))
     }
+
+    @Test func archiveSessionEncodesExpectedGroupMembership() async throws {
+        let harness = try makeHarness(jwt: freshJWT())
+        await harness.performer.enqueue(json: #"{"ok":true}"#)
+        await harness.performer.enqueue(json: #"{"ok":true}"#)
+        await harness.performer.enqueue(json: #"{"ok":true}"#)
+        await harness.performer.enqueue(json: #"{"ok":true}"#)
+
+        try await harness.client.archiveSession(id: "s1")
+        try await harness.client.archiveSession(id: "m1", expectedGroup: .member(leaderId: "leader-1"))
+        try await harness.client.archiveSession(id: "leader-1", expectedGroup: .leader)
+        try await harness.client.archiveSession(id: "retry-1", cleanupOnly: true)
+
+        let requests = await harness.performer.requests
+        #expect(requests.count == 4)
+        #expect(bodyString(requests[0]) == "{}")
+        #expect(bodyString(requests[1]) == #"{"expectedGroupLeaderId":"leader-1"}"#)
+        #expect(bodyString(requests[2]) == #"{"expectedGroupLeaderId":null}"#)
+        #expect(bodyString(requests[3]) == #"{"cleanupOnly":true}"#)
+    }
 }

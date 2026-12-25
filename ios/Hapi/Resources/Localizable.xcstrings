@@ -19122,6 +19122,29 @@
         }
       }
     },
+    "Group membership changed. Review the updated group before dissolving it." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "グループのメンバー構成が変更されました。更新されたグループを確認してからもう一度解散してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Состав группы изменился. Проверьте обновлённую группу перед повторным роспуском."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分组成员已变化，请确认更新后的分组后再重新解散。"
+          }
+        }
+      }
+    },
     "Import Local Session" : {
       "extractionState" : "manual",
       "localizations" : {

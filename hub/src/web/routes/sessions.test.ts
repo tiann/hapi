@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
-import type { Session, SyncEngine } from '../../sync/syncEngine'
+import { SessionGroupMembershipConflictError, SessionGroupStartingConflictError } from '../../store/sessions'
+import { SessionGroupArchiveConflictError, type Session, type SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createSessionsRoutes } from './sessions'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
@@ -82,12 +83,15 @@ function createApp(session: Session, opts?: {
     rewindConversation?: SyncEngine['rewindConversation']
     suggestSessionTitle?: SyncEngine['suggestSessionTitle']
     renameSession?: SyncEngine['renameSession']
+    setSessionGroup?: SyncEngine['setSessionGroup']
     updateSessionSummary?: SyncEngine['updateSessionSummary']
     getPrimaryAttachedJobsBySessionIds?: SyncEngine['getPrimaryAttachedJobsBySessionIds']
     allocateAttachedJobVersion?: SyncEngine['allocateAttachedJobVersion']
     setSessionPinned?: (sessionId: string, pinned: boolean) => void
     setSessionPinMode?: (sessionId: string, mode: 'none' | 'project' | 'global') => void
     acknowledgeSessionBlocked?: SyncEngine['acknowledgeSessionBlocked']
+    reconcilePendingResumeArchive?: SyncEngine['reconcilePendingResumeArchive']
+    getSessionByNamespace?: SyncEngine['getSessionByNamespace']
     namespace?: string
 }) {
     const applySessionConfigCalls: Array<[string, Record<string, unknown>]> = []
@@ -185,6 +189,8 @@ function createApp(session: Session, opts?: {
             status: { onDisk: true, store: 'acp' as const }
         })),
         archiveSession: archiveSessionMock,
+        reconcilePendingResumeArchive: opts?.reconcilePendingResumeArchive ?? (async () => 'none' as const),
+        getSessionByNamespace: opts?.getSessionByNamespace ?? (() => session),
         setSessionExternalRefs: opts?.setSessionExternalRefs ?? (async () => {}),
         mutateSessionExternalRefs: opts?.mutateSessionExternalRefs ?? (async (_sessionId, mutate) => mutate([])),
         setSessionPinned: opts?.setSessionPinned ?? (() => {}),
@@ -221,6 +227,7 @@ function createApp(session: Session, opts?: {
         rewindConversation: opts?.rewindConversation ?? (async () => ({ type: 'success' })),
         suggestSessionTitle: opts?.suggestSessionTitle ?? (async () => 'Generated title'),
         renameSession: opts?.renameSession ?? (async () => {}),
+        setSessionGroup: opts?.setSessionGroup ?? (() => {}),
         updateSessionSummary: opts?.updateSessionSummary ?? (async () => {}),
         getPrimaryAttachedJobsBySessionIds: opts?.getPrimaryAttachedJobsBySessionIds ?? (() => new Map()),
         allocateAttachedJobVersion: opts?.allocateAttachedJobVersion ?? (() => Date.now()),
@@ -476,6 +483,31 @@ describe('sessions routes', () => {
         expect(await response.json()).toEqual({ error: 'No Runner online', code: 'no_machine_online' })
         expect(clears).toBe(0)
     })
+    it.each(['leave', 'lead'] as const)('passes a group %s to the engine', async (action) => {
+        const calls: unknown[] = []
+        const { app } = createApp(createSession(), { setSessionGroup: (...args) => { calls.push(args) } })
+        const response = await app.request('/api/sessions/session-1/group', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
+        })
+        expect(response.status).toBe(200)
+        expect(calls).toEqual([['session-1', action]])
+    })
+
+    it('rejects an unknown group action and reports a session outside any group as a conflict', async () => {
+        const { app } = createApp(createSession(), {
+            setSessionGroup: () => { throw new Error('Session is not in a group') }
+        })
+        const bad = await app.request('/api/sessions/session-1/group', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'dissolve' })
+        })
+        expect(bad.status).toBe(400)
+        const loner = await app.request('/api/sessions/session-1/group', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'leave' })
+        })
+        expect(loner.status).toBe(409)
+        expect(await loner.json()).toEqual({ error: 'Session is not in a group' })
+    })
+
     it('accepts a lock-only save without converting a generated title to a manual name', async () => {
         const calls: unknown[] = []
         const { app } = createApp(createSession(), { renameSession: async (...args) => { calls.push(args) } })
@@ -2305,6 +2337,455 @@ describe('sessions routes', () => {
             expect(response.status).toBe(200)
             expect(await response.json()).toEqual({ ok: true })
             expect(calls).toEqual(['session-1'])
+        })
+
+        it('archives when expectedGroupLeaderId matches current membership', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-1' }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: 'leader-1' })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
+
+        it('rejects a stale group dissolve archive after the member left without calling archiveSession', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: 'leader-1' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('rejects a stale leader archive after another member took over the group', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'new-leader' }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('rejects a merged-session redirect on guarded archive (including expectedGroupLeaderId null) without calling archiveSession', async () => {
+            const calls: string[] = []
+            const survivorRoot = createSession({
+                id: 'survivor-root',
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude' }
+            })
+            const { app } = createApp(survivorRoot, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/merged-leader/archive', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    'x-hapi-follow-session-redirects': '1'
+                },
+                body: JSON.stringify({ expectedGroupLeaderId: null })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('allows retrying archive on an inactive row with archiveCleanupUnconfirmed set', async () => {
+            const calls: string[] = []
+            const session = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    lifecycleState: 'archived',
+                    archiveCleanupUnconfirmed: true
+                }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(calls).toEqual(['session-1'])
+        })
+
+        it('rejects a cleanupOnly retry after an in-place reopen without calling archiveSession', async () => {
+            const calls: string[] = []
+            const reopenedActive = createSession({
+                active: true,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    groupLeaderId: 'leader-1',
+                    lifecycleState: 'running'
+                }
+            })
+            const { app } = createApp(reopenedActive, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: 'leader-1', cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is active; cleanup retry aborted',
+                code: 'session-reopened'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('rejects a merged-session redirect on plain POST /sessions/:id/archive without calling archiveSession', async () => {
+            const calls: string[] = []
+            const survivorOtherProject = createSession({
+                id: 'survivor-other-project',
+                active: true,
+                metadata: { path: '/tmp/other-project', host: 'localhost', flavor: 'claude' }
+            })
+            const { app } = createApp(survivorOtherProject, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/merged-source/archive', {
+                method: 'POST',
+                headers: {
+                    'x-hapi-follow-session-redirects': '1'
+                }
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session replaced',
+                code: 'session-replaced'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('returns alreadyArchived for repeat cleanup retries once Runner cleanup was confirmed', async () => {
+            const calls: string[] = []
+            const confirmedArchived = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    machineId: 'machine-1',
+                    startedBy: 'runner',
+                    lifecycleState: 'archived',
+                    archiveCleanupConfirmed: true
+                }
+            })
+            const { app } = createApp(confirmedArchived, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true, alreadyArchived: true })
+            expect(calls).toEqual([])
+        })
+
+        it('reconciles pendingResumeArchive on cleanupOnly retry after a timed-out reopen', async () => {
+            const calls: string[] = []
+            const reconcileModes: Array<string | undefined> = []
+            let currentSession = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    machineId: 'machine-1',
+                    startedBy: 'runner',
+                    pendingResumeArchive: {
+                        attemptId: 'attempt-1',
+                        machineId: 'machine-1',
+                        startedAt: 1,
+                        archiveSnapshot: {
+                            lifecycleState: 'archived',
+                            archivedBy: 'hub',
+                            archiveReason: 'inactivity',
+                            archiveCleanupUnconfirmed: true,
+                        },
+                    },
+                },
+            })
+            const { app } = createApp(currentSession, {
+                reconcilePendingResumeArchive: async (_id, _ns, opts) => {
+                    reconcileModes.push(opts?.mode)
+                    currentSession = createSession({
+                        active: false,
+                        metadata: {
+                            path: '/tmp/project',
+                            host: 'localhost',
+                            flavor: 'claude',
+                            machineId: 'machine-1',
+                            startedBy: 'runner',
+                            lifecycleState: 'archived',
+                            archivedBy: 'hub',
+                            archiveReason: 'inactivity',
+                            archiveCleanupUnconfirmed: true,
+                        },
+                    })
+                    return 'restored' as const
+                },
+                getSessionByNamespace: () => currentSession,
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) },
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true }),
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true })
+            expect(reconcileModes).toEqual(['cleanup_only'])
+            expect(calls).toEqual(['session-1'])
+        })
+
+        it.each(['in_flight', 'running'] as const)(
+            'rejects a cleanupOnly retry with 409 session-reopened when pendingResumeArchive probe reports %s',
+            async (reconcileOutcome) => {
+                const calls: string[] = []
+                const reconcileModes: Array<string | undefined> = []
+                const pendingReopen = createSession({
+                    active: false,
+                    metadata: {
+                        path: '/tmp/project',
+                        host: 'localhost',
+                        flavor: 'claude',
+                        machineId: 'machine-1',
+                        startedBy: 'runner',
+                        pendingResumeArchive: {
+                            attemptId: 'attempt-1',
+                            machineId: 'machine-1',
+                            startedAt: 1,
+                            archiveSnapshot: {
+                                lifecycleState: 'archived',
+                                archivedBy: 'hub',
+                                archiveReason: 'inactivity',
+                                archiveCleanupUnconfirmed: true,
+                            },
+                        },
+                    },
+                })
+                const { app } = createApp(pendingReopen, {
+                    reconcilePendingResumeArchive: async (_id, _ns, opts) => {
+                        reconcileModes.push(opts?.mode)
+                        return reconcileOutcome
+                    },
+                    archiveSession: async (sessionId: string) => { calls.push(sessionId) },
+                })
+
+                const response = await app.request('/api/sessions/session-1/archive', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true }),
+                })
+
+                expect(response.status).toBe(409)
+                expect(await response.json()).toMatchObject({ code: 'session-reopened' })
+                expect(reconcileModes).toEqual(['cleanup_only'])
+                expect(calls).toEqual([])
+            }
+        )
+
+        it('rejects a cleanupOnly retry while reopen has already cleared archive metadata for spawn', async () => {
+            const calls: string[] = []
+            const reopening = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'claude'
+                }
+            })
+            const { app } = createApp(reopening, {
+                archiveSession: async (sessionId: string) => { calls.push(sessionId) }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ expectedGroupLeaderId: null, cleanupOnly: true })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is active; cleanup retry aborted',
+                code: 'session-reopened'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('returns 409 session-archive-in-progress when regrouping conflicts with an in-flight archive', async () => {
+            const session = createSession({
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-1' }
+            })
+            const { app } = createApp(session, {
+                setSessionGroup: () => {
+                    throw new SessionGroupArchiveConflictError()
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/group', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'lead' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session archive is in progress; retry after it finishes',
+                code: 'session-archive-in-progress'
+            })
+        })
+
+        it('returns 409 session-starting when promoting a preallocated peer that has not connected yet', async () => {
+            const session = createSession({
+                active: false,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-1' }
+            })
+            const { app } = createApp(session, {
+                setSessionGroup: () => {
+                    throw new SessionGroupStartingConflictError()
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/group', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'lead' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session is still starting; retry after it connects',
+                code: 'session-starting'
+            })
+        })
+
+        it('rejects a merged-session redirect on POST /sessions/:id/group instead of regrouping another group', async () => {
+            const calls: unknown[] = []
+            const survivor = createSession({
+                id: 'survivor-session',
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'other-leader' }
+            })
+            const { app } = createApp(survivor, {
+                setSessionGroup: (...args) => {
+                    calls.push(args)
+                }
+            })
+
+            const response = await app.request('/api/sessions/stale-merged-id/group', {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    'x-hapi-follow-session-redirects': '1'
+                },
+                body: JSON.stringify({ action: 'lead' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([])
+        })
+
+        it('forwards expectedGroupLeaderId and maps SessionGroupMembershipConflictError to 409 group-membership-changed', async () => {
+            const calls: unknown[] = []
+            const session = createSession({
+                id: 'member-1',
+                active: true,
+                metadata: { path: '/tmp/project', host: 'localhost', flavor: 'claude', groupLeaderId: 'leader-b' }
+            })
+            const { app } = createApp(session, {
+                setSessionGroup: (...args) => {
+                    calls.push(args)
+                    throw new SessionGroupMembershipConflictError()
+                }
+            })
+
+            const response = await app.request('/api/sessions/member-1/group', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'lead', expectedGroupLeaderId: 'leader-a' })
+            })
+
+            expect(response.status).toBe(409)
+            expect(await response.json()).toEqual({
+                error: 'Session group membership changed',
+                code: 'group-membership-changed'
+            })
+            expect(calls).toEqual([['member-1', 'lead', { expectedGroupLeaderId: 'leader-a' }]])
         })
     })
 

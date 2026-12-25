@@ -21,6 +21,7 @@ final class SessionListCoveredRefreshTests: XCTestCase {
         func applySessionEvent(_ event: SyncEvent) {}
         func setPinMode(sessionId: String, mode: SessionPinMode) async throws {}
         func archiveSession(sessionId: String) async throws {}
+        func retryArchiveCleanup(sessionId: String) async throws {}
         func renameSession(sessionId: String, name: String) async throws {}
         func deleteSession(sessionId: String) async throws {}
         func reopenSession(sessionId: String) async throws -> ReopenSessionResponse {

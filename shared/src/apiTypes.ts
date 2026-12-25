@@ -551,6 +551,29 @@ export const RenameSessionRequestSchema = z.object({
 
 export type RenameSessionRequest = z.infer<typeof RenameSessionRequestSchema>
 
+/** `POST /api/sessions/:id/group`: a member leaves its group, or takes it over. */
+export const SessionGroupRequestSchema = z.object({
+    action: z.enum(['leave', 'lead']),
+    /** When present, requires current `metadata.groupLeaderId` to match. */
+    expectedGroupLeaderId: z.string().trim().min(1).optional()
+})
+
+export type SessionGroupRequest = z.infer<typeof SessionGroupRequestSchema>
+
+/** Optional body for `POST /api/sessions/:id/archive` to guard group-driven and cleanup-only archives. */
+export const ArchiveSessionRequestSchema = z.object({
+    /** When present, requires current `metadata.groupLeaderId` to match (`null` = ungrouped/leader). */
+    expectedGroupLeaderId: z.string().min(1).nullable().optional(),
+    /**
+     * When true, requires the target row to remain inactive/archived (or marked
+     * `archiveCleanupUnconfirmed`); rejects reopened/live sessions with 409
+     * `session-reopened` and merged redirects with 409 `group-membership-changed`.
+     */
+    cleanupOnly: z.boolean().optional()
+})
+
+export type ArchiveSessionRequest = z.infer<typeof ArchiveSessionRequestSchema>
+
 export const UpdateSessionSummaryRequestSchema = z.object({
     text: z.string().trim().min(1).max(255),
     titleLocked: z.boolean().optional()

@@ -146,7 +146,10 @@ struct SessionListView: View {
             presenting: dissolveTarget
         ) { prompt in
             Button("Archive", role: .destructive) {
-                model.dissolveGroup(leaderId: prompt.leaderId)
+                model.dissolveGroup(
+                    leaderId: prompt.leaderId,
+                    cleanupOnlySessionIds: prompt.cleanupOnlySessionIds
+                )
             }
             Button("Cancel", role: .cancel) {}
         } message: { prompt in
@@ -553,15 +556,17 @@ struct SessionListView: View {
                 Label("Pin Globally", systemImage: "pin.circle")
             }
         }
-        // The hub archives live sessions only (409 for an inactive one);
-        // inactive history is reopened or deleted instead.
-        if summary.active {
+        // The hub archives live sessions and runner-owned rows with unconfirmed
+        // cleanup; inactive history can still be reopened or deleted.
+        if summary.isArchivable || model.hasUnconfirmedArchive(sessionId: row.id) {
+            let cleanupOnly = !summary.active && !SessionLifecycle.isLive(summary.metadata?.lifecycleState)
             Button(role: .destructive) {
-                model.archiveSession(sessionId: row.id)
+                model.archiveSession(sessionId: row.id, cleanupOnly: cleanupOnly)
             } label: {
                 Label("Archive", systemImage: "archivebox")
             }
-        } else {
+        }
+        if !summary.active {
             Button {
                 model.reopenSession(sessionId: row.id) { sessionId in
                     onOpenSession(sessionId)

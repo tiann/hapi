@@ -253,6 +253,11 @@ function nativeIdDedupKey(field: NativeSessionIdField, machineId: string | null,
     return JSON.stringify([field, machineId, value])
 }
 
+function groupLeaderOf(metadata: unknown): string | undefined {
+    const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
+    return typeof leader === 'string' && leader ? leader : undefined
+}
+
 export class SessionCache {
     private readonly sessions: Map<string, Session> = new Map()
     private readonly lastBroadcastAtBySessionId: Map<string, number> = new Map()
@@ -2077,22 +2082,35 @@ export class SessionCache {
      * `archiveSession` flow still marks the session inactive in cache via
      * `handleSessionEnd`, just without flipping the persisted lifecycle.
      */
-    markSessionArchivedFromHub(sessionId: string, reason: string): void {
+    setArchiveCleanupUnconfirmed(
+        sessionId: string,
+        unconfirmed: boolean,
+        options?: { confirmed?: boolean }
+    ): void {
+        const markConfirmed = !unconfirmed && options?.confirmed === true
         for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
             const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
             if (!session) return
             const current = session.metadata
             if (!current) return
-            if (current.lifecycleState === 'archived') {
+            const alreadyDesired = unconfirmed
+                ? current.archiveCleanupUnconfirmed === true && current.archiveCleanupConfirmed !== true
+                : current.archiveCleanupUnconfirmed !== true
+                    && (!markConfirmed || current.archiveCleanupConfirmed === true)
+            if (alreadyDesired) {
                 return
             }
 
-            const next: Record<string, unknown> = {
-                ...current,
-                lifecycleState: 'archived',
-                lifecycleStateSince: Date.now(),
-                archivedBy: 'hub',
-                archiveReason: reason
+            const next: Record<string, unknown> = { ...current }
+            if (unconfirmed) {
+                next.archiveCleanupUnconfirmed = true
+                delete next.archiveCleanupConfirmed
+            } else {
+                delete next.archiveCleanupUnconfirmed
+                if (markConfirmed) {
+                    next.archiveCleanupConfirmed = true
+                    delete next.pendingResumeArchive
+                }
             }
 
             const result = this.store.sessions.updateSessionMetadata(
@@ -2100,7 +2118,61 @@ export class SessionCache {
                 next,
                 session.metadataVersion,
                 session.namespace,
-                { touchUpdatedAt: false }
+                {
+                    touchUpdatedAt: false,
+                    preservePreallocation: true,
+                    ...(unconfirmed ? {} : { allowClearArchiveCleanupUnconfirmed: true })
+                }
+            )
+
+            if (result.result === 'error') {
+                throw new Error('Failed to update archive cleanup state')
+            }
+
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return
+            }
+
+            this.refreshSession(sessionId)
+        }
+
+        throw new Error('Session was modified concurrently while updating archive cleanup state')
+    }
+
+    markSessionArchivedFromHub(sessionId: string, reason: string): void {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session) return
+            const current = session.metadata
+            if (!current) return
+            if (
+                current.lifecycleState === 'archived'
+                && !current.archiveCleanupUnconfirmed
+                && current.archiveCleanupConfirmed === true
+            ) {
+                return
+            }
+
+            const next: Record<string, unknown> = current.lifecycleState === 'archived'
+                ? { ...current }
+                : {
+                    ...current,
+                    lifecycleState: 'archived',
+                    lifecycleStateSince: Date.now(),
+                    archivedBy: 'hub',
+                    archiveReason: reason
+                }
+            delete next.archiveCleanupUnconfirmed
+            delete next.pendingResumeArchive
+            next.archiveCleanupConfirmed = true
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false, allowClearArchiveCleanupUnconfirmed: true }
             )
 
             if (result.result === 'error') {
@@ -2615,7 +2687,12 @@ export class SessionCache {
      * or `undefined` for other flavors. Throws on version mismatch / store error.
      * No-op when metadata is null (callers should pre-check).
      */
-    async clearSessionArchiveMetadata(sessionId: string): Promise<{ cursorSessionProtocol?: 'acp' | 'stream-json' }> {
+    async clearSessionArchiveMetadata(
+        sessionId: string,
+        options?: {
+            pendingResumeArchive?: NonNullable<Session['metadata']>['pendingResumeArchive']
+        }
+    ): Promise<{ cursorSessionProtocol?: 'acp' | 'stream-json' }> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch. The reopen
         // flow runs this on every archived-session resume — a stale snapshot
         // here used to forever-409 the only reopen affordance.
@@ -2634,6 +2711,13 @@ export class SessionCache {
             delete next.lifecycleState
             delete next.archivedBy
             delete next.archiveReason
+            delete next.archiveCleanupUnconfirmed
+            delete next.archiveCleanupConfirmed
+            if (options?.pendingResumeArchive) {
+                next.pendingResumeArchive = options.pendingResumeArchive
+            } else {
+                delete next.pendingResumeArchive
+            }
             next.lifecycleStateSince = Date.now()
 
             let cursorSessionProtocol: 'acp' | 'stream-json' | undefined
@@ -2654,7 +2738,7 @@ export class SessionCache {
                 session.metadataVersion,
                 session.namespace,
                 // #1911 M1: store rejects un-archive unless hub reopen opts in.
-                { touchUpdatedAt: false, allowUnarchive: true }
+                { touchUpdatedAt: false, allowUnarchive: true, allowClearArchiveCleanupUnconfirmed: true }
             )
 
             if (result.result === 'error') {
@@ -2691,6 +2775,8 @@ export class SessionCache {
             archivedBy?: string
             archiveReason?: string
             lifecycleStateSince?: number
+            archiveCleanupUnconfirmed?: boolean
+            archiveCleanupConfirmed?: boolean
         }
     ): Promise<void> {
         // tiann/hapi#919: retry-with-refresh on version-mismatch. This is the
@@ -2724,13 +2810,27 @@ export class SessionCache {
             } else {
                 delete next.lifecycleStateSince
             }
+            if (snapshot.archiveCleanupUnconfirmed !== undefined) {
+                next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
+            } else {
+                delete next.archiveCleanupUnconfirmed
+            }
+            if (snapshot.archiveCleanupConfirmed !== undefined) {
+                next.archiveCleanupConfirmed = snapshot.archiveCleanupConfirmed
+            } else {
+                delete next.archiveCleanupConfirmed
+            }
+            delete next.pendingResumeArchive
 
             const result = this.store.sessions.updateSessionMetadata(
                 sessionId,
                 next,
                 session.metadataVersion,
                 session.namespace,
-                { touchUpdatedAt: false }
+                {
+                    touchUpdatedAt: false,
+                    allowClearArchiveCleanupUnconfirmed: snapshot.archiveCleanupUnconfirmed !== true
+                }
             )
 
             if (result.result === 'error') {
@@ -2746,6 +2846,33 @@ export class SessionCache {
         }
 
         throw new Error('Session was modified concurrently during reopen rollback')
+    }
+
+    clearPendingResumeArchive(sessionId: string): void {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session?.metadata?.pendingResumeArchive) return
+
+            const next: Record<string, unknown> = { ...session.metadata }
+            delete next.pendingResumeArchive
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false, preservePreallocation: true }
+            )
+
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return
+            }
+            if (result.result === 'error') {
+                return
+            }
+            this.refreshSession(sessionId)
+        }
     }
 
     async deleteSession(sessionId: string): Promise<void> {
@@ -4174,10 +4301,7 @@ export class SessionCache {
      */
     private transferGroupMembership(oldSessionId: string, newSessionId: string, namespace: string): string[] {
         const refreshedSessionIds: string[] = []
-        const leaderOf = (metadata: unknown): string | undefined => {
-            const leader = (metadata as { groupLeaderId?: unknown } | null)?.groupLeaderId
-            return typeof leader === 'string' && leader ? leader : undefined
-        }
+        const leaderOf = groupLeaderOf
         const stored = (sessionId: string) => this.store.sessions.getSessionByNamespace(sessionId, namespace)
         const oldLeader = leaderOf(stored(oldSessionId)?.metadata)
         let newLeader = leaderOf(stored(newSessionId)?.metadata)
@@ -4200,6 +4324,31 @@ export class SessionCache {
             }
         }
         return refreshedSessionIds
+    }
+
+    /**
+     * Regroup from a client. Membership is display only, so nothing is archived.
+     * `leave`: a member becomes an ordinary session.
+     * `lead`: a member takes over its group, as when a merge replaces the
+     * leader with one of its members; the old leader and the other members
+     * join it. Groups stay two levels.
+     */
+    setSessionGroup(
+        sessionId: string,
+        action: 'leave' | 'lead',
+        options?: {
+            expectedGroupLeaderId?: string
+            beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+        }
+    ): void {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session) {
+            throw new Error('Session not found')
+        }
+        const changed = this.store.sessions.setSessionGroup(sessionId, action, session.namespace, options)
+        for (const id of changed) {
+            this.refreshSession(id)
+        }
     }
 
     private setGroupLeader(sessionId: string, groupLeaderId: string | null, namespace: string): void {

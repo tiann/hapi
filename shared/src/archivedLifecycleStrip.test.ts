@@ -18,6 +18,15 @@ describe('archived lifecycle strip (#2839)', () => {
             { path: '/p', lifecycleState: 'running' },
             {},
         )).toEqual({ path: '/p', lifecycleState: 'running' })
+        // archiveCleanupUnconfirmed is hub-owned even when lifecycleState is running or absent.
+        expect(stripIncomingArchivedLifecycle(
+            { path: '/p', lifecycleState: 'running', archiveCleanupUnconfirmed: true },
+            { path: '/p' },
+        )).toEqual({ path: '/p', lifecycleState: 'running' })
+        expect(stripIncomingArchivedLifecycle(
+            { path: '/p', lifecycleState: 'running', archiveCleanupUnconfirmed: false },
+            { path: '/p', archiveCleanupUnconfirmed: true },
+        )).toEqual({ path: '/p', lifecycleState: 'running', archiveCleanupUnconfirmed: true })
     })
 
     it('withoutArchivedLifecycleFields drops archive keys', () => {

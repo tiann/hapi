@@ -144,6 +144,8 @@ final class HubSession {
         sessionStore.onScratchlistInvalidation = { sessionId in
             scratchlist.handleInvalidation(sessionId: sessionId)
         }
+        let dissolveStore = SessionGroupDissolveStore.shared(scope: "\(hubUrl):\(readNamespace ?? "default")")
+        sessionStore.bindDissolveStore(dissolveStore)
         self.visibility = VisibilityReporter(setVisibility: { subscriptionId, visibility in
             try await api.setVisibility(subscriptionId: subscriptionId, visibility: visibility)
         })

@@ -286,6 +286,8 @@ export const MetadataSchema = z.object({
             lifecycleStateSince: z.number().optional(),
             archivedBy: z.string().optional(),
             archiveReason: z.string().optional(),
+            archiveCleanupUnconfirmed: z.boolean().optional(),
+            archiveCleanupConfirmed: z.boolean().optional(),
         }).optional(),
     }).optional(),
     ptyResumeAttempt: z.object({
@@ -299,6 +301,8 @@ export const MetadataSchema = z.object({
             lifecycleStateSince: z.number().optional(),
             archivedBy: z.string().optional(),
             archiveReason: z.string().optional(),
+            archiveCleanupUnconfirmed: z.boolean().optional(),
+            archiveCleanupConfirmed: z.boolean().optional(),
         }).optional(),
     }).optional(),
     tools: z.array(z.string()).optional(),
@@ -337,6 +341,31 @@ export const MetadataSchema = z.object({
     }).nullable().optional(),
     archivedBy: z.string().optional(),
     archiveReason: z.string().optional(),
+    // Hub-owned: set before killing a runner-backed session during archive and
+    // cleared only once the Runner confirms process exit (or on reopen). Keeps
+    // unconfirmed archive cleanup visible across tabs, reloads, crashes, and devices.
+    archiveCleanupUnconfirmed: z.boolean().optional(),
+    // Hub-owned: set once archive cleanup is confirmed for this archive and
+    // cleared on reopen or a fresh archive attempt so stale duplicate retries
+    // return `alreadyArchived` instead of recreating pending cleanup.
+    archiveCleanupConfirmed: z.boolean().optional(),
+    // Hub-owned: persisted atomically when clearing archive metadata before
+    // spawning a non-Pi/non-PTY resume. Cleared once the child attaches, or
+    // reconciled with the Runner to restore `archiveSnapshot` if no child ever
+    // starts after an ambiguous spawn timeout.
+    pendingResumeArchive: z.object({
+        attemptId: z.string().optional(),
+        machineId: z.string(),
+        startedAt: z.number(),
+        archiveSnapshot: z.object({
+            lifecycleState: z.string().optional(),
+            lifecycleStateSince: z.number().optional(),
+            archivedBy: z.string().optional(),
+            archiveReason: z.string().optional(),
+            archiveCleanupUnconfirmed: z.boolean().optional(),
+            archiveCleanupConfirmed: z.boolean().optional(),
+        }),
+    }).optional(),
     // Set only after a completed fresh-session clear. The source row remains
     // archived; web clients use this durable link to follow the replacement.
     supersededBySessionId: z.string().optional(),

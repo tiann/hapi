@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { existsSync, mkdtempSync, rmSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -893,6 +894,50 @@ describe('ApiMachineClient SpawnHappySession handler', () => {
                 errorMessage: 'Path is not a Git repository',
                 ...expectedExtra,
             })
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('forwards resumeAttemptId on SpawnHappySession and handles CheckResumeAttempt RPC', async () => {
+        const machine = makeMachine('machine-resume-attempt')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        const spawnSession = vi.fn(async () => ({
+            type: 'success' as const,
+            sessionId: 'session-reopened',
+        }))
+        const checkResumeAttempt = vi.fn(async () => 'never_started' as const)
+
+        client.setRPCHandlers({
+            spawnSession,
+            stopSession: vi.fn(async () => 'stopped' as const),
+            checkResumeAttempt,
+            requestShutdown: vi.fn(),
+        })
+
+        try {
+            const spawnResult = await callSpawnHappySession(client, machine.id, {
+                directory: workspaceRoot,
+                agent: 'claude',
+                existingSessionId: 'session-1',
+                resumeAttemptId: 'attempt-abc',
+            })
+            expect(spawnResult).toEqual({ type: 'success', sessionId: 'session-reopened' })
+            expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+                existingSessionId: 'session-1',
+                resumeAttemptId: 'attempt-abc',
+            }))
+
+            const handlers = (client as unknown as {
+                rpcHandlerManager: {
+                    handlers: Map<string, (params: unknown) => Promise<unknown>>
+                }
+            }).rpcHandlerManager.handlers
+            const checkHandler = handlers.get(`${machine.id}:${RPC_METHODS.CheckResumeAttempt}`)
+            expect(checkHandler).toBeDefined()
+            const checkResult = await checkHandler!({ attemptId: 'attempt-abc', sessionId: 'session-1' })
+            expect(checkResult).toEqual({ status: 'never_started' })
+            expect(checkResumeAttempt).toHaveBeenCalledWith('attempt-abc', 'session-1')
         } finally {
             client.shutdown()
         }

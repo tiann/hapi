@@ -22,6 +22,7 @@ import {
     setSessionPinMode,
     type SessionPinMode,
     setSessionBlockedAck,
+    setSessionGroup,
     setSessionLastNotify,
     setSessionTeamState,
     setSessionTodos,
@@ -82,6 +83,7 @@ export class SessionStore {
             allowUnarchive?: boolean
             allowTitleUpdate?: boolean
             preservePreallocation?: boolean
+            allowClearArchiveCleanupUnconfirmed?: boolean
             titleLocked?: boolean
             inheritTitleLockFrom?: string
         }
@@ -187,6 +189,18 @@ export class SessionStore {
 
     setSessionPinMode(id: string, mode: SessionPinMode, namespace: string): boolean {
         return setSessionPinMode(this.db, id, mode, namespace)
+    }
+
+    setSessionGroup(
+        id: string,
+        action: 'leave' | 'lead',
+        namespace: string,
+        options?: {
+            expectedGroupLeaderId?: string
+            beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+        }
+    ): string[] {
+        return setSessionGroup(this.db, id, action, namespace, options)
     }
 
     touchSessionUpdatedAt(id: string, updatedAt: number, namespace: string): boolean {

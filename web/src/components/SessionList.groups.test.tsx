@@ -5,6 +5,7 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList } from './SessionList'
+import { hasUnconfirmedArchive } from './DissolveGroupDialog'
 
 const PROJECT_PATH = '/work/proj'
 
@@ -349,15 +350,15 @@ describe('SessionList dissolve group', () => {
 
     function renderWithApi(
         sessions: SessionSummary[],
-        archiveSession: (id: string) => Promise<void>,
+        archiveSession: (id: string, options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => Promise<void>,
         // What the hub lists when the leader's turn comes. By default, the
         // sessions whose archive succeeded read as archived.
         getSessionsOverride?: () => Promise<{ sessions: SessionSummary[] }>
     ) {
         const done = new Set<string>()
         const requestArchive = archiveSession
-        archiveSession = async (id) => {
-            await requestArchive(id)
+        archiveSession = async (id, options) => {
+            await requestArchive(id, options)
             done.add(id)
         }
         const getSessions = getSessionsOverride
@@ -568,7 +569,7 @@ describe('SessionList dissolve group', () => {
             if (id === 'leader') throw new Error('cleanup not confirmed')
         })
         await confirmDissolve()
-        expect(JSON.parse(localStorage.getItem('hapi.dissolve-unconfirmed.v1:test')!)).toEqual({ leader: ['leader'] })
+        expect(hasUnconfirmedArchive('test', 'leader')).toBe(true)
 
         // The whole group now reads as archived, yet the leader is still owed a retry.
         view.unmount()
@@ -626,6 +627,148 @@ describe('SessionList dissolve group', () => {
 
         openLeaderMenu()
         expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+    })
+
+    it('keeps dissolve on an archived leader carrying hub archiveCleanupUnconfirmed after reload when members are archived', async () => {
+        const [leader, ...members] = groupSessions()
+        const archivedUnconfirmedLeader: SessionSummary = {
+            ...archived(leader!),
+            metadata: {
+                ...archived(leader!).metadata!,
+                archiveCleanupUnconfirmed: true,
+            },
+        }
+        const archivedMembers = members.map(archived)
+        const archiveCalls: Array<[string, { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean } | undefined]> = []
+        renderWithApi(
+            [archivedUnconfirmedLeader, ...archivedMembers],
+            async (id, opts) => { archiveCalls.push([id, opts]) },
+            async () => ({ sessions: [archivedUnconfirmedLeader, ...archivedMembers] }),
+        )
+
+        // A folder of archived sessions starts folded.
+        fireEvent.click(screen.getByTitle(PROJECT_PATH))
+        openLeaderMenu()
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Dissolve group' }))
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Archive' }))
+
+        await vi.waitFor(() => {
+            expect(archiveCalls).toEqual([
+                ['leader', { expectedGroupLeaderId: null, cleanupOnly: true }],
+            ])
+        })
+    })
+
+    it('drops Tab A local dissolve retry once Tab B confirms cleanup and updated session summaries arrive', async () => {
+        const [leader, memberA, memberB] = groupSessions()
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+        const api = {
+            archiveSession: vi.fn(async (id: string) => {
+                if (id === 'member-a') throw new Error('Runner unavailable')
+            }),
+            getSessions: vi.fn(async () => ({ sessions: [leader!, memberA!, memberB!] })),
+            getReadStateScope: () => 'test-tab-sync',
+        } as never
+
+        const view = render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[leader!, memberA!, memberB!]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        await confirmDissolve()
+        expect(hasUnconfirmedArchive('test-tab-sync', 'member-a')).toBe(true)
+
+        // Open the leader menu while member-a is still pending cleanup in Tab A (members read as archived).
+        const archivedUnconfirmedMemberA: SessionSummary = {
+            ...archived(memberA!),
+            metadataVersion: (memberA!.metadataVersion ?? 0) + 1,
+            metadata: {
+                ...archived(memberA!).metadata!,
+            },
+        }
+        const archivedMemberB: SessionSummary = {
+            ...archived(memberB!),
+            metadataVersion: (memberB!.metadataVersion ?? 0) + 1,
+        }
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[leader!, archivedUnconfirmedMemberA, archivedMemberB]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        openLeaderMenu()
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Dissolve group' })).toBeInTheDocument()
+
+        // While the leader menu stays open, Tab B completes cleanup for member-a;
+        // SSE/refetch delivers confirmed cleanup to Tab A and the open menu removes Dissolve group.
+        const confirmedMemberA: SessionSummary = {
+            ...archived(memberA!),
+            metadataVersion: (memberA!.metadataVersion ?? 0) + 2,
+            metadata: {
+                ...archived(memberA!).metadata!,
+                archiveCleanupConfirmed: true,
+            },
+        }
+        const confirmedMemberB: SessionSummary = {
+            ...archived(memberB!),
+            metadataVersion: (memberB!.metadataVersion ?? 0) + 1,
+            metadata: {
+                ...archived(memberB!).metadata!,
+                archiveCleanupConfirmed: true,
+            },
+        }
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[leader!, confirmedMemberA, confirmedMemberB]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        await vi.waitFor(() => expect(hasUnconfirmedArchive('test-tab-sync', 'member-a')).toBe(false))
+        expect(screen.getByRole('menu')).toBeInTheDocument()
+        await vi.waitFor(() => {
+            expect(screen.queryByRole('menuitem', { name: 'Dissolve group' })).not.toBeInTheDocument()
+        })
     })
 
     it('offers nothing to dissolve once the whole group is archived', () => {

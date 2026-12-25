@@ -248,4 +248,38 @@ describe('reconcileDelayedListSession', () => {
         const result = reconcileDelayedListSession(prior, delayed)
         expect(result.thinking).toBe(false)
     })
+
+    it('preserves newer metadata and metadataVersion when a delayed list GET arrives after leaving a group', () => {
+        const prior = makeSummary({
+            id: 'member-1',
+            metadata: { path: '/work/app', name: 'Member' },
+            metadataVersion: 3
+        })
+        const delayed = makeSummary({
+            id: 'member-1',
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' },
+            metadataVersion: 2
+        })
+
+        const result = reconcileDelayedListSession(prior, delayed)
+        expect(result.metadata?.groupLeaderId).toBeUndefined()
+        expect(result.metadataVersion).toBe(3)
+    })
+
+    it('accepts incoming metadata when its metadataVersion is newer', () => {
+        const prior = makeSummary({
+            id: 'member-1',
+            metadata: { path: '/work/app', name: 'Member', groupLeaderId: 'leader-1' },
+            metadataVersion: 2
+        })
+        const incoming = makeSummary({
+            id: 'member-1',
+            metadata: { path: '/work/app', name: 'Member' },
+            metadataVersion: 3
+        })
+
+        const result = reconcileDelayedListSession(prior, incoming)
+        expect(result.metadata?.groupLeaderId).toBeUndefined()
+        expect(result.metadataVersion).toBe(3)
+    })
 })

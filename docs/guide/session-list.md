@@ -76,6 +76,15 @@ A session that spawns other sessions with [`spawn_peer`](./peer-sessions.md#sess
 - Opening a member opens its list. A member you pinned globally stays in the pinned section.
 - If the leader is deleted, or hidden by the **Show** setting, its members appear as ordinary rows.
 
+### Leaving or taking over a group
+
+Grouping only changes how the list is laid out, so a member can change groups without being archived. Open a member's action menu:
+
+- **Leave group** makes it an ordinary session. It moves to its own project folder, and the rest of the group stays with the leader.
+- **Make group leader** hands the group to this member: the old leader and the other members are listed under it. Use it when a session replaces the leader, for example after you moved the leader's work to a new session. HAPI does the same on its own when a resume or merge replaces the leader with one of its members.
+
+Sessions the new leader spawns join its group. Nothing is stopped or archived either way.
+
 ### Dissolving a group
 
 When a group's work is done, open the leader's action menu (right-click, or long-press on touch screens) and choose **Dissolve group**. The action stays available even when every member is pinned or filtered out. This archives every running member and then the leader. If a member cannot be archived, the leader is left running so it can still collect that member's reply; dissolve again once the member has stopped. The same applies when the leader spawned another member, or a member was reopened, while the group was being dissolved. A session whose archive was not confirmed keeps **Dissolve group** available, even after it shows as archived and after a reload, until a retry succeeds. Nothing is deleted: the archived sessions stay grouped and searchable, and they appear under **Sort and filter → Show → Archived**.

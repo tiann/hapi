@@ -191,6 +191,11 @@ export function reconcileDelayedListSession(
     const priorNotifyAt = prior?.notifyUpdatedAt ?? 0
     const keepPriorNotify = prior !== undefined
         && priorNotifyAt > (incoming.notifyUpdatedAt ?? 0)
+    // Metadata moves on `metadataVersion`, a persisted monotonic counter
+    // (e.g. regrouping or rename via SSE). A delayed list GET captured before
+    // a regroup must not restore an older `groupLeaderId`.
+    const keepPriorMetadata = prior !== undefined
+        && (prior.metadataVersion ?? 0) > (incoming.metadataVersion ?? 0)
     // Pending requests move on `agentStateVersion`, which advances when a
     // prompt is ANSWERED even though the notify revision may not. Governing
     // them by the notify revision let a stale snapshot restore an answered
@@ -292,6 +297,12 @@ export function reconcileDelayedListSession(
                 thinkingConfirmed: prior.thinkingConfirmed,
                 thinkingAt: prior.thinkingAt,
                 thinkingRevision: priorThinkingRevision
+            }
+            : {}),
+        ...(keepPriorMetadata && prior !== undefined
+            ? {
+                metadata: prior.metadata,
+                metadataVersion: prior.metadataVersion
             }
             : {}),
         // The pending-request fields are part of the same blocker picture:

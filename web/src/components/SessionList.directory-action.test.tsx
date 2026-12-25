@@ -7,6 +7,7 @@ import type { SessionSummary } from '@/types/api'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider } from '@/lib/toast-context'
 import { markSessionSeen, markSessionUnread } from '@/lib/sessionLastSeen'
+import { hasUnconfirmedArchive } from './DissolveGroupDialog'
 import { SessionList, SessionListSearch } from './SessionList'
 
 
@@ -169,6 +170,154 @@ describe('SessionList directory action', () => {
         await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(2))
         expect(archiveSession).toHaveBeenCalledWith('live')
         expect(archiveSession).toHaveBeenCalledWith('stale')
+    })
+
+    it('skips rows merged out of the project while Archive all confirmation is open and keeps cleanupOnly on reopened cleanup rows', async () => {
+        const archiveSession = vi.fn(async () => {})
+        const api = { archiveSession } as unknown as ApiClient
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+        const liveRow = makeSession({
+            id: 'merged-live',
+            active: true,
+            updatedAt: 3,
+            metadata: { path: '/work/proj', machineId: 'machine-1', name: 'Live', flavor: 'codex', lifecycleState: 'running' }
+        })
+        const cleanupRow = makeSession({
+            id: 'cleanup-row',
+            active: false,
+            updatedAt: 2,
+            metadata: {
+                path: '/work/proj',
+                machineId: 'machine-1',
+                name: 'Cleanup',
+                flavor: 'codex',
+                lifecycleState: 'archived',
+                archiveCleanupUnconfirmed: true
+            }
+        })
+        const reopenedCleanupRow = makeSession({
+            id: 'cleanup-row',
+            active: true,
+            updatedAt: 4,
+            metadata: {
+                path: '/work/proj',
+                machineId: 'machine-1',
+                name: 'Cleanup',
+                flavor: 'codex',
+                lifecycleState: 'running'
+            }
+        })
+        const otherProjectReplacement = makeSession({
+            id: 'replacement-other',
+            active: true,
+            updatedAt: 5,
+            metadata: { path: '/work/other', machineId: 'machine-1', name: 'Replacement', flavor: 'codex', lifecycleState: 'running' }
+        })
+
+        const view = render(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[liveRow, cleanupRow]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.contextMenu(screen.getByTitle('/work/proj'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
+        expect(screen.getByText('Archive 2 sessions in "proj"?')).toBeInTheDocument()
+
+        // While the confirmation dialog stays open, merged-live disappears from this project
+        // (merged into another project) and cleanup-row reopens in place.
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionList
+                            sessions={[reopenedCleanupRow, otherProjectReplacement]}
+                            selectedSessionId={null}
+                            onSelect={vi.fn()}
+                            onNewSession={vi.fn()}
+                            onRefresh={vi.fn()}
+                            isLoading={false}
+                            renderHeader={false}
+                            api={api}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+        await waitFor(() => expect(archiveSession).toHaveBeenCalledTimes(1))
+        expect(archiveSession).toHaveBeenCalledWith('cleanup-row', {
+            expectedGroupLeaderId: null,
+            cleanupOnly: true
+        })
+        expect(archiveSession).not.toHaveBeenCalledWith('merged-live', expect.anything())
+        expect(archiveSession).not.toHaveBeenCalledWith('merged-live')
+    })
+
+    it('clears a pre-existing browser cleanup retry when Project Archive all completes cleanup', async () => {
+        const legacyKey = 'hapi.dissolve-unconfirmed.v1:scope-bulk'
+        localStorage.setItem(legacyKey, JSON.stringify({ leader: ['cleanup-row'] }))
+        try {
+            const archiveSession = vi.fn(async () => {})
+            const api = {
+                archiveSession,
+                getReadStateScope: () => 'scope-bulk'
+            } as unknown as ApiClient
+            const cleanupRow = makeSession({
+                id: 'cleanup-row',
+                active: false,
+                updatedAt: 2,
+                metadata: {
+                    path: '/work/proj',
+                    machineId: 'machine-1',
+                    name: 'Cleanup',
+                    flavor: 'codex',
+                    lifecycleState: 'archived',
+                    archiveCleanupUnconfirmed: true
+                }
+            })
+
+            renderWithProviders(
+                <SessionList
+                    sessions={[cleanupRow]}
+                    selectedSessionId={null}
+                    onSelect={vi.fn()}
+                    onNewSession={vi.fn()}
+                    onRefresh={vi.fn()}
+                    isLoading={false}
+                    renderHeader={false}
+                    api={api}
+                />
+            )
+
+            expect(hasUnconfirmedArchive('scope-bulk', 'cleanup-row')).toBe(true)
+            fireEvent.contextMenu(screen.getByTitle('/work/proj'))
+            fireEvent.click(screen.getByRole('menuitem', { name: 'Archive all' }))
+            fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+            await waitFor(() => expect(archiveSession).toHaveBeenCalledWith('cleanup-row', {
+                expectedGroupLeaderId: null,
+                cleanupOnly: true
+            }))
+            await waitFor(() => expect(hasUnconfirmedArchive('scope-bulk', 'cleanup-row')).toBe(false))
+            expect(JSON.parse(localStorage.getItem(legacyKey) ?? '{}')).toEqual({})
+        } finally {
+            localStorage.removeItem(legacyKey)
+        }
     })
 
     it('opens the project menu from the keyboard with Shift+F10', () => {

@@ -14,11 +14,13 @@ import {
     ForkPreviewRequestSchema,
     BranchConversationRequestSchema,
     ImplementCodexPlanRequestSchema,
+    ArchiveSessionRequestSchema,
     InitChunkedUploadRequestSchema,
     getPermissionModesForFlavor,
     isLiveLifecycleState,
     isPermissionModeAllowedForFlavor,
     RenameSessionRequestSchema,
+    SessionGroupRequestSchema,
     resolveMaxUploadBytes,
     SetSessionPinnedRequestSchema,
     ResumeSessionRequestSchema,
@@ -51,7 +53,8 @@ import type { SlashCommand } from '@hapi/protocol/apiTypes'
 import { Hono, type Context } from 'hono'
 import { getConfiguration } from '../../configuration'
 import { bodyLimit } from 'hono/body-limit'
-import type { SyncEngine, Session } from '../../sync/syncEngine'
+import { SessionGroupMembershipConflictError, SessionGroupStartingConflictError } from '../../store/sessions'
+import { SessionGroupArchiveConflictError, type SyncEngine, type Session } from '../../sync/syncEngine'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'
@@ -1231,23 +1234,134 @@ export function createSessionsRoutes(
             return engine
         }
 
+        const rawBody = await c.req.text()
+        let body: unknown = {}
+        if (rawBody.trim()) {
+            try {
+                body = JSON.parse(rawBody)
+            } catch {
+                return c.json({ error: 'Invalid JSON body' }, 400)
+            }
+        }
+        const parsed = ArchiveSessionRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        const rawId = c.req.param('id') ?? ''
         const sessionResult = requireSessionFromParam(c, engine)
         if (sessionResult instanceof Response) {
             return sessionResult
         }
 
-        const lifecycleState = sessionResult.session.metadata?.lifecycleState
-        const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
-            || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+        // A merged-away session may redirect to a surviving root or peer in
+        // another group or project; bind every archive request strictly to the
+        // original session ID so bulk and guarded archives never stop a
+        // replacement session.
+        if (sessionResult.sessionId !== rawId) {
+            if (parsed.data.expectedGroupLeaderId !== undefined || parsed.data.cleanupOnly === true) {
+                return c.json({
+                    error: 'Session group membership changed',
+                    code: 'group-membership-changed'
+                }, 409)
+            }
+            return c.json({
+                error: 'Session replaced',
+                code: 'session-replaced'
+            }, 409)
+        }
+
+        if (parsed.data.expectedGroupLeaderId !== undefined) {
+            const rawLeader = sessionResult.session.metadata?.groupLeaderId
+            const currentLeader = typeof rawLeader === 'string' && rawLeader.trim().length > 0
+                ? rawLeader.trim()
+                : null
+            if (currentLeader !== parsed.data.expectedGroupLeaderId) {
+                return c.json({
+                    error: 'Session group membership changed',
+                    code: 'group-membership-changed'
+                }, 409)
+            }
+        }
+
+        let session = sessionResult.session
+        if (
+            !session.active
+            && !isLiveLifecycleState(session.metadata?.lifecycleState)
+            && session.metadata?.pendingResumeArchive
+        ) {
+            const reconciled = await engine.reconcilePendingResumeArchive(
+                sessionResult.sessionId,
+                c.get('namespace'),
+                { mode: 'cleanup_only' }
+            )
+            if (reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+                const cleanupError = new ArchiveCleanupError(reconciled)
+                return c.json({ error: cleanupError.message, code: cleanupError.code }, cleanupError.status)
+            }
+            if (reconciled === 'in_flight' || reconciled === 'running') {
+                if (parsed.data.cleanupOnly === true) {
+                    return c.json({
+                        error: 'Session reopen is in progress; cleanup retry aborted',
+                        code: 'session-reopened'
+                    }, 409)
+                }
+                const cleanupError = new ArchiveCleanupError('unconfirmed')
+                return c.json({ error: cleanupError.message, code: cleanupError.code }, cleanupError.status)
+            }
+            session = engine.getSessionByNamespace(sessionResult.sessionId, c.get('namespace')) ?? session
+            if (parsed.data.expectedGroupLeaderId !== undefined) {
+                const refreshedLeader = session.metadata?.groupLeaderId
+                const currentLeader = typeof refreshedLeader === 'string' && refreshedLeader.trim().length > 0
+                    ? refreshedLeader.trim()
+                    : null
+                if (currentLeader !== parsed.data.expectedGroupLeaderId) {
+                    return c.json({
+                        error: 'Session group membership changed',
+                        code: 'group-membership-changed'
+                    }, 409)
+                }
+            }
+        }
+
+        const lifecycleState = session.metadata?.lifecycleState
+        const archiveCleanupUnconfirmed = session.metadata?.archiveCleanupUnconfirmed === true
+        const archiveCleanupConfirmed = session.metadata?.archiveCleanupConfirmed === true
+        const codexResumePending = Boolean(session.metadata?.codexResumePending)
+        if (parsed.data.cleanupOnly === true) {
+            // A standalone cleanup retry must never stop a session that was
+            // reopened in place (active, live lifecycle, or archive metadata
+            // already cleared for spawn).
+            if (
+                session.active
+                || isLiveLifecycleState(lifecycleState)
+                || (!archiveCleanupUnconfirmed && lifecycleState !== 'archived')
+            ) {
+                return c.json({
+                    error: 'Session is active; cleanup retry aborted',
+                    code: 'session-reopened'
+                }, 409)
+            }
+        }
+        const runnerOwned = session.metadata?.startedBy === 'runner'
+            || session.metadata?.startedFromRunner === true
+        if (
+            !session.active
+            && !isLiveLifecycleState(lifecycleState)
+            && lifecycleState === 'archived'
+            && !archiveCleanupUnconfirmed
+            && !codexResumePending
+            && (!runnerOwned || archiveCleanupConfirmed)
+        ) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
-            && !(runnerOwned && lifecycleState === 'archived')) {
+        if (!session.active && !isLiveLifecycleState(lifecycleState)
+            && !(runnerOwned && lifecycleState === 'archived')
+            && !archiveCleanupUnconfirmed) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
 
@@ -1813,6 +1927,53 @@ export function createSessionsRoutes(
                 return c.json({ error: message }, 409)
             }
             return c.json({ error: message }, 500)
+        }
+    })
+
+    // A member leaves its group, or takes it over. Display only: nothing is archived.
+    app.post('/sessions/:id/group', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+        const rawId = c.req.param('id') ?? ''
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+        // A merged-away peer may redirect to a surviving row in a different
+        // group; reject redirected targets instead of mutating another group.
+        if (sessionResult.sessionId !== rawId) {
+            return c.json(
+                { error: 'Session group membership changed', code: 'group-membership-changed' },
+                409
+            )
+        }
+        const parsed = SessionGroupRequestSchema.safeParse(await c.req.json().catch(() => null))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body: action must be leave or lead' }, 400)
+        }
+        try {
+            engine.setSessionGroup(
+                sessionResult.sessionId,
+                parsed.data.action,
+                parsed.data.expectedGroupLeaderId !== undefined
+                    ? { expectedGroupLeaderId: parsed.data.expectedGroupLeaderId }
+                    : undefined
+            )
+            return c.json({ ok: true })
+        } catch (error) {
+            if (error instanceof SessionGroupMembershipConflictError) {
+                return c.json({ error: error.message, code: 'group-membership-changed' }, 409)
+            }
+            if (error instanceof SessionGroupArchiveConflictError) {
+                return c.json({ error: error.message, code: 'session-archive-in-progress' }, 409)
+            }
+            if (error instanceof SessionGroupStartingConflictError) {
+                return c.json({ error: error.message, code: 'session-starting' }, 409)
+            }
+            const message = error instanceof Error ? error.message : 'Failed to change the session group'
+            return c.json({ error: message }, message === 'Session is not in a group' ? 409 : 500)
         }
     })
 
