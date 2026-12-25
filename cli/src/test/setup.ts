@@ -37,3 +37,6 @@ if (config.stubClaudePath) process.env.HAPI_CLAUDE_PATH = config.stubClaudePath
 process.env.HAPI_RUNNER_HTTP_TIMEOUT ??= '60000'
 // Keep heartbeat short so the version-mismatch test doesn't need to wait 60s
 process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL ??= '30000'
+
+// Tests that count agy launches must not depend on this machine's agy login.
+process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true'
