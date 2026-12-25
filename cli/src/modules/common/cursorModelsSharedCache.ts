@@ -30,11 +30,13 @@ function hasUsableModelId(entry: unknown): boolean {
 
 function filterCliSkusToAvailableFamilies(
     skus: readonly { modelId: string; name?: string }[],
-    availableModels: readonly { modelId: string }[] | undefined
+    availableModels: readonly { modelId: string }[] | undefined,
+    extraFamilyBases: readonly string[] = []
 ): { modelId: string; name?: string }[] {
-    const bases = (availableModels ?? [])
-        .map((entry) => cursorModelBaseId(entry.modelId))
-        .filter((base) => base.length > 0);
+    const bases = [
+        ...(availableModels ?? []).map((entry) => cursorModelBaseId(entry.modelId)),
+        ...extraFamilyBases
+    ].filter((base) => base.length > 0);
     return skus.filter((entry) => {
         const skuBase = cursorCliSkuBaseId(entry.modelId);
         return bases.some((base) => cursorModelBaseMatches(skuBase, base));
@@ -110,6 +112,15 @@ export type WriteSharedCursorModelsCacheOptions = {
     expectedRevision?: number;
     /** Used when a legacy envelope has no capture timestamp. */
     expectedAvailableModelIds?: string;
+    /**
+     * Family bases to trust alongside `response.availableModels` when
+     * filtering `cliModelSkus` to available families. A live --list-models
+     * probe can discover a family the cached catalog's own availableModels
+     * does not have yet (Cursor added it after capture); without this, the
+     * write-time filter below would silently strip that family's SKU right
+     * back out even though the in-memory enriched response just kept it.
+     */
+    extraFamilyBases?: readonly string[];
 };
 
 export type SharedCursorModelsCacheEnvelope = {
@@ -336,10 +347,28 @@ function invokedOfficialCursorPowerShellLauncher(shimPath: string): string | nul
     return real;
 }
 
-function officialWindowsCursorPayload(installRoot: string): string | null {
-    // Official cursor-agent.ps1 prefers node.exe + index.js beside the
-    // launcher, then the newest versions\ folder.
-    return cursorPayloadIndex(installRoot) ?? findCursorVersionsPayload(installRoot) ?? null;
+/**
+ * Official cursor-agent.ps1 prefers node.exe + index.js beside the launcher,
+ * then the newest versions\ folder. A versions-ONLY launcher (no sibling
+ * Test-Path branch in its text at all) never reaches a sibling check at
+ * runtime, so a stale sibling node.exe/index.js left on disk from an earlier
+ * install layout must not be consulted — only look it up when the verified
+ * launcher text actually has a sibling branch to fall from.
+ *
+ * The versions lookup stays unconditional here rather than gated the same
+ * way. ACCEPTED RESIDUAL (declined on #1753): a sibling-ONLY launcher with a
+ * stale versions\ folder left on disk has the mirror-image exposure this
+ * comment used to wave away as universally "safe" — it is not; it is a
+ * pre-existing directory-listing read this diff does not introduce or
+ * widen, and the existing sibling-only regression test already pins the
+ * fallback behavior, so narrowing it here is out of scope for this change.
+ */
+function officialWindowsCursorPayload(
+    installRoot: string,
+    modes: { sibling: boolean },
+): string | null {
+    const sibling = modes.sibling ? cursorPayloadIndex(installRoot) : null;
+    return sibling ?? findCursorVersionsPayload(installRoot) ?? null;
 }
 
 function stripPowerShellComments(text: string): string {
@@ -393,7 +422,18 @@ function officialWindowsPowerShellPayload(ps1Path: string): string | null {
     if (!siblingLaunch && !versionsLaunch) {
         return null;
     }
-    return officialWindowsCursorPayload(dirname(realpathSync(ps1Path)));
+    // KNOWN GAP (tiann/hapi#3074, declined on #1753)
+    // This verifies the launcher's text matches the sibling/versions pattern
+    // shapes, not that the line PowerShell's call operator actually invokes
+    // uses them -- a launcher whose real invocation runs a hardcoded,
+    // unrelated path can still pass these checks. Two adversarial cold
+    // reviews independently found that closing this by pattern-matching more
+    // of the script's text keeps opening as many new gaps as it closes;
+    // closing it properly needs either real PowerShell AST parsing or a
+    // whole-statement whitelist built from the actual official launcher
+    // text, neither of which is available here. Declined rather than
+    // chasing a fourth round of the same shape of gap; tracked in #3074.
+    return officialWindowsCursorPayload(dirname(realpathSync(ps1Path)), { sibling: siblingLaunch });
 }
 
 function resolveCursorIdentityTarget(resolved: string): string | null {
@@ -794,7 +834,8 @@ export function writeSharedCursorModelsCache(
             // earlier additions unless the lock unions them first.
             const liveSkus = filterCliSkusToAvailableFamilies(
                 response.cliModelSkus ?? [],
-                response.availableModels
+                response.availableModels,
+                options.extraFamilyBases
             );
             let responseToWrite: CursorModelsResponse = liveSkus.length > 0
                 ? { ...response, cliModelSkus: liveSkus }
@@ -805,7 +846,8 @@ export function writeSharedCursorModelsCache(
                         existing.response.cliModelSkus,
                         response.cliModelSkus
                     ),
-                    existing.response.availableModels
+                    existing.response.availableModels,
+                    options.extraFamilyBases
                 );
                 responseToWrite = mergedSkus.length > 0
                     ? { ...response, cliModelSkus: mergedSkus }

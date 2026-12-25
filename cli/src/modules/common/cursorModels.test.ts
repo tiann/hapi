@@ -58,6 +58,7 @@ import {
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests,
     _setCursorCatalogCaptureCapturedAtForTests,
+    _setOnBeforeSharedCursorModelsCacheRenameForTests,
     _setOnSharedCursorModelsCacheReadForTests
 } from './cursorModelsSharedCache';
 import {
@@ -130,6 +131,7 @@ afterEach(() => {
     spawnMock.mockReset()
     acpProbeMock.runCursorAcpModelProbe.mockReset()
     _setOnSharedCursorModelsCacheReadForTests(null)
+    _setOnBeforeSharedCursorModelsCacheRenameForTests(null)
 })
 
 describe('buildCursorModelsSeedPayload', () => {
@@ -159,6 +161,10 @@ describe('buildCursorModelsSeedPayload', () => {
     })
 
     test('drops SKUs whose family is absent from the new ACP snapshot', () => {
+        // This drop is only correct for a genuinely retired family. A family
+        // the live probe discovered (not yet in any ACP snapshot) is dropped
+        // here the exact same way -- tracked as tiann/hapi#3107, not fixed
+        // by this test's assertion.
         writeSharedCursorModelsCache({
             success: true,
             availableModels: [
@@ -527,6 +533,121 @@ describe('listCursorModels', () => {
         ]);
     });
 
+    test('keeps a family the live probe discovers that the ACP snapshot does not have yet', async () => {
+        // Cursor added grok-5 after this catalog was captured -- the ACP
+        // snapshot's own wires only know about gpt-5.5. A live probe (same
+        // resolved executable, idle enrichment, never the spawn path)
+        // confirms grok-5 is available right now; that must not be dropped
+        // just because the stale ACP wires never heard of it.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: []
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        // The picker response alone is not the claim: spawn preflight reads
+        // only the persisted on-disk envelope (getCachedCursorModelIds), not
+        // this in-memory response. If the write path drops the family right
+        // back out, the picker would offer a model spawn still rejects.
+        expect(checkSpawnModel('cursor', 'grok-5')).toEqual({ ok: true });
+        // An existing-family variant is the control: it already persisted
+        // before this fix, so it proves the harness is live either way.
+        expect(checkSpawnModel('cursor', 'gpt-5.5')).toEqual({ ok: true });
+    });
+
+    test('drops a variant-shaped SKU for a newly discovered family when the catalog is not parameterized', async () => {
+        // Bare-only, non-parameterized catalogs keep base rows only -- that
+        // rule applies to a live-discovered family's variant SKUs exactly
+        // the same way it already applies to the ACP snapshot's own
+        // families (response.parameterized is not set here). The bare
+        // "grok-5" row is still kept unconditionally; only the "-high"
+        // variant, which the ACP apply path cannot express, is dropped.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: []
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\ngrok-5-high - Grok 5 High\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        expect(result.cliModelSkus?.map((row) => row.modelId)).not.toContain('grok-5-high');
+    });
+
+    test('keeps a variant-only discovered family on a parameterized catalog', async () => {
+        // The probe's only row for grok-5 here is the "-high" variant --
+        // there is no bare "grok-5" line at all. liveDiscoveredBases must be
+        // computed with the CLI-slug base id (which strips "-high"), not the
+        // ACP wire base id (which only strips "[...]" and would leave this
+        // slug untouched); otherwise the live-discovered base never matches
+        // its own SKU and a parameterized catalog's variant is dropped even
+        // though the apply path can express it.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [],
+            parameterized: true
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5-high - Grok 5 High\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high');
+    });
+
     test('keeps idle-discovered SKUs after the ACP lease becomes active', async () => {
         writeSharedCursorModelsCache({
             success: true,
@@ -772,6 +893,34 @@ describe('listCursorModels', () => {
             { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }
         ]);
         expect(result.cliModelSkus?.some((row) => row.modelId === 'composer-2.5-fast')).toBe(true);
+    });
+
+    test('keeps a runner-discovered model available to spawn preflight when the best-effort disk write fails', async () => {
+        // Simulate the write silently failing (disk full, permissions) after
+        // discovery already succeeded -- writeSharedCursorModelsCache swallows
+        // the throw internally, same as a real failure would.
+        _setOnBeforeSharedCursorModelsCacheRenameForTests(() => {
+            throw new Error('simulated disk write failure');
+        });
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=false]'
+        });
+
+        await listCursorModels();
+
+        // The write really did fail -- otherwise this would not be testing
+        // the in-memory fallback at all.
+        expect(readSharedCursorModelsCache()).toBeNull();
+        expect(checkSpawnModel('cursor', 'gpt-5.6')).toEqual({ ok: true });
+        // An empty/unknown catalog is also never rejecting (see
+        // spawnModelPreflight's own doc comment), so the first assertion
+        // alone would pass even without the in-memory fallback. Only a
+        // non-empty, trusted catalog rejects an id that was never
+        // discovered -- that's what proves the fallback populated it rather
+        // than preflight just going dormant on an empty list.
+        expect(checkSpawnModel('cursor', 'never-discovered-at-all').ok).toBe(false);
     });
 
     test('passes the resolved Cursor profile into the CLI list-models probe', async () => {

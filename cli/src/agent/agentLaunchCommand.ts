@@ -116,6 +116,20 @@ function isWin32DriveRelative(entry: string): boolean {
 }
 
 /**
+ * Windows PATH entries may be individually quoted to protect a directory
+ * with spaces (`"C:\Program Files\Cursor"`). Shared by {@link executableCandidates}
+ * and {@link absolutizePathEntries} so a qualified entry agrees between
+ * Cursor's own binary lookup and its spawned children's helper lookup — a
+ * quote left in place before qualifying produces a path with literal quote
+ * characters embedded in it, which cannot exist on disk.
+ */
+function unquoteWin32PathEntry(entry: string): string {
+    return entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"')
+        ? entry.slice(1, -1)
+        : entry
+}
+
+/**
  * Qualify one win32 PATH/command directory against `baseCwd` — the single
  * rule shared by {@link executableCandidates} (where Cursor's own binary is
  * found) and {@link absolutizePathEntries} (where its spawned children's
@@ -181,7 +195,7 @@ export function executableCandidates(
         .split(pathDelimiter)
         .filter(Boolean)
         .flatMap((directory) => {
-            const qualified = isWindows ? qualifyWin32PathDirectory(directory, cwd) : directory
+            const qualified = isWindows ? qualifyWin32PathDirectory(unquoteWin32PathEntry(directory), cwd) : directory
             return extensions.map((extension) => pathApi.join(qualified, command + extension))
         })
 }
@@ -219,9 +233,10 @@ export function resolveExecutable(
 /**
  * Rewrite relative and empty PATH entries against the trusted resolve
  * directory so a launcher's helper lookup cannot reach the session workspace.
- * The win32 branch shares {@link qualifyWin32PathDirectory} with
- * {@link executableCandidates} so Cursor's own binary and its helpers agree
- * on where a drive-relative entry resolves.
+ * The win32 branch shares {@link qualifyWin32PathDirectory} and
+ * {@link unquoteWin32PathEntry} with {@link executableCandidates} so Cursor's
+ * own binary and its helpers agree on where a drive-relative or quoted entry
+ * resolves.
  */
 export function absolutizePathEntries(
     pathValue: string,
@@ -235,8 +250,8 @@ export function absolutizePathEntries(
         .split(pathDelimiter)
         .map((rawEntry) => {
             if (!rawEntry) return trustedCwd
-            const quoted = isWin32 && rawEntry.length >= 2 && rawEntry.startsWith('"') && rawEntry.endsWith('"')
-            const entry = quoted ? rawEntry.slice(1, -1) : rawEntry
+            const entry = isWin32 ? unquoteWin32PathEntry(rawEntry) : rawEntry
+            const quoted = entry !== rawEntry
             if (!entry) return trustedCwd
             const resolved = isWin32
                 ? qualifyWin32PathDirectory(entry, trustedCwd)

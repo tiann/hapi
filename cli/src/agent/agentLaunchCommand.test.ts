@@ -122,6 +122,31 @@ describe('drive-relative win32 PATH entry consistency', () => {
     })
 })
 
+describe('quoted win32 PATH entry consistency', () => {
+    it('qualifies a quoted win32 PATH entry containing a space the same way for binary resolution and the child PATH rewrite', () => {
+        // Regression: absolutizePathEntries strips surrounding quotes before
+        // qualifying a PATH entry (so a re-quoted result round-trips), but
+        // executableCandidates passed the raw, still-quoted entry straight
+        // into qualifyWin32PathDirectory. A quoted install directory with
+        // spaces produced a path with literal quote characters embedded in
+        // it there -- invalid, so Cursor installed only in that directory
+        // was reported as not found before even attempting to launch it.
+        const trustedCwd = 'C:\\trusted'
+        const quotedEntry = '"C:\\Program Files\\Cursor"'
+
+        const viaExecutableCandidates = executableCandidates('cursor-agent', {
+            platform: 'win32',
+            pathValue: quotedEntry,
+            pathExt: '.EXE',
+            cwd: trustedCwd,
+        })
+        const viaAbsolutizePathEntries = absolutizePathEntries(quotedEntry, trustedCwd, 'win32')
+
+        expect(viaExecutableCandidates).toEqual(['C:\\Program Files\\Cursor\\cursor-agent.EXE'])
+        expect(viaAbsolutizePathEntries).toBe('"C:\\Program Files\\Cursor"')
+    })
+})
+
 describe('cursorSpawnEnv', () => {
     it('disables Windows cwd executable lookup for .cmd/.bat launchers only', () => {
         const env = { PATH: 'C:\\Windows\\System32' }
