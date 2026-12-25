@@ -243,14 +243,25 @@ export type LogFileInfo = {
 };
 
 /**
- * List runner log files in descending modification time order.
+ * List runner log files in descending modification time order, with the log
+ * recorded in the runner state (if it still exists) first.
  * Returns up to `limit` entries; empty array if none.
  */
 export async function listRunnerLogFiles(limit: number = 50): Promise<LogFileInfo[]> {
+  const count = Math.max(0, limit);
+
   try {
     const logsDir = configuration.logsDir;
     if (!existsSync(logsDir)) {
       return [];
+    }
+
+    // The path persisted by the runner always comes first. When it is all the
+    // caller asked for, skip the scan: nothing prunes the logs directory, so
+    // it can hold a very large number of files.
+    const persisted = await readPersistedRunnerLog();
+    if (persisted && count <= 1) {
+      return [persisted].slice(0, count);
     }
 
     const logs = readdirSync(logsDir)
@@ -262,36 +273,29 @@ export async function listRunnerLogFiles(limit: number = 50): Promise<LogFileInf
       })
       .sort((a, b) => b.modified.getTime() - a.modified.getTime());
 
-    // Prefer the path persisted by the runner if present (return 0th element if present)
-    try {
-      const state = await readRunnerState();
-
-      if (!state) {
-        return logs;
-      }
-
-      if (state.runnerLogPath && existsSync(state.runnerLogPath)) {
-        const stats = statSync(state.runnerLogPath);
-        const persisted: LogFileInfo = {
-          file: basename(state.runnerLogPath),
-          path: state.runnerLogPath,
-          modified: stats.mtime
-        };
-        const idx = logs.findIndex(l => l.path === persisted.path);
-        if (idx >= 0) {
-          const [found] = logs.splice(idx, 1);
-          logs.unshift(found);
-        } else {
-          logs.unshift(persisted);
-        }
-      }
-    } catch {
-      // Ignore errors reading runner state; fall back to directory listing
+    if (!persisted) {
+      return logs.slice(0, count);
     }
 
-    return logs.slice(0, Math.max(0, limit));
+    return [persisted, ...logs.filter(log => log.path !== persisted.path)].slice(0, count);
   } catch {
     return [];
+  }
+}
+
+/**
+ * The log file recorded in the runner state, or null if there is none on disk.
+ */
+async function readPersistedRunnerLog(): Promise<LogFileInfo | null> {
+  try {
+    const path = (await readRunnerState())?.runnerLogPath;
+    if (!path || !existsSync(path)) {
+      return null;
+    }
+    return { file: basename(path), path, modified: statSync(path).mtime };
+  } catch {
+    // Ignore errors reading runner state; fall back to directory listing
+    return null;
   }
 }
 
