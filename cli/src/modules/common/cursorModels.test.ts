@@ -160,11 +160,11 @@ describe('buildCursorModelsSeedPayload', () => {
         ])
     })
 
-    test('drops SKUs whose family is absent from the new ACP snapshot', () => {
+    test('drops SKUs whose family is absent from the new ACP snapshot and not in persisted live-discovery bases', () => {
         // This drop is only correct for a genuinely retired family. A family
-        // the live probe discovered (not yet in any ACP snapshot) is dropped
-        // here the exact same way -- tracked as tiann/hapi#3107, not fixed
-        // by this test's assertion.
+        // the live probe discovered earlier is NOT dropped the same way --
+        // see 'keeps a live-discovered family across a reseed' below
+        // (tiann/hapi#3107) -- because it is passed as extraFamilyBases here.
         writeSharedCursorModelsCache({
             success: true,
             availableModels: [
@@ -187,6 +187,38 @@ describe('buildCursorModelsSeedPayload', () => {
         )
 
         expect(seeded.cliModelSkus?.map((row) => row.modelId)).toEqual(['composer-2.5'])
+    })
+
+    test('keeps a live-discovered family across a reseed that does not mention it (tiann/hapi#3107)', () => {
+        // Cycle 1: a live probe confirmed grok-5 and it got persisted,
+        // tracked in the envelope's own liveDiscoveredFamilyBases -- this
+        // mirrors what writeSharedCursorModelsCache does during normal
+        // enrichment, exercised directly here to isolate the seed path.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { extraFamilyBases: ['grok-5'] })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        // Cycle 2: a fresh ACP session reseeds. Its own snapshot has never
+        // heard of grok-5 -- the same shape as a genuinely retired family --
+        // but the persisted liveDiscoveredFamilyBases distinguishes it.
+        const sharedEnvelope = readSharedCursorModelsCacheEnvelope()
+        const seeded = buildCursorModelsSeedPayload(
+            {
+                availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+            },
+            sharedEnvelope?.response ?? null,
+            sharedEnvelope?.liveDiscoveredFamilyBases ?? []
+        )
+        expect(seeded.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+
+        seedCursorModelsCache(seeded, undefined, sharedEnvelope?.liveDiscoveredFamilyBases ?? [])
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+        expect(checkSpawnModel('cursor', 'grok-5')).toEqual({ ok: true })
     })
 })
 
@@ -689,6 +721,32 @@ describe('listCursorModels', () => {
         expect(spawnMock).toHaveBeenCalledTimes(1);
     });
 
+    test('does not erase a previously confirmed live-discovered family on an ACP-active catalog read', async () => {
+        // grok-5 has no ACP wire at all -- it was confirmed only by an
+        // earlier live probe, under the same executable this read will
+        // re-resolve. ACP being active means THIS read skips the probe
+        // (isAgentAcpTransportActive is true throughout this test), so it
+        // supplies no fresh family bases of its own.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { extraFamilyBases: ['grok-5'] })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        await listCursorModels()
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+        expect(checkSpawnModel('cursor', 'grok-5')).toEqual({ ok: true })
+    });
+
     test('does not let SKU enrichment overwrite a newer catalog published during the probe', async () => {
         writeSharedCursorModelsCache({
             success: true,
@@ -782,6 +840,63 @@ describe('listCursorModels', () => {
         ]);
     });
 
+    test('does not attach a family discovered under one Cursor profile to a catalog replaced by another profile', async () => {
+        // First write uses the real resolved identity/profile so it passes
+        // isEnvelopeTrusted naturally and listCursorModels takes the
+        // enrichment-of-trusted-envelope path below.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        })
+        const ownIdentity = getResolvedCursorExecutableIdentity()
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        // Same executable, DIFFERENT profile replaces the
+                        // catalog mid-probe -- simulates another HAPI
+                        // process with its own CURSOR_CONFIG_DIR sharing
+                        // this cache file.
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                            currentModelId: 'composer-2.5[fast=false]'
+                        }, {
+                            capture: {
+                                capturedAt: Date.now() + 60_000,
+                                cursorExecutable: ownIdentity,
+                                cursorProfile: '/some/other/profile/.cursor'
+                            }
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+        // The identity gate must also apply to what gets PERSISTED as
+        // provenance, not just the immediate in-memory response -- otherwise
+        // grok-5 would come back on the very next write or enrichment cycle
+        // even though it was correctly excluded from this one's response.
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases ?? []).not.toContain('grok-5')
+    });
+
     test('does not let SKU enrichment restore currentModelId from the same capture', async () => {
         writeSharedCursorModelsCache({
             success: true,
@@ -863,6 +978,91 @@ describe('listCursorModels', () => {
         }
     });
 
+    test('keeps a family discovered by a warm picker request available to an immediate spawn', async () => {
+        // First call establishes a warm in-memory cache that matches a
+        // trusted disk envelope exactly (same identity, same model ids) --
+        // the condition the warm-read branch requires. The second call
+        // reuses that warm state but the CLI probe now reports a brand-new
+        // family; grok-5 is bare (no variant suffix) so the parameterized
+        // gate does not apply.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        });
+        spawnMock.mockImplementationOnce(() => ({
+            stdout: { on: vi.fn() },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        spawnMock.mockImplementationOnce(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const warmResult = await listCursorModels();
+
+        expect(warmResult.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        expect(checkSpawnModel('cursor', 'grok-5')).toEqual({ ok: true });
+    });
+
+    test('does not widen a fresh ACP probe response with a family live-discovered under a different profile', async () => {
+        // Disk currently holds a DIFFERENT profile's envelope (another HAPI
+        // process, a different CURSOR_CONFIG_DIR sharing this cache file)
+        // with grok-5 confirmed under ITS OWN identity. The real environment
+        // identity here is this describe block's installFakeCursorAgent
+        // fixture, which does not match, so this read is untrusted
+        // (isEnvelopeTrusted fails on the profile string) and listCursorModels
+        // falls through to a fresh ACP probe -- the enrichment seed read
+        // must not treat the foreign envelope's liveDiscoveredFamilyBases as
+        // if it belonged to THIS probe's own executable+profile.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            capture: {
+                capturedAt: Date.now(),
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: '/some/other/profile/.cursor'
+            },
+            extraFamilyBases: ['grok-5']
+        })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+    });
+
     test('prefers ACP wire probe over CLI slug probe when cache is empty', async () => {
         acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
             success: true,
@@ -921,6 +1121,49 @@ describe('listCursorModels', () => {
         // discovered -- that's what proves the fallback populated it rather
         // than preflight just going dormant on an empty list.
         expect(checkSpawnModel('cursor', 'never-discovered-at-all').ok).toBe(false);
+    });
+
+    test('keeps a newer in-memory discovery available to spawn preflight when disk still trusts an older capture', async () => {
+        // The disk envelope stays trusted (same identity, fresh age) even
+        // after the next write fails -- it is just stale, not untrusted.
+        // Preflight must not only ever fall back to in-memory evidence when
+        // disk has NO trusted envelope at all; a model this process just
+        // confirmed, that a still-valid but older disk envelope never saw,
+        // needs the same treatment. A pre-existing trusted envelope routes
+        // listCursorModels straight into enrichment of that envelope (no
+        // fresh ACP probe at all), so the new family has to come from the
+        // CLI slug probe, bare (no variant suffix, no parameterized gate).
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        _setOnBeforeSharedCursorModelsCacheRenameForTests(() => {
+            throw new Error('simulated disk write failure')
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        await listCursorModels()
+
+        // The write really did fail -- disk still has no record of grok-5.
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+        expect(checkSpawnModel('cursor', 'grok-5').ok).toBe(true)
     });
 
     test('passes the resolved Cursor profile into the CLI list-models probe', async () => {

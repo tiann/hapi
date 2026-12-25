@@ -29,7 +29,8 @@ import {
     snapshotLiveCatalogCapture,
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests,
-    type CursorCatalogCapture
+    type CursorCatalogCapture,
+    type CursorExecutableIdentity
 } from './cursorModelsSharedCache';
 import {
     cursorCliSkuBaseId,
@@ -50,23 +51,24 @@ export function buildCursorModelsSeedPayload(
         cliModelSkus?: readonly CursorModelSummary[];
         parameterized?: boolean;
     },
-    shared?: CursorModelsResponse | null
+    shared?: CursorModelsResponse | null,
+    /**
+     * Family bases a live probe confirmed in an earlier cycle (tiann/hapi#3107),
+     * persisted on the shared envelope under the same executable+profile.
+     * This function runs on every new ACP session resync with no probe of
+     * its own, so without this a family the ACP snapshot doesn't carry yet
+     * is indistinguishable from one that was genuinely retired -- both are
+     * just absent from `snapshot.availableModels`.
+     */
+    extraFamilyBases: readonly string[] = []
 ): ListCursorModelsResponse {
-    // KNOWN GAP (tiann/hapi#3107, declined on #1753)
-    // No extraBases here means a family the live probe discovered (and that
-    // the disk-write fix elsewhere in this PR persists via
-    // extraFamilyBases/liveDiscoveredBases) gets dropped by this filter on
-    // the very next ACP session resync, the same way a genuinely retired
-    // family does -- this function has no on-disk provenance to tell those
-    // two cases apart. Declined here because closing it needs a schema
-    // change (persisting which SKUs were live-discovered), not a local
-    // patch; tracked in #3107.
     const cliModelSkus = filterCliSkusForWireBases(
         mergeCliModelSkus(
             snapshot.cliModelSkus ?? [],
             shared?.cliModelSkus ?? []
         ),
-        snapshot.availableModels
+        snapshot.availableModels,
+        extraFamilyBases
     );
     return {
         success: true,
@@ -187,7 +189,20 @@ type EnrichedCliSkusResult = {
 };
 
 async function enrichCursorModelsWithCliSkus(
-    response: ListCursorModelsResponse
+    response: ListCursorModelsResponse,
+    /**
+     * The executable+profile this `response` actually belongs to. Gates the
+     * persisted liveDiscoveredFamilyBases read below: two Cursor profiles
+     * (another HAPI process, a different CURSOR_CONFIG_DIR) can share this
+     * cache file, and the disk envelope at read time can belong to either
+     * one. Without this check, a family confirmed only for a DIFFERENT
+     * install would widen this response's own wire bases and leak a
+     * cliModelSku for a family this response's Cursor install does not
+     * actually have -- the same cross-profile contamination the
+     * merge-on-replace branch below guards against, reached from this
+     * function's own disk read instead.
+     */
+    expectedIdentity: { cursorExecutable: CursorExecutableIdentity | null; cursorProfile: string | null } | null
 ): Promise<EnrichedCliSkusResult> {
     const wires = (response.availableModels ?? []).filter((entry) => isCursorAcpCatalogModelId(entry.modelId));
     if (wires.length === 0) {
@@ -205,14 +220,32 @@ async function enrichCursorModelsWithCliSkus(
     // positive evidence from the same resolved executable, not a stale
     // source -- unlike shared.cliModelSkus above, which could be left over
     // from an earlier capture.
-    let liveDiscoveredBases: string[] = [];
+    //
+    // A cycle that skips the probe below (ACP active) or whose probe fails
+    // has no fresh evidence of its own, but a family an EARLIER cycle
+    // already confirmed is not retroactively wrong just because this cycle
+    // didn't re-check -- so this starts from whatever is already persisted
+    // on disk (which the write path keeps accumulating under the same
+    // executable+profile) rather than only this cycle's own discovery. Only
+    // when the persisted envelope's own identity matches this response's --
+    // see expectedIdentity above.
+    const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
+    const sharedEnvelopeMatchesThisResponse = Boolean(
+        expectedIdentity
+        && sharedEnvelope
+        && executableIdentitiesMatch(sharedEnvelope.cursorExecutable, expectedIdentity.cursorExecutable)
+        && (sharedEnvelope.cursorProfile ?? null) === (expectedIdentity.cursorProfile ?? null)
+    );
+    let liveDiscoveredBases: string[] = sharedEnvelopeMatchesThisResponse
+        ? [...(sharedEnvelope?.liveDiscoveredFamilyBases ?? [])]
+        : [];
 
     // Never spawn `agent --list-models` while an ACP session holds the CLI lock.
     if (!isAgentAcpTransportActive()) {
         try {
             const probe = await runCursorModelProbe();
             candidates.push(...(probe.availableModels ?? []));
-            liveDiscoveredBases = (probe.availableModels ?? [])
+            const probedBases = (probe.availableModels ?? [])
                 // probe.availableModels are CLI --list-models slugs
                 // (gpt-5.5-high), not ACP wire ids; cursorCliSkuBaseId
                 // strips the effort/speed suffix, cursorModelBaseId does
@@ -220,6 +253,7 @@ async function enrichCursorModelsWithCliSkus(
                 // (no bare row) would otherwise never match its own SKUs.
                 .map((entry) => cursorCliSkuBaseId(entry.modelId))
                 .filter((base) => base.length > 0 && !wires.some((wire) => cursorModelBaseMatches(cursorModelBaseId(wire.modelId), base)));
+            liveDiscoveredBases = [...new Set([...liveDiscoveredBases, ...probedBases])];
         } catch {
             // Keep partial candidates from shared cache.
         }
@@ -442,17 +476,37 @@ async function applyInMemoryCache(
         : null,
     capture?: CursorCatalogCapture
 ): Promise<ListCursorModelsResponse> {
-    const { response: enriched, liveDiscoveredBases } = await enrichCursorModelsWithCliSkus(response);
+    const expectedIdentity = persist === 'enrichment'
+        ? (sourceEnvelope
+            ? { cursorExecutable: sourceEnvelope.cursorExecutable, cursorProfile: sourceEnvelope.cursorProfile }
+            : null)
+        : {
+            cursorExecutable: capture?.cursorExecutable ?? getResolvedCursorExecutableIdentity(),
+            cursorProfile: capture?.cursorProfile ?? getCursorCatalogProfileDir()
+        };
+    const { response: enriched, liveDiscoveredBases } = await enrichCursorModelsWithCliSkus(response, expectedIdentity);
     if ((enriched.availableModels?.length ?? 0) > 0) {
         if (persist === 'enrichment' && sourceEnvelope) {
             const current = readSharedCursorModelsCacheEnvelope();
             if (current && catalogSnapshotWasReplaced(sourceEnvelope, current)) {
                 // A newer live snapshot landed while SKU enrichment was in flight.
-                // Keep those rows and merge only the SKUs we discovered.
+                // Keep those rows and merge only the SKUs we discovered -- but
+                // only when the replacement is still the SAME executable and
+                // profile this probe ran under. A different profile sharing
+                // this cache (another HAPI process, a different
+                // CURSOR_CONFIG_DIR) replacing it mid-probe means `enriched`
+                // describes a DIFFERENT install than `current` now does;
+                // attributing this probe's discoveries to that replacement
+                // would let a spawn under the OTHER profile pass preflight
+                // for a family its own Cursor handshake would reject.
+                const sourceMatchesReplacementIdentity = executableIdentitiesMatch(sourceEnvelope.cursorExecutable, current.cursorExecutable)
+                    && (sourceEnvelope.cursorProfile ?? null) === (current.cursorProfile ?? null);
                 const merged = attachCliSkusToResponse(
                     current.response,
-                    mergeCliModelSkus(current.response.cliModelSkus ?? [], enriched.cliModelSkus ?? []),
-                    liveDiscoveredBases
+                    sourceMatchesReplacementIdentity
+                        ? mergeCliModelSkus(current.response.cliModelSkus ?? [], enriched.cliModelSkus ?? [])
+                        : (current.response.cliModelSkus ?? []),
+                    sourceMatchesReplacementIdentity ? liveDiscoveredBases : []
                 );
                 cache.expiresAt = Date.now() + CACHE_TTL_MS;
                 cache.response = merged;
@@ -464,7 +518,7 @@ async function applyInMemoryCache(
                     expectedCapturedAt: current.capturedAt,
                     expectedRevision: current.revision ?? 0,
                     expectedAvailableModelIds: catalogAvailableModelIds(current.response),
-                    extraFamilyBases: liveDiscoveredBases
+                    extraFamilyBases: sourceMatchesReplacementIdentity ? liveDiscoveredBases : []
                 });
                 rememberInMemoryCacheEnvelope();
                 return merged;
@@ -575,6 +629,31 @@ function isEnvelopeTrusted(
  * all for that cycle and a model the runner already confirmed is available
  * still reaches the same late handshake failure preflight exists to avoid.
  */
+/**
+ * `captureCapturedAt` -- the capture's OWN `capturedAt` (always a definite
+ * number), not the legacy `cache.capturedAt` bookkeeping field. That field
+ * only gets set when this process's envelope-sync has actually succeeded at
+ * least once (rememberInMemoryCacheEnvelope re-reads disk after every write
+ * attempt); a process whose very first disk sync never landed would have it
+ * stay `undefined` forever, silently disabling this staleness check for
+ * exactly the case it exists to catch.
+ */
+function cacheSupersededByEnvelope(
+    envelope: ReturnType<typeof readSharedCursorModelsCacheEnvelope>,
+    captureCapturedAt: number
+): boolean {
+    if (!envelope) {
+        return false;
+    }
+    if (typeof envelope.revision === 'number' && typeof cache.revision === 'number') {
+        return envelope.revision > cache.revision;
+    }
+    if (typeof envelope.capturedAt === 'number') {
+        return envelope.capturedAt > captureCapturedAt;
+    }
+    return false;
+}
+
 function isCaptureTrusted(capture: CursorCatalogCapture, cwd?: string): boolean {
     const ageMs = Math.max(0, Date.now() - capture.capturedAt);
     if (ageMs > CACHED_CATALOG_MAX_AGE_MS) {
@@ -731,7 +810,13 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
         if (!inMemoryCacheMatchesEnvelope(sharedEnvelope)) {
             return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
         }
-        return (await enrichCursorModelsWithCliSkus(cache.response)).response;
+        // A warm picker request still runs the enrichment probe below (ACP
+        // is not active on this branch) and can discover a new family -- go
+        // through the same capture-preserving write applyInMemoryCache does
+        // for the cold path, so an immediate spawn sees it too. Returning
+        // enrichCursorModelsWithCliSkus's bare response here handed the
+        // discovery to this one caller and let it evaporate everywhere else.
+        return applyInMemoryCache(cache.response, 'enrichment', sharedEnvelope);
     }
 
     if (sharedEnvelope && envelopeTrusted) {
@@ -820,10 +905,26 @@ export function getCachedCursorModelIds(cwd?: string): string[] {
         // In-memory rows can belong to an earlier capture. Once a fresh disk
         // catalog is trusted, only that snapshot may reject or allow a spawn.
         sources.push(envelope.response.availableModels, envelope.response.cliModelSkus);
-    } else if (cache.capture && isCaptureTrusted(cache.capture, cwd)) {
-        // No trusted disk catalog, but this process's own discovery still is:
-        // the best-effort write that should have persisted it can fail (disk
-        // full, permissions) without that discovery becoming stale or wrong.
+    }
+    // Independent of the disk envelope's own trust, not an else: a trusted
+    // disk envelope can still be STALE relative to this process's own more
+    // recent discovery -- e.g. an enrichment write that confirmed a new
+    // family failed to persist, so the disk envelope (same identity, just
+    // older) still passes its own trust checks while never having seen the
+    // family this process already confirmed. This only ever adds ids, so a
+    // disk source that is also trusted is unaffected by unioning this in --
+    // UNLESS a disk write this process never saw has since superseded what
+    // cache last synced to (rememberInMemoryCacheEnvelope re-reads disk
+    // after every write attempt, success or failure, so cache.revision only
+    // tracks "the disk state as of this process's last write", not "the
+    // current disk state"). Without this check, a directly-written fresh
+    // catalog that dropped a retired family would not actually drop it: the
+    // stale in-memory rows would keep getting unioned back in forever.
+    if (
+        cache.capture
+        && isCaptureTrusted(cache.capture, cwd)
+        && !cacheSupersededByEnvelope(envelope, cache.capture.capturedAt)
+    ) {
         sources.push(cache.response.availableModels, cache.response.cliModelSkus);
     }
 
@@ -843,10 +944,11 @@ function catalogAvailableModelIds(response: ListCursorModelsResponse): string {
 
 export function seedCursorModelsCache(
     response: ListCursorModelsResponse,
-    capture?: CursorCatalogCapture
+    capture?: CursorCatalogCapture,
+    extraFamilyBases: readonly string[] = []
 ): void {
     if ((response.availableModels?.length ?? 0) > 0) {
-        writeSharedCursorModelsCache(response, capture ? { capture } : {});
+        writeSharedCursorModelsCache(response, capture ? { capture, extraFamilyBases } : { extraFamilyBases });
     }
     const sourceEnvelope = readSharedCursorModelsCacheEnvelope();
     // An older session's live write is skipped when a newer capture is already
