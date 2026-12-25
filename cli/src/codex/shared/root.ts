@@ -597,7 +597,7 @@ export class SharedCodexRoot {
     }
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
-        this.reconnecting = true;
+        this.reconnecting = true; this.projection?.freezeLiveText();
         this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
@@ -1004,6 +1004,7 @@ export class SharedCodexRoot {
             await this.client.disconnect();
             if (this.host.attached) { await this.work.catch(() => {}); await Promise.allSettled([...this.controls]); }
             await this.notifications; await this.queue?.flush(); this.bridge?.server.stop();
+            this.projection?.storeUnfinishedText();
             if (archived) this.session.updateMetadata(metadata => ({ ...metadata, lifecycleState: 'archived', lifecycleStateSince: Date.now() }));
             // Inactive is resumable; uploads referenced by pending input must survive.
             this.session.sendSessionDeath(undefined, { preserveUploads: !archived });

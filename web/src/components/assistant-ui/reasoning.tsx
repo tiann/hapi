@@ -5,6 +5,7 @@ import {
     type ReasoningMessagePartComponent,
 } from '@assistant-ui/react'
 import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
+import { getPanelOpen, wasShownLive } from '@/lib/live-text-store'
 import { cn } from '@/lib/utils'
 import { consumeCodeWrapScroll } from '@/lib/code-wrap-scroll'
 import { useReasoningCollapse } from '@/hooks/useReasoningCollapse'
@@ -49,7 +50,8 @@ function ShimmerDot() {
     )
 }
 
-export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
+export const Reasoning: ReasoningMessagePartComponent = (props) => {
+    const { text, status } = props
     const previousTextRef = useRef(text)
     const runStartedWithRunningRef = useRef(status.type === 'running')
     const hasTextChangedDuringRunRef = useRef(false)
@@ -68,6 +70,7 @@ export const Reasoning: ReasoningMessagePartComponent = ({ text, status }) => {
     }
     const smooth = status.type === 'running'
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
+        && !wasShownLive((props as { sourceMessageId?: string }).sourceMessageId)
 
     previousTextRef.current = text
 
@@ -95,26 +98,41 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
     startIndex = 0,
     endIndex,
 }) => {
-    const { reasoningCollapsed } = useReasoningCollapse()
-    const [isOpen, setIsOpen] = useState(() => !reasoningCollapsed)
-    const scrollRef = useRef<HTMLDivElement | null>(null)
-    const followLatestRef = useRef(true)
-    const pointerActiveRef = useRef(false)
-    const pointerCleanupRef = useRef<(() => void) | null>(null)
-    const followSyncFrameRef = useRef<number | null>(null)
-
     const isStreaming = useAuiState((state) => {
         const parts = state.message.parts.slice(startIndex, endIndex === undefined ? undefined : endIndex + 1)
         return parts.some((part) => part.type === 'reasoning' && part.status.type === 'running')
     })
+    // Keep the panel as the reader left it when it replaces live reasoning.
+    const defaultOpen = useAuiState((state) =>
+        getPanelOpen((state.message.parts[startIndex] as { sourceMessageId?: string } | undefined)?.sourceMessageId))
+    return <ReasoningPanel streaming={isStreaming} defaultOpen={defaultOpen}>{children}</ReasoningPanel>
+}
+
+export function ReasoningPanel({ streaming: isStreaming, defaultOpen, onToggle, children }: PropsWithChildren<{
+    streaming: boolean
+    defaultOpen?: boolean
+    onToggle?: (isOpen: boolean) => void
+}>) {
+    const { reasoningCollapsed } = useReasoningCollapse()
+    const [isOpen, setIsOpen] = useState(() => defaultOpen ?? !reasoningCollapsed)
+    const appliedCollapsedRef = useRef(reasoningCollapsed)
+    const scrollRef = useRef<HTMLDivElement | null>(null)
+    const followLatestRef = useRef(true)
+    const lastScrollTopRef = useRef(0)
+    const pointerActiveRef = useRef(false)
+    const pointerCleanupRef = useRef<(() => void) | null>(null)
+    const followSyncFrameRef = useRef<number | null>(null)
     const chatContext = useOptionalHappyChatContext()
 
     useEffect(() => {
+        if (appliedCollapsedRef.current === reasoningCollapsed) return
+        appliedCollapsedRef.current = reasoningCollapsed
         const nextOpen = !reasoningCollapsed
         if (nextOpen) {
             followLatestRef.current = true
         }
         setIsOpen(nextOpen)
+        onToggle?.(nextOpen)
     }, [reasoningCollapsed])
 
     useEffect(() => {
@@ -127,6 +145,7 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
         const scroll = scrollRef.current
         if (!scroll || !isOpen || !isStreaming || !followLatestRef.current) return
         scroll.scrollTop = scroll.scrollHeight
+        lastScrollTopRef.current = scroll.scrollTop
     })
 
     const handleToggle = () => {
@@ -135,19 +154,29 @@ export const ReasoningGroup: FC<HappyReasoningGroupProps> = ({
             followLatestRef.current = true
         }
         setIsOpen(nextOpen)
+        onToggle?.(nextOpen)
     }
 
     const syncNestedFollow = useCallback(() => {
         const scroll = scrollRef.current
         if (!scroll) return
         const atBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 8
-        const followLatest = atBottom && !pointerActiveRef.current
+        const movedUp = scroll.scrollTop < lastScrollTopRef.current
+        // Text that arrived since the scroll also leaves a gap. Only a reader
+        // who moves up stops following.
+        const followLatest = !pointerActiveRef.current
+            && (atBottom || (isStreaming && followLatestRef.current && !movedUp))
+        if (followLatest && !atBottom) scroll.scrollTop = scroll.scrollHeight
+        lastScrollTopRef.current = scroll.scrollTop
         followLatestRef.current = followLatest
         chatContext?.onNestedScrollFollowChange?.(followLatest)
-    }, [chatContext])
+    }, [chatContext, isStreaming])
 
     const handleScroll = (event: UIEvent<HTMLDivElement>) => {
-        if (consumeCodeWrapScroll(event.currentTarget)) return
+        if (consumeCodeWrapScroll(event.currentTarget)) {
+            lastScrollTopRef.current = event.currentTarget.scrollTop
+            return
+        }
         syncNestedFollow()
     }
 

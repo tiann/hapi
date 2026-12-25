@@ -6,6 +6,7 @@ import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { MarkdownText } from '@/components/assistant-ui/markdown-text'
 import { CheckIcon } from '@/components/icons'
 import { useSessionSummaryInChat } from '@/hooks/useSessionSummaryInChat'
+import { wasShownLive } from '@/lib/live-text-store'
 import { useTranslation } from '@/lib/use-translation'
 
 type SummaryStatusPresentation = {
@@ -153,6 +154,7 @@ export const NotifySummaryText: TextMessagePartComponent = (props) => {
     }
     const smooth = status.type === 'running'
         && (runStartedWithRunningRef.current || hasTextChangedDuringRunRef.current)
+        && !wasShownLive(sourceMessageId)
 
     previousTextRef.current = text
 

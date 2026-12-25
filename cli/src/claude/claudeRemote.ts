@@ -121,6 +121,8 @@ export async function claudeRemote(opts: {
     onSessionFound: (id: string, extras?: { forkedFrom?: string }) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onMessage: (message: SDKMessage) => void,
+    /** Text Claude is still writing. High volume, so it skips onMessage and its logging. */
+    onStreamEvent?: (message: SDKMessage) => void,
     /**
      * Called with a result that counts for usage on arrival without being
      * forwarded then: a late result of a timed-out command, or a command
@@ -479,6 +481,7 @@ export async function claudeRemote(opts: {
         additionalDirectories: [getHapiBlobsDir()],
         // Steering acks a mid-turn message by its echo.
         replayUserMessages: true,
+        includePartialMessages: opts.onStreamEvent !== undefined,
     }
 
     if (!awaitingForkInit && !awaitingResumeAtInit) {
@@ -820,6 +823,11 @@ export async function claudeRemote(opts: {
                     break;
                 }
                 message = next.value;
+            }
+            if (message.type === 'stream_event') {
+                const cleared = typeof message.session_id === 'string' && clearedSessionIds.has(message.session_id);
+                if (!cleared && compactState.active === null) opts.onStreamEvent?.(message);
+                continue;
             }
             streamMessageSeq += 1;
             logger.debug(

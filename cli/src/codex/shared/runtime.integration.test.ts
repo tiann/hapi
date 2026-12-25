@@ -12,6 +12,7 @@ import { record } from './gateway';
 import { isProcessAlive } from '@/utils/process';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
 import { asyncQuestionsForItem } from './asyncQuestions';
+import { idleLiveText } from '@/test/idleLiveText';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
 const state = vi.hoisted(() => ({ home: '', sessions: new Map<string, MockSession>(), beforeBootstrap: undefined as (() => Promise<void>) | undefined }));
@@ -30,6 +31,7 @@ class MockSession extends EventEmitter {
     onUserMessage(fn: MockSession['user']) { this.user = fn; }
     onCancelQueuedMessage() {} onRetryQueuedMessage() {} onReconnect() {}
     sendUserMessage(text: string) { this.messages.push({ user: text }); }
+    liveText = idleLiveText();
     sendAgentMessage(body: unknown) { this.messages.push(body); }
     sendSessionEvent(body: unknown) { this.messages.push(body); }
     emitMessagesConsumed(ids: string[]) { this.consumed.push(...ids); }
