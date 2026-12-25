@@ -33,6 +33,23 @@ function fixture(searchable = false, dbPath = ':memory:') {
     return { store, engine, id: session.id, version }
 }
 
+describe('OpenCode rewind check', () => {
+    it('reads stored rows only for OpenCode sessions', () => {
+        const f = fixture()
+        const other = f.engine.getOrCreateSession('other-flavor', { path: '/tmp/other', host: 'fixture', flavor: 'claude' }, null, 'default')
+        const read = spyOn(f.store.sessions, 'getSession')
+        try {
+            expect((f.engine as any).openCodeRewindPending(f.id)).toBe(false)
+            expect((f.engine as any).openCodeRewindPending(other.id)).toBe(false)
+            expect(read.mock.calls.map(([id]) => id)).toEqual([f.id])
+        } finally {
+            read.mockRestore()
+            f.engine.stop()
+            f.store.close()
+        }
+    })
+})
+
 describe('OpenCode durable Hub rewind commit', () => {
     it('snapshots the worker process generation into the reservation and correlates it on reports', async () => {
         const f = fixture()
