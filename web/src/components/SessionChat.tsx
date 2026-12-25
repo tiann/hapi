@@ -29,6 +29,8 @@ import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
 import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
+import { getWorkingLabel } from '@/chat/workingLabel'
+import { useWorkingTurn } from '@/hooks/useWorkingTurn'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
@@ -1828,6 +1830,34 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
+    const hubTurnStartedAt = props.session.activeTurnStartedAt ?? null
+    const workingTurn = useWorkingTurn(props.session.thinking, hubTurnStartedAt)
+    // A history window can end inside an older turn; only the hub's start tells it from this one.
+    const showsWorkingTurn = props.viewMode === 'tail' || hubTurnStartedAt !== null
+    // From the full list: the concise view hides the tool that is running.
+    const workingLabel = useMemo(
+        () => props.session.thinking
+            ? getWorkingLabel({
+                flavor: agentFlavor,
+                model: props.session.model ?? null,
+                blocks: showsWorkingTurn ? reconciled.blocks : [],
+                metadata: props.session.metadata,
+                hubStartedAt: hubTurnStartedAt,
+                startedAt: workingTurn.startedAt,
+                wordSeed: workingTurn.wordSeed
+            })
+            : null,
+        [
+            props.session.thinking,
+            props.session.model,
+            props.session.metadata,
+            hubTurnStartedAt,
+            showsWorkingTurn,
+            workingTurn,
+            agentFlavor,
+            reconciled.blocks
+        ]
+    )
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
             goal: reduced.latestGoal,
@@ -2713,6 +2743,8 @@ function SessionChatInner(props: SessionChatProps) {
                         onVoiceSessionResolved={props.onVoiceSessionResolved}
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
+                        workingLabel={workingLabel}
+                        activeTurnStartedAt={workingTurn.startedAt}
                         agentState={props.session.agentState}
                         onPendingRequestClick={locatePendingRequest}
                         backgroundTaskCount={props.session.backgroundTaskCount}
