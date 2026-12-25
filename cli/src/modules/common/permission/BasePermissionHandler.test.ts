@@ -159,6 +159,44 @@ describe('resolveToolAutoApprovalDecision search_peers', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision search_content', () => {
+    // search_content returns peer message bodies — the same sensitive payload
+    // inspect_peer reads. Unlike search_peers' title/path-only results,
+    // trusted MCP provenance must NOT grant it a bypass: it follows the same
+    // generic, mode-based policy as inspect_peer/ping_peer/spawn_peer in
+    // every mode, with no tool-specific auto-approve path at all.
+    it.each([
+        'search_content',
+        'hapi_search_content',
+        'happy__search_content',
+        'mcp__hapi__search_content',
+        'Search Session Transcripts'
+    ])('requires confirmation for %s in default mode even with trusted provenance', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            toolName,
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBeNull()
+    })
+
+    it('requires confirmation in read-only mode even with trusted provenance — same policy as inspect_peer', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'read-only',
+            'search_content',
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBeNull()
+    })
+
+    it.each(['yolo', 'safe-yolo'] as const)('still approves in %s mode, same as every other tool', (mode) => {
+        expect(resolveToolAutoApprovalDecision(mode, 'search_content', 'call-1')).not.toBeNull()
+    })
+})
+
 describe('resolveToolAutoApprovalDecision display_links', () => {
     const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
     const sessionTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
