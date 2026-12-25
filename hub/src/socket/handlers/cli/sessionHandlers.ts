@@ -69,7 +69,8 @@ const messageSchema = z.object({
     // Client-provided origin timestamp (epoch ms) — e.g. a Claude transcript
     // entry's own `timestamp`. Only honored for agent messages (no localId);
     // see addMessage in messages.ts.
-    createdAt: z.number().optional()
+    createdAt: z.number().optional(),
+    legacyGeneratedImageId: z.string().regex(/^[a-f0-9]{64}$/).optional()
 })
 
 const updateMetadataSchema = z.object({
@@ -175,7 +176,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
 
-        const { sid, localId, createdAt } = parsed.data
+        const { sid, localId, createdAt, legacyGeneratedImageId } = parsed.data
         const raw = parsed.data.message
 
         const content = typeof raw === 'string'
@@ -233,7 +234,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const progressAt = stored.updated ? Date.now() : msg.createdAt
         // The durable row already exists; replay must not be mistaken for
         // fresh agent progress or trigger another round of UI updates.
-        if (wasStored) return
+        if (wasStored) {
+            // No live event: clients would merge this older row into whatever
+            // range is open. The epoch bump refreshes it on their next sync.
+            if (localId && legacyGeneratedImageId) {
+                store.messages.reconcileLegacyGeneratedImageMessage(sid, localId, content, legacyGeneratedImageId)
+            }
+            return
+        }
 
         // A reasoning stream arrives as a series of growing snapshots under one
         // stable id, so a stream should cost one row rather than one per
@@ -635,6 +643,24 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         // The row is held for Retry/Cancel; nothing can confirm the steer anymore.
         forgetSteerSentAt(data.sid, localIds)
         onWebappEvent?.({ type: 'messages-indeterminate', sessionId: data.sid, localIds })
+    })
+
+    socket.on('generated-image-id', (
+        data: { sid: string; localId: string },
+        ack?: (response: { ok: true; imageId: string | null } | { ok: false }) => void
+    ) => {
+        if (typeof ack !== 'function') return
+        if (!data || typeof data.sid !== 'string' || typeof data.localId !== 'string') {
+            ack({ ok: false })
+            return
+        }
+        const sessionAccess = resolveSessionAccess(data.sid)
+        if (!sessionAccess.ok) {
+            emitAccessError('session', data.sid, sessionAccess.reason)
+            ack({ ok: false })
+            return
+        }
+        ack({ ok: true, imageId: store.messages.getGeneratedImageId(data.sid, data.localId) })
     })
 
     socket.on('messages-steer-state', (

@@ -2205,6 +2205,42 @@ describe('ApiSessionClient metadata cancellation and reconnect ordering', () => 
         client.close()
     })
 
+    it('looks up stored image IDs and backs off from a hub that does not answer', async () => {
+        socketHarness.sockets.length = 0
+        axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
+        const client = new ApiSessionClient('token', createSession({
+            namespace: 'default',
+            metadata: { path: '/tmp', host: 'h', flavor: 'codex' },
+            metadataVersion: 1
+        }))
+        const socket = socketHarness.sockets[0]!
+        let response: unknown = { ok: true, imageId: 'stored-id' }
+        let lookups = 0
+        socket.emitWithAckImpl = async (event) => {
+            if (event !== 'generated-image-id') return {}
+            lookups += 1
+            if (response instanceof Error) throw response
+            return response
+        }
+
+        expect(await client.getStoredGeneratedImageId('row')).toBe('stored-id')
+        response = { ok: true, imageId: null }
+        expect(await client.getStoredGeneratedImageId('row')).toBeNull()
+        response = new Error('operation has timed out')
+        expect(await client.getStoredGeneratedImageId('row')).toBeUndefined()
+        expect(await client.getStoredGeneratedImageId('row')).toBeUndefined()
+        expect(lookups).toBe(3)
+
+        response = { ok: true, imageId: 'stored-id' }
+        const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_000)
+        try {
+            expect(await client.getStoredGeneratedImageId('row')).toBe('stored-id')
+        } finally {
+            now.mockRestore()
+        }
+        client.close()
+    })
+
     it('invokes onReconnect after refreshMetadata completes on reconnect', async () => {
         socketHarness.sockets.length = 0
         axiosHarness.get.mockClear()

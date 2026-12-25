@@ -8,6 +8,8 @@ import type { StoredMessage } from './types'
 import {
     addMessage,
     upsertToolCallMessage,
+    getGeneratedImageId,
+    reconcileLegacyGeneratedImageMessage,
     getLiveToolWork,
     syncNativeQueuedMessage,
     addImportedMessage,
@@ -102,6 +104,19 @@ export class MessageStore {
 
     upsertToolCallMessage(sessionId: string, content: unknown, callId: string, localId?: string, createdAt?: number): UpsertToolCallResult {
         return upsertToolCallMessage(this.db, sessionId, content, callId, localId, createdAt)
+    }
+
+    getGeneratedImageId(sessionId: string, localId: string): string | null {
+        return getGeneratedImageId(this.db, sessionId, localId)
+    }
+
+    reconcileLegacyGeneratedImageMessage(
+        sessionId: string,
+        localId: string,
+        incomingContent: unknown,
+        legacyGeneratedImageId: string
+    ): StoredMessage | null {
+        return reconcileLegacyGeneratedImageMessage(this.db, sessionId, localId, incomingContent, legacyGeneratedImageId)
     }
 
     /** Whether the session tail still holds unsettled tool work (see

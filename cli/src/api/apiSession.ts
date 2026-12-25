@@ -36,6 +36,7 @@ import type {
 import { AgentStateSchema, CliMessagesResponseSchema, MetadataSchema, UserMessageSchema } from './types'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
 import { registerCommonHandlers } from '../modules/common/registerCommonHandlers'
+import { setGeneratedMediaSession } from '../modules/common/generatedImages'
 import { cleanupUploadDir, preserveUploadDirOnExit } from '../modules/common/handlers/uploads'
 import { TerminalManager } from '@/terminal/TerminalManager'
 import { applyVersionedAck } from './versionedUpdate'
@@ -186,6 +187,7 @@ function hasSameJsonValue(left: unknown, right: unknown): boolean {
 }
 
 export class ApiSessionClient extends EventEmitter {
+    private imageLookupRetryAt = 0
     private reconnectHandler: ((metadataRefreshed?: boolean) => void) | null = null
     onReconnect(handler: ((metadataRefreshed?: boolean) => void) | null): void { this.reconnectHandler = handler }
     private metadataAppliedHandler: (() => void) | null = null
@@ -267,6 +269,7 @@ export class ApiSessionClient extends EventEmitter {
         super()
         this.token = token
         this.sessionId = session.id
+        setGeneratedMediaSession(this.sessionId)
         this.metadata = session.metadata
         this.reconcileCommittedRewindCursor(this.metadata)
         this.metadataVersion = session.metadataVersion
@@ -282,7 +285,7 @@ export class ApiSessionClient extends EventEmitter {
         })
 
         if (this.metadata?.path) {
-            registerCommonHandlers(this.rpcHandlerManager, this.metadata.path)
+            registerCommonHandlers(this.rpcHandlerManager, this.metadata.path, this.sessionId)
         }
 
         this.socket = io(`${configuration.apiUrl}/cli`, {
@@ -1248,7 +1251,7 @@ if (isReconnect) {
         void this.materialize()
     }
 
-    sendAgentMessage(body: unknown, localId?: string): void {
+    sendAgentMessage(body: unknown, localId?: string, options?: { legacyGeneratedImageId?: string }): void {
         const content = {
             role: 'agent',
             content: {
@@ -1263,7 +1266,8 @@ if (isReconnect) {
             this.socket.emit('message', {
                 sid: this.sessionId,
                 message: content,
-                localId
+                localId,
+                ...(options?.legacyGeneratedImageId ? { legacyGeneratedImageId: options.legacyGeneratedImageId } : {})
             })
             if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
         })
@@ -1483,6 +1487,26 @@ if (isReconnect) {
         } catch (error) {
             logger.debug('[API] Failed to persist steer delivery state', error)
             return false
+        }
+    }
+
+    /**
+     * The generated-image ID the hub stores for a transcript row: null when no
+     * such row exists, undefined when the hub did not answer.
+     */
+    async getStoredGeneratedImageId(localId: string): Promise<string | null | undefined> {
+        if (this.state !== 'active' || !this.socket.connected || Date.now() < this.imageLookupRetryAt) return undefined
+        try {
+            const response = await this.socket.timeout(5_000).emitWithAck('generated-image-id', {
+                sid: this.sessionId,
+                localId
+            })
+            return response?.ok === true ? response.imageId : undefined
+        } catch (error) {
+            // An older hub never answers: do not stall a long replay on every image.
+            this.imageLookupRetryAt = Date.now() + 30_000
+            logger.debug('[API] Failed to look up a stored generated image', error)
+            return undefined
         }
     }
 

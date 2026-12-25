@@ -617,6 +617,7 @@ function createHapiMcpServer(
             id: randomUUID(),
             path: args.path,
             fileName: args.title,
+            sessionId: client.sessionId,
             mimeType,
             bytes
         });

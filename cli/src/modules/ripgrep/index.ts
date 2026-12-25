@@ -26,6 +26,12 @@ export interface FileSearchOptions {
     limit: number
 }
 
+/** Host-side only: never part of the RPC payload. */
+export interface FileSearchRunOptions extends FileSearchOptions {
+    /** Drops matching paths before they count toward `limit`. */
+    exclude?: (path: string) => boolean
+}
+
 function createAbortError(): Error {
     const error = new Error('Request aborted')
     error.name = 'AbortError'
@@ -90,7 +96,7 @@ export function selectFileSearchPaths(paths: Iterable<string>, query: string, li
     return matches
 }
 
-export function runFileSearch(args: string[], options: FileSearchOptions, signal?: AbortSignal): Promise<RipgrepResult> {
+export function runFileSearch(args: string[], options: FileSearchRunOptions, signal?: AbortSignal): Promise<RipgrepResult> {
     const binaryPath = getBinaryPath();
     if (signal?.aborted) {
         return Promise.reject(createAbortError())
@@ -131,7 +137,7 @@ export function runFileSearch(args: string[], options: FileSearchOptions, signal
 
         lines.on('line', (line) => {
             if (matchedPaths.length >= limit) return;
-            if (matchesFileSearchPath(line, options.query)) {
+            if (matchesFileSearchPath(line, options.query) && !options.exclude?.(line)) {
                 matchedPaths.push(line);
                 if (matchedPaths.length >= limit) {
                     child.kill();

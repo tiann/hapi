@@ -1,5 +1,6 @@
 import type { ApiSessionClient } from '@/api/apiSession'
 import type { SessionEndReason } from '@hapi/protocol'
+import { flushGeneratedImageDiskWrites } from '@/modules/common/generatedImages'
 import { logger } from '@/ui/logger'
 import { restoreTerminalState } from '@/ui/terminalState'
 
@@ -66,6 +67,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
 
         options.session.sendSessionDeath(sessionEndReason)
         await options.session.flush({ timeoutMs: 1_000 })
+        await flushGeneratedImageDiskWrites().catch(() => false)
         await options.session.close()
     }
 
@@ -122,6 +124,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             throw Object.assign(new Error(`${logPrefix} Timed out confirming session archive`), { code: 'ETIMEDOUT' })
         }
 
+        await flushGeneratedImageDiskWrites().catch(() => false)
         await options.session.close()
         confirmedCleanupComplete = true
         try {

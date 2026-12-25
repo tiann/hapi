@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { recordUserMessage } from './sessionUserActivity'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
@@ -320,6 +320,113 @@ export type UpsertToolCallResult = {
     message: StoredMessage
     /** True when an existing tool-call row was updated in place. */
     updated: boolean
+}
+
+const GENERATED_IMAGE_HASH_PATTERN = /^[a-f0-9]{64}$/
+
+type GeneratedImageLocation = {
+    kind: 'root' | 'child'
+    imageId: string
+    envelope: Record<string, unknown>
+    content: Record<string, unknown>
+    data: Record<string, unknown>
+    target: Record<string, unknown>
+}
+
+function extractGeneratedImageLocation(value: unknown): GeneratedImageLocation | null {
+    const envelope = unwrapRoleWrappedRecordEnvelope(value)
+    if (envelope?.role !== 'agent' || !isRecord(envelope.content)) return null
+    if (envelope.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return null
+    const data = isRecord(envelope.content.data) ? envelope.content.data : null
+    if (!data) return null
+    if (data.type === 'generated-image') {
+        const imageId = typeof data.imageId === 'string'
+            ? data.imageId
+            : typeof data.image_id === 'string'
+                ? data.image_id
+                : null
+        if (!imageId) return null
+        return { kind: 'root', imageId, envelope, content: envelope.content, data, target: data }
+    }
+    if (data.type === 'agent-run-trace' && isRecord(data.message) && data.message.type === 'generated-image') {
+        const imageId = typeof data.message.imageId === 'string'
+            ? data.message.imageId
+            : typeof data.message.image_id === 'string'
+                ? data.message.image_id
+                : null
+        if (!imageId) return null
+        return { kind: 'child', imageId, envelope, content: envelope.content, data, target: data.message }
+    }
+    return null
+}
+
+/** The image ID a stored generated-image row references; null when there is no such row. */
+export function getGeneratedImageId(db: Database, sessionId: string, localId: string): string | null {
+    const row = prepareCached(db,
+        'SELECT content FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+    ).get(sessionId, localId) as Pick<DbMessageRow, 'content'> | undefined
+    return row ? extractGeneratedImageLocation(decodeMessageContent(row.content))?.imageId ?? null : null
+}
+
+/**
+ * Reconcile a pre-PR Codex generated-image transcript row whose stored imageId
+ * is still the legacy memory-only ID (`sha256(threadId:key)`), updating only
+ * that reference and its MIME type to the content-addressed snapshot recovered
+ * on replay.
+ *
+ * Strictly compare-and-swap on `legacyGeneratedImageId`: once a row references
+ * a content-addressed ID (or was created post-upgrade), subsequent replays
+ * never rebind it, preserving ETag byte identity even after cache eviction and
+ * source modification. Bumps the display epoch (preserving usage cursors) so
+ * warm clients refresh older pages without altering `content_revision`.
+ */
+export function reconcileLegacyGeneratedImageMessage(
+    db: Database,
+    sessionId: string,
+    localId: string,
+    incomingContent: unknown,
+    legacyGeneratedImageId: string
+): StoredMessage | null {
+    // Derive the legacy ID from the row key (`codex:<threadId>:<key>`), so a
+    // content-addressed ID can never be passed off as the legacy one.
+    if (!localId.startsWith('codex:')
+        || createHash('sha256').update(localId.slice('codex:'.length)).digest('hex') !== legacyGeneratedImageId) return null
+    const incoming = extractGeneratedImageLocation(incomingContent)
+    if (!incoming || incoming.imageId === legacyGeneratedImageId || !GENERATED_IMAGE_HASH_PATTERN.test(incoming.imageId)) {
+        return null
+    }
+    return db.transaction(() => {
+        const existing = prepareCached(db,
+            'SELECT * FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1'
+        ).get(sessionId, localId) as DbMessageRow | undefined
+        if (!existing) return null
+        const storedContent = decodeMessageContent(existing.content)
+        const stored = extractGeneratedImageLocation(storedContent)
+        if (!stored || stored.kind !== incoming.kind || stored.imageId !== legacyGeneratedImageId) {
+            return null
+        }
+        const nextTarget: Record<string, unknown> = { ...stored.target }
+        if (nextTarget.imageId === legacyGeneratedImageId) nextTarget.imageId = incoming.imageId
+        if (nextTarget.image_id === legacyGeneratedImageId) nextTarget.image_id = incoming.imageId
+        // The new bytes may be a different media type, and clients pick the renderer from it.
+        if (typeof incoming.target.mimeType === 'string') nextTarget.mimeType = incoming.target.mimeType
+        const nextData = stored.kind === 'root'
+            ? nextTarget
+            : { ...stored.data, message: nextTarget }
+        const nextContent = {
+            ...stored.envelope,
+            content: {
+                ...stored.content,
+                data: nextData
+            }
+        }
+        const encoded = encodeMessageContent(truncateOversizedMessageContent(nextContent))
+        prepareCached(db, 'UPDATE messages SET content = ? WHERE id = ?').run(encoded, existing.id)
+        bumpAppendEpoch(db, sessionId)
+        const updated = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(existing.id) as DbMessageRow | undefined
+        if (!updated) throw new Error('Failed to update generated-image message')
+        return toStoredMessage(updated)
+    })()
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -12,8 +12,14 @@ import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import { runGitCommand } from './handlers/git'
-import { run as runRipgrep, runFileSearch, type FileSearchOptions } from '@/modules/ripgrep/index'
-import { MAX_GENERATED_IMAGE_BYTES, readBoundedRegularFile } from './generatedImages'
+import type { FileSearchOptions } from '@/modules/ripgrep/index'
+import {
+    GENERATED_MEDIA_CACHE_ERROR,
+    isPathWithinGeneratedMediaCache,
+    MAX_GENERATED_IMAGE_BYTES,
+    readBoundedRegularFile,
+} from './generatedImages'
+import { omitGeneratedMediaCacheEntries, runRipgrepOutsideGeneratedMediaCache } from './generatedMediaCacheExclusion'
 import { classifyFileReadError, FileReadFailureError } from './fileReadFailures'
 import { getErrorMessage, rpcError } from './rpcResponses'
 
@@ -136,7 +142,7 @@ async function resolveWorkspacePath(
 }
 
 async function listDirectory(path: string): Promise<ListDirectoryResponse> {
-    const entries = await readdir(path, { withFileTypes: true })
+    const entries = await omitGeneratedMediaCacheEntries(path, await readdir(path, { withFileTypes: true }))
     const directoryEntries: DirectoryEntry[] = await Promise.all(
         entries.map(async (entry) => {
             const fullPath = join(path, entry.name)
@@ -207,6 +213,9 @@ export function registerWorkspaceFileHandlers(
                 if (containmentError) {
                     return rpcError(containmentError, { reason: 'outside-workspace' as const })
                 }
+                if (await isPathWithinGeneratedMediaCache(readPath)) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR, { reason: 'outside-workspace' as const })
+                }
                 const stats = await stat(readPath)
                 if (!stats.isFile()) {
                     throw new FileReadFailureError('not-regular-file', 'Path is not a regular file')
@@ -237,6 +246,9 @@ export function registerWorkspaceFileHandlers(
                 if (outside) {
                     return rpcError(outside, { reason: 'outside-workspace' as const })
                 }
+                if (inferredTarget && await isPathWithinGeneratedMediaCache(inferredTarget)) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR, { reason: 'outside-workspace' as const })
+                }
                 return rpcError(getErrorMessage(error, 'Failed to read file'), {
                     reason: failure.reason,
                     ...(failure.size === undefined ? {} : { size: failure.size }),
@@ -251,6 +263,9 @@ export function registerWorkspaceFileHandlers(
             const resolved = await resolveWorkspacePath(pathPolicy, data.cwd, data.path, { allowEmptyPath: true })
             if ('error' in resolved) {
                 return rpcError(resolved.error)
+            }
+            if (await isPathWithinGeneratedMediaCache(resolved.path)) {
+                return rpcError(GENERATED_MEDIA_CACHE_ERROR)
             }
 
             try {
@@ -285,6 +300,9 @@ export function registerWorkspaceFileHandlers(
                 }
                 if (!isWithinRoot(cwd.cwd, path)) {
                     return rpcError(OUTSIDE_SESSION_WORKSPACE_ERROR)
+                }
+                if (await isPathWithinGeneratedMediaCache(path)) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR)
                 }
                 resolvedPaths.push({ requested, path })
             }
@@ -384,16 +402,17 @@ export function registerWorkspaceFileHandlers(
                 return rpcError('Invalid ripgrep arguments')
             }
 
+            signal?.throwIfAborted()
             const resolved = await resolveWorkspaceCwd(pathPolicy, data.cwd)
             if ('error' in resolved) {
                 return rpcError(resolved.error)
             }
-
             try {
                 signal?.throwIfAborted()
-                const result = data.fileSearch
-                    ? await runFileSearch(data.args, { ...data.fileSearch, cwd: resolved.cwd }, signal)
-                    : await runRipgrep(data.args, { cwd: resolved.cwd })
+                const result = await runRipgrepOutsideGeneratedMediaCache(data.args, resolved.cwd, data.fileSearch, signal)
+                if (!result) {
+                    return rpcError(GENERATED_MEDIA_CACHE_ERROR)
+                }
                 return {
                     success: true,
                     exitCode: result.exitCode,
