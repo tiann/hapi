@@ -741,6 +741,75 @@ describe('activeTurnStartedAt session patches (#2783)', () => {
     })
 })
 
+describe('full session snapshots that arrive late (#2710)', () => {
+    const snapshot = (overrides: Record<string, unknown>) => ({
+        ...makeSummary({ id: 'session-1' }), namespace: 'default', seq: 1, createdAt: 1,
+        agentState: null, thinkingAt: 1_000, active: true, activeAt: 1_000, thinking: true,
+        activeTurnStartedAt: 1_000, thinkingRevision: 2, hubGeneration: 'process-a',
+        ...overrides
+    })
+    const receive = (data: unknown) => act(() => FakeEventSource.instances[0]?.simulateMessage({
+        type: 'session-updated', sessionId: 'session-1', data
+    }))
+    const footer = { status: 'done', at: 2_000, note: null }
+
+    function renderRunningSession() {
+        const hook = renderUseSSE()
+        hook.queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+        receive(snapshot({}))
+        return {
+            ...hook,
+            chat: () => hook.queryClient.getQueryData<{ session: Session }>(queryKeys.session('session-1'))!.session,
+            listRow: () => hook.queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions[0]!
+        }
+    }
+
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('keeps chat and list idle but still applies the footer', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive({
+            thinking: false, thinkingConfirmed: true, thinkingAt: 3_000, thinkingRevision: 3,
+            hubGeneration: 'process-a', activeTurnStartedAt: null, activeAt: 3_000
+        })
+        receive(snapshot({ lastNotify: footer, notifyUpdatedAt: 2_000 }))
+
+        expect(chat()).toMatchObject({
+            thinking: false, thinkingConfirmed: true, thinkingAt: 3_000, thinkingRevision: 3,
+            activeTurnStartedAt: null, activeAt: 3_000, lastNotify: footer
+        })
+        expect(listRow()).toMatchObject({ thinking: false, lastNotify: footer })
+        unmount()
+    })
+
+    it('does not bring an ended session back in the chat', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive({ active: false, thinking: false, thinkingRevision: 3, hubGeneration: 'process-a' })
+        receive(snapshot({}))
+
+        expect(chat().active).toBe(false)
+        expect(listRow().active).toBe(false)
+        unmount()
+    })
+
+    it.each([
+        ['a newer revision', { thinkingRevision: 3 }],
+        ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
+        ['revision 0 when a restart cannot be ruled out', { thinkingRevision: 0, hubGeneration: undefined }]
+    ])('applies a snapshot with %s', (_name, order) => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive(snapshot({ ...order, thinking: false, active: false }))
+
+        expect(chat()).toMatchObject({ thinking: false, active: false, thinkingRevision: order.thinkingRevision })
+        expect(listRow()).toMatchObject({ thinking: false, active: false })
+        unmount()
+    })
+})
+
 describe('useSSE user-activity ordering', () => {
     beforeEach(() => {
         FakeEventSource.instances = []

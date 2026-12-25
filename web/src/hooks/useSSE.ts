@@ -33,7 +33,9 @@ import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, mark
 import {
     applySessionDetailPatch,
     isNewerVersionedPatch,
-    isRenderIrrelevantSessionPatch
+    isRenderIrrelevantSessionPatch,
+    isStaleThinkingSnapshot,
+    mergeSessionDetailSnapshot
 } from '@/lib/sessionPatch'
 
 // Pure patch-application rules live in @/lib/sessionPatch (React-free, shared
@@ -548,49 +550,10 @@ export function useSSE(options: {
                 const keepExistingRefs = existing !== undefined
                     && existingAgentStateNotOlder
                     && (keepExistingPending || keepExistingNotify)
-                // Same gap as `reconcileDelayedListSession`'s Major (#1717
-                // cold-review round 26): a full-session snapshot captured
-                // while the agent was still thinking can arrive on one
-                // stream after an idle patch already landed on the other,
-                // restoring a stale `thinking: true` that hides a genuinely
-                // unanswered footer from the attention classifier. Ordered
-                // by `thinkingRevision` (monotonic, hub-issued), not
-                // `thinkingAt` (#1717 cold-review round 27) — `thinkingAt`
-                // is the CLI's own clamped alive-report time, and two
-                // transitions landing in the same clamped-to-"now"
-                // millisecond can carry an identical value.
-                //
-                // `thinkingRevision` lives only in the hub's in-memory
-                // cache (#1717 bot review) — a restart resets it to 0, but
-                // this tab keeps whatever higher value it cached from the
-                // previous process. A reported 0 can never actually be
-                // stale, so it must win outright rather than lose here.
-                //
-                // That exception only covers the instant nothing has
-                // ticked yet after a restart (#1717 cold-review round 30)
-                // — `hubGeneration` catches the rest: a snapshot from a
-                // DIFFERENT process than the one `existing` describes makes
-                // its cached revision stale regardless of the number.
-                const existingThinkingRevision = existing?.thinkingRevision ?? 0
-                const incomingThinkingRevision = session.thinkingRevision ?? 0
-                const differentHubGeneration = session.hubGeneration !== undefined
-                    && existing?.hubGeneration !== undefined
-                    && session.hubGeneration !== existing.hubGeneration
-                // Within a CONFIRMED same generation, a reported 0 is just
-                // a number — trusting it unconditionally would let a
-                // genuinely stale, delayed snapshot from EARLIER in this
-                // same process roll back a LATER revision already applied
-                // (#1717 cold-review round 32). Known-same-generation is
-                // strictly more informative than "unknown" and should
-                // always defer to the ordinary comparison instead of the
-                // restart heuristic.
-                const sameHubGeneration = session.hubGeneration !== undefined
-                    && existing?.hubGeneration !== undefined
-                    && session.hubGeneration === existing.hubGeneration
+                // A stale `thinking: true` would hide a genuinely unanswered
+                // footer from the attention classifier (#1717).
                 const keepExistingThinking = existing !== undefined
-                    && !differentHubGeneration
-                    && !(incomingThinkingRevision === 0 && !sameHubGeneration)
-                    && existingThinkingRevision > incomingThinkingRevision
+                    && isStaleThinkingSnapshot(existing, session)
                 const summary = {
                     ...toSessionSummary(session),
                     // `active`/`activeAt` are presence, not thinking state,
@@ -608,7 +571,7 @@ export function useSSE(options: {
                             thinking: existing.thinking,
                             thinkingConfirmed: existing.thinkingConfirmed,
                             thinkingAt: existing.thinkingAt,
-                            thinkingRevision: existingThinkingRevision
+                            thinkingRevision: existing.thinkingRevision
                         }
                         : {}),
                     ...(keepExistingNotify && existing !== undefined
@@ -997,11 +960,9 @@ export function useSSE(options: {
                     const incoming = event.data
                     if (event.type === 'session-added' && !observeSessionMembership(queryClient, event.sessionId, incoming, cursor)) return
                     observeSessionDetail(queryClient, event.sessionId, incoming)
-                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
-                        ...incoming,
-                        contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
-                        readState: mergeReadState(previous?.session.readState, incoming.readState)
-                    } }))
+                    queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({
+                        session: mergeSessionDetailSnapshot(previous?.session, incoming)
+                    }))
                     upsertSessionSummary(event.data)
                     if (event.type === 'session-added') {
                         queueScratchlistStatusInvalidation()
