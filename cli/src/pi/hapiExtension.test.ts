@@ -101,7 +101,7 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerMcpServer).toHaveBeenCalledWith('hapi', {
             url: 'http://127.0.0.1:12345/',
             exposure: 'direct',
-            description: 'HAPI peer-session tools for this HAPI session',
+            description: 'HAPI tools for this HAPI session',
         });
         expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
@@ -109,12 +109,17 @@ describe('pi peer MCP integration', () => {
         expect(harness.prompt()).not.toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');
     });
 
-    it('honors HAPI_DISABLE_PEER_TOOLS and injects the disabled steer', () => {
+    it('honors HAPI_DISABLE_PEER_TOOLS and injects the disabled steer', async () => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         vi.stubEnv('HAPI_DISABLE_PEER_TOOLS', 'yes');
         const harness = loadExtension();
+        const toolCall = harness.handlers.get('tool_call')![0];
+        const confirm = vi.fn(async () => true);
 
-        expect(harness.registerMcpServer).not.toHaveBeenCalled();
+        // Non-peer HAPI tools still come from the server; it omits peer tools itself.
+        expect(harness.registerMcpServer).toHaveBeenCalledTimes(1);
+        expect(await toolCall({ toolName: 'mcp__hapi__ping_peer', input: {} }, { ui: { confirm } })).toBeUndefined();
+        expect(confirm).not.toHaveBeenCalled();
         expect(harness.prompt()).toContain('Peer session tools (inspect_peer / ping_peer / list_peers) are disabled');
         expect(harness.prompt()).not.toContain('mcp__hapi__inspect_peer');
     });

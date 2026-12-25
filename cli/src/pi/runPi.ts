@@ -19,7 +19,6 @@ import { PiPromptQueue, isPiSpecialQueued, type PiPreparedPrompt } from './promp
 import { PiSteerDispatcher } from './steerDispatcher';
 import { materializePiExtension } from './hapiExtension';
 import { startDisplayLinksLoopback, startHappyServer } from '@/claude/utils/startHappyServer';
-import { isPeerToolsDisabled } from '@/modules/common/peerTools';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { ListPiModelsResponse, PiCommandSummary, PiModelSummary, SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -246,29 +245,33 @@ export async function runPi(opts: {
     });
 
     const extensionPath = await materializePiExtension();
-    // Always refresh the dedicated shell listener so a prior peer-tools-off URL
-    // cannot strand shell callers after reopen with peer tools enabled.
-    // Peer tools off: loopback only (no unauthenticated display_image MCP).
-    // Peer tools on: loopback + HappyServer for peer MCP.
-    const peerToolsDisabled = isPeerToolsDisabled();
+    // Always refresh the dedicated shell listener so an earlier URL cannot
+    // strand shell callers after reopen.
     const displayLinksLoopback = await startDisplayLinksLoopback(apiSession);
-    const peerMcpServer = peerToolsDisabled
-        ? null
-        : await startHappyServer(apiSession, {
-            enableChangeTitle: false,
-            enableDisplayLinks: false,
-            enabledTools: ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'],
-        });
+    // change_title, display_image and skill_lookup are covered natively or by
+    // the bundled extension. startHappyServer drops peer tools on its own when
+    // HAPI_DISABLE_PEER_TOOLS is set.
+    const hapiMcpServer = await startHappyServer(apiSession, {
+        enableChangeTitle: false,
+        enableDisplayLinks: false,
+        enabledTools: [
+            'display_media',
+            'display_video',
+            'session_job',
+            'session_waiting',
+            'link_pr',
+            'list_peers',
+            'search_peers',
+            'ping_peer',
+            'inspect_peer',
+            'spawn_peer',
+        ],
+    });
     const transportArgs = ['--mode', 'rpc', '--extension', extensionPath];
     if (opts.resumeSessionId) {
         transportArgs.push('--session', opts.resumeSessionId);
     }
-    const transportEnv = { ...process.env };
-    if (peerMcpServer) {
-        transportEnv.HAPI_PI_MCP_URL = peerMcpServer.url;
-    } else {
-        delete transportEnv.HAPI_PI_MCP_URL;
-    }
+    const transportEnv = { ...process.env, HAPI_PI_MCP_URL: hapiMcpServer.url };
     const transport = new PiTransport({
         command: getAgentLaunchCommand('pi'),
         args: transportArgs,
@@ -337,7 +340,7 @@ export async function runPi(opts: {
         steerDispatcher?.stop();
         piSession.cancelReadyGate();
         displayLinksLoopback?.stop();
-        peerMcpServer?.stop();
+        hapiMcpServer.stop();
         await lifecycle.cleanupAndExit();
     };
 
