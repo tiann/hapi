@@ -72,7 +72,8 @@ export async function readSessionWithLiveUpdates<T extends { session: Session }>
         // A queued-turn or tool update may carry no presence clock. It cannot
         // reopen a turn after expiry; only an observed reconnect can do that.
         if (!session.active && !result.session.active) {
-            return { ...result, session: { ...result.session, activeAt: session.activeAt } }
+            const { activeAt, thinkingRevision, hubGeneration } = session
+            return { ...result, session: { ...result.session, activeAt, thinkingRevision, hubGeneration } }
         }
         if (!session.active) {
             session.thinking = false

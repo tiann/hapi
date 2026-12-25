@@ -855,6 +855,23 @@ describe('full session snapshots that arrive late (#2710)', () => {
         unmount()
     })
 
+    it('still ignores a late snapshot after a chat fetch that saw a reconnect and a second stop', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(snapshot({ ...ended, thinkingRevision: 2 }))
+        const captured = chat()
+        const reconnect = { active: true, activeAt: 2_000, thinkingRevision: 3 }
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive({ ...reconnect, hubGeneration: 'process-a' })
+            receive({ ...ended, activeAt: 2_000, thinkingRevision: 4 })
+            return { session: captured }
+        })
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ ...reconnect, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...ended, activeAt: 2_000, thinkingRevision: 4, lastNotify: footer })
+        unmount()
+    })
+
     it.each([
         ['a newer revision', { thinkingRevision: 3 }],
         ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
