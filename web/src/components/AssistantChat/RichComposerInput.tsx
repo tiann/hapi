@@ -34,6 +34,7 @@ import {
     type SessionMentionTooltipModel,
 } from '@/lib/sessionReference'
 import { SessionRowSummary } from '@/components/SessionRowSummary'
+import { isLongMessage, type LongPaste } from '@/lib/longMessage'
 import type { SessionSummary } from '@/types/api'
 
 export type RichComposerInputHandle = {
@@ -76,6 +77,7 @@ type Props = {
     onMirrorChange: (state: { text: string; selection: ComposerSelection }) => void
     onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void
     onPaste?: (e: ReactClipboardEvent<HTMLDivElement>) => void
+    onTextPaste?: (paste: LongPaste | null) => void
     onFocus?: (e: ReactFocusEvent<HTMLDivElement>) => void
     onEdit?: () => void
     /** A sidebar session row was dropped; the caret is already at the drop point. */
@@ -689,6 +691,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         onMirrorChange,
         onKeyDown,
         onPaste,
+        onTextPaste,
         onFocus,
         onEdit,
         onSessionMentionDrop,
@@ -978,31 +981,37 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
 
     const handleInput = useCallback((_e: ReactFormEvent<HTMLDivElement>) => {
         clearMentionTooltip()
+        onEdit?.()
         if (composingRef.current) {
             const root = rootRef.current
             if (root) setDomIsEmpty(editorDomIsEmpty(root))
             return
         }
-        onEdit?.()
         emitFromDom()
     }, [clearMentionTooltip, emitFromDom, onEdit])
 
-    const insertPlainClipboardText = useCallback((text: string) => {
+    const insertPlainClipboardText = useCallback((clipboardText: string) => {
+        const text = clipboardText.replace(/\r\n?/g, '\n')
         const root = rootRef.current
         if (!root || !text) return
         const segments = segmentsFromEditor(root)
         const selection = getMirrorSelection(root)
         // Parse wire markdown so `[title](/sessions/<id>)` paste restores chips
         // (copy/cut put that format on the clipboard). Plain prose stays text.
-        const result = insertSegmentsInComposerSegments(
-            segments,
-            selection,
-            parseComposerSegments(text),
-        )
+        const inserted = parseComposerSegments(text)
+        const result = insertSegmentsInComposerSegments(segments, selection, inserted)
         recordUndo(segments, selection)
-        commitSegments(root, result.segments, result.selection)
+        const draft = commitSegments(root, result.segments, result.selection)
         onEdit?.()
-    }, [commitSegments, onEdit, recordUndo])
+        if (!onTextPaste) return
+        if (!isLongMessage(text)) {
+            onTextPaste(null)
+            return
+        }
+        const start = serializeComposerSelection(segments, { start: 0, end: selection.start })?.length ?? 0
+        // The editor stores LF only; the file keeps the clipboard's line endings.
+        onTextPaste({ text: clipboardText, draft, start, end: start + serializeComposerSegments(inserted).length })
+    }, [commitSegments, onEdit, onTextPaste, recordUndo])
 
     const handleCopyOrCut = useCallback((e: ReactClipboardEvent<HTMLDivElement>, cut: boolean) => {
         const root = rootRef.current
