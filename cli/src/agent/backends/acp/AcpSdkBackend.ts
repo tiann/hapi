@@ -556,7 +556,7 @@ export class AcpSdkBackend implements AgentBackend {
         }
 
         this.setActiveSessionId(sessionId);
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, true);
         return sessionId;
     }
 
@@ -583,7 +583,7 @@ export class AcpSdkBackend implements AgentBackend {
         const loadedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = loadedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, true);
         return sessionId;
     }
 
@@ -626,7 +626,7 @@ export class AcpSdkBackend implements AgentBackend {
         const resumedSessionId = isObject(response) ? asString(response.sessionId) : null;
         const sessionId = resumedSessionId ?? config.sessionId;
         this.setActiveSessionId(sessionId);
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, true);
         return sessionId;
     }
 
@@ -701,7 +701,7 @@ export class AcpSdkBackend implements AgentBackend {
             });
 
         if (usedConfigOption) {
-            this.captureSessionMetadata(sessionId, response);
+            this.captureSessionMetadata(sessionId, response, false);
         } else if (opts?.flavor === 'opencode' || opts?.flavor === 'grok') {
             // OpenCode's set_model response only carries an opaque `_meta` block,
             // not `availableModels`/`currentModelId`. Optimistically update the
@@ -720,7 +720,7 @@ export class AcpSdkBackend implements AgentBackend {
         } else {
             // For other flavors (e.g. Gemini), if the response carries metadata,
             // capture it. Missing fields are silently ignored.
-            this.captureSessionMetadata(sessionId, response);
+            this.captureSessionMetadata(sessionId, response, false);
         }
     }
 
@@ -740,7 +740,7 @@ export class AcpSdkBackend implements AgentBackend {
             configId,
             value
         });
-        this.captureSessionMetadata(sessionId, response);
+        this.captureSessionMetadata(sessionId, response, false);
     }
 
     /**
@@ -2106,17 +2106,30 @@ export class AcpSdkBackend implements AgentBackend {
         return undefined;
     }
 
-    private captureSessionMetadata(sessionId: string, response: unknown): void {
+    private captureSessionMetadata(sessionId: string, response: unknown, isSessionEstablishment: boolean): void {
         this.captureSessionModelsMetadata(sessionId, response);
         this.captureSessionConfigOptions(sessionId, response);
-        this.captureSessionModeState(sessionId, response);
+        this.captureSessionModeState(sessionId, response, isSessionEstablishment);
         this.captureAvailableCommands(sessionId, response);
     }
 
-    private captureSessionModeState(sessionId: string, response: unknown): void {
+    private captureSessionModeState(sessionId: string, response: unknown, isSessionEstablishment: boolean): void {
         if (!isObject(response)) return;
         const modes = isObject(response.modes) ? response.modes : null;
-        if (!modes) return;
+        if (!modes) {
+            // session/new, session/load, and session/resume are the only
+            // calls where the agent gets to state its mode authoritatively;
+            // a reload omitting the block (unlike museai-acp, which always
+            // includes it) must not leave an earlier establishment's stale
+            // entry in place for applyStoredOperatingMode to misread as
+            // this reload's own observation. Model-switch responses
+            // (set_model/set_config_option) never carry a modes block
+            // either, but have nothing to do with mode state at all —
+            // clearing on those would wipe a still-accurate cache for an
+            // unrelated RPC.
+            if (isSessionEstablishment) this.sessionModeState.delete(sessionId);
+            return;
+        }
 
         const currentModeId = asString(modes.currentModeId) ?? null;
         const availableModeIds = Array.isArray(modes.availableModes)
