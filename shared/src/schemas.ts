@@ -186,6 +186,31 @@ export type ExternalRefs = z.infer<typeof ExternalRefsSchema>
 
 export const MetadataSchema = z.object({
     path: z.string(),
+    // Opaque, machine-scoped grouping key for the repo `path` belongs to —
+    // CLI-computed at write time via git's own common-directory identity
+    // (identical whether the session's directory is a repo's primary
+    // checkout or any linked worktree of it). NEVER a display value:
+    // despite being path-shaped (it is frequently a real but unremarkable
+    // directory like a repo's own `.git`), it is not a project directory a
+    // user should ever see — `path`/`worktree.basePath` already carry the
+    // logical spelling Copy Path / New Session and any UI label must keep
+    // showing. Compare it for equality only. Deliberately git-repository-only:
+    // populated only when git's common directory actually resolves, and
+    // absent — never a realpath()-of-`path` substitute — for a plain,
+    // non-git directory, a discovery failure, or a session whose metadata
+    // predates the field. Grouping falls back to the existing path-based
+    // heuristic for any row where it's absent. tiann/hapi#2978.
+    //
+    // This is git's own raw subprocess output, re-anchored but not
+    // otherwise sanitized — it may contain any byte legal in a filename,
+    // including embedded newlines or other control characters (confirmed
+    // by direct repro: a crafted commondir file can make git report a
+    // common directory whose path contains one). Harmless today only
+    // because nothing reads this field for display yet; a future
+    // consumer (the sidebar grouping work this field exists for) must
+    // NOT assume it is line-oriented or safe to render as-is — compare
+    // it for byte equality only, same as every other consumer does now.
+    canonicalProjectKey: z.string().optional(),
     host: z.string(),
     version: z.string().optional(),
     name: z.string().optional(),
