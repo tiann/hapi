@@ -737,6 +737,27 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         }
     })
 
+    it('carries workspaceMissing through to a retry-worthy next action', async () => {
+        // Distinct from a transient spawn failure (covered below) - a
+        // missing workspace is a conflict the caller must resolve by
+        // restoring it, not something worth retrying blindly.
+        const { engine } = createEngine()
+        try {
+            const source = createClearSource(engine)
+            setSpawn(engine, mock(async () => ({
+                type: 'error' as const, message: 'workspace missing', childStarted: false, workspaceMissing: true
+            })))
+            await expect(engine.clearOpenCodeSession(source.id, 'default')).resolves.toEqual({
+                type: 'error',
+                message: 'workspace missing Restore the workspace, then retry.',
+                code: 'spawn_failed',
+                workspaceMissing: true
+            })
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('retries a failed spawn against the same durable replacement id', async () => {
         const { engine } = createEngine()
         try {

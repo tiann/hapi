@@ -356,9 +356,12 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
 
         const result = await engine.clearOpenCodeSession(c.req.param('id'), c.get('namespace'))
         if (result.type === 'error') {
+            // A missing workspace is a conflict the caller must resolve by
+            // restoring it, not a transient failure worth retrying forever -
+            // the OpenCode wrapper retries any 5xx with no attempt limit.
             const status = result.code === 'access_denied' ? 403
                 : result.code === 'session_not_found' ? 404
-                    : result.code === 'clear_unavailable' ? 409
+                    : result.code === 'clear_unavailable' || result.workspaceMissing ? 409
                         : 500
             return c.json({ error: result.message, code: result.code }, status)
         }

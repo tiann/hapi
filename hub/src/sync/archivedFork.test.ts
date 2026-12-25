@@ -317,6 +317,68 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('lets the user discard an unrecoverable reservation by deleting the provisional child', async () => {
+        // Unlike the uncertain-outcome case above (connection lost - still
+        // might succeed, so delete stays blocked), a CONFIRMED pre-exec
+        // rejection (e.g. the missing-workspace approval gate) is never
+        // going to recover on retry if the workspace itself can't be
+        // restored. The user needs a way out instead of being stuck
+        // retrying forever with assertSessionDeletable refusing both the
+        // source and the provisional child.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            await f.engine.deleteSession(childId)
+            expect(f.engine.getSession(childId)).toBeUndefined()
+            // Deleting the provisional child also discards the now-dangling
+            // reservation on the source, rather than leaving it pointing at
+            // a session that no longer exists.
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork).toBeUndefined()
+        } finally { f.engine.stop() }
+    })
+
+    it('also discards the provisional child when the source is deleted first', async () => {
+        // The source-first path: without this, the child survives with a
+        // forkedFrom reference to a session that no longer exists, visible
+        // in the session list with nothing pointing back at it.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            await f.engine.deleteSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)).toBeUndefined()
+            expect(f.engine.getSession(childId)).toBeUndefined()
+        } finally { f.engine.stop() }
+    })
+
+    it('re-protects the reservation once a fresh retry makes the outcome uncertain again', async () => {
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBe(true)
+
+            // A retry's outcome is uncertain until it, too, is confirmed -
+            // the discard window from the PREVIOUS rejection must not carry
+            // forward across a fresh attempt. The metadata update clearing
+            // it happens synchronously before the spawn RPC, so throwing
+            // from the mock (rather than resolving ambiguously, which would
+            // fall into the unrelated 90s slow-runner poll) still proves it.
+            f.rpc.spawnSession = async () => { throw new Error('rpc transport failed') }
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexArchivedFork?.confirmedRejected).toBeUndefined()
+            await expect(f.engine.deleteSession(childId)).rejects.toThrow('pending')
+        } finally { f.engine.stop() }
+    })
+
     it('reconciles a failed launcher and reuses its native child without another fork', async () => {
         const f = fixture()
         try {
@@ -324,13 +386,98 @@ describe('archived Codex fork coordination', () => {
             f.rpc.spawnSession = async () => ({ type: 'error', message: 'launcher rejected', childStarted: false })
             expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
             const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
-            let stopped: string | undefined
-            f.rpc.stopRunnerSession = async (_machine, id) => { stopped = id; return 'already_gone' }
+            // A confirmed childStarted:false rejection already proved nothing
+            // started, so the retry does not need StopSession to confirm it -
+            // mark any call as a failure to prove it is skipped.
+            f.rpc.stopRunnerSession = async () => { throw new Error('stop RPC should not be called for a confirmed non-start') }
             f.rpc.spawnSession = actual
             const result = await f.engine.forkConversation(f.source.id, 'ns')
             expect(result).toEqual({ type: 'success', sessionId: childId })
-            expect(stopped).toBe(childId)
             expect(f.counts().forks).toBe(1)
+        } finally { f.engine.stop() }
+    })
+
+    it('retries a childStarted:false rejection without needing StopSession to confirm anything', async () => {
+        // tiann/hapi#2950: a runner rejecting pre-exec (e.g. the
+        // missing-workspace approval gate) never registers a PID for this
+        // child, so its real stopRunnerSession would report 'unknown' -
+        // distinct from the 'already_gone' this suite's other cases assume.
+        // The hub must still allow the retry since its own record confirms
+        // the child never went active, or an archived Codex fork whose
+        // source workspace was legitimately missing could never recover.
+        // This is no longer achieved by accepting an unconfirmed 'unknown'
+        // StopSession reply (that also accepted a genuinely ambiguous
+        // retry with no childStarted response at all) - the confirmed
+        // rejection instead persists spawnAttempted:false, so the retry
+        // skips the StopSession gate entirely.
+        const f = fixture()
+        try {
+            const actual = f.rpc.spawnSession
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'workspace missing', childStarted: false })
+            expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('error')
+            const childId = f.engine.getSession(f.source.id)!.metadata!.codexArchivedFork!.childSessionId
+            expect(f.engine.getSession(childId)?.active).toBe(false)
+            let stopCalled = false
+            f.rpc.stopRunnerSession = async () => { stopCalled = true; return 'unknown' }
+            f.rpc.spawnSession = actual
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toEqual({ type: 'success', sessionId: childId })
+            expect(stopCalled).toBe(false)
+        } finally { f.engine.stop() }
+    })
+
+    it('tells the user to retry the same fork, not resume, when the workspace is gone', async () => {
+        // The gateway's missing-workspace message is caller-specific past
+        // its shared diagnostic text - a fork has no child session to
+        // resume into, so appending "resume again" (the resume caller's
+        // own instruction) would send the user to a dead end.
+        const f = fixture()
+        try {
+            f.rpc.spawnSession = async () => ({
+                type: 'error', message: 'workspace missing', childStarted: false, workspaceMissing: true
+            })
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toEqual({
+                type: 'error',
+                message: 'workspace missing Restore the workspace, then retry the same fork. The source was not reopened; retry the same fork to reconcile a pending operation.'
+            })
+        } finally { f.engine.stop() }
+    })
+
+    it('keeps an unconfirmed archived-fork launcher fenced on retry when StopSession cannot confirm it stopped', async () => {
+        // Unlike the confirmed childStarted:false case above, an ambiguous
+        // rejection (no childStarted field at all - the launcher's outcome
+        // was never actually confirmed) must not be treated the same way.
+        // The old condition accepted any 'unknown' StopSession reply
+        // whenever the child was inactive, regardless of whether the prior
+        // attempt had been confirmed - letting a retry launch a second
+        // engine for the same native thread while the first may still be
+        // starting.
+        const f = fixture()
+        try {
+            const childId = randomUUID()
+            const operationId = randomUUID()
+            f.engine.getOrCreateSession(`archived-fork:${operationId}`, {
+                path: '/work', host: 'test', machineId: f.machineId, flavor: 'codex',
+                forkedFrom: f.source.id, startedBy: 'runner'
+            }, null, 'ns', undefined, undefined, undefined, childId)
+            const current = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, {
+                ...current.metadata as object,
+                codexArchivedFork: { operationId, childSessionId: childId, spawnAttempted: true }
+            }, current.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+
+            f.rpc.stopRunnerSession = async () => 'unknown'
+            let spawnCalled = false
+            f.rpc.spawnSession = async (...args) => { spawnCalled = true; return { type: 'success', sessionId: args[12]! } }
+
+            const result = await f.engine.forkConversation(f.source.id, 'ns')
+            expect(result).toMatchObject({
+                type: 'error',
+                message: 'Previous fork launcher outcome is unconfirmed; retry after cleanup. The source was not reopened; retry the same fork to reconcile a pending operation.'
+            })
+            expect(spawnCalled).toBe(false)
         } finally { f.engine.stop() }
     })
 

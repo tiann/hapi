@@ -330,7 +330,16 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        /**
+         * Explicit override for the runner's auto-create default. Needed for
+         * a resume carrying `existingSessionId` whose prior launch never
+         * actually started (no native thread, no messages) - the runner
+         * otherwise treats any `existingSessionId` as "the workspace must
+         * already exist" (tiann/hapi#2950), which is wrong for a session
+         * that never got far enough to create one.
+         */
+        approvedNewDirectoryCreation?: boolean
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -340,6 +349,16 @@ export class RpcGateway {
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
+            /**
+             * The workspace directory no longer exists. Distinct from the
+             * message text itself: resume, live-fork, and archived-fork
+             * retry each need their own next-action instruction (there is
+             * no child to resume after a failed fork, and a rejected
+             * archived-fork reservation blocks reopening/archiving the
+             * source until the same fork is retried) - the caller appends
+             * it, this just identifies the case.
+             */
+            workspaceMissing?: boolean
         }
     > {
         try {
@@ -368,7 +387,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    approvedNewDirectoryCreation
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
@@ -392,10 +412,20 @@ export class RpcGateway {
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
+                    // On resume this collapses to a plain string error with no
+                    // follow-up approval flow wired up, so the message must
+                    // not promise an "approve" action the caller cannot take -
+                    // give a recovery step performable on the machine instead.
+                    // The next-action instruction (resume vs retry the fork vs
+                    // archive) is caller-specific - gated on workspaceMissing,
+                    // not baked in here.
                     return {
                         type: 'error',
-                        message: `Directory creation requires approval: ${obj.directory}`,
+                        message: obj.isResume === true
+                            ? `The workspace for this session no longer exists: ${obj.directory}. Restore the original workspace at that exact path on the machine (e.g. the removed git worktree, with its files) - an empty directory there will satisfy this check but launch the agent with none of its original context.`
+                            : `Directory creation requires approval: ${obj.directory}`,
                         childStarted: false,
+                        ...(obj.isResume === true ? { workspaceMissing: true } : {}),
                     }
                 }
                 if (typeof obj.error === 'string') {

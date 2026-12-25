@@ -431,7 +431,12 @@ export const MetadataSchema = z.object({
     codexArchivedFork: z.object({
         operationId: z.string().uuid(), childSessionId: z.string().uuid(),
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
-        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
+        nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional(),
+        /** Last attempt ended in a confirmed pre-exec rejection (childStarted:false) -
+         * distinct from an uncertain outcome, which must still block deletion.
+         * Lets the user discard an unrecoverable reservation instead of being
+         * stuck retrying forever. Cleared the moment a fresh attempt starts. */
+        confirmedRejected: z.boolean().optional()
     }).optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),

@@ -177,6 +177,75 @@ describe('RpcGateway RPC timeouts', () => {
     })
 })
 
+// tiann/hapi#2950: a runner refusing to recreate a resumed session's missing
+// workspace surfaces as requestToApproveDirectoryCreation. The message this
+// gateway builds from it must tell a resuming caller their workspace is
+// gone, not reuse the generic new-spawn "requires approval" copy.
+describe('RpcGateway requestToApproveDirectoryCreation messaging (tiann/hapi#2950)', () => {
+    function createGatewayWithSpawnResponse(response: unknown) {
+        const calls: Array<{ method: string; params: string }> = []
+        const socket = {
+            timeout() {
+                return {
+                    async emitWithAck(_event: string, payload: { method: string; params: string }) {
+                        calls.push(payload)
+                        return JSON.stringify(response)
+                    }
+                }
+            }
+        }
+        const io = {
+            of() {
+                return { sockets: { get: () => socket } }
+            }
+        } as unknown as Server
+        const rpcRegistry = {
+            getSocketIdForMethod() {
+                return 'socket-1'
+            }
+        } as unknown as RpcRegistry
+        return { gateway: new RpcGateway(io, rpcRegistry), calls }
+    }
+
+    it('names the workspace as gone when the runner flags isResume', async () => {
+        const { gateway } = createGatewayWithSpawnResponse({
+            type: 'requestToApproveDirectoryCreation',
+            directory: '/tmp/deleted-worktree',
+            isResume: true
+        })
+        const result = await gateway.spawnSession('machine-1', '/tmp/deleted-worktree', 'claude')
+        expect(result.type).toBe('error')
+        expect(result.type === 'error' && result.message).toMatch(/no longer exists/i)
+        expect(result.type === 'error' && result.message).toContain('/tmp/deleted-worktree')
+        // Must not promise an "approve" action - this collapses to a plain
+        // string with no follow-up approval flow wired up for a resume.
+        expect(result.type === 'error' && result.message).not.toMatch(/approve/i)
+        // Must tell the user to RESTORE the original workspace, not just
+        // "recreate the directory" - an empty mkdir would satisfy the
+        // runner's existence check and launch the agent with none of its
+        // original files, reproducing tiann/hapi#2950 via bad instructions.
+        expect(result.type === 'error' && result.message).toMatch(/restore the original workspace/i)
+        expect(result.type === 'error' && result.message).toMatch(/empty directory.*will satisfy this check/i)
+        expect(result.type === 'error' && result.childStarted).toBe(false)
+        // The next action (resume vs retry a fork vs archive) is caller-
+        // specific, not baked in here - each caller appends its own,
+        // gated on this flag.
+        expect(result.type === 'error' && result.message).not.toMatch(/resume again|retry/i)
+        expect(result.type === 'error' && result.workspaceMissing).toBe(true)
+    })
+
+    it('keeps the generic new-spawn message when isResume is absent', async () => {
+        const { gateway } = createGatewayWithSpawnResponse({
+            type: 'requestToApproveDirectoryCreation',
+            directory: '/tmp/new-project'
+        })
+        const result = await gateway.spawnSession('machine-1', '/tmp/new-project', 'claude')
+        expect(result.type).toBe('error')
+        expect(result.type === 'error' && result.message).toBe('Directory creation requires approval: /tmp/new-project')
+        expect(result.type === 'error' && result.workspaceMissing).toBeUndefined()
+    })
+})
+
 // tiann/hapi#916: rpcCall throws a typed `RpcTargetMissingError` when the
 // target CLI is unreachable, so syncEngine.archiveSession can narrow on it
 // and treat the kill as a benign no-op.
