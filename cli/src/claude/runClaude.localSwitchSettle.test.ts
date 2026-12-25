@@ -108,6 +108,7 @@ const harness = vi.hoisted(() => {
             }
         },
         sendAgentMessage: () => {},
+        liveText: { interrupt: () => [] },
         sendClaudeSessionMessage: () => {},
         sendSessionDeath: () => {},
         flush: async () => true,
@@ -585,6 +586,7 @@ describe('runClaude unknown rewind outcome before local mode', () => {
             updateMetadata: (mutator: any) => { metadata = mutator(metadata) },
             updateAgentState: () => {},
             sendSessionEvent: (event: any) => { harness.sessionEvents.push(event) },
+            liveText: { interrupt: () => [] },
             sendClaudeSessionMessage: () => {},
             keepAlive: () => {}
         }

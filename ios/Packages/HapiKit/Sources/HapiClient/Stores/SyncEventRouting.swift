@@ -90,10 +90,10 @@ public struct SyncEventRouter {
         case .toast(_, let payload):
             onToast(payload)
 
-        case .heartbeat, .connectionChanged, .unknown:
-            // Heartbeats feed the SSE watchdog; the handshake surfaces
-            // through `handleHandshake`; unknown types are forward-compat
-            // no-ops.
+        case .messageDelta, .messageDeltaEnd, .heartbeat, .connectionChanged, .unknown:
+            // Live text belongs to the open chat (`ChatSession`); heartbeats
+            // feed the SSE watchdog; the handshake surfaces through
+            // `handleHandshake`; unknown types are forward-compat no-ops.
             break
         }
     }

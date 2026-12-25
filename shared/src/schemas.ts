@@ -3,6 +3,7 @@ import { SessionReadStateSchema } from './sessionReadState'
 import { COPILOT_AGENT_MODES, type CopilotAgentMode } from './copilotModes'
 import { CODEX_COLLABORATION_MODES, PERMISSION_MODES } from './modes'
 import { AgentConfigDescriptorSchema } from './agentConfig'
+import { LiveTextDeltaSchema, LiveTextStreamIdSchema } from './liveText'
 import { githubPrIdentityKey, isValidGitHubHost } from './projectRegistry'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from './sessionSummary'
 
@@ -1078,6 +1079,15 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
     SessionChangedSchema.extend({
         type: z.literal('message-received'),
         message: DecryptedMessageSchema
+    }),
+    // Live text frames carry no SSE id and are never replayed.
+    SessionChangedSchema.extend({
+        type: z.literal('message-delta'),
+        ...LiveTextDeltaSchema.shape
+    }),
+    SessionChangedSchema.extend({
+        type: z.literal('message-delta-end'),
+        streamId: LiveTextStreamIdSchema
     }),
     SessionChangedSchema.extend({
         type: z.literal('messages-invalidated'),

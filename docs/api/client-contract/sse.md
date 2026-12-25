@@ -46,7 +46,7 @@ data: {"type":"session-updated","sessionId":"...","data":{...}}
 ```
 
 - **Broadcast events** (replayed and live) carry an `id:` field.
-- **`connection-changed`, `heartbeat`, and `toast` frames carry NO `id`.** SSE cursors are sticky: a frame without `id` must keep the previously seen id (native `EventSource` does this automatically; hand-rolled parsers must replicate it). A heartbeat must never reset or blank your cursor.
+- **`connection-changed`, `heartbeat`, `toast`, `message-delta` and `message-delta-end` frames carry NO `id`.** SSE cursors are sticky: a frame without `id` must keep the previously seen id (native `EventSource` does this automatically; hand-rolled parsers must replicate it). A heartbeat must never reset or blank your cursor.
 - The server never sends `retry:`; reconnect policy is entirely client-owned (see [Reconnect policy](#reconnect-policy-normative-recommendation)).
 
 ### Event id format
@@ -61,7 +61,7 @@ data: {"type":"session-updated","sessionId":"...","data":{...}}
 
 ### Replay ring
 
-The hub keeps the last **256** broadcast events, capped at **2 MiB** of JSON (oldest evicted first; the byte cap always keeps at least one entry). `toast` frames are not recorded (they are visibility-targeted, not broadcast).
+The hub keeps the last **256** broadcast events, capped at **2 MiB** of JSON (oldest evicted first; the byte cap always keeps at least one entry). `toast`, `message-delta` and `message-delta-end` frames are not recorded (they are visibility-targeted, not broadcast).
 
 ---
 
@@ -124,6 +124,8 @@ Hub-side delivery (`SSEManager.shouldSend`):
 | `connection-changed` | the connection itself |
 | `heartbeat` | every connection |
 | `toast` | every **visible** connection in the namespace, regardless of filter (no `id`, never replayed) |
+| `message-delta` | **visible** connections with a matching `sessionId`; never `all=true` connections (no `id`, never replayed) |
+| `message-delta-end` | connections with a matching `sessionId`, visible or not; never `all=true` connections (no `id`, never replayed) |
 | `message-received`, `scheduled-matured` | `all=true` connections + matching `sessionId` connections |
 | `session-added` / `session-updated` / `session-removed` / `session-ended` / `messages-invalidated` / `messages-consumed` / `messages-indeterminate` / `messages-requeued` / `message-cancelled` | `all=true` connections + matching `sessionId` connections |
 | `machine-updated`, `machine-agy-models-updated` | `all=true` connections + matching `machineId` connections |
@@ -134,7 +136,7 @@ The two connections have **no ordering relationship with each other** — the sa
 
 ---
 
-## SyncEvent union (16 types)
+## SyncEvent union (18 types)
 
 Schema: `SyncEventSchema` in `shared/src/schemas.ts` (discriminated on `type`). All events except `connection-changed` carry `namespace?: string`. Ignore unknown event types.
 
@@ -144,6 +146,8 @@ Schema: `SyncEventSchema` in `shared/src/schemas.ts` (discriminated on `type`). 
 | `session-updated` | `sessionId`, `data?: Session \| SessionPatch` | See [Versioned patch algorithm](#versioned-patch-algorithm). |
 | `session-removed` | `sessionId` | Drop the session from the list, drop its detail cache, clear its message window. |
 | `message-received` | `sessionId`, `message: DecryptedMessage` | Ingest into the message window; advance the tail cursor (see [pagination](./pagination.md)). Also fired for the caller's own send (the localId echo). |
+| `message-delta` | `sessionId`, `streamId`, `kind: 'text'\|'reasoning'`, `offset`, `text` | Text the agent is still writing. See [Live text](#live-text). |
+| `message-delta-end` | `sessionId`, `streamId` | Drop this live stream. No completed message replaces it. |
 | `messages-invalidated` | `sessionId`; rewind may also include `reason: 'rewind'` and `truncateFromLocalId` | Message history changed **structurally** (rewind, fork, import, clear). For a rewind, retain only the known prefix through the client boundary before tail-syncing; for every other invalidation, discard the whole window and run a fresh tail sync. Global scope: refetch the session list. |
 | `scheduled-matured` | `sessionId` | A scheduled message became due and was handed to the agent. Refetch list/queue indicators. |
 | `session-ended` | `sessionId`, `reason?: 'completed'\|'terminated'\|'error'\|'handoff'\|'cleared'` | Session lifecycle signal (the `session-updated` flow still carries the state change). |
@@ -223,6 +227,18 @@ Client rules:
 - Externally blocked work (CI, vendor, peer reply) can set `metadata.waiting: { since, reason? }` via MCP `session_waiting` (or CLI `update-metadata`) so keepalive-idle reconcile does not treat the row as a zombie; clear it when the wait ends. Malformed `waiting` patches are rejected at ingress without wiping the rest of metadata.
 
 ---
+
+## Live text
+
+`message-delta` shows an answer while the agent writes it. It is optional: a client that ignores it still receives every completed message.
+
+- `offset` counts UTF-16 code units. `offset: 0` replaces the whole stream. Otherwise append `text` where `offset` equals the current length, and skip any part you already have.
+- If `offset` is past the current length, text is missing. Drop the stream and ignore it until the next `offset: 0`.
+- After every connect the hub sends each open stream from `offset: 0`, long ones in several frames. Clear your live streams on `connection-changed`. Keep them while hidden: ends and completed messages still arrive, and the missing text follows when the connection becomes visible again.
+- A stored message replaces the streams it names: `data.id` for `codex` content of type `message` or `reasoning`, and `data.liveStreamIds` for `output` content. Remove the live text in the same render that shows the message.
+- Live text is never stored. Do not use it for notifications, unread state, cursors or search.
+
+Reference: `shared/src/liveText.ts`, `web/src/lib/live-text-store.ts`.
 
 ## Visibility
 

@@ -1,3 +1,4 @@
+import { idleLiveText } from '@/test/idleLiveText'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -172,6 +173,7 @@ function createClientStub() {
             harness.metadataWrites.push(mutator({}))
         },
         emitMessagesConsumed: () => {},
+        liveText: idleLiveText(),
         sendClaudeSessionMessage: () => {},
         sendSessionEvent: (_event: unknown) => {},
         sendAgentMessage: vi.fn(),

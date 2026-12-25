@@ -232,7 +232,7 @@ final class ChatModel {
     /// single-use (its SSE client cannot restart), and the saved resume
     /// cursor makes the rebuild cheap. This absorbs SwiftUI's
     /// appear/disappear cycles around full-screen presentations.
-    private var chat: ChatSession
+    private(set) var chat: ChatSession
     /// Interaction engine (A-M3ab): composer, queued bar, permissions,
     /// config. Long-lived alongside this model; `start()`/`stop()` map to its
     /// `activate()`/`deactivate()`.
@@ -248,6 +248,13 @@ final class ChatModel {
     @ObservationIgnored private var previousMarkdownSources: Set<String> = []
     @ObservationIgnored private var lastFooterBlocks: [VisibleChatBlock] = []
     @ObservationIgnored private var cachedFooters: [String: MessageFooter] = [:]
+    /// Last reduction; live text updates reuse it.
+    @ObservationIgnored private var reduction: Reduction?
+    @ObservationIgnored private var needsReduction = true
+    /// Live text shown after the stored rows.
+    @ObservationIgnored private var liveStreams: [LiveTextStream] = []
+    /// Stored block id → id of the live text whose row it took over.
+    @ObservationIgnored private var liveRowIDs: [String: String] = [:]
     /// Authed thumbnail/viewer loader for scratchlist attachments (A-M4b).
     @ObservationIgnored let scratchlistAttachments: ScratchlistAttachmentLoader
 
@@ -417,6 +424,9 @@ final class ChatModel {
         }
         chat.onStoreActivity = { [weak self] in
             self?.scheduleRecompute()
+        }
+        chat.onLiveTextActivity = { [weak self] in
+            self?.scheduleRecompute(liveTextOnly: true)
         }
         Task { [weak self] in
             await chat.start(preservingHistory: preservingHistory)
@@ -739,8 +749,15 @@ final class ChatModel {
 
     // MARK: - Pipeline scheduling
 
-    private func scheduleRecompute() {
+    private struct Reduction {
+        let output: ChatPipelineOutput
+        let streamingIds: Set<String>
+        let streamingEntries: [MarkdownRenderCache.StreamingEntry]
+    }
+
+    private func scheduleRecompute(liveTextOnly: Bool = false) {
         inputRevision += 1
+        if !liveTextOnly { needsReduction = true }
         guard pipelineTask == nil else { return }
         pipelineTask = Task { [weak self] in
             await self?.pipelineLoop()
@@ -753,53 +770,44 @@ final class ChatModel {
     private func pipelineLoop() async {
         while !Task.isCancelled {
             let revision = inputRevision
+            var pauses = 0
             if let window = windowState {
                 let detail = hub.sessionStore.detail(for: sessionId)
                 let summary = hub.sessionStore.sessions.first { $0.id == sessionId }
                 let machines = hub.machineStore.machines
-                let output = await pipeline.runWithUsage(
-                    messages: window.messages,
-                    agentState: detail?.agentState,
-                    hasMoreMessages: window.hasMore,
-                    directSendLocalIds: interactor.directSendLocalIds
-                )
-                let visible = output.blocks
-                let isThinking = detail?.thinking ?? summary?.thinking ?? false
-                var streamingIds = Set<String>()
-                var streamingEntries: [MarkdownRenderCache.StreamingEntry] = []
-                if isThinking {
-                    for block in visible.reversed() {
-                        guard case .block(let value) = block else { break }
-                        switch value {
-                        case .agentText(let text):
-                            streamingIds.insert(block.stableId)
-                            streamingEntries.append(.init(id: block.stableId, text: text.text))
-                        case .agentReasoning(let text):
-                            streamingIds.insert(block.stableId)
-                            streamingEntries.append(.init(id: block.stableId, text: text.text))
-                        default:
-                            break
-                        }
-                        if case .agentText = value { continue }
-                        if case .agentReasoning = value { continue }
-                        break
-                    }
+                let live = chat.liveText
+                let current: Reduction
+                var settledSources: Set<String>?
+                if let reduction, !needsReduction {
+                    current = reduction
+                } else {
+                    needsReduction = false
+                    let output = await pipeline.runWithUsage(
+                        messages: window.messages,
+                        agentState: detail?.agentState,
+                        hasMoreMessages: window.hasMore,
+                        directSendLocalIds: interactor.directSendLocalIds
+                    )
+                    guard !Task.isCancelled else { return }
+                    let isThinking = detail?.thinking ?? summary?.thinking ?? false
+                    current = Self.makeReduction(output, isThinking: isThinking)
+                    reduction = current
+                    settledSources = Self.settledMarkdown(output.blocks, except: current.streamingIds)
                 }
-                let settledSources = Set(visible.flatMap { block -> [String] in
-                    guard !streamingIds.contains(block.stableId),
-                          case .block(let value) = block else { return [] }
-                    switch value {
-                    case .agentText(let text): return [text.text]
-                    case .agentReasoning(let text): return [text.text]
-                    case .toolCall(let block): return planProposalMarkdown(block.tool).map { [$0] } ?? []
-                    default: return []
-                    }
-                })
+                let visible = current.output.blocks
+                let replaced = live.replacements(in: window.messages)
+                // A trimmed window ends before the newest messages, so live
+                // text would follow the wrong row.
+                let streams = window.requiresLatestReset ? [] : live.streams.filter {
+                    replaced[$0.id] == nil && !$0.text.isEmpty
+                }
                 await markdownCache.prepare(
-                    settled: Array(settledSources.subtracting(previousMarkdownSources)),
-                    streaming: streamingEntries
+                    settled: Array(settledSources?.subtracting(previousMarkdownSources) ?? []),
+                    streaming: current.streamingEntries + streams.map {
+                        MarkdownRenderCache.StreamingEntry(id: $0.id, text: $0.text)
+                    }
                 )
-                previousMarkdownSources = settledSources
+                if let settledSources { previousMarkdownSources = settledSources }
                 let footers: [String: MessageFooter]
                 if visible != lastFooterBlocks {
                     footers = await Task.detached(priority: .userInitiated) {
@@ -811,28 +819,80 @@ final class ChatModel {
                 guard !Task.isCancelled else { return }
                 apply(
                     visible,
+                    live: streams,
+                    replacedLiveText: replaced,
                     footers: footers,
-                    latestUsage: output.latestUsage,
+                    latestUsage: current.output.latestUsage,
                     window: window,
                     detail: detail,
                     summary: summary,
                     machines: machines,
-                    streamingIds: streamingIds
+                    streamingIds: current.streamingIds
                 )
+                pauses = Self.pauses(for: live)
             }
             // No suspension between this check and parking, so a concurrent
             // scheduleRecompute either lands before it (loop again) or finds
             // pipelineTask nil and starts a fresh loop — never lost.
+            if pauses == 0, inputRevision == revision {
+                pipelineTask = nil
+                return
+            }
+            // Only live text waits longer; a stored message ends the wait.
+            repeat {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+                pauses -= 1
+            } while pauses > 0 && !needsReduction
             if inputRevision == revision {
                 pipelineTask = nil
                 return
             }
-            try? await Task.sleep(for: .milliseconds(100))
         }
+    }
+
+    /// Agent text and reasoning at the tail count as streaming while a turn runs.
+    private static func makeReduction(_ output: ChatPipelineOutput, isThinking: Bool) -> Reduction {
+        var ids = Set<String>()
+        var entries: [MarkdownRenderCache.StreamingEntry] = []
+        if isThinking {
+            for block in output.blocks.reversed() {
+                let text: String
+                switch block {
+                case .block(.agentText(let value)): text = value.text
+                case .block(.agentReasoning(let value)): text = value.text
+                default: return Reduction(output: output, streamingIds: ids, streamingEntries: entries)
+                }
+                ids.insert(block.stableId)
+                entries.append(.init(id: block.stableId, text: text))
+            }
+        }
+        return Reduction(output: output, streamingIds: ids, streamingEntries: entries)
+    }
+
+    private static func settledMarkdown(_ blocks: [VisibleChatBlock], except streamingIds: Set<String>) -> Set<String> {
+        Set(blocks.flatMap { block -> [String] in
+            guard !streamingIds.contains(block.stableId),
+                  case .block(let value) = block else { return [] }
+            switch value {
+            case .agentText(let text): return [text.text]
+            case .agentReasoning(let text): return [text.text]
+            case .toolCall(let block): return planProposalMarkdown(block.tool).map { [$0] } ?? []
+            default: return []
+            }
+        })
+    }
+
+    /// Pauses of 100 ms after an update. Long live text is laid out again as a
+    /// whole, so it updates less often.
+    private static func pauses(for live: LiveText) -> Int {
+        live.isEmpty ? 0 : min(4, 1 + live.streams.reduce(0) { $0 + $1.length } / 10_000)
     }
 
     private func apply(
         _ visible: [VisibleChatBlock],
+        live: [LiveTextStream],
+        replacedLiveText: [String: String],
         footers: [String: MessageFooter],
         latestUsage: LatestUsage?,
         window: MessageWindowState,
@@ -859,10 +919,11 @@ final class ChatModel {
         let blocksChanged = blocks != visible
         if blocksChanged {
             blocks = visible
+            adoptLiveRows(replacedLiveText, in: visible)
             lastFooterBlocks = visible
             cachedFooters = footers
             toolInspection.update(visible)
-            var liveIDs = Set<String>()
+            var liveIDs = Set(live.map(\.id))
             func collect(_ block: ChatBlock) {
                 liveIDs.insert(block.id)
                 if case .toolCall(let tool) = block {
@@ -879,18 +940,25 @@ final class ChatModel {
                 }
             }
             presentationState.prune(to: liveIDs)
+            liveRowIDs = liveRowIDs.filter { liveIDs.contains($0.key) }
         }
-        if blocksChanged || streamingChanged {
+        let liveChanged = liveStreams != live
+        liveStreams = live
+        if blocksChanged || streamingChanged || liveChanged {
             var nextRows: [TranscriptRow] = []
-            nextRows.reserveCapacity(visible.count)
+            nextRows.reserveCapacity(visible.count + live.count)
             for block in visible {
                 let row: TranscriptRow = if case .toolGroup(let group) = block {
                     .group(ToolGroupPresentation(group))
                 } else {
                     .message(block, isStreaming: streamingIds.contains(block.stableId))
                 }
-                nextRows.append(footers[block.stableId].map { TranscriptRow.withActions(row, $0) } ?? row)
+                let withFooter = footers[block.stableId].map { TranscriptRow.withActions(row, $0) } ?? row
+                nextRows.append(liveRowIDs[block.stableId].map {
+                    TranscriptRow.replacingLiveText(withFooter, liveID: $0)
+                } ?? withFooter)
             }
+            nextRows += live.map { TranscriptRow.message(.block($0.block), isStreaming: true) }
             if transcriptMessageRows != nextRows {
                 transcriptMessageRows = nextRows
             }
@@ -954,7 +1022,7 @@ final class ChatModel {
         if hasTrimmedTail != window.requiresLatestReset { hasTrimmedTail = window.requiresLatestReset }
         scheduleHistoryPump()
 
-        let isEmpty = visible.isEmpty
+        let isEmpty = visible.isEmpty && live.isEmpty
         if isEmptyBlocks != isEmpty { isEmptyBlocks = isEmpty }
         // syncGeneration 0 = no tail sync has even begun (the moment between
         // open and syncTail) — still "loading", never a flash of empty state.
@@ -967,6 +1035,21 @@ final class ChatModel {
         if readThroughRevision != window.readThroughRevision { readThroughRevision = window.readThroughRevision }
         let nextReadState = SessionReadState.merge(detail?.readState, summary?.readState)
         if renderedReadState != nextReadState { renderedReadState = nextReadState }
+    }
+
+    /// Claude's message ids differ from its stream ids. The message takes over
+    /// the live row, with its reading position and its open reasoning panel.
+    private func adoptLiveRows(_ replaced: [String: String], in visible: [VisibleChatBlock]) {
+        for stream in liveStreams {
+            guard let messageId = replaced[stream.id] else { continue }
+            let kind = stream.block.kind
+            let block = visible.first {
+                $0.contentKind == kind && $0.stableId.hasPrefix("\(messageId):") && liveRowIDs[$0.stableId] == nil
+            }
+            guard let block else { continue }
+            liveRowIDs[block.stableId] = stream.id
+            presentationState.copy(from: stream.id, to: block.stableId)
+        }
     }
 
     // MARK: - Header derivation (Android `buildHeader` port)

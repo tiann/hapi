@@ -13,6 +13,7 @@ import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
 import { createSocketServer } from './socket/server'
 import { SSEManager } from './sse/sseManager'
+import { LiveTextRelay } from './sse/liveTextRelay'
 import { getOrCreateVapidKeys } from './config/vapidKeys'
 import { PushService } from './push/pushService'
 import { PushNotificationChannel } from './push/pushNotificationChannel'
@@ -201,8 +202,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     visibilityTracker = new VisibilityTracker()
     sseManager = new SSEManager(30_000, visibilityTracker)
 
+    const liveText = new LiveTextRelay(sseManager, (sessionId, active) => {
+        socketServer.io.of('/cli').to(`session:${sessionId}`).emit('live-text:watch', { sessionId, active })
+    })
+
     const socketServer = createSocketServer({
         store,
+        liveText,
         jwtSecret,
         corsOrigins,
         getSession: (sessionId) => {
@@ -228,6 +234,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
+    syncEngine.subscribe((event) => {
+        if (event.type === 'session-ended' || event.type === 'session-removed') liveText.clear(event.sessionId)
+    })
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
     // #1717: hubs upgraded mid-flight would otherwise show no blocked chrome
@@ -443,6 +452,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await happyBot?.stop()
             notificationHub?.stop()
             syncEngine?.stop()
+            liveText.stop()
             sseManager?.stop()
             webServer?.stop()
         }

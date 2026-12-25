@@ -32,6 +32,10 @@ the leader's context menu archives members before the leader, with
 unconfirmed-archive retry persistence. In-chat `/sessions/<id>`
 citations also open the referenced session directly.
 
+Answers and reasoning appear while the agent writes them, when the hub sends
+[live text](../docs/api/client-contract/sse.md#live-text). The stored message
+then takes over the same transcript row.
+
 Agent-displayed media (`display_image`, `display_video`, `display_media`) uses
 MIME-based cards: images load automatically, while video, audio and other files
 load only on request. Video/audio use native playback controls without autoplay;
