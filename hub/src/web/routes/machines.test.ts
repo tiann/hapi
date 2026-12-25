@@ -4,7 +4,7 @@ import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createMachinesRoutes } from './machines'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
-import { DEFAULT_USAGE_QUERY_TEMPLATE, MACHINE_CAPABILITIES, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol'
+import { CURRENT_MACHINE_CAPABILITIES, DEFAULT_USAGE_QUERY_TEMPLATE, MACHINE_CAPABILITIES, RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol'
 
 function createMachine(overrides?: Partial<Machine>): Machine {
     return {
@@ -535,6 +535,44 @@ describe('machines routes', () => {
         expect(await response.json()).toMatchObject({ code: 'invalid_permission_mode' })
     })
 
+
+    it('leaves a Codex family for the target runner to resolve, and refuses a runner that cannot', async () => {
+        const spawned: Array<string | undefined> = []
+        const spawnWith = async (capabilities: string[]) => {
+            const machine = createMachine({ metadata: { ...createMachine().metadata!, capabilities } })
+            const engine = {
+                getMachine: () => machine,
+                getMachineByNamespace: () => machine,
+                spawnSession: async (_machineId: string, _directory: string, _agent?: string, model?: string) => {
+                    spawned.push(model)
+                    return { type: 'success' as const, sessionId: 'session-1' }
+                }
+            } as Partial<SyncEngine>
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => {
+                c.set('namespace', 'default')
+                await next()
+            })
+            app.route('/api', createMachinesRoutes(() => engine as SyncEngine, {
+                getPeerSpawnDefaults: () => ({ agent: 'codex', models: { codex: 'latest:astra' } })
+            }))
+            const response = await app.request('/api/machines/machine-1/spawn', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ directory: '/tmp/project' })
+            })
+            return await response.json() as { type: string; code?: string }
+        }
+
+        expect(await spawnWith([MACHINE_CAPABILITIES.AgentAvailability])).toMatchObject({
+            type: 'error',
+            code: 'runner_upgrade_required'
+        })
+        expect(spawned).toEqual([])
+
+        expect(await spawnWith([...CURRENT_MACHINE_CAPABILITIES])).toMatchObject({ type: 'success' })
+        expect(spawned).toEqual(['latest:astra'])
+    })
 
     it('does not inject hub model when agent is explicit and model omitted', async () => {
         const machine = createMachine()

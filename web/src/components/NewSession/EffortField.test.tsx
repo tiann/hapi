@@ -118,6 +118,11 @@ describe('EffortField', () => {
         expect(values).not.toContain('max')
     })
 
+    it('shows a remembered Codex effort that the fallback list lacks, since it is what launches', () => {
+        const { container } = render(<EffortField {...baseProps} agent="codex" reasoningEffort="ultra" />)
+        expect(container.querySelector('select')).toHaveValue('ultra')
+    })
+
     it('shows only the selected AGY family efforts and forwards a change', () => {
         const onChange = vi.fn()
         const { container } = render(<EffortField {...baseProps} agent="agy" effort="medium"

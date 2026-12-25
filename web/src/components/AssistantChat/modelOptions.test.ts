@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { en } from '@/lib/locales'
 import { getClaudeLaunchModelOptions, getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 
 describe('getModelOptionsForFlavor', () => {
@@ -285,30 +286,32 @@ describe('getClaudeLaunchModelOptions', () => {
         { value: 'claude-opus-4-7', displayName: 'Opus 4.7' },
     ]
 
-    it('offers the catalog choices with Default as auto and earlier versions under Other models', () => {
-        expect(getClaudeLaunchModelOptions(catalog, 'auto', 'no longer listed', 'Other models')).toEqual([
-            { value: 'auto', label: 'Default' },
-            { value: 'opus', label: 'Opus 5.5' },
-            { value: 'claude-opus-4-7', label: 'Opus 4.7', group: 'Other models' },
+    const t = (key: string) => en[key as keyof typeof en] ?? key
+
+    it('tells aliases that follow a family apart from pinned versions', () => {
+        expect(getClaudeLaunchModelOptions(catalog, 'auto', t)).toEqual([
+            { value: 'auto', label: 'Follow CLI' },
+            { value: 'opus', label: 'Opus · Latest → Opus 5.5' },
+            { value: 'claude-opus-4-7', label: 'Opus 4.7 · Pinned', group: 'Other models' },
         ])
     })
 
     it('marks a saved model the catalog no longer lists instead of dropping it', () => {
-        const options = getClaudeLaunchModelOptions(catalog, 'claude-opus-4-1', 'no longer listed', 'Other models')
-        expect(options[1]).toEqual({ value: 'claude-opus-4-1', label: 'claude-opus-4-1 (no longer listed)' })
+        const options = getClaudeLaunchModelOptions(catalog, 'claude-opus-4-1', t)
+        expect(options[1]).toEqual({ value: 'claude-opus-4-1', label: 'claude-opus-4-1 · Pinned (no longer listed)' })
     })
 
     it('marks a saved 1M alias the catalog no longer lists, like any other model', () => {
-        const options = getClaudeLaunchModelOptions(catalog, 'opus[1m]', 'no longer listed', 'Other models')
-        expect(options[1]).toEqual({ value: 'opus[1m]', label: 'opus[1m] (no longer listed)' })
+        const options = getClaudeLaunchModelOptions(catalog, 'opus[1m]', t)
+        expect(options[1]).toEqual({ value: 'opus[1m]', label: 'Opus 1M · Latest (no longer listed)' })
     })
 
     it('keeps a saved model selectable before the catalog arrives, without claiming it is gone', () => {
-        const options = getClaudeLaunchModelOptions([], 'claude-opus-4-1', 'no longer listed', 'Other models')
+        const options = getClaudeLaunchModelOptions([], 'claude-opus-4-1', t)
         expect(options.slice(0, 3)).toEqual([
-            { value: 'auto', label: 'Default' },
-            { value: 'claude-opus-4-1', label: 'claude-opus-4-1' },
-            { value: 'opus', label: 'Opus' },
+            { value: 'auto', label: 'Follow CLI' },
+            { value: 'claude-opus-4-1', label: 'claude-opus-4-1 · Pinned' },
+            { value: 'opus', label: 'Opus · Latest' },
         ])
     })
 })

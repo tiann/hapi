@@ -21,6 +21,7 @@ import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normal
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
+import { resolveCodexLaunchModel } from './resolveCodexLaunchModel';
 import { buildChildExitNotices, type ChildExitNotice } from './childExitNotice';
 import {
     decideKeepWrapperArchive,
@@ -654,7 +655,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     // Spawn a new session (sessionId reserved for future --resume functionality)
     let spawnSession!: SpawnDeduplicator;
-    const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    const spawnSessionOnce = async (requested: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+      let options = requested;
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
@@ -682,6 +684,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           code: 'outside_workspace_roots',
           childStarted: false,
         };
+      }
+      if (agent === 'codex') {
+        try {
+          options = { ...options, model: await resolveCodexLaunchModel(options.model) };
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          logger.debug(`[RUNNER RUN] Codex model resolution failed: ${errorMessage}`);
+          reportSpawnOutcomeToHub?.({
+            type: 'error',
+            details: { message: errorMessage }
+          });
+          return { type: 'error', errorMessage, childStarted: false };
+        }
       }
       const yolo = options.yolo === true;
       const sessionType = options.sessionType ?? 'simple';

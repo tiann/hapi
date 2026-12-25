@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { CREATABLE_AGENT_FLAVORS, type AgentFlavor } from '@hapi/protocol'
-import type { PeerSpawnModels } from '@hapi/protocol/peerSpawnDefaults'
+import { CREATABLE_AGENT_FLAVORS, getClaudeModelLabel, type AgentFlavor } from '@hapi/protocol'
+import { STOCK_PEER_SPAWN_DEFAULTS, type PeerSpawnModels } from '@hapi/protocol/peerSpawnDefaults'
 import type { ApiClient } from '@/api/client'
 import { getClaudeLaunchModelOptions } from '@/components/AssistantChat/modelOptions'
 import { groupModelsByProvider } from '@/components/AssistantChat/piModelGroups'
@@ -18,7 +18,9 @@ import { useKimiModelsForCwd } from '@/hooks/queries/useKimiModelsForCwd'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useOpencodeModelsForCwd } from '@/hooks/queries/useOpencodeModelsForCwd'
 import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
+import { getMachineTitle } from '@/hooks/useMachineLabels'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
+import { getCodexLaunchModelOptions } from '@/lib/codexModelOptions'
 import {
     formatCursorModelPickerLabel,
     isCursorAcpWireModelId,
@@ -71,10 +73,13 @@ export function PeerDefaultModels(props: {
         claude: claude.availableModels.length > 0 ? getClaudeLaunchModelOptions(
             claude.availableModels,
             props.models.claude ?? 'auto',
-            t('newSession.claudeModel.notListed'),
-            t('misc.otherModels')
-        ).filter((option) => option.value !== 'auto') : [],
-        codex: codex.models.map((model) => ({ value: model.id, label: model.displayName })),
+            t
+        ) : [],
+        // Codex has no stored "Follow CLI": the unset default already is that choice.
+        codex: codex.models.length > 0
+            ? getCodexLaunchModelOptions(codex.models, props.models.codex ?? 'auto', t)
+                .filter((option) => option.value !== 'auto')
+            : [],
         cursor: cursorCatalog.baseOptions.flatMap((base) =>
             resolveCursorVariantOptions(base.value, cursorCatalog).map((variant) => ({
                 value: variant.wireId,
@@ -98,10 +103,23 @@ export function PeerDefaultModels(props: {
         kimi: fromSummaries(kimi.availableModels)
     }
 
-    return CREATABLE_AGENT_FLAVORS.map((flavor) => {
+    // Clearing a row means different things: codex starts without a model, while the
+    // hub answers for claude with its stock model. That makes a cleared claude row and
+    // a stored stock model the same choice, so it is offered once, as the cleared one.
+    const stockClaude = STOCK_PEER_SPAWN_DEFAULTS.models.claude ?? ''
+    const stockClaudeLabel = catalogs.claude?.find((option) => option.value === stockClaude)?.label
+        ?? `${getClaudeModelLabel(stockClaude) ?? stockClaude} · ${t('modelPolicy.latest')}`
+    catalogs.claude = catalogs.claude?.filter((option) => option.value !== stockClaude)
+    const defaultLabels: Partial<Record<AgentFlavor, string>> = {
+        claude: `${stockClaudeLabel} (${t('settings.general.peerSpawn.model.stock')})`,
+        codex: t('modelPolicy.followCli')
+    }
+
+    const rows = CREATABLE_AGENT_FLAVORS.map((flavor) => {
         const value = props.models[flavor] ?? ''
         const catalog = catalogs[flavor] ?? []
         const label = `${t('settings.general.peerSpawn.model')}: ${flavor}`
+        const defaultLabel = defaultLabels[flavor] ?? t('newSession.model.default')
         const draft = editing?.flavor === flavor ? editing.text : undefined
         return (
             <SettingsRow
@@ -110,10 +128,9 @@ export function PeerDefaultModels(props: {
                 trailing={catalog.length > 0 && editing?.flavor !== flavor ? (
                     <ModelSelect
                         label={label}
-                        value={value}
+                        value={flavor === 'claude' && value === stockClaude ? '' : value}
                         options={catalog}
-                        // Clearing claude makes the hub fill its stock model back in.
-                        defaultLabel={t('newSession.model.default')}
+                        defaultLabel={defaultLabel}
                         notListed={t('newSession.claudeModel.notListed')}
                         onChange={(model) => props.onChange(flavor, model)}
                     />
@@ -121,7 +138,7 @@ export function PeerDefaultModels(props: {
                     <input
                         type="text"
                         aria-label={label}
-                        placeholder={t('newSession.model.default')}
+                        placeholder={defaultLabel}
                         value={draft ?? value}
                         onFocus={() => setEditing({ flavor })}
                         onChange={(event) => setEditing({ flavor, text: event.target.value })}
@@ -137,6 +154,17 @@ export function PeerDefaultModels(props: {
             />
         )
     })
+
+    return (
+        <>
+            {machine ? (
+                <p className="px-3 py-3 text-xs leading-snug text-[var(--app-hint)]">
+                    {t('settings.general.peerSpawn.model.preview', { machine: getMachineTitle(machine) })}
+                </p>
+            ) : null}
+            {rows}
+        </>
+    )
 }
 
 function ModelSelect(props: {

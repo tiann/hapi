@@ -74,28 +74,42 @@ function getClaudeModelOptions(currentModel?: string | null, customOptions?: Mod
     )
 }
 
+/** Say whether a Claude choice follows its family (`opus`) or stays on one version (`claude-opus-4-7`). */
+function describeClaudeLaunchModel(value: string, label: string, t: (key: string) => string): string {
+    const [, alias = '', context] = /^([a-z]+)(\[1m\])?$/.exec(value) ?? []
+    const family = getClaudeModelLabel(alias)
+    if (family) {
+        const followed = `${family}${context ? ' 1M' : ''} · ${t('modelPolicy.latest')}`
+        return label === family || label === value ? followed : `${followed} → ${label}`
+    }
+    return value.startsWith('claude-') ? `${label} · ${t('modelPolicy.pinned')}` : label
+}
+
 /**
- * Create-session model options for Claude (`auto` = Default). A saved model the
- * loaded catalog no longer offers stays selectable, labelled as such, so the
- * form never silently switches it to another model.
+ * Create-session model options for Claude (`auto` = Follow CLI). A saved model
+ * the loaded catalog no longer offers stays selectable, labelled as such, so
+ * the form never silently switches it to another model.
  */
 export function getClaudeLaunchModelOptions(
     catalog: readonly ClaudeModelSummary[],
     selectedModel: string,
-    notListedSuffix: string,
-    otherModelsLabel: string
+    t: (key: string) => string
 ): Array<{ value: string; label: string; group?: string }> {
-    const catalogOptions = getClaudeCatalogOptions(catalog, otherModelsLabel)
+    const catalogOptions = getClaudeCatalogOptions(catalog, t('misc.otherModels'))
     const selected = normalizeCurrentModel(selectedModel)
     const isGone = catalog.length > 0
         && selected !== null
         && !catalogOptions.some((option) => option.value === selected)
 
-    return getClaudeModelOptions(selectedModel, catalogOptions).map((option) => ({
-        ...option,
-        value: option.value ?? 'auto',
-        label: isGone && option.value === selected ? `${option.label} (${notListedSuffix})` : option.label
-    }))
+    return getClaudeModelOptions(selectedModel, catalogOptions).map((option) => {
+        if (option.value === null) return { value: 'auto', label: t('modelPolicy.followCli') }
+        const label = describeClaudeLaunchModel(option.value, option.label, t)
+        return {
+            ...option,
+            value: option.value,
+            label: isGone && option.value === selected ? `${label} (${t('newSession.claudeModel.notListed')})` : label
+        }
+    })
 }
 
 /** Catalog options with earlier versions under `otherModelsLabel`, as Claude Code's model sheet lists them. */

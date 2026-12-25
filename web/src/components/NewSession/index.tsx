@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import { apiErrorMessage } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, OpencodeLocalSessionSummary, PiLocalSessionSummary } from '@/types/api'
-import { CREATABLE_AGENT_FLAVORS, usesNativePermissionSelect, usesSharedPermissionModeState, getEffortRequestWireField, isEffortLaunchGatedBySelectedModel, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, isCodexModelFamilySelector, usesNativePermissionSelect, usesSharedPermissionModeState, getEffortRequestWireField, isEffortLaunchGatedBySelectedModel, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import type { AgentAvailabilityEntry, CodexCollaborationMode, PermissionModeOf, Flavors, PermissionMode, CopilotAgentMode } from '@hapi/protocol'
 import { codexModelAdvertisesFastTier } from '@/components/AssistantChat/codexFastMode'
 import { usePlatform } from '@/hooks/usePlatform'
@@ -30,6 +30,7 @@ import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
 import { queryKeys } from '@/lib/query-keys'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
+import { getCodexLaunchModelOptions, resolveCodexLaunchChoice } from '@/lib/codexModelOptions'
 import {
     buildNewSessionCursorModelCatalog,
     buildNewSessionCursorPickerState,
@@ -175,6 +176,9 @@ export function NewSession(props: {
     const [error, setError] = useState<string | null>(null)
     const [codexImportSessions, setCodexImportSessions] = useState<CodexLocalSessionSummary[]>([])
     const [selectedCodexImportSessionId, setSelectedCodexImportSessionId] = useState<string | null>(null)
+    // Belongs to one import, so it never replaces `model`, the new-session choice.
+    const [codexImportModel, setCodexImportModel] = useState<string | null>(null)
+    useEffect(() => setCodexImportModel(null), [selectedCodexImportSessionId])
     const [codexImportMachineId, setCodexImportMachineId] = useState<string | null>(null)
     const [isLoadingCodexImportSessions, setIsLoadingCodexImportSessions] = useState(false)
     const [codexImportError, setCodexImportError] = useState<string | null>(null)
@@ -499,31 +503,41 @@ export function NewSession(props: {
         () => formatRunnerSpawnError(selectedMachine),
         [selectedMachine]
     )
-    const codexModelOptions = useMemo(() => {
-        const options = [{ value: 'auto', label: 'Default' }]
-        for (const codexModel of codexModelsState.models) {
-            options.push({
-                value: codexModel.id,
-                label: codexModel.displayName
-            })
-        }
-        if (model !== 'auto' && !options.some((option) => option.value === model)) {
-            options.splice(1, 0, { value: model, label: model })
-        }
-        return options
-    }, [codexModelsState.models, model])
+    const isCodexImport = selectedCodexImportSessionId !== null
+    const codexModelChoice = !isCodexImport
+        ? model
+        : codexImportModel ?? (isCodexModelFamilySelector(model) ? 'auto' : model)
+    // Which model that is stays unknown here, so no catalog entry describes its effort or Fast mode.
+    const keepsImportedCodexModel = isCodexImport && codexModelChoice === 'auto'
+    const codexModelOptions = useMemo(
+        () => getCodexLaunchModelOptions(codexModelsState.models, codexModelChoice, t, isCodexImport),
+        [codexModelChoice, codexModelsState.models, isCodexImport, t]
+    )
+    const codexCatalogModel = useMemo(
+        () => resolveCodexLaunchChoice(codexModelChoice, codexModelsState.models),
+        [codexModelChoice, codexModelsState.models]
+    )
     const codexSupportedReasoningEfforts = useMemo(
-        () => getCodexModelReasoningEfforts(codexModelsState.models, model),
-        [codexModelsState.models, model]
+        () => keepsImportedCodexModel ? undefined : getCodexModelReasoningEfforts(codexModelsState.models, codexCatalogModel),
+        [codexModelsState.models, codexCatalogModel, keepsImportedCodexModel]
     )
     const codexReasoningEffortOptions = useMemo(
         () => codexSupportedReasoningEfforts?.map((value) => ({ value })),
         [codexSupportedReasoningEfforts]
     )
 
+    // An import's model only narrows what this launch sends: effort and Fast mode
+    // stay stored, so clearing the import brings the new-session choices back.
+    const launchReasoningEffort = isCodexImport
+        && codexSupportedReasoningEfforts
+        && !codexSupportedReasoningEfforts.includes(modelReasoningEffort)
+        ? 'default'
+        : modelReasoningEffort
+
     useEffect(() => {
         if (
             agent !== 'codex'
+            || isCodexImport
             || modelReasoningEffort === 'default'
             || !codexSupportedReasoningEfforts
             || codexSupportedReasoningEfforts.includes(modelReasoningEffort)
@@ -531,37 +545,24 @@ export function NewSession(props: {
             return
         }
         setModelReasoningEffort('default')
-    }, [agent, codexSupportedReasoningEfforts, modelReasoningEffort])
+    }, [agent, codexSupportedReasoningEfforts, isCodexImport, modelReasoningEffort])
 
-
-    useEffect(() => {
-        if (
-            agent !== 'codex'
-            || model === 'auto'
-            || codexModelsState.isLoading
-            || codexModelsState.error
-        ) {
-            return
-        }
-        if (!codexModelsState.models.some((candidate) => candidate.id === model)) {
-            setModel('auto')
-        }
-    }, [agent, codexModelsState.error, codexModelsState.isLoading, codexModelsState.models, model])
     const showCodexFastMode = agent === 'codex'
         && !codexModelsState.error
-        && codexModelAdvertisesFastTier(model === 'auto' ? null : model, codexModelsState.models)
+        && !keepsImportedCodexModel
+        && codexModelAdvertisesFastTier(codexModelChoice === 'auto' ? null : codexCatalogModel, codexModelsState.models)
 
     useEffect(() => {
         // Wait for the Codex model catalog to settle before clearing Fast;
         // otherwise Browse → remount restores serviceTier: 'fast' and this
         // effect would wipe it while models are still loading.
-        if (agent === 'codex' && codexModelsState.isLoading) {
+        if (agent === 'codex' && (codexModelsState.isLoading || isCodexImport)) {
             return
         }
         if (!showCodexFastMode && serviceTier !== 'standard') {
             setServiceTier('standard')
         }
-    }, [agent, codexModelsState.isLoading, showCodexFastMode, serviceTier])
+    }, [agent, codexModelsState.isLoading, isCodexImport, showCodexFastMode, serviceTier])
     const cursorModelsState = useCursorModelsForMachine({
         api: props.api,
         machineId,
@@ -896,7 +897,7 @@ export function NewSession(props: {
     })
     const claudeModelOptions = useMemo(() => (
         agent === 'claude'
-            ? getClaudeLaunchModelOptions(claudeModelsState.availableModels, model, t('newSession.claudeModel.notListed'), t('misc.otherModels'))
+            ? getClaudeLaunchModelOptions(claudeModelsState.availableModels, model, t)
             : undefined
     ), [agent, claudeModelsState.availableModels, model, t])
     const claudeEffortOptions = useMemo(() => {
@@ -2073,13 +2074,13 @@ export function NewSession(props: {
                     && (!selectedModelSupportedEfforts || selectedModelSupportedEfforts.some((level) => level === effort))))
                 ? effort
                 : undefined
-            const resolvedModelReasoningEffort = effortWireField === 'modelReasoningEffort' && modelReasoningEffort !== 'default'
-                ? modelReasoningEffort
+            const resolvedModelReasoningEffort = effortWireField === 'modelReasoningEffort' && launchReasoningEffort !== 'default'
+                ? launchReasoningEffort
                 : undefined
             const preferredLaunchSettings = {
                 effort,
                 modelReasoningEffort,
-                ...(agent === 'codex' && showCodexFastMode ? { serviceTier } : {})
+                ...(agent === 'codex' && (showCodexFastMode || isCodexImport) ? { serviceTier } : {})
             }
             const resolvedServiceTier = agent === 'codex' && showCodexFastMode
                 ? serviceTier
@@ -2094,7 +2095,7 @@ export function NewSession(props: {
                     sessionIds: [selectedCodexImportSession.id],
                     cwd: selectedCodexImportSession.cwd ?? trimmedDirectory,
                     machineId: codexImportMachineId ?? machineId,
-                    model: resolvedModel ?? null,
+                    model: codexModelChoice === 'auto' ? null : codexModelChoice,
                     modelReasoningEffort: resolvedModelReasoningEffort ?? null,
                     serviceTier: resolvedServiceTier,
                     collaborationMode: resolvedCollaborationMode ?? 'default',
@@ -2571,7 +2572,7 @@ export function NewSession(props: {
                 ) : (
                     <ModelSelector
                         agent={agent}
-                        model={model}
+                        model={agent === 'codex' ? codexModelChoice : model}
                         options={
                             agent === 'codex'
                                 ? codexModelOptions
@@ -2587,7 +2588,6 @@ export function NewSession(props: {
                         }
                         isDisabled={
                             isFormDisabled
-                            || (agent === 'codex' && Boolean(codexModelsState.error))
                             || (agent === 'grok' && Boolean(grokModelsState.error))
                             || (agent === 'copilot' && Boolean(copilotModelsState.error))
                             || (agent === 'kimi' && Boolean(kimiModelsState.error))
@@ -2610,6 +2610,10 @@ export function NewSession(props: {
                                             ? `${t('newSession.model.loadFailed')}: ${piModelsState.error}`
                                     : null}
                         onModelChange={(value) => {
+                            if (agent === 'codex' && isCodexImport) {
+                                setCodexImportModel(value)
+                                return
+                            }
                             editedModelRef.current = true
                             setModel(value)
                         }}
@@ -2621,7 +2625,7 @@ export function NewSession(props: {
                     agent={agent}
                     effort={effort}
                     onEffortChange={setEffort}
-                    reasoningEffort={modelReasoningEffort}
+                    reasoningEffort={launchReasoningEffort}
                     onReasoningEffortChange={setModelReasoningEffort}
                     isDisabled={isFormDisabled || (agent === 'codex' && codexModelsState.isLoading)}
                     grokOptions={agent === 'grok' ? grokEffortOptions : undefined}
