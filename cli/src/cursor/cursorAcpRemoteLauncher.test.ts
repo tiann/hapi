@@ -77,6 +77,15 @@ const harness = vi.hoisted(() => ({
     rejectPromptOnCancel: null as Error | null,
     disconnectError: null as Error | null,
     overlayCleanup: null as ReturnType<typeof vi.fn> | null,
+    overlayInstallError: null as Error | null,
+    overlayInstall: null as {
+        cwd: string;
+        serverId: string;
+        overlaySessionId?: string;
+        mcpConfigDir?: string;
+        userMcpConfigDir?: string;
+    } | null,
+    newSessionConfig: null as { cwd?: string; mcpServers?: unknown } | null,
     notifyRuleInstallCalls: [] as Array<{ cwd: string; project?: string | null; agentId?: string | null }>,
     notifyRuleCleanup: null as ReturnType<typeof vi.fn> | null,
     agentActivityListener: null as ((thinking: boolean, source?: string) => void) | null,
@@ -185,9 +194,10 @@ vi.mock('./utils/cursorAcpBackend', () => ({
                 if (harness.loadSessionError) throw harness.loadSessionError;
                 return 'loaded-acp-session';
             }),
-            newSession: vi.fn(async () => {
+            newSession: vi.fn(async (config: { cwd?: string; mcpServers?: unknown }) => {
                 harness.newSessionAttempts += 1;
                 harness.newSessionCalled = true;
+                harness.newSessionConfig = config;
                 if (harness.newSessionError && harness.newSessionAttempts === 1) {
                     harness.stderrErrorHandler?.({
                         type: 'model_not_found',
@@ -383,8 +393,32 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
 }));
 
 vi.mock('./utils/cursorMcpOverlay', () => ({
+    CURSOR_HAPI_MCP_SERVER_ID: 'hapi',
     cursorHapiMcpServerId: (sessionId: string) => `hapi-${sessionId}`,
-    installCursorMcpOverlay: () => {
+    resolveCursorMcpConfigDir: () => '/tmp/fake-user-cursor',
+    installCursorMcpOverlay: (
+        cwd: string,
+        _bridge: unknown,
+        options: {
+            serverId: string;
+            overlaySessionId?: string;
+            mcpConfigDir?: string;
+            userMcpConfigDir?: string;
+        },
+    ) => {
+        if (harness.overlayInstallError) {
+            throw harness.overlayInstallError;
+        }
+        harness.overlayInstall = {
+            cwd,
+            serverId: options.serverId,
+            overlaySessionId: options.overlaySessionId,
+            mcpConfigDir: options.mcpConfigDir,
+            userMcpConfigDir: options.userMcpConfigDir,
+        };
+        if (options.mcpConfigDir) {
+            process.env.CURSOR_CONFIG_DIR = options.mcpConfigDir;
+        }
         harness.overlayCleanup = vi.fn();
         return { cleanup: harness.overlayCleanup };
     },
@@ -478,7 +512,7 @@ function makeClient() {
 }
 
 describe('cursorAcpRemoteLauncher', () => {
-
+    const originalCursorConfigDirEnv = process.env.CURSOR_CONFIG_DIR;
 
     it.each(['initialize', 'loadSession'] as const)('disconnects during a stalled %s', async (phase) => {
         const session = makeSession('resume-me', { keepQueueOpen: true });
@@ -618,6 +652,11 @@ describe('cursorAcpRemoteLauncher', () => {
         }
     });
     beforeEach(() => {
+        if (originalCursorConfigDirEnv === undefined) {
+            delete process.env.CURSOR_CONFIG_DIR;
+        } else {
+            process.env.CURSOR_CONFIG_DIR = originalCursorConfigDirEnv;
+        }
         harness.initializeError = null;
         harness.initializeAttempts = 0;
         harness.loadSessionError = null;
@@ -670,6 +709,9 @@ describe('cursorAcpRemoteLauncher', () => {
         harness.rejectPromptOnCancel = null;
         harness.disconnectError = null;
         harness.overlayCleanup = null;
+        harness.overlayInstallError = null;
+        harness.overlayInstall = null;
+        harness.newSessionConfig = null;
         harness.notifyRuleInstallCalls = [];
         harness.notifyRuleCleanup = null;
         harness.agentActivityListener = null;
@@ -694,6 +736,11 @@ describe('cursorAcpRemoteLauncher', () => {
         vi.clearAllMocks();
         setAutoBridgeTransientModelErrors(false);
         _resetSharedCursorModelsCacheForTests();
+        if (originalCursorConfigDirEnv === undefined) {
+            delete process.env.CURSOR_CONFIG_DIR;
+        } else {
+            process.env.CURSOR_CONFIG_DIR = originalCursorConfigDirEnv;
+        }
         resetSessionSummaryContractForTests();
         delete process.env.HAPI_SESSION_SUMMARY_CONTRACT;
     });
@@ -3260,6 +3307,84 @@ describe('cursorAcpRemoteLauncher', () => {
 
         await expect(cursorAcpRemoteLauncher(session)).rejects.toThrow('disconnect failed');
         expect(harness.overlayCleanup).toHaveBeenCalled();
+        expect(harness.overlayInstall).toEqual({
+            cwd: '/tmp/project',
+            serverId: 'hapi',
+            overlaySessionId: 'test-session-id',
+            mcpConfigDir: '/tmp/project/.cursor',
+            userMcpConfigDir: '/tmp/fake-user-cursor',
+        });
+        expect(harness.newSessionConfig).toEqual({
+            cwd: '/tmp/project',
+            mcpServers: [{
+                name: 'hapi',
+                command: 'hapi',
+                args: ['mcp', '--url', 'http://127.0.0.1:1/'],
+                env: [],
+            }],
+        });
+    });
+
+    it('restores CURSOR_CONFIG_DIR after installing the overlay so the ACP child inherits the user root, not the project dir (#412)', async () => {
+        delete process.env.CURSOR_CONFIG_DIR;
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(harness.overlayInstall?.mcpConfigDir).toBe('/tmp/project/.cursor');
+        expect(process.env.CURSOR_CONFIG_DIR).toBeUndefined();
+    });
+
+    it('preserves a pre-existing ambient CURSOR_CONFIG_DIR override across overlay install (inverse arm)', async () => {
+        process.env.CURSOR_CONFIG_DIR = '/ambient/linked-cursor-home';
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(process.env.CURSOR_CONFIG_DIR).toBe('/ambient/linked-cursor-home');
+    });
+
+    it('hard-fails same-cwd second live mailbox collision instead of leaving foreign hapi callable (#1856)', async () => {
+        harness.overlayInstallError = new Error(
+            'Cannot install a second live HAPI MCP mailbox in this workspace (held by session other).',
+        );
+        const session = makeSession(null);
+
+        await expect(cursorAcpRemoteLauncher(session)).rejects.toThrow(
+            /HAPI MCP mailbox collision:.*second live HAPI MCP mailbox/,
+        );
+        expect(harness.newSessionConfig).toBeNull();
+    });
+
+    it('hard-fails runner sessions on non-collision overlay install failure', async () => {
+        harness.overlayInstallError = new Error(
+            'Project MCP server "hapi" already exists (refusing to overwrite a non-HAPI entry)',
+        );
+        const session = makeSession(null);
+
+        await expect(cursorAcpRemoteLauncher(session)).rejects.toThrow(
+            /HAPI MCP overlay required for runner-spawned Cursor sessions/,
+        );
+        expect(harness.newSessionConfig).toBeNull();
+    });
+
+    it('surfaces non-collision overlay install failure as a status message for non-runner sessions', async () => {
+        const { MessageBuffer } = await import('@/ui/ink/messageBuffer');
+        const addSpy = vi.spyOn(MessageBuffer.prototype, 'addMessage');
+        harness.overlayInstallError = new Error(
+            'Project MCP server "hapi" already exists (refusing to overwrite a non-HAPI entry)',
+        );
+        const session = makeSession(null);
+        Object.assign(session, { startedBy: 'user' });
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(addSpy).toHaveBeenCalledWith(
+            expect.stringContaining('HAPI MCP overlay unavailable'),
+            'status',
+        );
+        expect(harness.newSessionConfig?.mcpServers).toEqual([]);
+        addSpy.mockRestore();
     });
 
     it('installs the notify-rule overlay when emit status summaries is on', async () => {
