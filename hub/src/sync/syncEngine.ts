@@ -3868,8 +3868,8 @@ export class SyncEngine {
                         ? { warning: 'Launch outcome is uncertain. Inspect this child before starting another branch.' } : {}) }
             }
             this.assertConversationHistoryIdle(source, false, false)
-            if (!['claude', 'codex'].includes(source.metadata?.flavor ?? 'claude')) {
-                throw new Error('Portable branches currently support Claude Code and Codex source sessions')
+            if (!['claude', 'codex', 'pi'].includes(source.metadata?.flavor ?? 'claude')) {
+                throw new Error("This session's agent cannot be a portable branch source")
             }
             const machineId = source.metadata?.machineId
             const directory = source.metadata?.path
@@ -3893,7 +3893,8 @@ export class SyncEngine {
             }
             // Freeze the invoked prefix before any asynchronous spawn work. Pending
             // inputs and subsequent source events can never enter this reference.
-            const reference = buildBranchPrompt(this.store.messages.getAllMessages(sessionId), request)
+            const reference = buildBranchPrompt(this.store.messages.getAllMessages(sessionId), request,
+                source.metadata?.flavor ?? 'claude')
             const branch = {
                 sourceSessionId: sessionId, messageLocalId: request.messageLocalId, messageId: request.messageId,
                 boundary: request.boundary, mode: 'visible-text' as const,

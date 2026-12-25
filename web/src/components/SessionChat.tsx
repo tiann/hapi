@@ -1933,7 +1933,7 @@ function SessionChatInner(props: SessionChatProps) {
     }, [])
     const canBranchConversation = Boolean(props.session.metadata?.machineId)
         && (!props.session.active || !controlledByUser)
-        && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+        && ['claude', 'codex', 'pi'].includes(props.session.metadata?.flavor ?? 'claude')
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
     }, [latestCompletedBoundaryId])

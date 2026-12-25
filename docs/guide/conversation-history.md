@@ -25,7 +25,7 @@ Fork and rewind use each agent's own history API, so support depends on the agen
 | Codex | Yes | Yes, also while a turn is running | — | Yes (active and archived) | Yes |
 | Grok Build | Yes¹ | Yes¹ | Yes¹ | — | — |
 | OpenCode | v2 only¹ | v2 only¹ | v2 only¹ | — | — |
-| Pi | Yes¹ | Yes¹ | Yes¹ | — | — |
+| Pi | Yes¹ | Yes¹ | Yes¹ | — | Yes |
 | Gemini, Kimi, Copilot, Cursor, Antigravity, DeepSeek Harness | — | — | — | — | — |
 
 ¹ Detected when the session starts. HAPI shows the control only if the installed agent version provides the API:
@@ -104,7 +104,7 @@ You can't rewind while the agent is working, while messages are queued, in local
 
 **Requirements and limits:**
 
-- The source must be a Claude or Codex session, and its machine must be online.
+- The source must be a Claude, Codex or Pi session, and its machine must be online.
 - The source can't have a turn running or queued messages. Inactive sources can be branched.
 - The reference text must fit in 256 KiB. If it doesn't, pick an earlier boundary.
 
