@@ -894,6 +894,21 @@ describe('full session snapshots that arrive late (#2710)', () => {
     })
 
     it.each([
+        // Resuming moves presence but not the revision.
+        ['resume snapshot', snapshot({ ...ended, active: true, activeAt: 3_000 })],
+        ['reconnect patch', { active: true, activeAt: 3_000, thinking: false, thinkingRevision: 4, hubGeneration: 'process-a' }]
+    ])('shows a returning session online when its next turn arrives before the %s', (_name, update) => {
+        const { chat, unmount } = renderRunningSession()
+        receive(ended)
+        const queuedTurn = { thinking: true, activeTurnStartedAt: 4_000, thinkingRevision: 5 }
+        receive({ ...queuedTurn, hubGeneration: 'process-a' })
+        receive(update)
+
+        expect(chat()).toMatchObject({ ...queuedTurn, active: true, activeAt: 3_000 })
+        unmount()
+    })
+
+    it.each([
         ['a newer revision', { thinkingRevision: 3 }],
         ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
         ['revision 0 when a restart cannot be ruled out', { thinkingRevision: 0, hubGeneration: undefined }]
