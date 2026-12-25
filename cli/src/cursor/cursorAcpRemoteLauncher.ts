@@ -43,6 +43,7 @@ import { readSharedCursorModelsCache } from '@/modules/common/cursorModelsShared
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
+import { watchGrokSelfTurns } from '@/agent/backends/acp/grokSelfTurns';
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import {
@@ -151,6 +152,13 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private turnHasSteeredInput = false;
     private lastAssistantText: string | null = null;
     private turnHasModelError = false;
+    private grokSelfTurns: { running: () => boolean } | null = null;
+    /**
+     * What the running Grok self-started turn did, in output order: published
+     * speech (not silenced by the #2267 gate), or failed. Kept apart from the
+     * prompt's own flags, so neither turn is judged by the other.
+     */
+    private wakeup: { spoke: boolean; failed: boolean } | null = null;
     /**
      * Text-classifier hit retained until `backend.prompt` settles. Callbacks
      * run before the promise rejects, so recording text immediately would
@@ -400,6 +408,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (message) => this.handleAgentMessage(message),
             () => this.handleCreatePlanAccepted()
         );
+        this.wireGrokSelfTurns(backend);
         this.extensionAdapter = extensionAdapter;
 
         this.permissionAdapter = this.createPermissionAdapter(backend, extensionAdapter);
@@ -458,6 +467,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             (message) => this.handleAgentMessage(message),
                             () => this.handleCreatePlanAccepted()
                         );
+                        this.wireGrokSelfTurns(backend);
                         this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
                         continue;
                     }
@@ -516,6 +526,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                             (message) => this.handleAgentMessage(message),
                             () => this.handleCreatePlanAccepted()
                         );
+                        this.wireGrokSelfTurns(backend);
                         this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
                         continue;
                     }
@@ -1009,6 +1020,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             // cannot disconnect this backend mid-dispatch.
             session.onThinkingChange(true);
             this.turnHasModelError = false;
+            this.wakeup = null;
             this.lastAssistantText = null;
             this.pendingTextFailure = null;
             this.pendingStderrFailure = null;
@@ -1392,7 +1404,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.attemptProducedToolActivity = false;
                 this.pendingStderrFailure = null;
                 this.pendingTextFailure = null;
-                session.onThinkingChange(false);
+                session.onThinkingChange(this.grokSelfTurnRunning() && !this.postCloseHarnessGate.closedWithDone);
                 await this.permissionAdapter?.cancelAll('Prompt finished');
                 await this.extensionAdapter?.cancelAll('Prompt finished');
                 // Always clear Bridge attribution. Permission-card abort sets
@@ -1575,6 +1587,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.promptInFlight) {
                     this.pendingStderrFailure ??= failure;
                 } else {
+                    // recordModelError drops it when the prompt before already failed.
+                    const wakeup = this.activeWakeup();
+                    if (wakeup) wakeup.failed = true;
                     this.recordModelError(failure, { bridgeable: false });
                 }
             }
@@ -1667,6 +1682,52 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         });
     }
 
+    /**
+     * Grok Build (the engine behind this flavor) starts turns by itself when a
+     * background task finishes (#2930). Show that work, and mark its end like
+     * any other turn so a peer waiting on the reply hears it — when it said
+     * anything: speech after a done close stays silenced (#2267), and so does
+     * the end of a turn that said nothing else.
+     */
+    private wireGrokSelfTurns(backend: AcpSdkBackend): void {
+        const session = this.session;
+        // A wakeup on the backend being replaced will never report its end here.
+        if (this.grokSelfTurns?.running() && !this.promptInFlight) session.onThinkingChange(false);
+        const watch = watchGrokSelfTurns(backend, {
+            // A soft-steered turn still owned by the prompt is not a wakeup.
+            promptInFlight: () => this.promptInFlight || this.softSteerOutstanding(),
+            onStart: () => {
+                // Older output was flushed just now; whatever it recorded is not this turn's.
+                this.wakeup = { spoke: false, failed: false };
+                if (!this.postCloseHarnessGate.closedWithDone) session.onThinkingChange(true);
+            },
+            onMessage: (message) => this.handleAgentMessage(message),
+            onEnd: () => {
+                // Not `this.backend`: a replacement is wired before it is published.
+                if (this.grokSelfTurns !== watch) return;
+                const wakeup = this.wakeup;
+                this.wakeup = null;
+                session.onThinkingChange(false);
+                if (wakeup?.spoke && !wakeup.failed && session.queue.size() === 0) {
+                    session.sendSessionEvent({ type: 'ready' });
+                }
+            }
+        });
+        this.wakeup = null;
+        this.grokSelfTurns = watch;
+    }
+
+    /** A Grok self-started turn still running past a HAPI prompt's end keeps the session busy. */
+    private grokSelfTurnRunning(): boolean {
+        return this.grokSelfTurns?.running() === true;
+    }
+
+    /** The state to record on when output arriving now belongs to a wakeup, not to a HAPI prompt. */
+    private activeWakeup(): { spoke: boolean; failed: boolean } | null {
+        if (this.promptInFlight || this.softSteerOutstanding() || !this.grokSelfTurnRunning()) return null;
+        return this.wakeup ??= { spoke: false, failed: false };
+    }
+
     private wireAgentActivityThinking(backend: AcpSdkBackend, session: CursorSession): void {
         backend.setAgentActivityListener((thinking, source) => {
             if (source === 'state_update_running' && !this.promptInFlight) {
@@ -1722,7 +1783,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // that produced it. Letting it populate the active turn's state
                 // marks a successful turn failed once it also produces tool
                 // activity, suppressing ready and paging on a turn that worked.
-                if (!previousTurnDrain) {
+                const wakeup = this.activeWakeup();
+                if (wakeup) {
+                    wakeup.failed = true;
+                } else if (!previousTurnDrain) {
                     this.pendingRetryableError = message.text;
                     this.pendingInlineRetryableError = true;
                 }
@@ -1767,6 +1831,10 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             noteAssistantTextForPostCloseGate(this.postCloseHarnessGate, message.text, {
                 live: message.live === true
             });
+        }
+        if (message.type === 'text') {
+            const wakeup = this.activeWakeup();
+            if (wakeup) wakeup.spoke = true;
         }
         const converted = convertAgentMessage(message, this.currentBackendModel);
         if (converted) {
@@ -1853,6 +1921,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private handleTextMessageClassification(text: string): void {
+        const wakeup = this.activeWakeup();
+        if (wakeup) {
+            if (classifyCursorAgentMessage(text)) wakeup.failed = true;
+            return;
+        }
         // FALLBACK PATH ONLY — deferred until prompt settles so structural
         // RPC / stderr can win. If a structural signal already classified
         // this turn, keep lastAssistantText for priorAssistantClaimsDone.
@@ -2598,6 +2671,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             (message) => this.handleAgentMessage(message),
             () => this.handleCreatePlanAccepted()
         );
+        this.wireGrokSelfTurns(backend);
         this.permissionAdapter = this.createPermissionAdapter(backend, this.extensionAdapter);
 
         if (!backend.supportsLoadSession()) {

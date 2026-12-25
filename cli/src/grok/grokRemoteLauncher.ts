@@ -5,6 +5,7 @@ import { logger } from '@/ui/logger'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
 import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers'
+import { watchGrokSelfTurns } from '@/agent/backends/acp/grokSelfTurns'
 import type { AgentMessage, PromptContent } from '@/agent/types'
 import {
     RemoteLauncherBase,
@@ -60,6 +61,9 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
     private defaultBackendEffort: string | null = null
     private currentBackendPermissionMode: 'default' | 'auto' | null = null
     private instructionsSent = false
+    /** A HAPI prompt owns the turn: from setup to its end. */
+    private promptInFlight = false
+    private selfTurns: { running: () => boolean } | null = null
     /**
      * Set only after `session/prompt` is on the wire, cleared when that request
      * is answered. The SDK still drains before the send and after the answer;
@@ -160,6 +164,17 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
 
         await backend.initialize()
         if (this.shouldExit) return
+        // Turns Grok starts by itself after a background task (#2930): show the work and mark the end.
+        this.selfTurns = watchGrokSelfTurns(backend, {
+            promptInFlight: () => this.promptInFlight,
+            onStart: () => session.onThinkingChange(true),
+            onMessage: (message) => this.handleAgentMessage(message),
+            onEnd: () => {
+                if (this.promptInFlight || this.shouldExit) return
+                session.onThinkingChange(false)
+                if (session.queue.size() === 0) session.sendSessionEvent({ type: 'ready' })
+            }
+        })
 
         const acpMcpServers = toAcpMcpServers(mcpServers)
         // Fork children must load the exact native id hub forked. Falling back to
@@ -343,6 +358,7 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 // for the dispatch commit point so an aborted setup never
                 // flickers the hub UI.
                 this.conversationHistory.setBusy(true)
+                this.promptInFlight = true
                 let steeringPublished = false
                 try {
                 const requestedModel = batch.mode.model === null
@@ -538,7 +554,9 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 this.steerTurn = null
                 if (steeringPublished) this.publishSteering(false)
                 this.conversationHistory.setBusy(false)
-                session.onThinkingChange(false)
+                this.promptInFlight = false
+                // A self-started turn still running past this prompt keeps the session busy; it marks its own end too.
+                session.onThinkingChange(this.selfTurns?.running() === true)
                 await this.permissionHandler?.cancelAll('Prompt finished')
                 // A reserved follow-up is already out of size(). Wait until it is
                 // restored or consumed before telling the user the queue is idle.
