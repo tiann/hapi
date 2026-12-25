@@ -121,9 +121,6 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
         if (patch.active !== undefined) assign('active', patch.active)
         if (patch.activeAt !== undefined) assign('activeAt', patch.activeAt)
         if (patch.activeTurnStartedAt !== undefined) assign('activeTurnStartedAt', patch.activeTurnStartedAt)
-    } else if (isLaterLivePresence(session, patch)) {
-        assign('active', true)
-        assign('activeAt', patch.activeAt ?? session.activeAt)
     }
     if (patch.hubGeneration !== undefined) assign('hubGeneration', patch.hubGeneration)
     // Monotonic with hub applySessionPatch: a rejected stale
@@ -196,28 +193,18 @@ export function isStaleThinkingSnapshot(
 }
 
 /**
- * True when an update with an older revision still brings newer presence: a
- * session that came back, overtaken by its next turn's patch on the other
- * stream. That patch carries no presence, but every stop carries its
- * `activeAt`, so a live state with a later one is newer.
- */
-function isLaterLivePresence(cached: Session, incoming: Pick<SessionPatch, 'active' | 'activeAt'>): boolean {
-    return incoming.active === true && (incoming.activeAt ?? 0) > cached.activeAt
-}
-
-/**
  * Merge a full session snapshot into the cached detail Session. The hub bumps
  * `thinkingRevision` whenever it changes presence or the turn start too, and
  * when it resets background work as a session ends, so a stale snapshot must
  * not bring any of them back.
  */
 export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming: Session): Session {
-    const stale = cached !== undefined && isStaleThinkingSnapshot(cached, incoming)
     return {
         ...incoming,
-        ...(stale && !isLaterLivePresence(cached, incoming) ? { active: cached.active, activeAt: cached.activeAt } : {}),
-        ...(stale
+        ...(cached !== undefined && isStaleThinkingSnapshot(cached, incoming)
             ? {
+                active: cached.active,
+                activeAt: cached.activeAt,
                 activeTurnStartedAt: cached.activeTurnStartedAt,
                 thinking: cached.thinking,
                 thinkingConfirmed: cached.thinkingConfirmed,

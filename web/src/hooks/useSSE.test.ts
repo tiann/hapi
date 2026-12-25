@@ -872,13 +872,20 @@ describe('full session snapshots that arrive late (#2710)', () => {
         unmount()
     })
 
-    it('keeps a reconnect and its queued turn that arrive while a chat fetch is verifying a stop', async () => {
+    const reconnect = { active: true, activeAt: 3_000, thinking: false, thinkingRevision: 4, hubGeneration: 'process-a' }
+    const queuedTurn = {
+        active: true, thinking: true, thinkingConfirmed: false,
+        activeTurnStartedAt: 4_000, thinkingRevision: 5, hubGeneration: 'process-a'
+    }
+
+    it.each([
+        ['in order', [reconnect, queuedTurn]],
+        ['out of order', [queuedTurn, reconnect]]
+    ])('keeps a reconnect and its queued turn that arrive %s while a chat fetch is verifying a stop', async (_name, updates) => {
         const { queryClient, chat, unmount } = renderRunningSession()
         const captured = chat()
-        const queuedTurn = { thinking: true, thinkingConfirmed: false, activeTurnStartedAt: 4_000, thinkingRevision: 5 }
         const read = vi.fn(async (): Promise<{ session: Session }> => {
-            receive({ ...ended, active: true, activeAt: 3_000, thinkingRevision: 4 })
-            receive({ ...queuedTurn, hubGeneration: 'process-a' })
+            updates.forEach(receive)
             return { session: { ...captured, ...ended } }
         }).mockImplementationOnce(async () => {
             receive(ended)
@@ -889,22 +896,25 @@ describe('full session snapshots that arrive late (#2710)', () => {
         queryClient.setQueryData(queryKeys.session('session-1'), result)
         receive(snapshot({ ...ended, lastNotify: footer }))
 
-        expect(chat()).toMatchObject({ ...queuedTurn, active: true, activeAt: 3_000, lastNotify: footer })
+        expect(chat()).toMatchObject({ ...queuedTurn, lastNotify: footer })
         unmount()
     })
 
     it.each([
+        ['reconnect patch', reconnect],
         // Resuming moves presence but not the revision.
         ['resume snapshot', snapshot({ ...ended, active: true, activeAt: 3_000 })],
-        ['reconnect patch', { active: true, activeAt: 3_000, thinking: false, thinkingRevision: 4, hubGeneration: 'process-a' }]
-    ])('shows a returning session online when its next turn arrives before the %s', (_name, update) => {
+        ['resume snapshot from the moment it stopped', snapshot({ ...ended, active: true })]
+    ])('keeps a returning session online, and later stopped, when its next turn overtakes the %s', (_name, update) => {
         const { chat, unmount } = renderRunningSession()
         receive(ended)
-        const queuedTurn = { thinking: true, activeTurnStartedAt: 4_000, thinkingRevision: 5 }
-        receive({ ...queuedTurn, hubGeneration: 'process-a' })
+        receive(queuedTurn)
         receive(update)
+        expect(chat()).toMatchObject(queuedTurn)
 
-        expect(chat()).toMatchObject({ ...queuedTurn, active: true, activeAt: 3_000 })
+        receive({ ...ended, activeAt: update.activeAt, thinkingRevision: 6 })
+        receive(update)
+        expect(chat().active).toBe(false)
         unmount()
     })
 

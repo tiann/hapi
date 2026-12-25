@@ -1193,6 +1193,10 @@ export class SessionCache {
     // value, defeating a strict `>` ordering check on it. This counter
     // cannot collide: every call increments it regardless of what wall-clock
     // time reads.
+    //
+    // Clients order `active` by this revision too, so every patch that carries
+    // it must send `active`. Without it, they stay offline when such a patch
+    // overtakes the update that brought the session back (#2710).
     private bumpThinkingRevision(session: Session): void {
         session.thinkingRevision = (session.thinkingRevision ?? 0) + 1
     }
@@ -1448,6 +1452,7 @@ export class SessionCache {
             type: 'session-updated',
             sessionId,
             data: {
+                active: session.active,
                 activeTurnStartedAt: deliveredAt,
                 thinkingRevision: session.thinkingRevision,
                 hubGeneration: this.hubGeneration
@@ -1491,6 +1496,7 @@ export class SessionCache {
                 type: 'session-updated',
                 sessionId: session.id,
                 data: {
+                    active: session.active,
                     thinking: true,
                     thinkingAt: session.thinkingAt,
                     thinkingRevision: session.thinkingRevision,
