@@ -8,6 +8,7 @@ import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import { registerSkillsHandlers } from '@/modules/common/handlers/skills';
 import * as skills from '@/modules/common/skills';
 import { SharedCodexRoot, latestCompletedForkCutoff, type RootHost } from './root';
+import { createRootArchive } from './archive';
 import { codexPlanProposalId } from './plan';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { asyncQuestionsForItem } from './asyncQuestions';
@@ -71,7 +72,7 @@ afterEach(async () => {
     finally { vi.useRealTimers(); }
 });
 
-async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
+async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; confirmPendingArchive?: RootHost['confirmPendingArchive']; create?: RootHost['create'];
     attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
     resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
@@ -112,7 +113,7 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
         create: opts?.create ?? (async () => { throw new Error('Unexpected root creation'); }),
         attached: opts?.attached, beforeSubscribe: opts?.beforeSubscribe, validateHistory: opts?.validateHistory,
-        end
+        end, confirmPendingArchive: opts?.confirmPendingArchive
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
     await root.prepare();
@@ -1087,6 +1088,66 @@ describe('shared steering availability', () => {
         f.native.thread.turns = [{ id: 'busy', status: 'completed', items: [] }];
         f.reconnect();
         await vi.waitFor(() => expect(f.state().steeringActive).toBe(false));
+    });
+
+    it('confirms a pending stop before a stalled queue projection drains', async () => {
+        const roots = new Map<string, SharedCodexRoot>();
+        const finalize = vi.fn(async () => {});
+        const archive = createRootArchive(roots, new WeakSet(), finalize);
+        const f = await fixture(archive);
+        roots.set(f.root.threadId, f.root);
+        const queue = Promise.withResolvers<{ data: never[] }>();
+        const started = Promise.withResolvers<void>();
+        const reply = Promise.withResolvers<void>();
+        vi.spyOn(f.root.client, 'request').mockImplementation(async method => {
+            if (method === 'thread/queue/list') { started.resolve(); return queue.promise; }
+            if (method === 'thread/archive') return reply.promise;
+            throw new Error('Unexpected ' + method);
+        });
+        try {
+            f.native.notify('thread/queue/changed', { threadId: 'thread' });
+            await started.promise;
+            const answer = { threadId: 'thread', turnId: 'turn', item: { type: 'agentMessage', id: 'answer', text: 'final reply' } };
+            f.native.notify('item/completed', answer);
+            f.native.notify('thread/started', { thread: { id: 'child', parentThreadId: 'thread' } });
+            f.native.notify('item/completed', { ...answer, threadId: 'child', item: { ...answer.item, text: 'child reply' } });
+            f.native.notify('item/completed', { ...answer, threadId: 'unrelated' });
+            const stopping = archive.end(f.root);
+            f.native.notify('thread/archived', { threadId: 'thread' });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(finalize).toHaveBeenCalledExactlyOnceWith(f.root);
+            await stopping;
+
+            // Disconnect cancels outstanding native reads. Already received
+            // transcript events must drain before the session closes.
+            const death = vi.spyOn(f.session, 'sendSessionDeath');
+            const closing = f.root.close(true);
+            f.native.notify('item/completed', { ...answer, item: { ...answer.item, id: 'late' } });
+            queue.reject(new Error('Shared Codex client detached'));
+            await closing;
+            expect(f.send.mock.calls.map(([body]) => body)).toMatchObject([
+                { type: 'message', message: 'final reply' },
+                { type: 'agent-run-trace', agentId: 'child', message: { message: 'child reply' } }
+            ]);
+            expect(f.root.client.request).not.toHaveBeenCalledWith('thread/read', expect.anything());
+            expect(f.send.mock.invocationCallOrder.at(-1)).toBeLessThan(death.mock.invocationCallOrder[0]);
+        } finally {
+            queue.resolve({ data: [] });
+            reply.resolve();
+            await f.drain();
+        }
+    });
+
+    it('only confirms an archive notification for the bound root', async () => {
+        const end = vi.fn<RootHost['end']>(async () => {});
+        const f = await fixture({ end });
+        f.native.notify('thread/archived', {});
+        f.native.notify('thread/archived', { threadId: 'other' });
+        await f.drain();
+        expect(end).not.toHaveBeenCalled();
+        f.native.notify('thread/archived', { threadId: 'thread' });
+        await f.drain();
+        expect(end).toHaveBeenCalledExactlyOnceWith(f.root, false, 'archived');
     });
 
     it('ends the shared root on hub-archived metadata (#1911 C2 / AC6)', async () => {
