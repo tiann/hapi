@@ -2109,9 +2109,7 @@ export function NewSession(props: {
                     // 这里立刻 resume，避免进入会话页时先看到离线，等首条消息才触发启动。
                     const resumedSessionId = await props.api.resumeSession(
                         importedSessionId,
-                        nativePermissionMode !== 'default'
-                            ? { permissionMode: nativePermissionMode }
-                            : undefined
+                        { permissionMode: nativePermissionMode }
                     )
                     haptic.notification('success')
                     markCodexSessionsImported([selectedCodexImportSession.id])
