@@ -261,7 +261,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     /**
      * Creates the canCallTool callback for the SDK
      */
-    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal }): Promise<PermissionResult> => {
+    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult> => {
         const isQuestionTool = isQuestionToolName(toolName);
 
         // Check if tool is explicitly allowed
@@ -310,7 +310,11 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         // Approval flow
         //
 
-        let toolCallId = this.resolveToolCallId(toolName, input);
+        // Prefer the id Claude sends. Matching on the input is only a fallback for
+        // builds that omit it: Claude fills in schema defaults before asking (e.g.
+        // AskUserQuestion's multiSelect), so the input can differ from the
+        // transcript's tool_use block (hapi#1740).
+        let toolCallId = options.toolUseId ?? this.resolveToolCallId(toolName, input);
         if (!toolCallId) { // What if we got permission before tool call
             await delay(1000);
             toolCallId = this.resolveToolCallId(toolName, input);
@@ -398,7 +402,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     }
 
     /**
-     * Resolves tool call ID based on tool name and input
+     * Resolves tool call ID based on tool name and input, for requests without a tool_use_id
      */
     private resolveToolCallId(name: string, args: any): string | null {
         // Search in reverse (most recent first)

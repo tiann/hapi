@@ -114,6 +114,24 @@ describe('Query', () => {
         await expect(query.next()).resolves.toEqual({ value: undefined, done: true })
     })
 
+    it('passes the tool call id of a permission request to the callback', async () => {
+        const { Query } = await import('./query')
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const canCallTool = vi.fn(async () => ({ behavior: 'deny' as const, message: 'no' }))
+        new Query(stdin, stdout, Promise.resolve(), canCallTool)
+
+        stdout.end(JSON.stringify({
+            type: 'control_request',
+            request_id: 'request-1',
+            request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' }, tool_use_id: 'toolu_1' }
+        }) + '\n')
+
+        await vi.waitFor(() => expect(canCallTool).toHaveBeenCalledWith(
+            'Bash', { command: 'ls' }, expect.objectContaining({ toolUseId: 'toolu_1' })
+        ))
+    })
+
     it('preserves externally set errors even if the process exits cleanly', async () => {
         const { Query } = await import('./query')
         const stdout = new PassThrough()
