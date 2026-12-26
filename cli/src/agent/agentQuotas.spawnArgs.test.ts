@@ -67,19 +67,41 @@ describe('agy quota reads', () => {
         expect(calls).toEqual([['usage', '--json'], ['-p', '/credits', '--output-format', 'json']])
     })
 
-    it.each([false, true])('answers within 17s when agy is slower, then serves the finished read (refresh: %s)', async (refresh) => {
+    it('answers within 17s when agy is slower, then serves the finished read', async () => {
         const calls = mockAgy({ usage: 20_000, credits: 5_000 })
         expect(await agyAccount()).toMatchObject({ status: 'error', note: expect.stringContaining('refresh again') })
 
-        // The read finishes in the background and replaces the cached answer.
+        // The read finishes in the background and replaces the cached answer. An
+        // ordinary poll in between does not take it from the refresh.
         await vi.advanceTimersByTimeAsync(8_000)
-        const finished = await agyAccount(refresh)
-        expect(finished).toMatchObject({ status: 'ok', creditsLabel: '10 G1 credits' })
-        expect(finished?.note).toBeUndefined()
+        for (const refresh of [false, true]) {
+            const finished = await agyAccount(refresh)
+            expect(finished).toMatchObject({ status: 'ok', creditsLabel: '10 G1 credits' })
+            expect(finished?.note).toBeUndefined()
+        }
         expect(calls).toHaveLength(2)
 
-        // A refresh that is too slow again shows that reading with its age.
+        // The next refresh reads again; too slow, it shows that reading with its age.
         expect(await agyAccount(true)).toMatchObject({ status: 'ok', note: expect.stringContaining('min ago') })
+    })
+
+    it('reads again on the refresh after one that joined the late read', async () => {
+        const calls = mockAgy({ usage: 20_000, credits: 1_000 })
+        await agyAccount()
+        expect((await agyAccount(true))?.note).toBeUndefined()
+        expect(calls).toHaveLength(2)
+        await agyAccount(true)
+        expect(calls).toHaveLength(3)
+    })
+
+    it('shows a late failure on the next refresh, then tries again', async () => {
+        const calls = mockAgy({})
+        await agyAccount()
+        await vi.advanceTimersByTimeAsync(75_000)
+        expect(await agyAccount(true)).toMatchObject({ status: 'error', note: expect.stringContaining('timed out') })
+        expect(calls).toHaveLength(1)
+        await agyAccount(true)
+        expect(calls).toHaveLength(2)
     })
 
     it('does not show a reading older than 15 minutes', async () => {

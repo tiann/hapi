@@ -206,7 +206,7 @@ let inflightPromise: Promise<AgentQuotasResponse> | null = null
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
 let liveAgyTierLabel: string | null = null
 // The latest finished read, good or failed, reused by ordinary polls until it expires.
-// `late` marks one that a request gave up waiting for and nobody has seen yet.
+// `late` marks one that a request gave up waiting for; it is kept for the next refresh.
 let agyRecentRead: { account: AgentQuotaAccount; expiresAt: number; late?: boolean } | null = null
 // The latest successful reading, shown when a newer read outlasts the request.
 let agyLastReading: AgentQuotaAccount | null = null
@@ -867,10 +867,10 @@ export async function probeAgyQuota(
 
     const refresh = options?.refresh === true
     if (agyRecentRead && agyRecentRead.expiresAt > Date.now()) {
-        // A late reading is what the user was told to refresh for: hand it over
-        // instead of making them wait for another slow read.
-        const awaited = agyRecentRead.late && agyRecentRead.account.status === 'ok'
-        if (!refresh || awaited) {
+        if (!refresh) return agyRecentRead.account
+        // The user was told to refresh for this result, good or failed: hand it
+        // over once instead of making them wait for another slow read.
+        if (agyRecentRead.late) {
             agyRecentRead.late = false
             return agyRecentRead.account
         }
@@ -890,7 +890,10 @@ export async function probeAgyQuota(
     })
     const account = await Promise.race([read, outOfTime])
     clearTimeout(timer)
-    if (account) return account
+    if (account) {
+        if (refresh && agyRecentRead) agyRecentRead.late = false
+        return account
+    }
 
     // Drop the response this request is about to cache once the read finishes.
     void read.then(() => {
