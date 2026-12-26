@@ -9,6 +9,7 @@ import {
     stopRunner,
     stopRunnerSession
 } from '@/runner/controlClient'
+import { readRunnerState } from '@/persistence'
 import { getLatestRunnerLog } from '@/ui/logger'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { runDoctorCommand } from '@/ui/doctor'
@@ -144,6 +145,7 @@ export const runnerCommand: CommandDefinition = {
                     childArgs.push('--workspace-root', workspaceRoot)
                 }
             }
+            const previousStartTime = (await readRunnerState())?.startTime
             const child = spawnHappyCLI(childArgs, {
                 detached: true,
                 stdio: 'ignore',
@@ -153,7 +155,14 @@ export const runnerCommand: CommandDefinition = {
 
             let started = false
             for (let i = 0; i < 50; i++) {
-                if (await checkIfRunnerRunning()) {
+                // Ownership cannot be verified where the boot ID is hidden, but a
+                // new state written by our own child still proves that it started.
+                const state = await readRunnerState()
+                const childRegistered = state !== null
+                    && state.pid === child.pid
+                    && state.startTime !== previousStartTime
+                    && child.exitCode === null
+                if (childRegistered || await checkIfRunnerRunning()) {
                     started = true
                     break
                 }

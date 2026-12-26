@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
     startMarker: vi.fn<(pid: number, timeoutMs?: number) => string | null>(),
     bootId: vi.fn<() => string | null>(),
     liveness: vi.fn<(pid: number, timeoutMs?: number) => 'alive' | 'exited' | 'unknown'>(),
-    now: vi.fn(() => 0),
     pidStat: vi.fn<(pid: number) => { state: string; starttime: string } | undefined>(),
 }))
 
@@ -16,7 +15,6 @@ vi.mock('@/utils/process', () => ({
     readLinuxPidStat: mocks.pidStat,
     probeProcessLiveness: mocks.liveness,
 }))
-vi.mock('@/utils/time', () => ({ monotonicTimeMs: mocks.now }))
 
 import { classifyRunnerOwnership, isRunnerRecordStale } from './runnerOwnership'
 
@@ -91,38 +89,31 @@ describe('isRunnerRecordStale', () => {
         mocks.identity.mockReset()
         mocks.startMarker.mockReset().mockReturnValue('marker')
         mocks.liveness.mockReset().mockReturnValue('alive')
-        mocks.now.mockReset().mockReturnValue(0)
     })
 
     afterEach(() => {
         Object.defineProperty(process, 'platform', originalPlatform)
     })
 
-    it('decides by generation', () => {
-        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(false)
-        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'previous' })).toBe(true)
-        expect(mocks.liveness).not.toHaveBeenCalled()
-    })
-
     it.each([
-        ['alive', false],
-        ['unknown', false],
-        ['exited', true],
-    ] as const)('falls back to %s liveness within the remaining budget', (liveness, stale) => {
-        mocks.startMarker.mockReturnValue(null)
+        ['alive', 'marker', false],
+        ['alive', 'other', true],
+        ['alive', null, false],
+        ['unknown', 'marker', false],
+        ['unknown', null, false],
+    ] as const)('with %s liveness and generation %s reports stale: %s', (liveness, generation, stale) => {
         mocks.liveness.mockReturnValue(liveness)
-        mocks.now.mockReturnValueOnce(0).mockReturnValue(1_000)
+        mocks.startMarker.mockReturnValue(generation)
         expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(stale)
-        expect(mocks.startMarker.mock.calls).toEqual([[PID, 3_000]])
-        expect(mocks.liveness.mock.calls).toEqual([[PID, 2_000]])
+        expect(mocks.liveness.mock.calls).toEqual([[PID, 1_000]])
+        expect(mocks.startMarker.mock.calls).toEqual([[PID, 2_000]])
+        expect(mocks.identity).not.toHaveBeenCalled()
     })
 
-    it('starts no second query once the first has used the budget', () => {
+    it('reports a confirmed exit even when the generation cannot be read', () => {
+        mocks.liveness.mockReturnValue('exited')
         mocks.startMarker.mockReturnValue(null)
-        mocks.now.mockReturnValueOnce(0).mockReturnValue(3_000)
-        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(false)
-        expect(mocks.liveness).not.toHaveBeenCalled()
-        expect(mocks.identity).not.toHaveBeenCalled()
+        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(true)
     })
 })
 

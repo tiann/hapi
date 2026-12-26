@@ -1,5 +1,4 @@
 import { getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, probeProcessLiveness, readLinuxPidStat } from '@/utils/process'
-import { monotonicTimeMs } from '@/utils/time'
 
 /** Identity persisted by a runner in its lock and state files. */
 export interface RunnerOwnerRecord {
@@ -68,18 +67,15 @@ export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwners
     return identity === 'dead' || identity === 'foreign' ? 'stale' : 'unknown'
 }
 
-const QUICK_PROBE_BUDGET_MS = 3_000
+const QUICK_LIVENESS_TIMEOUT_MS = 1_000
+const QUICK_GENERATION_TIMEOUT_MS = 2_000
 
 /**
- * Cheaper check before using a record's port. All process queries share one
- * budget because session startup has a deadline that slow Windows queries could
- * exceed. A record that cannot be checked in time is not reported as stale.
+ * Cheaper check before using a record's port. It takes at most 3 s, because
+ * session startup has a deadline that slow Windows process queries could exceed.
+ * A record that cannot be checked in time is not reported as stale.
  */
 export function isRunnerRecordStale(record: RunnerOwnerRecord): boolean {
-    const deadline = monotonicTimeMs() + QUICK_PROBE_BUDGET_MS
-    const ownership = compareGeneration(record, QUICK_PROBE_BUDGET_MS)
-    if (ownership !== 'unknown') return ownership === 'stale'
-
-    const remainingMs = Math.floor(deadline - monotonicTimeMs())
-    return remainingMs > 0 && probeProcessLiveness(record.pid, remainingMs) === 'exited'
+    return probeProcessLiveness(record.pid, QUICK_LIVENESS_TIMEOUT_MS) === 'exited'
+        || compareGeneration(record, QUICK_GENERATION_TIMEOUT_MS) === 'stale'
 }
