@@ -17,6 +17,15 @@ const baseProps = {
 }
 
 describe('EffortField', () => {
+    it('offers only advertised DCL levels plus reset and hides effort for an empty list', () => {
+        const { container, rerender } = render(
+            <EffortField {...baseProps} agent="dcl" codexReasoningOptions={[{ value: 'minimal' }]} />
+        )
+        expect(Array.from(container.querySelectorAll('option'), option => option.value)).toEqual(['default', 'minimal'])
+        rerender(<EffortField {...baseProps} agent="dcl" codexReasoningOptions={[]} />)
+        expect(container.querySelector('select')).toBeNull()
+    })
+
     it('renders Grok low/medium/high effort and forwards the selection', () => {
         const onChange = vi.fn()
         const { container } = render(

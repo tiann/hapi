@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { getClaudeLaunchModelOptions, getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 
 describe('getModelOptionsForFlavor', () => {
+    it('never offers Claude presets to DCL while its machine catalog is unavailable', () => {
+        expect(getModelOptionsForFlavor('dcl', null, [])).toEqual([])
+        expect(getNextModelForFlavor('dcl', 'deepseek', [])).toBe('deepseek')
+    })
+
     it('never offers the unsupported default reset in an active AGY session', () => {
         for (const currentModel of [null, 'auto']) {
             const options = getModelOptionsForFlavor('agy', currentModel)

@@ -19,6 +19,7 @@ const FLAVOR_LOGOS: Record<string, IconType> = {
     agy: AntigravityColor,
     claude: ClaudeColor,
     codex: CodexMono,
+    dcl: DeepSeekColor,
     dsh: DeepSeekColor,
     cursor: CursorMono,
     gemini: GeminiColor,

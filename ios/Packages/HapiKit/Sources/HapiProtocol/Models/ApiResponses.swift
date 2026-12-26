@@ -573,6 +573,20 @@ public struct CodexModelSummary: Codable, Equatable, Sendable {
     }
 }
 
+public struct CodexPermissionModeSummary: Codable, Equatable, Sendable {
+    public var id: PermissionMode
+    public var displayName: String
+    public var description: String
+    public var isDefault: Bool
+
+    public init(id: PermissionMode, displayName: String, description: String, isDefault: Bool) {
+        self.id = id
+        self.displayName = displayName
+        self.description = description
+        self.isDefault = isDefault
+    }
+}
+
 /// Body of `GET /api/machines/:id/codex-models` and the session-level twin
 /// `GET /api/sessions/:id/codex-models` (RPC envelope — check `success`). A
 /// runner that does not expose the machine-scoped RPC answers HTTP 503
@@ -582,11 +596,18 @@ public struct CodexModelSummary: Codable, Equatable, Sendable {
 public struct CodexModelsResponse: Codable, Equatable, Sendable {
     public var success: Bool
     public var models: [CodexModelSummary]?
+    public var permissionModes: [CodexPermissionModeSummary]?
     public var error: String?
 
-    public init(success: Bool, models: [CodexModelSummary]? = nil, error: String? = nil) {
+    public init(
+        success: Bool,
+        models: [CodexModelSummary]? = nil,
+        permissionModes: [CodexPermissionModeSummary]? = nil,
+        error: String? = nil
+    ) {
         self.success = success
         self.models = models
+        self.permissionModes = permissionModes
         self.error = error
     }
 }

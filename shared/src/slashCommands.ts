@@ -28,6 +28,11 @@ export const BUILTIN_SLASH_COMMANDS = {
         { name: 'permissions', description: 'Show or set permission mode', source: 'builtin' },
         { name: 'permission', description: 'Alias for /permissions', source: 'builtin' },
     ],
+    dcl: [
+        { name: 'compact', description: 'Compact current DeepSeek Code thread context', source: 'builtin' },
+        { name: 'goal', description: 'Set, view, pause, resume, or clear a persistent goal', source: 'builtin' },
+        { name: 'fork', description: 'Fork the current conversation', source: 'builtin' },
+    ],
     gemini: [
         { name: 'about', description: 'Show version info', source: 'builtin' },
         { name: 'clear', description: 'Clear the screen and conversation history', source: 'builtin' },

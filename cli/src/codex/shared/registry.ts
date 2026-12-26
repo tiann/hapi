@@ -10,6 +10,7 @@ import { windowsGenerationMayBeAlive, type WindowsProcessTable } from '@/utils/w
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock';
 
 const RuntimeSchema = z.object({
+    flavor: z.enum(['codex', 'dcl']).optional(),
     id: z.string(), pid: z.number().int().positive(), marker: z.string(),
     kind: z.literal('attached').optional(), nativeEndpoint: z.string().optional(), attachedAt: z.number().optional(), supersedes: z.string().optional(),
     serverPid: z.number().int().positive().optional(), serverMarker: z.string().optional(),
@@ -26,8 +27,10 @@ export function runtimeDirectory(): string {
 }
 export function runtimeAuthHash(): string { return createHash('sha256').update(configuration.cliApiToken).digest('hex'); }
 
-export function codexHome(): string {
-    const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
+export function codexHome(flavor: CodexRuntimeRecord['flavor'] = 'codex'): string {
+    const home = resolve(flavor === 'dcl'
+        ? process.env.DEEPSEEK_CODE_DATA_DIR || join(homedir(), '.deepseek-code')
+        : process.env.CODEX_HOME || join(homedir(), '.codex'));
     try { return realpathSync(home); } catch { return home; }
 }
 

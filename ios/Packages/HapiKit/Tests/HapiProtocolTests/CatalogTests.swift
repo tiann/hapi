@@ -109,8 +109,18 @@ struct CatalogTests {
 
     // MARK: - Labels, tones, raw values (modes.ts data tables)
 
-    @Test func permissionModeCatalogHasThirteenEntries() {
-        #expect(PermissionMode.allCases.count == 13)
+    @Test func permissionModeCatalogHasSixteenEntries() {
+        #expect(PermissionMode.allCases.count == 16)
+    }
+
+    @Test func dclPermissionCatalogDecodesServerDefaults() throws {
+        let json = """
+        {"success":true,"permissionModes":[{"id":"accept-edits","displayName":"Accept edits","description":"Edit files","isDefault":true}]}
+        """
+        let response = try JSONDecoder().decode(CodexModelsResponse.self, from: Data(json.utf8))
+        #expect(response.permissionModes == [
+            CodexPermissionModeSummary(id: .dclAcceptEdits, displayName: "Accept edits", description: "Edit files", isDefault: true)
+        ])
     }
 
     @Test func labelsMatchModesTs() {
@@ -154,13 +164,16 @@ struct CatalogTests {
 
     @Test func knownFlavorsMatchAgentFlavorsOrder() {
         #expect(AgentFlavor.knownFlavors.map(\.rawValue) == [
-            "agy", "claude", "codex", "dsh", "copilot", "cursor",
+            "agy", "claude", "codex", "dcl", "dsh", "copilot", "cursor",
             "gemini", "grok", "kimi", "opencode", "pi",
         ])
     }
 
     @Test func creatableFlavorsExcludeOnlyGemini() {
-        #expect(AgentFlavor.creatableFlavors.count == 10)
+        #expect(AgentFlavor.creatableFlavors.count == 11)
+        #expect(AgentFlavor.dcl.permissionModes.map(\.rawValue) == [
+            "default", "read-only", "yolo", "ask", "accept-edits", "plan", "auto", "dont-ask", "bypass",
+        ])
         #expect(!AgentFlavor.creatableFlavors.contains(.gemini))
         #expect(AgentFlavor.creatableFlavors.contains(.claude))
     }
@@ -181,6 +194,7 @@ struct CatalogTests {
         #expect(AgentFlavor.grok.displayLabel == "Grok Build")
         #expect(AgentFlavor.opencode.displayLabel == "OpenCode")
         #expect(AgentFlavor.dsh.displayLabel == "DeepSeek Harness")
+        #expect(AgentFlavor.dcl.displayLabel == "DeepSeek Code")
         #expect(AgentFlavor.other("x").displayLabel == "Unknown")
         #expect(flavorLabel(forFlavor: "pi") == "Pi")
         #expect(flavorLabel(forFlavor: nil) == "Unknown")

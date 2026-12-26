@@ -188,6 +188,17 @@ describe('GET/PUT /api/hub-settings', () => {
         })
     })
 
+    it('does not persist another agent’s YOLO when changing the default agent to DCL', async () => {
+        const { app } = await createApp()
+        const update = (peerSpawnDefaults: Record<string, string>) => app.request('/api/hub-settings', {
+            method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ peerSpawnDefaults })
+        })
+        await update({ agent: 'codex', permissionMode: 'yolo' })
+        await update({ agent: 'dcl' })
+        const response = await app.request('/api/hub-settings')
+        expect(await response.json()).toMatchObject({ peerSpawnDefaults: { agent: 'dcl', permissionMode: 'default' } })
+    })
+
     it('clears a saved peer spawn model override with an empty string', async () => {
         const { app } = await createApp()
         await app.request('/api/hub-settings', {

@@ -147,7 +147,7 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
     /** `POST /api/sessions/:id/effort` (claude, grok, pi) — null clears. */
     suspend fun setEffort(sessionId: String, effort: String?)
 
-    /** `POST /api/sessions/:id/model-reasoning-effort` (codex, opencode) — null clears. */
+    /** `POST /api/sessions/:id/model-reasoning-effort` (codex, dcl, opencode) — null clears. */
     suspend fun setModelReasoningEffort(sessionId: String, modelReasoningEffort: String?)
 
     /**
@@ -159,6 +159,9 @@ interface ChatSessionApi : MessagesApi, AttachmentUploadApi {
 
     /** `GET /api/sessions/:id/codex-models` (RPC-wrapped: check `success`). */
     suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse
+
+    /** `GET /api/sessions/:id/dcl-models` — models, per-model efforts and native permissions. */
+    suspend fun getSessionDclModels(sessionId: String): CodexModelsResponse
 
     /** `GET /api/sessions/:id/opencode-reasoning-effort-options` (RPC-wrapped). */
     suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): OpencodeReasoningEffortResponse

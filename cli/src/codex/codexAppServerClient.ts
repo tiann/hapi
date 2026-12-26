@@ -6,7 +6,7 @@ import { JsonLineParser } from '@/utils/jsonLineParser';
 import { killProcessByChildProcess } from '@/utils/process';
 import { CODEX_WEBSOCKET_MAX_PAYLOAD } from './websocketLimits';
 import { resolveModelCatalogArgs } from './utils/modelCatalog';
-import { resolveSelectedCodexCommand } from './utils/codexExecutable';
+import { resolveDclCommand, resolveSelectedCodexCommand } from './utils/codexExecutable';
 import type {
     AccountRateLimitsReadResponse,
     AccountReadResponse,
@@ -87,6 +87,7 @@ export function isIndeterminateError(error: unknown): boolean {
 
 type CodexAppServerClientOptions = {
     cwd?: string;
+    flavor?: 'codex' | 'dcl';
     /** An independently owned shared server. Disconnect only detaches this client. */
     endpoint?: string;
     token?: string;
@@ -259,9 +260,10 @@ export class CodexAppServerClient extends JsonLineParser {
             return;
         }
 
-        const codexCommand = resolveSelectedCodexCommand(resolveCodexAppServerCommand());
+        const dcl = this.options.flavor === 'dcl';
+        const codexCommand = dcl ? resolveDclCommand() : resolveSelectedCodexCommand(resolveCodexAppServerCommand());
         logger.debug(`[CodexAppServer] Starting ${codexCommand.command} app-server`);
-        const catalogArgs = resolveModelCatalogArgs();
+        const catalogArgs = dcl ? [] : resolveModelCatalogArgs();
         const child = spawn(codexCommand.command, [...codexCommand.args, 'app-server', ...catalogArgs], {
             cwd: this.options.cwd,
             env: Object.keys(process.env).reduce((acc, key) => {
@@ -882,7 +884,7 @@ export class CodexAppServerClient extends JsonLineParser {
         this.pending.delete(response.id);
 
         if (response.error) {
-            pending.reject(new Error(response.error.message));
+            pending.reject(Object.assign(new Error(response.error.message), { code: response.error.code }));
             return;
         }
 

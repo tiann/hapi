@@ -113,6 +113,7 @@ class ShareTurnMetadataTest {
 
     @Test fun codeAgentsReportAnEffortOnlyWhenSet() {
         assertEquals("high", ShareTurnMetadata.reasoningEffortForFlavor("codex", "high", null))
+        assertEquals("minimal", ShareTurnMetadata.reasoningEffortForFlavor("dcl", "minimal", "max"))
         assertNull(ShareTurnMetadata.reasoningEffortForFlavor("codex", null, "max"))
         assertNull(ShareTurnMetadata.reasoningEffortForFlavor("opencode", " ", null))
         assertNull(ShareTurnMetadata.reasoningEffortForFlavor("claude", "high", "max"))

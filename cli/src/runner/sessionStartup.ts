@@ -1,4 +1,5 @@
 import type { SpawnSessionResult } from '@/modules/common/rpcTypes';
+import { isCodexAppServerFlavor } from '@hapi/protocol';
 import type { ChildProcess } from 'node:child_process';
 
 /** A failed startup may still own a live process using its working directory. */
@@ -15,7 +16,7 @@ export function cleanupFailedStartupAfterExit(
 export function sessionStartupTimeout(agent: string | undefined, configured?: string): number {
     const explicit = Number(configured);
     if (Number.isFinite(explicit) && explicit > 0) return explicit;
-    return agent === 'codex' ? 30_000 : 15_000;
+    return isCodexAppServerFlavor(agent) ? 30_000 : 15_000;
 }
 
 /** A caller's deadline does not prove that a shared execution failed to start. */

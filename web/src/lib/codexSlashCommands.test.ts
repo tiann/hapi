@@ -6,6 +6,13 @@ import {
 } from './codexSlashCommands'
 
 describe('getBuiltinSlashCommands', () => {
+    it('offers DCL thread actions without Codex collaboration controls', () => {
+        const names = getBuiltinSlashCommands('dcl').map((command) => command.name)
+        expect(names).toEqual(expect.arrayContaining(['compact', 'goal', 'fork']))
+        expect(names).not.toContain('plan')
+        expect(names).not.toContain('execute')
+    })
+
     it('exposes HAPI-supported codex built-ins in remote web mode', () => {
         expect(getBuiltinSlashCommands('codex').map((command) => command.name)).toEqual(expect.arrayContaining([
             'clear',

@@ -1,5 +1,8 @@
 package app.hapi.protocol.catalog
 
+import app.hapi.protocol.wire.CodexModelsResponse
+import app.hapi.protocol.wire.HapiJson
+
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -16,12 +19,31 @@ import kotlin.test.assertTrue
 class CatalogTest {
 
     @Test
+    fun `DCL distinguishes omitted legacy catalog from empty or unrecognized native modes`() {
+        val response = HapiJson.decodeFromString<CodexModelsResponse>(
+            """{"success":true,"permissionModes":[
+                {"id":"ask","displayName":"Confirm","description":"Confirm first","isDefault":false},
+                {"id":"auto","displayName":"Auto","description":"","isDefault":true},
+                {"id":"yolo","displayName":"Legacy","description":"","isDefault":false}
+            ]}""",
+        )
+        val modes = DclPermissions.resolve(response.permissionModes)
+        assertEquals(listOf("ask", "auto"), modes.map { it.id })
+        assertEquals("auto", DclPermissions.defaultId(modes))
+        assertEquals("Confirm first", modes.first().description)
+        assertTrue(DclPermissions.resolve(emptyList()).isEmpty())
+        assertTrue(DclPermissions.resolve(response.permissionModes?.takeLast(1)).isEmpty())
+        assertEquals(listOf("default", "read-only", "yolo"), DclPermissions.resolve(null).map { it.id })
+        assertEquals("default", DclPermissions.defaultId(DclPermissions.legacy))
+    }
+
+    @Test
     fun `permission mode ids follow PERMISSION_MODES declaration order`() {
         assertEquals(
             listOf(
                 "default", "acceptEdits", "auto", "bypassPermissions", "plan",
                 "ask", "debug", "autoReview", "read-only", "safe-yolo", "yolo",
-                "request-review", "always-proceed",
+                "request-review", "always-proceed", "accept-edits", "dont-ask", "bypass",
             ),
             PermissionMode.entries.map { it.wireId }
         )
@@ -91,7 +113,7 @@ class CatalogTest {
     @Test
     fun `agent flavors match AGENT_FLAVORS and CREATABLE excludes gemini`() {
         assertEquals(
-            listOf("agy", "claude", "codex", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
+            listOf("agy", "claude", "codex", "dcl", "dsh", "copilot", "cursor", "gemini", "grok", "kimi", "opencode", "pi"),
             AgentFlavor.KNOWN.map { it.id }
         )
         assertFalse(AgentFlavor.CREATABLE.contains(AgentFlavor.Gemini))
@@ -100,6 +122,13 @@ class CatalogTest {
         assertEquals(AgentFlavor.Other("newagent"), AgentFlavor.from("newagent"))
         assertNull(AgentFlavor.from(null))
         assertTrue(AgentFlavor.isKnown("pi"))
+        assertEquals("DeepSeek Code", Flavors.label("dcl"))
+        assertEquals(
+            listOf("default", "read-only", "yolo", "ask", "accept-edits", "plan", "auto", "dont-ask", "bypass"),
+            PermissionModes.forFlavor("dcl").map { it.wireId },
+        )
+        assertTrue(Flavors.usesModelReasoningEffort("dcl"))
+        assertFalse(Flavors.supportsEffort("dcl"))
         assertFalse(AgentFlavor.isKnown("newagent"))
     }
 

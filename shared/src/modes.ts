@@ -5,6 +5,7 @@ import { AGENT_FLAVORS, getPermissionModesForFlavor } from './flavors'
 export {
     AGENT_FLAVORS,
     CREATABLE_AGENT_FLAVORS,
+    DCL_NATIVE_PERMISSION_MODES,
     Flavors,
     STEERING_SUPPORTED_FLAVORS,
     getPermissionModesForFlavor,
@@ -13,7 +14,7 @@ export {
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession
 } from './flavors'
-export type { AgentFlavor, LaunchPermissionTraits, PermissionModeOf } from './flavors'
+export type { AgentFlavor, DclNativePermissionMode, LaunchPermissionTraits, PermissionModeOf } from './flavors'
 
 /**
  * @description The legacy payload type identifier used for all generic agent messages.
@@ -40,7 +41,10 @@ export const PERMISSION_MODES = [
     'safe-yolo',
     'yolo',
     'request-review',
-    'always-proceed'
+    'always-proceed',
+    'accept-edits',
+    'dont-ask',
+    'bypass'
 ] as const
 export type PermissionMode = typeof PERMISSION_MODES[number]
 
@@ -58,7 +62,10 @@ export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
     'safe-yolo': 'Safe Yolo',
     yolo: 'Yolo',
     'request-review': 'Request Review',
-    'always-proceed': 'Always Proceed'
+    'always-proceed': 'Always Proceed',
+    'accept-edits': 'Accept Edits',
+    'dont-ask': "Don't Ask",
+    bypass: 'Bypass'
 }
 
 export type PermissionModeTone = 'neutral' | 'info' | 'warning' | 'danger'
@@ -76,7 +83,10 @@ export const PERMISSION_MODE_TONES: Record<PermissionMode, PermissionModeTone> =
     'safe-yolo': 'warning',
     yolo: 'danger',
     'request-review': 'neutral',
-    'always-proceed': 'danger'
+    'always-proceed': 'danger',
+    'accept-edits': 'warning',
+    'dont-ask': 'info',
+    bypass: 'danger'
 }
 
 export type PermissionModeOption = {

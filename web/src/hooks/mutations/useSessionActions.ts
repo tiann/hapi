@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
+import { isPermissionModeAllowedForFlavor, usesModelReasoningEffort } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
@@ -209,8 +209,8 @@ export function useSessionActions(
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            if (agentFlavor !== 'codex' && agentFlavor !== 'opencode' && agentFlavor !== 'dsh') {
-                throw new Error('Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions')
+            if (!usesModelReasoningEffort(agentFlavor)) {
+                throw new Error('Model reasoning effort is not supported for this session')
             }
             if (agentFlavor === 'codex' && !codexCollaborationModeSupported) {
                 throw new Error('Model reasoning effort is only supported for remote sessions')

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { resolveExecutable } from '@/agent/agentLaunchCommand';
+import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand';
 import { windowsSystemTool } from '@/utils/windowsSystemTools';
 
 const windowsPath = path.win32;
@@ -10,6 +10,12 @@ const windowsPath = path.win32;
 export interface CodexCommand {
     command: string;
     args: string[];
+}
+
+export function resolveDclCommand(): CodexCommand {
+    const command = resolveExecutable(getAgentLaunchCommand('dcl'));
+    if (!command) throw new Error('DeepSeek Code not found. Install dcl on PATH or set HAPI_DCL_PATH.');
+    return { command: path.resolve(command), args: [] };
 }
 
 function findWhereResults(command: string): string[] {

@@ -1532,15 +1532,15 @@ export class ApiClient {
         )
     }
 
-    async getMachineCodexModels(machineId: string): Promise<CodexModelsResponse> {
+    async getMachineCodexModels(machineId: string, flavor: 'codex' | 'dcl' = 'codex'): Promise<CodexModelsResponse> {
         return await this.request<CodexModelsResponse>(
-            `/api/machines/${encodeURIComponent(machineId)}/codex-models`
+            `/api/machines/${encodeURIComponent(machineId)}/${flavor}-models`
         )
     }
 
-    async getSessionCodexModels(sessionId: string): Promise<CodexModelsResponse> {
+    async getSessionCodexModels(sessionId: string, flavor: 'codex' | 'dcl' = 'codex'): Promise<CodexModelsResponse> {
         return await this.request<CodexModelsResponse>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/codex-models`
+            `/api/sessions/${encodeURIComponent(sessionId)}/${flavor}-models`
         )
     }
 

@@ -61,6 +61,7 @@ export function resolvePermissionModeForFlavor(
     if (launchModes.includes(mode)) {
         return mode
     }
+    if (flavor === 'dcl') return 'default'
     // Remap any auto-approval equivalent onto a launchable mode for the target
     // flavor — hub GET returns already-resolved Claude bypassPermissions, and
     // Kimi safe-yolo must not inherit onto Codex (launch catalog excludes it).
@@ -85,6 +86,15 @@ export function resolvePermissionModeForFlavor(
     return launchModes[0]!
 }
 
+/** DCL must not inherit stock YOLO or an auto-approval preference for another agent. */
+export function resolveDefaultPermissionMode(agent: AgentFlavor, defaults?: PeerSpawnDefaults | null): PermissionMode {
+    if (agent === 'dcl' && defaults?.agent !== agent) {
+        return defaults?.permissionMode === 'read-only' ? 'read-only' : 'default'
+    }
+    const fallback = agent === 'dcl' ? 'default' : STOCK_PEER_SPAWN_DEFAULTS.permissionMode
+    return resolvePermissionModeForFlavor(defaults?.permissionMode ?? fallback, agent)
+}
+
 export function mergePeerSpawnDefaults(
     stored?: PeerSpawnDefaults | null
 ): ResolvedPeerSpawnDefaults {
@@ -100,10 +110,9 @@ export function mergePeerSpawnDefaults(
         ...storedModels
     }
     const agent = stored?.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const rawPermissionMode = stored?.permissionMode ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
     return {
         agent,
-        permissionMode: resolvePermissionModeForFlavor(rawPermissionMode, agent),
+        permissionMode: resolveDefaultPermissionMode(agent, stored),
         models
     }
 }
@@ -132,10 +141,9 @@ export function resolvePeerSpawnConfig(
 ): ResolvedPeerSpawnConfig {
     const stored = hubDefaults ?? {}
     const agent = overrides.agent ?? stored.agent ?? STOCK_PEER_SPAWN_DEFAULTS.agent
-    const rawPermissionMode = overrides.permissionMode
-        ?? stored.permissionMode
-        ?? STOCK_PEER_SPAWN_DEFAULTS.permissionMode
-    const permissionMode = resolvePermissionModeForFlavor(rawPermissionMode, agent)
+    const permissionMode = overrides.permissionMode !== undefined
+        ? resolvePermissionModeForFlavor(overrides.permissionMode, agent)
+        : resolveDefaultPermissionMode(agent, stored)
     const models: PeerSpawnModels = {
         ...STOCK_PEER_SPAWN_DEFAULTS.models,
         ...stored.models

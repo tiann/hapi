@@ -40,6 +40,7 @@ describe('agent selection lifecycle', () => {
         const props = renderMock.mock.calls[0][0].props
         expect(props.agents.map((entry) => entry.agent)).toEqual([...CREATABLE_AGENT_FLAVORS].sort())
         expect(availabilityMock).toHaveBeenCalledWith('codex', process.env, 'terminal')
+        expect(availabilityMock).toHaveBeenCalledWith('dcl', process.env, 'terminal')
         expect(unmount).not.toHaveBeenCalled()
 
         props.onSelect('codex')

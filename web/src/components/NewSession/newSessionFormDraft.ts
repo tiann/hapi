@@ -81,7 +81,7 @@ export function loadNewSessionFormDraft(): NewSessionFormDraft | null {
                     return parsedMode
                 }
                 const yoloMigrationMode = getYoloToggleMigrationMode(restoredAgent)
-                if (agentPreserved && parsedMode === undefined && parsed.yoloMode && yoloMigrationMode && modes.includes(yoloMigrationMode)) {
+                if (restoredAgent !== 'dcl' && agentPreserved && parsedMode === undefined && parsed.yoloMode && yoloMigrationMode && modes.includes(yoloMigrationMode)) {
                     return yoloMigrationMode
                 }
                 return resolvePermissionModeForFlavor('default', restoredAgent)

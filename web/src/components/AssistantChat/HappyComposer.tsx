@@ -1,5 +1,6 @@
 import {
     getCodexCollaborationModeOptions,
+    isCodexAppServerFlavor,
     getCopilotAgentModeOptions,
     getPermissionModeOptionsForFlavor,
     type CopilotAgentMode
@@ -66,6 +67,7 @@ import { useTranslation } from '@/lib/use-translation'
 import { getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 import { getClaudeComposerEffortOptions } from './claudeEffortOptions'
 import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
+import { getDclPermissionModes, resolveDclPermissionMode, type DclPermissionModes } from '@/lib/dclPermissions'
 import { getDisplayedCodexServiceTier } from './codexFastMode'
 import { getPiThinkingLevelOptions, getHighestThinkingLevel, isThinkingLevelSupported } from './piThinkingLevelOptions'
 import { groupModelsByProvider } from './piModelGroups'
@@ -340,6 +342,7 @@ export function HappyComposer(props: {
     disabled?: boolean
     isAborting?: boolean
     permissionMode?: PermissionMode
+    availablePermissionModes?: DclPermissionModes
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: CopilotAgentMode
     model?: string | null
@@ -529,11 +532,18 @@ export function HappyComposer(props: {
     } = props
 
     // Use ?? so missing values fall back to default (destructuring defaults only handle undefined)
-    const permissionMode = rawPermissionMode ?? 'default'
+    const dclModes = useMemo(
+        () => agentFlavor === 'dcl' ? getDclPermissionModes(props.availablePermissionModes) : undefined,
+        [agentFlavor, props.availablePermissionModes]
+    )
+    const permissionMode = dclModes && (!rawPermissionMode || rawPermissionMode === 'default')
+        ? resolveDclPermissionMode(dclModes) ?? 'default'
+        : rawPermissionMode ?? 'default'
     const collaborationMode = rawCollaborationMode ?? 'default'
     const copilotAgentMode = rawCopilotAgentMode ?? 'interactive'
     const model = rawModel ?? null
-    const modelReasoningEffort = rawModelReasoningEffort ?? null
+    const modelReasoningEffort = agentFlavor === 'dcl' && rawModelReasoningEffort === 'default'
+        ? null : rawModelReasoningEffort ?? null
     const effort = rawEffort ?? null
     const serviceTier = rawServiceTier ?? null
     const displayedServiceTier = getDisplayedCodexServiceTier(serviceTier)
@@ -1115,8 +1125,9 @@ export function HappyComposer(props: {
     }, [switchDisabled, onSwitchToRemote, haptic])
 
     const permissionModeOptions = useMemo(
-        () => getPermissionModeOptionsForFlavor(agentFlavor),
-        [agentFlavor]
+        () => dclModes?.map(({ id, displayName }) => ({ mode: id, label: displayName }))
+            ?? getPermissionModeOptionsForFlavor(agentFlavor),
+        [agentFlavor, dclModes]
     )
     const collaborationModeOptions = useMemo(
         () => agentFlavor === 'codex' ? getCodexCollaborationModeOptions() : [],
@@ -1899,10 +1910,10 @@ export function HappyComposer(props: {
 
             if (showModelReasoningEffortSettings) {
                 // Codex cycles through concrete levels, starting at the reported default when unset.
-                const options = agentFlavor === 'codex'
+                const options = isCodexAppServerFlavor(agentFlavor)
                     ? codexReasoningEffortOptions.filter((option) => option.value !== null)
                     : codexReasoningEffortOptions
-                const current = effortAction === 'cycle' && agentFlavor !== 'codex'
+                const current = effortAction === 'cycle' && !isCodexAppServerFlavor(agentFlavor)
                     ? modelReasoningEffort
                     : modelReasoningEffort ?? defaultModelReasoningEffort
                 changeEffort(options, current, handleModelReasoningEffortChange)
@@ -2493,6 +2504,7 @@ export function HappyComposer(props: {
                         effort={effort}
                         serviceTier={serviceTier}
                         permissionMode={permissionMode}
+                        permissionModeLabel={dclModes?.find(mode => mode.id === permissionMode)?.displayName}
                         collaborationMode={collaborationMode}
                         copilotAgentMode={copilotAgentMode}
                         agentFlavor={agentFlavor}

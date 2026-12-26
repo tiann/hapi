@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { PermissionModeSchema } from './schemas'
 import {
     Flavors,
     getArchivedFork,
@@ -55,8 +56,28 @@ describe('flavor registry', () => {
     // The agent selectors list flavors in this order.
     test('AGENT_FLAVORS keeps its order', () => {
         expect([...AGENT_FLAVORS]).toEqual([
-            'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
+            'agy', 'claude', 'codex', 'dcl', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi'
         ])
+    })
+
+    test('DCL has its own native identity and decision modes', () => {
+        const metadata = { flavor: 'dcl', machineId: 'm', codexSessionId: 'cx', codexRuntime: { bindingId: 'b' } }
+        expect(resolveNativeIdDedupIdentity(metadata)).toBeNull()
+        expect(resolveNativeIdDedupIdentity({ ...metadata, dclSessionId: 'thread' }))
+            .toEqual({ field: 'dclSessionId', value: 'thread', machineId: 'm', bindingId: 'b' })
+        const modes = ['default', 'read-only', 'yolo', 'ask', 'accept-edits', 'plan', 'auto', 'dont-ask', 'bypass']
+        expect(getPermissionModesForFlavor('dcl')).toEqual(modes)
+        expect(PermissionModeSchema.array().parse(modes)).toEqual(modes)
+        expect(Flavors.dcl.allowsPermissionMode('acceptEdits')).toBe(false)
+        expect(Flavors.dcl.allowsPermissionMode('autoReview')).toBe(false)
+        expect(getPermissionReplyStyle('dcl')).toBe('decision')
+    })
+
+    test('DCL does not inherit Codex runner or session list forks', () => {
+        expect(getArchivedFork('codex')).toBe('codex-runner')
+        expect(getSessionListFork('codex')).toBe('current')
+        expect(getArchivedFork('dcl')).toBeNull()
+        expect(getSessionListFork('dcl')).toBeNull()
     })
 
     test.each(AGENT_FLAVORS)('%s is a known flavor', (flavor) => {
@@ -361,6 +382,7 @@ describe('native id declaration table', () => {
         ['agy', 'agySessionId', 'native-id', true, null, null, null, null],
         ['claude', 'claudeSessionId', 'native-id', true, 'claude', null, null, null],
         ['codex', 'codexSessionId', 'native-id', true, 'codex', 'codex', null, 'codex-runtime'],
+        ['dcl', 'dclSessionId', 'native-id', true, null, null, null, 'codex-runtime'],
         ['dsh', 'dshSessionId', 'confirmed-dsh', true, null, null, null, null],
         ['copilot', 'copilotSessionId', 'native-id', true, null, null, null, null],
         ['cursor', 'cursorSessionId', 'native-id', true, null, null, 'cursor', null],

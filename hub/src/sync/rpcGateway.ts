@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isCodexAppServerFlavor } from '@hapi/protocol'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
@@ -352,25 +353,25 @@ export class RpcGateway {
                     agent,
                     model,
                     modelReasoningEffort,
-                    yolo,
+                    yolo: agent === 'dcl' && permissionMode !== undefined ? undefined : yolo,
                     sessionType,
                     worktreeName,
                     resumeSessionId,
-                    effort,
+                    effort: agent === 'dcl' ? undefined : effort,
                     permissionMode,
-                    serviceTier,
+                    serviceTier: agent === 'dcl' ? undefined : serviceTier,
                     existingSessionId,
                     reservedSessionId,
                     // Local HTTP / tracking may still read sessionId; prefer
                     // reserved stub id, then reopen id.
                     sessionId: reservedSessionId ?? existingSessionId,
-                    collaborationMode,
-                    copilotAgentMode,
+                    collaborationMode: agent === 'dcl' ? undefined : collaborationMode,
+                    copilotAgentMode: agent === 'dcl' ? undefined : copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
                     resumeSessionAt
                 },
-                agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
+                isCodexAppServerFlavor(agent) ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
             if (result && typeof result === 'object') {
                 const obj = result as Record<string, unknown>
@@ -628,8 +629,9 @@ export class RpcGateway {
         }
     }
 
-    async listCodexModelsForMachine(machineId: string): Promise<RpcListCodexModelsResponse> {
-        return await this.machineRpc(machineId, RPC_METHODS.ListCodexModels, {}, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCodexModelsResponse
+    async listCodexModelsForMachine(machineId: string, flavor: 'codex' | 'dcl' = 'codex'): Promise<RpcListCodexModelsResponse> {
+        const params = flavor === 'dcl' ? { flavor } : {}
+        return await this.machineRpc(machineId, RPC_METHODS.ListCodexModels, params, MODEL_LIST_RPC_TIMEOUT_MS) as RpcListCodexModelsResponse
     }
 
     async listOpencodeModelVariantsForMachine(machineId: string, cwd?: string | null): Promise<RpcListOpencodeModelVariantsResponse> {

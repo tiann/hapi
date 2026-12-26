@@ -1,16 +1,21 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { resolveCodexCommand, type CodexCommand } from '../utils/codexExecutable';
+import { Flavors } from '@hapi/protocol/modes';
+import { resolveCodexCommand, resolveDclCommand, type CodexCommand } from '../utils/codexExecutable';
 import { parseCodexCliOverrides, stripCodexCliOverrides } from '../utils/codexCliOverrides';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
 import { resolveModelCatalogArgs } from '../utils/modelCatalog';
 import type { CodexAppServerClient } from '../codexAppServerClient';
+import { resolveDclEffort } from './settings';
+
+export const SharedPermissionModeSchema = z.union([z.enum(Flavors.codex.permissionModes), z.enum(Flavors.dcl.permissionModes)]);
 
 export const SharedLaunchSchema = z.object({
+    flavor: z.enum(['codex', 'dcl']).optional(),
     startedBy: z.enum(['runner', 'terminal']).optional(),
     codexArgs: z.array(z.string()).optional(),
-    permissionMode: z.enum(['default', 'read-only', 'autoReview', 'yolo']).optional(),
+    permissionMode: SharedPermissionModeSchema.optional(),
     resumeSessionId: z.string().optional(), resumeLast: z.boolean().optional(), resumeAll: z.boolean().optional(),
     existingSessionId: z.string().optional(),
     /** Hub-preallocated stub — create/adopt, not reopen. */
@@ -32,7 +37,9 @@ export function takeReservedSessionId(options: SharedLaunchOptions): string | un
 }
 
 /** Resolve once: a desktop server and a different PATH TUI are never mixed. */
-export function resolveSharedCodex(): CodexCommand {
+export function resolveSharedCodex(flavor: SharedLaunchOptions['flavor'] = 'codex'): CodexCommand {
+    // DCL has its own release cycle. Probe the protocol, not a Codex version string.
+    if (flavor === 'dcl') return resolveDclCommand();
     const command = resolveCodexCommand();
     const version = execFileSync(command.command, [...command.args, '--version'], {
         encoding: 'utf8', timeout: 10_000, windowsHide: true
@@ -47,6 +54,19 @@ export function sharedLaunchConfig(options: SharedLaunchOptions, cwd: string): {
     cwd: string; serverArgs: string[]; tuiArgs: string[]; threadParams: Record<string, unknown>;
 } {
     const args = options.codexArgs ?? [];
+    if (options.flavor === 'dcl') {
+        if (args.length || options.serviceTier || options.collaborationMode || options.permissionMode === 'autoReview') {
+            throw new Error('DeepSeek Code accepts model, effort and permission mode, not Codex overrides');
+        }
+        const mode = options.permissionMode;
+        const legacy = mode === 'yolo' || mode === 'read-only' ? resolveCodexPermissionModeConfig(mode) : undefined;
+        return { cwd: resolve(cwd), serverArgs: [], tuiArgs: [], threadParams: {
+            ...(legacy ? { approvalPolicy: legacy.approvalPolicy, sandbox: legacy.sandbox }
+                : mode && mode !== 'default' ? { permissionMode: mode } : {}),
+            ...(options.model ? { model: options.model } : {}),
+            ...(options.modelReasoningEffort ? { effort: options.modelReasoningEffort } : {})
+        } };
+    }
     const serverArgs: string[] = [];
     let tuiArgs: string[] = [];
     const config: Record<string, unknown> = {};
@@ -121,7 +141,9 @@ export function sharedLaunchConfig(options: SharedLaunchOptions, cwd: string): {
     }
     if (extraDirs.length) config['sandbox_workspace_write.writable_roots'] = extraDirs.map(path => resolve(directory, path));
     if (provider) config.model_provider = provider;
-    const permission = options.permissionMode ? resolveCodexPermissionModeConfig(options.permissionMode) : undefined;
+    const mode = options.permissionMode;
+    if (mode && !Flavors.codex.allowsPermissionMode(mode)) throw new Error('Unsupported Codex permission mode');
+    const permission = mode ? resolveCodexPermissionModeConfig(mode) : undefined;
     const reviewer = options.permissionMode === 'autoReview' ? 'auto_review' : 'user';
     if (permission) {
         // Explicit HAPI permission selection wins on every launch surface:
@@ -153,14 +175,37 @@ export function sharedLaunchConfig(options: SharedLaunchOptions, cwd: string): {
     };
 }
 
+/** DCL persists the model and effort, but not permissions. Apply the same
+ * validation on fresh launch, CLI resume and a cold thread opened in the TUI. */
+export function dclThreadParams(
+    catalog: Parameters<typeof resolveDclEffort>[0],
+    params: Record<string, unknown>,
+    previous?: { model?: string | null; permissionMode?: string }
+): Record<string, unknown> {
+    const saved = previous?.permissionMode;
+    const restore = saved && Flavors.dcl.allowsPermissionMode(saved)
+        && params.permissionMode == null && params.approvalPolicy == null && params.sandbox == null;
+    const mode = restore ? sharedLaunchConfig({ flavor: 'dcl', permissionMode: saved }, '.').threadParams : {};
+    const result = { ...params, ...mode };
+    const effort = resolveDclEffort(catalog, {
+        model: typeof params.model === 'string' ? params.model : undefined,
+        modelReasoningEffort: typeof params.effort === 'string' ? params.effort : undefined,
+        permissionMode: typeof result.permissionMode === 'string' ? result.permissionMode : undefined
+    }, previous);
+    if (effort) result.effort = effort;
+    return result;
+}
+
 export async function initializeSharedClient(client: CodexAppServerClient): Promise<void> {
     await client.connect();
     await client.initialize({ clientInfo: { name: 'hapi', title: 'HAPI', version: '1' }, capabilities: { experimentalApi: true } });
 }
 
 /** Invalid IDs only: no probes may create turns, mutate threads or call a model. */
-export async function checkSharedCapabilities(client: Pick<CodexAppServerClient, 'supportsMethod'>): Promise<void> {
+export async function checkSharedCapabilities(client: Pick<CodexAppServerClient, 'supportsMethod'>, flavor?: SharedLaunchOptions['flavor']): Promise<void> {
     for (const method of ['thread/queue/list', 'thread/queue/add', 'thread/queue/update', 'thread/queue/delete', 'thread/queue/start', 'turn/steer', 'thread/settings/update', 'thread/metadata/update', 'thread/fork', 'thread/turns/list']) {
-        if (!await client.supportsMethod(method)) throw new Error(`Codex lacks ${method}; upgrade to a compatible >= 0.154.0 build`);
+        if (!await client.supportsMethod(method)) throw new Error(flavor === 'dcl'
+            ? `DeepSeek Code lacks ${method}; upgrade dcl to a build with shared app-server support`
+            : `Codex lacks ${method}; upgrade to a compatible >= 0.154.0 build`);
     }
 }

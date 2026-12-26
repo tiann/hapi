@@ -32,6 +32,7 @@ object NativeIdDedup {
         "agy" to "agySessionId",
         "claude" to "claudeSessionId",
         "codex" to "codexSessionId",
+        "dcl" to "dclSessionId",
         "copilot" to "copilotSessionId",
         "cursor" to "cursorSessionId",
         "gemini" to "geminiSessionId",
@@ -59,8 +60,7 @@ object NativeIdDedup {
     /** Only Gemini keeps one identity across machines. */
     private val UNSCOPED_FIELDS: Set<String> = setOf("geminiSessionId")
 
-    /** Codex declares the runtime binding that is part of its identity. */
-    private const val RUNTIME_BOUND_FIELD = "codexSessionId"
+    private val RUNTIME_BOUND_FIELDS = setOf("codexSessionId", "dclSessionId")
 
     fun isMachineScopedField(field: String): Boolean = field !in UNSCOPED_FIELDS
 
@@ -68,6 +68,7 @@ object NativeIdDedup {
         "agySessionId" -> metadata.agySessionId
         "claudeSessionId" -> metadata.claudeSessionId
         "codexSessionId" -> metadata.codexSessionId
+        "dclSessionId" -> metadata.dclSessionId
         "copilotSessionId" -> metadata.copilotSessionId
         "cursorSessionId" -> metadata.cursorSessionId
         "geminiSessionId" -> metadata.geminiSessionId
@@ -89,7 +90,7 @@ object NativeIdDedup {
             if (value.isNullOrEmpty()) continue
             val machineId = metadata.machineId
                 ?.takeIf { isMachineScopedField(field) && it.isNotEmpty() }
-            val bindingId = if (field == RUNTIME_BOUND_FIELD) metadata.codexRuntime?.bindingId else null
+            val bindingId = if (field in RUNTIME_BOUND_FIELDS) metadata.codexRuntime?.bindingId else null
             return NativeIdDedupIdentity(field = field, value = value, machineId = machineId, bindingId = bindingId)
         }
         return null

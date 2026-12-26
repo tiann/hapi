@@ -85,6 +85,11 @@ const AGENT_DIRECTORIES = {
         projectCommandsDirSegments: ['.codex', 'prompts'],
         supportsCommandPlugins: false,
     },
+    dcl: {
+        ...defaultTraits('deepseek-code'),
+        configDirEnvVar: 'DEEPSEEK_CODE_DATA_DIR',
+        userSkillRoots: [{ base: 'configDir', segments: ['skills'] }],
+    },
     dsh: {
         // Mirrors DSH's own skill-filesystem provider.
         configDirEnvVar: 'DSH_HOME',

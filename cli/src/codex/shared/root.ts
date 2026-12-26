@@ -8,9 +8,11 @@ import { logger } from '@/ui/logger';
 import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { listSkills, type ListSkillsResponse } from '@/modules/common/skills';
-import { normalizeCodexModel } from '@/modules/common/codexModels';
+import { readModelCatalog } from '@/modules/common/codexModels';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { withNativeSessionId } from '@hapi/protocol';
+import { Flavors } from '@hapi/protocol/modes';
+import type { CodexModelSummary } from '@hapi/protocol/apiTypes';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { ImplementCodexPlanRequestSchema, type ImplementCodexPlanResult } from '@hapi/protocol/apiTypes';
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
@@ -26,12 +28,13 @@ import { SharedCodexQueue } from './queue';
 import { SharedCodexProjection, inputText, userMessageDisplayText } from './projection';
 import { getCodexSystemPrompt } from '../utils/systemPrompt';
 import { record, string } from './gateway';
-import { initializeSharedClient, type SharedLaunchOptions } from './launch';
-import { inheritedSandbox, settingsMatch } from './settings';
+import { initializeSharedClient, SharedPermissionModeSchema, type SharedLaunchOptions } from './launch';
+import { dclEffectiveEffort, dclPermissionMode, inheritedSandbox, resolveDclEffort, settingsMatch } from './settings';
 import { planImplementationMessageId, planProposalForItem, planProposalForTurn } from './plan';
 
 type RuntimeSettings = NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]>;
 export type RootHost = {
+    flavor?: SharedLaunchOptions['flavor'];
     directory: string; generation: string; endpoint: string; token?: string;
     attached?: boolean;
     beforeSubscribe?(threadId: string): Promise<void>;
@@ -41,7 +44,7 @@ export type RootHost = {
     end(root: SharedCodexRoot, nativeArchive?: boolean, reason?: 'unavailable' | 'history-changed' | 'archived'): Promise<void>;
 };
 const SettingsSchema = z.object({
-    permissionMode: z.enum(['default', 'read-only', 'autoReview', 'yolo']).optional(),
+    permissionMode: SharedPermissionModeSchema.optional(),
     model: z.string().min(1).optional(), modelReasoningEffort: z.string().nullable().optional(),
     collaborationMode: z.enum(['default', 'plan']).optional(),
     serviceTier: z.enum(['fast', 'standard']).nullable().optional(),
@@ -50,6 +53,8 @@ const SettingsSchema = z.object({
 
 /** One immutable HAPI identity + independent subscription for one root. */
 export class SharedCodexRoot {
+    private get flavor() { return this.host.flavor ?? 'codex'; }
+    private get supportsPinnedFork() { return !this.host.attached && this.flavor === 'codex'; }
     readonly client: CodexAppServerClient;
     readonly session: ApiSessionClient;
     bridge!: HapiMcpBridge;
@@ -84,6 +89,7 @@ export class SharedCodexRoot {
     private reconnecting = false;
     private settings: RuntimeSettings = {};
     private settingsNative: Record<string, unknown> = {};
+    private dclModels?: CodexModelSummary[];
     private settingsNotification?: Record<string, unknown>;
     private readonly settingsListeners = new Set<() => void>();
     private skillRequestId = 0;
@@ -113,7 +119,7 @@ export class SharedCodexRoot {
                 }
                 if (method === 'turn/completed' && (!this.currentTurn || record(record(params).turn).id === this.currentTurn)) {
                     this.turnRevision++; this.currentTurn = undefined; this.interrupted = record(record(params).turn).status === 'interrupted';
-                    if (!this.host.attached && record(record(params).turn).status === 'completed') this.session.updateMetadata(metadata => ({ ...metadata,
+                    if (this.supportsPinnedFork && record(record(params).turn).status === 'completed') this.session.updateMetadata(metadata => ({ ...metadata,
                         capabilities: { ...metadata.capabilities, conversationHistory: { ...metadata.capabilities?.conversationHistory,
                             forkLatestCompleted: true } } }));
                     this.publishSteering();
@@ -220,7 +226,7 @@ export class SharedCodexRoot {
     async prepare(): Promise<void> {
         // Descendants share this bridge. The projection applies successful
         // root title calls so a child cannot rename the parent session.
-        if (!this.host.attached) this.bridge = await buildHapiMcpBridge(this.session, { exportSessionEnv: false, emitTitleSummary: false,
+        if (!this.host.attached && this.flavor === 'codex') this.bridge = await buildHapiMcpBridge(this.session, { exportSessionEnv: false, emitTitleSummary: false,
             skillLookup: { workingDirectory: this.bootstrap.workingDirectory, flavor: 'codex' } });
         await initializeSharedClient(this.client);
         this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id),
@@ -280,6 +286,7 @@ export class SharedCodexRoot {
     }
     config(params: Record<string, unknown>): Record<string, unknown> {
         if (this.host.attached) throw new Error('An attached runtime cannot inject native configuration');
+        if (this.flavor === 'dcl') return params;
         return { ...params, cwd: params.cwd ?? this.bootstrap.workingDirectory,
             developerInstructions: params.developerInstructions ?? getCodexSystemPrompt(), config: {
             ...record(params.config), 'mcp_servers.hapi': this.bridge.mcpServers.hapi,
@@ -301,11 +308,11 @@ export class SharedCodexRoot {
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
             undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
-        this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {
+        this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, this.flavor, threadId), capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: !this.host.attached,
             // In-place rewind needs a native + hub commit barrier. Do not
             // advertise a destructive operation we cannot make atomic yet.
-            conversationHistory: { forkCurrent: !this.host.attached, forkAtMessage: !this.host.attached, forkLatestCompleted: false, rewindToMessage: false, forkPreview: true }
+            conversationHistory: { forkCurrent: !this.host.attached, forkAtMessage: this.supportsPinnedFork, forkLatestCompleted: false, rewindToMessage: false, forkPreview: this.flavor === 'codex' }
         } }));
         this.session.updateAgentState(state => ({ ...state, controlledByUser: false, startingMode: undefined, codexPlanProposalId: null, codexCompactionPendingMessageIds: [], requests: {},
             completedRequests: { ...state.completedRequests, ...Object.fromEntries(Object.entries(state.requests ?? {}).map(([id, request]) =>
@@ -316,6 +323,7 @@ export class SharedCodexRoot {
             await this.host.beforeSubscribe?.(threadId);
             response = record(await this.client.request('thread/resume', { threadId }));
         }
+        if (this.flavor === 'dcl') this.dclModels = (await readModelCatalog(this.client, true, 'dcl')).models;
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
         await this.captureLegacyTurns();
         if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
@@ -394,12 +402,15 @@ export class SharedCodexRoot {
         if ('collaborationMode' in value && 'sandboxPolicy' in value) this.settingsNotification = value;
         this.settingsNative = { ...this.settingsNative, ...value };
         const sandbox = record(value.sandboxPolicy ?? value.sandbox).type;
+        const effort = string(value.effort ?? value.reasoningEffort) ?? null;
+        const model = this.dclModels?.find(entry => entry.id === value.model);
         this.settings = { ...this.settings, model: value.model,
-            modelReasoningEffort: string(value.effort ?? value.reasoningEffort) ?? null,
-            ...(sandbox ? { permissionMode: sandbox === 'dangerFullAccess' ? 'yolo' : sandbox === 'readOnly' ? 'read-only'
+            modelReasoningEffort: dclEffectiveEffort(model, effort),
+            ...(this.flavor === 'dcl' ? { permissionMode: dclPermissionMode(value.permissionMode, sandbox) }
+                : sandbox ? { permissionMode: sandbox === 'dangerFullAccess' ? 'yolo' : sandbox === 'readOnly' ? 'read-only'
                 : this.settingsNative.approvalsReviewer === 'auto_review' ? 'autoReview' : 'default' } : {}),
-            ...('serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
-            ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
+            ...(this.flavor === 'codex' && 'serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
+            ...(this.flavor === 'codex' && 'collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
@@ -529,7 +540,7 @@ export class SharedCodexRoot {
             const id = string(last?.id);
             this.latestTurn = id && last ? { id, status: string(last.status) ?? 'unknown', planId: planProposalForTurn(this.threadId, last) } : undefined;
         }
-        const canForkLatest = !this.host.attached && (turns.some(turn => turn.status === 'completed')
+        const canForkLatest = this.supportsPinnedFork && (turns.some(turn => turn.status === 'completed')
             || (this.lazyHistory() && this.session.getMetadata()?.capabilities?.conversationHistory?.forkLatestCompleted === true));
         // Starting a later turn does not invalidate completed-history evidence.
         // Only a stale demotion must defer to newer completion notifications.
@@ -625,7 +636,19 @@ export class SharedCodexRoot {
         const config = SettingsSchema.parse(raw);
         if (Object.keys(config).length === 0) return { applied: this.settings };
         if (typeof config.modelReasoningEffort === 'string') config.modelReasoningEffort = parseReasoningEffortValue(config.modelReasoningEffort);
-        if (config.modelReasoningEffort === null) {
+        if (this.flavor === 'dcl') {
+            if (config.permissionMode === 'autoReview' || config.collaborationMode || config.serviceTier !== undefined || config.personality) {
+                throw new Error('Unsupported DeepSeek Code settings');
+            }
+            const catalog = await readModelCatalog(this.client, true, 'dcl');
+            this.dclModels = catalog.models;
+            config.modelReasoningEffort = resolveDclEffort(catalog, config, this.settings);
+            if (config.permissionMode === 'default' && catalog.permissionModes) {
+                const mode = catalog.permissionModes.find(entry => entry.isDefault)?.id;
+                if (!mode || !Flavors.dcl.allowsPermissionMode(mode)) throw new Error('DeepSeek Code did not report a default permission mode');
+                config.permissionMode = mode;
+            }
+        } else if (config.modelReasoningEffort === null) {
             // Native public null means "leave effort alone", not reset. Resolve
             // the selected model's real default instead of publishing a false reset.
             let cursor: string | undefined;
@@ -638,14 +661,18 @@ export class SharedCodexRoot {
             if (config.modelReasoningEffort === null) throw new Error('Codex did not report a default reasoning effort; choose an explicit effort');
         }
         const revision = this.settingsRevision;
-        const permission = config.permissionMode && resolveCodexPermissionModeConfig(config.permissionMode);
+        const mode = config.permissionMode;
+        if (this.flavor === 'codex' && mode && !Flavors.codex.allowsPermissionMode(mode)) throw new Error('Unsupported Codex permission mode');
+        const permission = mode && Flavors.codex.allowsPermissionMode(mode) ? resolveCodexPermissionModeConfig(mode) : undefined;
+        const resetSandbox = this.settings.permissionMode === 'read-only' || this.settings.permissionMode === 'yolo';
         const params = { threadId: this.threadId,
             ...(config.model ? { model: config.model } : {}),
             ...(config.personality ? { personality: config.personality } : {}),
-            ...(config.modelReasoningEffort !== undefined ? { effort: config.modelReasoningEffort } : {}),
+            ...(config.modelReasoningEffort !== undefined ? { effort: config.modelReasoningEffort ?? 'default' } : {}),
             ...(config.serviceTier !== undefined ? { serviceTier: config.serviceTier === 'fast' ? 'priority' : null } : {}),
             ...(permission ? { approvalPolicy: permission.approvalPolicy, sandboxPolicy: permission.sandboxPolicy,
-                approvalsReviewer: config.permissionMode === 'autoReview' ? 'auto_review' : 'user' } : {}),
+                approvalsReviewer: mode === 'autoReview' ? 'auto_review' : 'user' }
+                : mode ? { permissionMode: mode, ...(resetSandbox ? { sandboxPolicy: { type: 'workspaceWrite' } } : {}) } : {}),
             ...(config.collaborationMode ? { collaborationMode: { mode: config.collaborationMode, settings: {
                 model: config.model ?? this.settings.model, reasoning_effort: config.modelReasoningEffort ?? this.settings.modelReasoningEffort,
                 developer_instructions: null
@@ -654,7 +681,15 @@ export class SharedCodexRoot {
         let changed!: () => void;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const accepted = new Promise<void>((resolve, reject) => {
-            changed = () => { if (this.settingsRevision > revision && settingsMatch(this.settingsNative, params)) resolve(); };
+            changed = () => {
+                if (this.settingsRevision <= revision) return;
+                if (this.flavor === 'dcl' && config.modelReasoningEffort === null) {
+                    const model = this.dclModels?.find(entry => entry.id === this.settings.model);
+                    const level = dclEffectiveEffort(model, model?.defaultReasoningEffort ?? null);
+                    if (this.settings.modelReasoningEffort !== level) return;
+                    if (settingsMatch(this.settingsNative, { ...params, effort: this.settingsNative.effort })) resolve();
+                } else if (settingsMatch(this.settingsNative, params)) resolve();
+            };
             this.settingsListeners.add(changed);
             timer = setTimeout(() => reject(new Error('Native settings update is not confirmed; reconnect before retrying')), 15_000);
         });
@@ -717,7 +752,7 @@ export class SharedCodexRoot {
         // Bound startup and discovery together, below the Hub's 8s cold-fetch deadline.
         let timer: ReturnType<typeof setTimeout> | undefined;
         const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); });
-        const scan = (directory: string) => listSkills(directory, { flavor: 'codex' }).catch(error => {
+        const scan = (directory: string) => listSkills(directory, { flavor: this.flavor }).catch(error => {
             logger.debug('[Codex shared] local skill scan unavailable', error);
         });
         // Start the local fallback immediately, but discard it if activation selects another directory.
@@ -726,7 +761,7 @@ export class SharedCodexRoot {
         const ready = await Promise.race([this.bound.then(() => true), deadline]);
         const cwd = string(this.settingsNative.cwd) ?? this.bootstrap.workingDirectory;
         const localScan = cwd === initialCwd ? initialScan : scan(cwd);
-        const refresh = ready && !this.stopping ? this.refreshNativeSkills(cwd).catch(error => {
+        const refresh = ready && !this.stopping && this.flavor === 'codex' ? this.refreshNativeSkills(cwd).catch(error => {
             logger.debug('[Codex shared] skills/list unavailable', error);
         }) : undefined;
         const [local] = await Promise.all([
@@ -760,12 +795,8 @@ export class SharedCodexRoot {
             });
         } };
         rpc.registerHandler(RPC_METHODS.ListCodexModels, async raw => {
-            const models = []; let cursor: string | undefined;
-            do {
-                const response = await this.client.listModels({ includeHidden: record(raw).includeHidden === true, cursor });
-                models.push(...(response.data ?? []).map(normalizeCodexModel).filter(model => model !== null)); cursor = response.nextCursor ?? undefined;
-            } while (cursor);
-            return { success: true, models };
+            const catalog = await readModelCatalog(this.client, record(raw).includeHidden === true, this.flavor);
+            return { success: true, ...catalog };
         });
         rpc.registerHandler(RPC_METHODS.Switch, async () => { throw new Error('control_mode_not_applicable'); });
         rpc.registerHandler(RPC_METHODS.HandoffLocal, async () => { throw new Error('control_mode_not_applicable'); });
@@ -807,6 +838,7 @@ export class SharedCodexRoot {
                 lastTurnId: z.string().optional() })
                 .refine(value => !(value.messageLocalId && value.latestCompleted))
                 .refine(value => !(value.messageLocalId && value.lastTurnId)).parse(raw);
+            if (!this.supportsPinnedFork && (latestCompleted || lastTurnId || messageLocalId)) throw new Error('Only a whole conversation can be forked');
             if (latestCompleted || lastTurnId) {
                 const thread = await this.readThread(this.threadId, true);
                 const turns = (Array.isArray(thread.turns) ? thread.turns : []).map(record);
@@ -938,6 +970,10 @@ export class SharedCodexRoot {
     }
     freshParams(): Record<string, unknown> {
         const sandbox = inheritedSandbox(this.settingsNative);
+        if (this.flavor === 'dcl') return { sandbox: sandbox.sandbox, cwd: this.settingsNative.cwd ?? this.bootstrap.workingDirectory,
+            model: this.settingsNative.model, effort: this.settings.modelReasoningEffort,
+            ...(this.settingsNative.permissionMode ? { permissionMode: this.settingsNative.permissionMode }
+                : { approvalPolicy: this.settingsNative.approvalPolicy }) };
         return { ...sandbox, cwd: this.settingsNative.cwd ?? this.bootstrap.workingDirectory, model: this.settingsNative.model, modelProvider: this.settingsNative.modelProvider,
             approvalPolicy: this.settingsNative.approvalPolicy, serviceTier: this.settingsNative.serviceTier,
             approvalsReviewer: this.settingsNative.approvalsReviewer, personality: this.settingsNative.personality,
@@ -959,7 +995,7 @@ export class SharedCodexRoot {
         if (command === '/exit') { this.notice(this.host.attached ? 'Use hapi detach to disconnect HAPI without stopping the external thread.'
             : '/exit closes a native terminal, not this Web view. Use End session to archive this conversation.'); return null; }
         if (!command.startsWith('/')) return text;
-        const slash = resolveCodexSlashCommand(text, { commands: await listSlashCommands('codex', this.bootstrap.workingDirectory),
+        const slash = resolveCodexSlashCommand(text, { commands: await listSlashCommands(this.flavor, this.bootstrap.workingDirectory),
             permissionMode: this.settings.permissionMode === 'yolo' || this.settings.permissionMode === 'read-only' || this.settings.permissionMode === 'autoReview' ? this.settings.permissionMode : 'default',
             collaborationMode: this.settings.collaborationMode ?? 'default', model: this.settings.model ?? undefined,
             modelReasoningEffort: parseReasoningEffortValue(this.settings.modelReasoningEffort), serviceTier: this.settings.serviceTier });

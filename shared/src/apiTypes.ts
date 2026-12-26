@@ -13,7 +13,7 @@ import {
     MetadataSchema,
     OpenCodeRewindSchema
 } from './schemas'
-import { AgentFlavorSchema } from './modes'
+import { AgentFlavorSchema, type PermissionMode } from './modes'
 import {
     PeerSpawnDefaultsSchema,
     ResolvedPeerSpawnDefaultsSchema
@@ -1366,9 +1366,17 @@ export type CodexModelSummary = {
     serviceTiers?: string[]
 }
 
+export type CodexPermissionModeSummary = {
+    id: PermissionMode
+    displayName: string
+    description: string
+    isDefault: boolean
+}
+
 export type CodexModelsResponse = {
     success: boolean
     models?: CodexModelSummary[]
+    permissionModes?: CodexPermissionModeSummary[]
     error?: string
 }
 

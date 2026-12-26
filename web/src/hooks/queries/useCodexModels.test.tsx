@@ -21,6 +21,37 @@ function createQueryClient(): QueryClient {
 }
 
 describe('useCodexModels query scoping', () => {
+    it('keeps the DCL launch catalog separate from the Codex machine catalog', async () => {
+        const permissionModes = [{ id: 'ask', displayName: 'Prompt', description: '', isDefault: true }]
+        const getMachineCodexModels = vi.fn(async (_id: string, flavor = 'codex') => ({ success: true, models: [{ id: flavor }], permissionModes }))
+        const getSessionCodexModels = vi.fn()
+        const api = { getMachineCodexModels, getSessionCodexModels } as unknown as ApiClient
+        const target = { api, machineId: 'machine-1', enabled: true }
+        const options = { wrapper: wrapper(createQueryClient()) }
+        const codex = renderHook(() => useCodexModels(target), options)
+        await waitFor(() => expect(codex.result.current.models[0]?.id).toBe('codex'))
+        const dcl = renderHook(() => useCodexModels({ ...target, flavor: 'dcl' }), options)
+        await waitFor(() => expect(dcl.result.current.models[0]?.id).toBe('dcl'))
+        expect(dcl.result.current.permissionModes).toEqual(permissionModes)
+        expect(codex.result.current.permissionModes).toBeUndefined()
+        expect(getMachineCodexModels).toHaveBeenCalledWith('machine-1', 'dcl')
+        expect(getSessionCodexModels).not.toHaveBeenCalled()
+    })
+
+    it('uses only the live DCL catalog for a session, even when the runner has other modes', async () => {
+        const permissionModes = [{ id: 'plan', displayName: 'Plan', description: 'Restricted', isDefault: true }]
+        const getMachineCodexModels = vi.fn()
+        const getSessionCodexModels = vi.fn(async () => ({ success: true, models: [{ id: 'live' }], permissionModes }))
+        const api = { getMachineCodexModels, getSessionCodexModels } as unknown as ApiClient
+        const result = renderHook(() => useCodexModels({
+            api, flavor: 'dcl', sessionId: 's', machineId: 'machine-1', enabled: true
+        }), { wrapper: wrapper(createQueryClient()) })
+        await waitFor(() => expect(result.result.current.permissionModes).toEqual(permissionModes))
+        expect(result.result.current.models[0].id).toBe('live')
+        expect(getSessionCodexModels).toHaveBeenCalledWith('s', 'dcl')
+        expect(getMachineCodexModels).not.toHaveBeenCalled()
+    })
+
     it('uses a shared session connection before machine discovery', async () => {
         const getMachineCodexModels = vi.fn()
         const getSessionCodexModels = vi.fn(async () => ({

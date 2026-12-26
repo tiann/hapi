@@ -3,8 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { constructorOptions, listModelsMock } = vi.hoisted(() => ({
+const { constructorOptions, listModelsMock, requestMock } = vi.hoisted(() => ({
     constructorOptions: [] as unknown[],
+    requestMock: vi.fn(),
     listModelsMock: vi.fn()
 }));
 
@@ -21,8 +22,9 @@ vi.mock('@/codex/codexAppServerClient', () => ({
 
         async connect(): Promise<void> {}
         async initialize(): Promise<void> {}
-        async listModels(): Promise<{ data: unknown[] }> {
-            return listModelsMock();
+        request = requestMock;
+        async listModels(params: unknown): Promise<{ data: unknown[] }> {
+            return listModelsMock(params);
         }
         async disconnect(): Promise<void> {}
     }
@@ -35,11 +37,78 @@ describe('listCodexModels cwd', () => {
     beforeEach(() => {
         constructorOptions.length = 0;
         listModelsMock.mockReset();
+        requestMock.mockReset().mockResolvedValue({ data: [] });
         _resetCodexModelsCacheForTests();
     });
     afterEach(async () => {
         vi.unstubAllEnvs();
         await Promise.all(temporaryHomes.splice(0).map(home => rm(home, { recursive: true, force: true })));
+    });
+
+    it('keeps DCL model discovery separate from the cached Codex catalog', async () => {
+        listModelsMock.mockResolvedValueOnce({ data: [{ id: 'codex-only' }] })
+            .mockResolvedValueOnce({ data: [{ id: 'deepseek' }] });
+        await listCodexModels();
+        const catalog = await listCodexModels(false, 'dcl');
+        expect(catalog.models[0]?.id).toBe('deepseek');
+        expect(catalog.permissionModes).toEqual([]);
+        expect((await listCodexModels()).models[0]?.id).toBe('codex-only');
+        expect(constructorOptions).toEqual([{ cwd: '/neutral-home' }, { cwd: '/neutral-home', flavor: 'dcl' }]);
+    });
+
+    it('collects DCL pages and only advertises reported efforts and allowed modes', async () => {
+        listModelsMock.mockResolvedValueOnce({
+            data: [{ id: 'a', supportedReasoningEfforts: [{ reasoningEffort: 'minimal' }, { reasoningEffort: 'high' }] }],
+            nextCursor: 'one'
+        }).mockResolvedValueOnce({ data: [], nextCursor: 'two' }).mockResolvedValueOnce({
+            data: [null, { model: 'b', isDefault: true, defaultReasoningEffort: 'default', supportedReasoningEfforts: [] }], nextCursor: 'one'
+        });
+        const plan = { id: 'plan', displayName: 'Plan', description: 'Read only', isDefault: false };
+        const auto = { id: 'auto', displayName: 'Auto', description: 'Routine work', isDefault: true };
+        requestMock.mockResolvedValueOnce({ data: [
+            plan, null, { ...plan, id: 'default' }, { ...plan, id: 'autoReview' }, { ...plan, id: 'future' },
+            { ...plan, id: 'ask', isDefault: 'false' }, auto, { ...auto, isDefault: false }
+        ] });
+
+        const catalog = await listCodexModels(true, 'dcl');
+        expect(requestMock.mock.calls).toEqual([['permissionMode/list', {}]]);
+        expect(catalog.permissionModes).toEqual([plan, auto]);
+        expect(catalog.models.map(model => model.id)).toEqual(['a', 'b']);
+        expect(catalog.models[0]?.supportedReasoningEfforts).toEqual(['minimal', 'high']);
+        expect(catalog.models[1]).toMatchObject({ isDefault: true, defaultReasoningEffort: 'default', supportedReasoningEfforts: [] });
+        expect(listModelsMock.mock.calls).toEqual([
+            [{ includeHidden: true, cursor: undefined }],
+            [{ includeHidden: true, cursor: 'one' }],
+            [{ includeHidden: true, cursor: 'two' }]
+        ]);
+    });
+
+    it.each([null, '', '   ', 42, false])('stops at cursor %j and omits missing DCL method results', async nextCursor => {
+        listModelsMock.mockResolvedValueOnce({ data: [{ id: 'a' }], nextCursor });
+        requestMock.mockRejectedValueOnce(Object.assign(new Error('Unknown method'), { code: -32601 }));
+        const catalog = await listCodexModels(false, 'dcl');
+        expect(catalog).not.toHaveProperty('permissionModes');
+        expect(catalog.models[0]?.supportedReasoningEfforts).toBeUndefined();
+        expect(listModelsMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not turn permission errors or malformed responses into fallback permissions', async () => {
+        listModelsMock.mockResolvedValue({ data: [] });
+        requestMock.mockRejectedValueOnce(new Error('permissionMode/list timed out')).mockResolvedValueOnce({});
+        await expect(listCodexModels(false, 'dcl')).rejects.toThrow('permissionMode/list timed out');
+        await expect(listCodexModels(false, 'dcl')).rejects.toThrow();
+    });
+
+    it('caches all Codex pages without leaking DCL permissions', async () => {
+        listModelsMock.mockResolvedValueOnce({ data: [{ id: 'a', supportedReasoningEfforts: [] }], nextCursor: 'one' })
+            .mockResolvedValueOnce({ data: [{ id: 'b' }] });
+        const catalog = await listCodexModels();
+        expect(catalog.models.map(model => model.id)).toEqual(['a', 'b']);
+        expect(catalog).not.toHaveProperty('permissionModes');
+        expect(requestMock).not.toHaveBeenCalled();
+        expect(catalog.models[0]?.supportedReasoningEfforts).toBeUndefined();
+        expect(await listCodexModels()).toEqual(catalog);
+        expect(listModelsMock).toHaveBeenCalledTimes(2);
     });
 
     it('starts discovery from the user home instead of the caller cwd', async () => {
@@ -58,7 +127,7 @@ describe('listCodexModels cwd', () => {
         const first = await listCodexModels();
         const second = await listCodexModels();
 
-        expect(first).toEqual([expect.objectContaining({
+        expect(first.models).toEqual([expect.objectContaining({
             id: 'gpt-5.6-sol',
             displayName: 'GPT-5.6-Sol',
             isDefault: true
@@ -96,7 +165,7 @@ describe('listCodexModels cwd', () => {
         expect(constructorOptions).toHaveLength(1);
         expect(listModelsMock).toHaveBeenCalledTimes(1);
         expect(first).toEqual(second);
-        expect(first).toHaveLength(1);
+        expect(first.models).toHaveLength(1);
     });
 
     it('expires the cache after the TTL so a later call respawns the app-server', async () => {
@@ -134,7 +203,7 @@ describe('listCodexModels cwd', () => {
 
         await writeFile(catalog, '{"models":["second"]}');
         listModelsMock.mockResolvedValue({ data: [{ id: 'second' }] });
-        expect((await listCodexModels())[0]?.id).toBe('second');
+        expect((await listCodexModels()).models[0]?.id).toBe('second');
         expect(constructorOptions).toHaveLength(2);
 
         await writeFile(join(home, 'auth.json'), '{"auth":"changed"}');
@@ -163,7 +232,7 @@ describe('listCodexModels cwd', () => {
         expect(constructorOptions).toHaveLength(1);
         await writeFile(selected, 'second');
         listModelsMock.mockResolvedValue({ data: [{ id: 'second' }] });
-        expect((await listCodexModels())[0]?.id).toBe('second');
+        expect((await listCodexModels()).models[0]?.id).toBe('second');
         expect(constructorOptions).toHaveLength(2);
         vi.stubEnv('HAPI_CODEX_MODEL_CATALOG_JSON', '');
         await listCodexModels();
@@ -182,7 +251,7 @@ describe('listCodexModels cwd', () => {
 
         await writeFile(catalog, 'second');
         listModelsMock.mockResolvedValue({ data: [{ id: 'second' }] });
-        expect((await listCodexModels())[0]?.id).toBe('second');
+        expect((await listCodexModels()).models[0]?.id).toBe('second');
         expect(constructorOptions).toHaveLength(2);
     });
 
@@ -204,7 +273,7 @@ describe('listCodexModels cwd', () => {
         resolveFirst({ data: [{ id: 'first' }] });
         await first;
 
-        expect((await listCodexModels())[0]?.id).toBe('second');
+        expect((await listCodexModels()).models[0]?.id).toBe('second');
         expect(constructorOptions).toHaveLength(2);
     });
 
