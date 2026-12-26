@@ -1,4 +1,5 @@
-import { getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, isProcessAlive, readLinuxPidStat } from '@/utils/process'
+import { getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, probeProcessLiveness, readLinuxPidStat } from '@/utils/process'
+import { monotonicTimeMs } from '@/utils/time'
 
 /** Identity persisted by a runner in its lock and state files. */
 export interface RunnerOwnerRecord {
@@ -40,17 +41,19 @@ export function getOwnRunnerRecord(): RunnerOwnerRecord {
     return ownRecord
 }
 
-function compareGeneration(record: RunnerOwnerRecord, probeTimeoutMs?: number): RunnerOwnership {
+type GenerationMatch = 'same' | 'same-ticks' | 'different' | 'unknown'
+
+function compareGeneration(record: RunnerOwnerRecord, probeTimeoutMs?: number): GenerationMatch {
     const recorded = record.processGeneration
     const current = recorded ? getProcessGeneration(record.pid, probeTimeoutMs) : null
     if (!recorded || current === null) return 'unknown'
-    if (current === recorded) return 'owner'
 
-    // A sandbox can hide the boot ID from one side. Different start ticks still
-    // prove a different process; equal ticks without both boot IDs prove nothing.
+    // A sandbox, e.g. systemd ProcSubset=pid, can hide the boot ID from one or
+    // both sides. Different start ticks still prove a different process.
     const bootIdMissing = current.startsWith(':') || recorded.startsWith(':')
-    const sameStartTicks = current.split(':').at(-1) === recorded.split(':').at(-1)
-    return bootIdMissing && sameStartTicks ? 'unknown' : 'stale'
+    const sameTicks = current.split(':').at(-1) === recorded.split(':').at(-1)
+    if (bootIdMissing && sameTicks) return 'same-ticks'
+    return current === recorded ? 'same' : 'different'
 }
 
 export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwnership {
@@ -58,21 +61,27 @@ export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwners
     // PID here was left behind by an earlier process (common in containers).
     if (record.pid === process.pid) return 'stale'
 
-    const ownership = compareGeneration(record)
-    if (ownership !== 'unknown') return ownership
+    const generation = compareGeneration(record)
+    if (generation === 'same') return 'owner'
+    if (generation === 'different') return 'stale'
 
-    // Only a process that cannot be a runner is conclusive now.
     const identity = getHapiRunnerProcessIdentity(record.pid)
-    return identity === 'dead' || identity === 'foreign' ? 'stale' : 'unknown'
+    if (identity === 'dead' || identity === 'foreign') return 'stale'
+    return identity === 'runner' && generation === 'same-ticks' ? 'owner' : 'unknown'
 }
 
-const QUICK_PROBE_TIMEOUT_MS = 3_000
+const QUICK_PROBE_BUDGET_MS = 3_000
 
 /**
- * Cheaper check before using a record's port. Session startup has a deadline
- * that repeated slow Windows process queries could exceed.
+ * Cheaper check before using a record's port. All process queries share one
+ * budget because session startup has a deadline that slow Windows queries could
+ * exceed. A record that cannot be checked in time is not reported as stale.
  */
 export function isRunnerRecordStale(record: RunnerOwnerRecord): boolean {
-    const ownership = compareGeneration(record, QUICK_PROBE_TIMEOUT_MS)
-    return ownership === 'unknown' ? !isProcessAlive(record.pid) : ownership === 'stale'
+    const deadline = monotonicTimeMs() + QUICK_PROBE_BUDGET_MS
+    const generation = compareGeneration(record, QUICK_PROBE_BUDGET_MS)
+    if (generation !== 'unknown') return generation === 'different'
+
+    const remainingMs = Math.floor(deadline - monotonicTimeMs())
+    return remainingMs > 0 && probeProcessLiveness(record.pid, remainingMs) === 'exited'
 }

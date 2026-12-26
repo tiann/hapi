@@ -17,7 +17,7 @@ export type ProcessLiveness = 'alive' | 'exited' | 'unknown';
  * signal-0 fallback threw: that fallback is unreliable on win32, so its
  * failure is not proof that the process exited.
  */
-export function probeProcessLiveness(pid: number): ProcessLiveness {
+export function probeProcessLiveness(pid: number, timeoutMs = SPAWN_SYNC_TIMEOUT_MS): ProcessLiveness {
   if (!Number.isFinite(pid) || pid <= 0) {
     return 'exited';
   }
@@ -29,7 +29,7 @@ export function probeProcessLiveness(pid: number): ProcessLiveness {
       const result = spawn.sync(
         windowsSystemTool('tasklist'),
         ['/FI', `PID eq ${pid}`, '/NH'],
-        { stdio: 'pipe', windowsHide: true, encoding: 'utf8', timeout: SPAWN_SYNC_TIMEOUT_MS }
+        { stdio: 'pipe', windowsHide: true, encoding: 'utf8', timeout: timeoutMs }
       );
       if (!result.error && result.status === 0) {
         const out = (result.stdout?.toString() ?? '').trim();
