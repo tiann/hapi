@@ -1,5 +1,5 @@
 ---
-description: "Coding agents supported by HAPI (Claude Code, Codex, Cursor, Grok Build, OpenCode, Kimi, Copilot, Antigravity, Pi, DeepSeek Harness) and which features each supports."
+description: "Coding agents supported by HAPI (Claude Code, Codex, DeepSeek Code, Cursor, Grok Build, OpenCode, Kimi, Copilot, Antigravity, Pi, DeepSeek Harness) and which features each supports."
 ---
 
 # Supported Agents
@@ -18,6 +18,7 @@ agent's integration; their supported syntax varies by agent.
 |-------|---------|-------------|:-----:|:------:|------------------|:------:|
 | Claude Code | `hapi claude` | Terminal wrapper (local) + `claude` in stream-json mode (remote) | ✓ | ✓ | `default` `acceptEdits` `auto` `bypassPermissions` `plan` | ✓ |
 | Codex | `hapi codex` | Native terminal + `codex app-server` (Codex 0.154.0+) | ✓ | ✓ | `default` `read-only` `autoReview` `yolo` (+ `plan` collaboration mode) | ✓ |
+| DeepSeek Code | `hapi dcl` | Shared `dcl app-server` + `dcl --remote` | ✓ | ✓ | From `permissionMode/list` | ✓ |
 | Cursor Agent | `hapi cursor` | ACP (`agent acp`); legacy stream-json resume | ✓ | ✓ | `default` `plan` `ask` `debug` `autoReview` `yolo` | ✓ |
 | Grok Build | `hapi grok` | ACP (`grok agent stdio`) | ✓ | ✓ | `default` `auto` `plan` `bypassPermissions` | ✓ |
 | GitHub Copilot | `hapi copilot` | ACP (`copilot --acp --stdio`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
@@ -38,6 +39,7 @@ Steer, effort and history controls apply to sessions under remote control. The w
 |-------|:-----:|:-------------:|:-------------:|:------:|:--------------------:|
 | Claude Code | ✓ | ✓ | Fork current point | ✓ | ✓ |
 | Codex | ✓ | ✓ (reasoning effort) | Fork (no rewind) | ✓ | ✓ |
+| DeepSeek Code | ✓ | ✓ (reasoning effort) | Fork current point | — | — |
 | Cursor Agent | ✓ (ACP sessions) | — | — | — | — |
 | Grok Build | ✓ | ✓ | Probed | — | — |
 | GitHub Copilot | — | ✓ | — | — | — |
@@ -54,6 +56,22 @@ Steer, effort and history controls apply to sessions under remote control. The w
 Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavors.ts`, and the per-agent history capabilities in `shared/src/conversationHistory.ts`.
 
 ## Common concepts
+
+### DeepSeek Code
+
+Install a `dcl` build with `app-server --listen` and `--remote` on the runner machine. Configure a model in DeepSeek Code, then run `hapi dcl` or choose **DeepSeek Code** when starting a web session. If `dcl` is not on the runner's PATH, set `HAPI_DCL_PATH` to the executable's absolute path before starting the runner.
+
+```bash
+hapi dcl --permission-mode plan --effort high
+hapi dcl resume <dcl-thread-id>
+hapi resume <hapi-session-id>
+```
+
+The terminal and web app share one thread. Use `/history` to see the conversation and `/exit` to detach the terminal. HAPI reads models and sessions from DeepSeek Code (`DEEPSEEK_CODE_DATA_DIR`, default `~/.deepseek-code`), not from Codex. No Codex installation, compatibility launcher or DeepSeek Harness (`dsh`) profile is required.
+
+On the web and Android, choose the model, reasoning effort and permission mode when creating a session or in its settings. HAPI uses `model/list` from the runner or the active session. Only efforts advertised for that model are available. An empty list means the model has no adjustable effort. Leave effort unspecified to use the saved DCL default, or select **Default** to reset an override. Changing models clears an incompatible override.
+
+DCL supplies the available permission modes and their default through `permissionMode/list` (for example, `ask`, `accept-edits`, `plan`, `auto`, `dont-ask`, `bypass`). `plan` is a permission mode, not a separate Codex collaboration setting. HAPI restores the selected mode when restarting the server for a session. Older servers without this method use the `default`, `read-only` and `yolo` presets. A legacy read-only sandbox is not the same as `dont-ask`.
 
 ### ACP
 
