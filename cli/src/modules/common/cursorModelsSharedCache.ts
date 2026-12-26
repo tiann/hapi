@@ -56,12 +56,20 @@ export function cursorExecutableIdentityEqual(
         // legitimate, supported state for some launcher wrapper shapes (see
         // isCaptureTrusted/isEnvelopeTrusted's own "unknown provenance"
         // handling), not an error. Every caller of this function also
-        // separately requires the resolved Cursor profile directory (an
-        // independent, realpath'd absolute filesystem path -- see
-        // getCursorCatalogProfileDir -- not a label two installs could
-        // share) to match before trusting the result, so treating "both
-        // unverifiable" as equal here cannot by itself cross-match two
-        // genuinely different unverifiable installs.
+        // separately requires the resolved Cursor profile directory to
+        // match before trusting the result -- but that is NOT a reliable
+        // discriminator between two different unverifiable installs sharing
+        // one profile: resolveCursorIdentityTarget marks a launcher opaque
+        // specifically when it is a stable wrapper that can dispatch to a
+        // separately-updated payload (an in-place Cursor upgrade is the
+        // sharp case -- same wrapper, same profile, different binary). This
+        // loosening accepts that known gap in exchange for not permanently
+        // losing retention for every unfingerprintable launcher.
+        // KNOWN GAP (tiann/hapi#3118, declined on #1753): after an in-place
+        // upgrade of an unfingerprintable launcher, a stale
+        // liveDiscoveredFamilyBases entry may be served until the next full
+        // probe; a model the new version dropped can reach preflight and
+        // fail at the Cursor handshake instead of being rejected early.
         return true;
     }
     return Boolean(

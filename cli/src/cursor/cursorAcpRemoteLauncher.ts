@@ -3056,7 +3056,12 @@ function syncCursorModelsFromAcp(
     const liveDiscoveredFamilyBases = envelopeMatchesThisCapture
         ? (sharedEnvelope?.liveDiscoveredFamilyBases ?? [])
         : [];
-    const payload = buildCursorModelsSeedPayload(snapshot, sharedEnvelope?.response ?? null, liveDiscoveredFamilyBases);
+    // Same gate as liveDiscoveredFamilyBases above -- a foreign profile's
+    // confirmed cliModelSkus are not necessarily this session's, and could
+    // otherwise ride in under a family base this snapshot legitimately
+    // shares with that foreign profile's own install.
+    const seedShared = envelopeMatchesThisCapture ? (sharedEnvelope?.response ?? null) : null;
+    const payload = buildCursorModelsSeedPayload(snapshot, seedShared, liveDiscoveredFamilyBases);
     setCursorAcpModelsSnapshot({
         ...snapshot,
         cursorExecutable: capture?.cursorExecutable ?? null,
@@ -3064,6 +3069,8 @@ function syncCursorModelsFromAcp(
     });
     seedCursorModelsCache(payload, capture ?? undefined, liveDiscoveredFamilyBases);
 }
+
+export const _syncCursorModelsFromAcpForTests = syncCursorModelsFromAcp;
 
 export async function cursorAcpRemoteLauncher(
     session: CursorSession,
