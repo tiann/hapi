@@ -77,6 +77,11 @@ export function getCodexComposerReasoningEffortOptions(
 ): CodexComposerReasoningEffortOption[] {
     const normalizedCurrentEffort = normalizeCodexComposerReasoningEffort(currentEffort)
 
+    if (flavor === 'dcl') {
+        // A stale override from a previous model must not become a selectable level.
+        return dynamicOptions?.length ? buildDynamicReasoningEffortOptions(null, dynamicOptions) : []
+    }
+
     if (requiresRuntimeEffortOptions(flavor)) {
         if (!dynamicOptions || dynamicOptions.length === 0) {
             return []

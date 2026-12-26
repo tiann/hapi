@@ -273,6 +273,7 @@ export function StatusBar(props: {
     effort?: string | null
     serviceTier?: string | null
     permissionMode?: PermissionMode
+    permissionModeLabel?: string
     collaborationMode?: CodexCollaborationMode
     copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
     agentFlavor?: string | null
@@ -328,7 +329,7 @@ export function StatusBar(props: {
         ? permissionMode
         : null
 
-    const permissionModeLabel = displayPermissionMode ? getPermissionModeLabel(displayPermissionMode) : null
+    const permissionModeLabel = displayPermissionMode ? props.permissionModeLabel ?? getPermissionModeLabel(displayPermissionMode) : null
     const permissionModeTone = displayPermissionMode ? getPermissionModeTone(displayPermissionMode) : null
     const permissionModeColor = permissionModeTone ? PERMISSION_TONE_CLASSES[permissionModeTone] : 'text-[var(--app-hint)]'
     const displayCollaborationMode = props.agentFlavor === 'codex' && props.collaborationMode === 'plan'

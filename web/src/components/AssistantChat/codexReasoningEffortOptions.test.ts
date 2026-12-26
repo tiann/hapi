@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
 
 describe('getCodexComposerReasoningEffortOptions', () => {
+    it('does not inject stale DCL overrides or Codex presets into model-specific levels', () => {
+        expect(getCodexComposerReasoningEffortOptions('high', 'dcl', [])).toEqual([])
+        expect(getCodexComposerReasoningEffortOptions('high', 'dcl', [{ value: 'default' }, { value: 'minimal' }])).toEqual([
+            { value: null, label: 'Default' },
+            { value: 'minimal', label: 'Minimal' }
+        ])
+    })
+
     it('includes the default option and preset values for Codex', () => {
         expect(getCodexComposerReasoningEffortOptions(null, 'codex')).toEqual([
             { value: null, label: 'Default' },

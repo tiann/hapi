@@ -28,6 +28,12 @@ describe('Codex model capabilities', () => {
         expect(resolveCodexModel(models, { modelId: 'gpt-5.6-luna' })?.id).toBe('gpt-5.6-luna')
     })
 
+    it('does not guess DCL efforts from the first model when the default is unknown', () => {
+        const catalog = models.slice(1)
+        expect(getCodexModelReasoningEfforts(catalog, 'auto', 'dcl')).toBeUndefined()
+        expect(getCodexModelReasoningEfforts(catalog, 'auto', 'codex')).toEqual(['low', 'medium', 'max'])
+    })
+
     it('returns normalized, de-duplicated efforts for the selected model', () => {
         expect(getCodexModelReasoningEfforts(models, 'gpt-5.6-luna')).toEqual([
             'low',

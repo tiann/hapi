@@ -53,7 +53,7 @@ import type { Suggestion, SuggestionRequestContext } from '@/hooks/useActiveSugg
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
-import type { MessageDeliveryMode } from '@hapi/protocol'
+import { isCodexAppServerFlavor, type MessageDeliveryMode } from '@hapi/protocol'
 import { queryKeys } from '@/lib/query-keys'
 import { useAddToast } from '@/lib/toast-context'
 import { useTranslation } from '@/lib/use-translation'
@@ -843,7 +843,7 @@ function SessionPage() {
                 toggleInactive: () => setMentionInactiveCollapsed(!mentionInactiveCollapsed),
             })
 
-            if ((agentType === 'codex' || agentType === 'copilot') && api && sessionId) {
+            if ((isCodexAppServerFlavor(agentType) || agentType === 'copilot') && api && sessionId) {
                 return fileSuggestions(JSON.stringify([sessionId, agentType, search]), sessionHits, async () => {
                     const response = await api.searchSessionFiles(
                         sessionId,

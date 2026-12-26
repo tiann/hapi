@@ -74,7 +74,7 @@ import {
     type ComposerSendIntent,
 } from '@/lib/messageDelivery'
 import type { MessageDeliveryMode } from '@hapi/protocol'
-import { getArchivedFork, hasActiveSteeringTurn } from '@hapi/protocol'
+import { getArchivedFork, hasActiveSteeringTurn, isCodexAppServerFlavor, usesModelReasoningEffort } from '@hapi/protocol'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS, getAgyModelChoices, splitAgyModelSelection, getClaudeEffortLevelsForModel, resolveClaudeEffortForModel } from '@hapi/protocol'
 import { getClaudeCatalogOptions } from '@/components/AssistantChat/modelOptions'
 import { createAttachmentAdapter } from '@/lib/attachmentAdapter'
@@ -257,11 +257,12 @@ export function shouldClearReasoningEffortForModelChange(args: {
     if (args.agentFlavor === 'opencode') {
         return false
     }
-    return args.agentFlavor === 'codex'
+    return isCodexAppServerFlavor(args.agentFlavor)
         && supportsCodexReasoningEffort(
             args.codexModels,
             args.model,
-            args.previousModelReasoningEffort
+            args.previousModelReasoningEffort,
+            args.agentFlavor
         ) === false
 }
 
@@ -1186,7 +1187,7 @@ function SessionChatInner(props: SessionChatProps) {
         [props.onSend, props.api, props.session.id, props.session.metadata?.capabilities?.concurrentClients, navigate, scratchlist, scratchlistMode],
     )
     const agentFlavor = props.session.metadata?.flavor ?? null
-    const supportsModelReasoningEffort = agentFlavor === 'codex' || agentFlavor === 'opencode' || agentFlavor === 'dsh'
+    const supportsModelReasoningEffort = usesModelReasoningEffort(agentFlavor)
     // The effort-options query is keyed by session only, so a stale option
     // list from the previous model would survive a switch. Reset when the
     // session model changes. `session.model` is updated by the hub at REST-ack
@@ -1210,7 +1211,8 @@ function SessionChatInner(props: SessionChatProps) {
         sessionId: props.session.id,
         machineId: props.session.metadata?.machineId ?? null,
         preferSession: props.session.metadata?.capabilities?.concurrentClients === true,
-        enabled: agentFlavor === 'codex' && props.session.active && !controlledByUser
+        flavor: isCodexAppServerFlavor(agentFlavor) ? agentFlavor : undefined,
+        enabled: isCodexAppServerFlavor(agentFlavor) && props.session.active && !controlledByUser
     })
     const effectiveCodexServiceTier = agentFlavor === 'codex'
         ? getEffectiveCodexServiceTier(
@@ -1220,7 +1222,7 @@ function SessionChatInner(props: SessionChatProps) {
         )
         : undefined
     const codexModelOptions = useMemo(() => {
-        if (agentFlavor !== 'codex') {
+        if (!isCodexAppServerFlavor(agentFlavor)) {
             return undefined
         }
 
@@ -1234,8 +1236,8 @@ function SessionChatInner(props: SessionChatProps) {
         return options
     }, [agentFlavor, codexModelsState.models])
     const codexSupportedReasoningEfforts = useMemo(
-        () => agentFlavor === 'codex'
-            ? getCodexModelReasoningEfforts(codexModelsState.models, props.session.model)
+        () => isCodexAppServerFlavor(agentFlavor)
+            ? getCodexModelReasoningEfforts(codexModelsState.models, props.session.model, agentFlavor)
             : undefined,
         [agentFlavor, codexModelsState.models, props.session.model]
     )
@@ -2605,7 +2607,7 @@ function SessionChatInner(props: SessionChatProps) {
                             ) : null}
                             <QueuedMessagesBar
                                 sessionId={props.session.id}
-                                compactionPendingMessageIds={agentFlavor === 'codex' && props.session.active
+                                compactionPendingMessageIds={isCodexAppServerFlavor(agentFlavor) && props.session.active
                                     && props.session.agentState?.steeringActive === true
                                     ? props.session.agentState.codexCompactionPendingMessageIds ?? undefined : undefined}
                                 api={props.api}
@@ -2639,11 +2641,12 @@ function SessionChatInner(props: SessionChatProps) {
                         onSchedule={updatePendingSchedule}
                         onClearSchedule={() => updatePendingSchedule(null)}
                         permissionMode={props.session.permissionMode}
+                        availablePermissionModes={codexModelsState.permissionModes}
                         collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={agentFlavor === 'agy' ? agyCurrentModel : props.session.model}
                         modelReasoningEffort={supportsModelReasoningEffort ? props.session.modelReasoningEffort : undefined}
-                        defaultModelReasoningEffort={agentFlavor === 'codex'
+                        defaultModelReasoningEffort={isCodexAppServerFlavor(agentFlavor)
                             ? resolveCodexModel(codexModelsState.models, props.session.model)?.defaultReasoningEffort
                             : undefined}
                         effort={agentFlavor === 'agy' ? agyCurrentEffort : props.session.effort}
@@ -2656,7 +2659,7 @@ function SessionChatInner(props: SessionChatProps) {
                             onToggle: handleToggleInputTranslation
                         } : undefined}
                         availableModelOptions={
-                            agentFlavor === 'codex'
+                            isCodexAppServerFlavor(agentFlavor)
                                 ? codexModelOptions
                                 : agentFlavor === 'cursor'
                                     ? (
@@ -2690,7 +2693,7 @@ function SessionChatInner(props: SessionChatProps) {
                         piModels={piModels}
                         piSelectedModel={agentFlavor === 'pi' ? piSelectedModel : undefined}
                         availableModelReasoningEffortOptions={
-                            agentFlavor === 'codex'
+                            isCodexAppServerFlavor(agentFlavor)
                                 ? codexReasoningEffortOptions
                                 : agentFlavor === 'opencode' && opencodeReasoningEffortState.options.length > 0
                                     ? opencodeReasoningEffortState.options
@@ -2761,7 +2764,7 @@ function SessionChatInner(props: SessionChatProps) {
                                 : undefined
                         }
                         onModelChange={
-                            agentFlavor === 'codex'
+                            isCodexAppServerFlavor(agentFlavor)
                                 ? (props.session.active && !controlledByUser && !codexModelsState.error ? handleModelChange : undefined)
                                 : agentFlavor === 'cursor'
                                     ? (props.session.active

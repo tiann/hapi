@@ -302,6 +302,19 @@ describe('HappyComposer generic model/effort value buttons', () => {
         expect(screen.queryByText('Model')).toBeNull()
     })
 
+    it('uses DCL runner permission names and sends the native mode from the sheet', () => {
+        const onPermissionModeChange = vi.fn()
+        renderComposer('dcl', { onPermissionModeChange, availablePermissionModes: [
+            { id: 'ask', displayName: 'Prompt first', description: '', isDefault: true },
+            { id: 'dont-ask', displayName: 'Never prompt', description: '', isDefault: false }
+        ] })
+        fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+        expect(screen.queryByText('Yolo')).toBeNull()
+        expect(screen.getByText('Prompt first')).toBeTruthy()
+        fireEvent.click(screen.getByText('Never prompt'))
+        expect(onPermissionModeChange).toHaveBeenCalledWith('dont-ask')
+    })
+
     it('opens the full sheet from the gear with Model before Permission', () => {
         renderComposer('claude')
         fireEvent.click(screen.getByRole('button', { name: 'Settings' }))

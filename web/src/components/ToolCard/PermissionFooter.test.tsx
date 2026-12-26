@@ -62,7 +62,7 @@ function buttonLabels(): string[] {
 
 describe('PermissionFooter', () => {
     describe('buttons by session flavor', () => {
-        it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
+        it.each(['codex', 'dcl', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
             '%s offers yes / yes-for-session / abort',
             (flavor) => {
                 renderFooter({ flavor })
