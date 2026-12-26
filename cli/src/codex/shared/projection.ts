@@ -71,7 +71,7 @@ export class SharedCodexProjection {
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread?: { id: string | undefined; path: string | undefined };
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
-        private readonly committed: (id: string, content?: unknown) => Promise<void | Array<{ id: string; input: unknown }>>,
+        private readonly committed: (id: string, content: unknown, turnId: string | undefined) => Promise<void | Array<{ id: string; input: unknown }>>,
         private readonly parentThreadId?: string, private readonly readSummaryThread?: () => Promise<unknown>,
         private readonly observeItem?: (threadId: string, item: unknown) => void) {
         this.compactionSummaries = new CodexCompactionSummaryLookup(threadId);
@@ -253,7 +253,7 @@ export class SharedCodexProjection {
         if (!this.parentThreadId && (method === 'item/started' || method === 'item/completed') && item.type === 'userMessage') {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
             if (id) {
-                const aliases = await this.committed(id, item.content);
+                const aliases = await this.committed(id, item.content, turnId);
                 const currentMetadata = this.session.getMetadata();
                 let needsPublish = false;
                 for (const member of aliases ?? [{ id, input: item.content }]) {
