@@ -580,13 +580,17 @@ export function createSessionsRoutes(
         }
     })
 
-    // Each search is one model call on the owner's quota, up to
-    // AI_SEARCH_MAX_PROMPT_CHARACTERS of prompt. There is deliberately no rate
-    // or concurrency limit: a search runs only when someone submits one in the
-    // web app, never while typing and never from an agent (it is not an MCP
-    // tool), and refusing the searches people ask for would defeat the feature.
-    // The bounded prompt, the timeout, and canceling with the client are what
-    // keep the cost of one search in check.
+    // BY DESIGN, AI search has no limit on how many searches run: no rate limit,
+    // no per-namespace budget, no concurrency cap. This is a decision, not an
+    // omission. Such a limit has no purpose here: every search is one someone
+    // typed and submitted in the web app, never sent while typing and never
+    // started by an agent (it is not an MCP tool), so all it could do is refuse
+    // searches people asked for. An owner who turns the feature on means it to
+    // be used, and accepts that searches share the ranker's quota, including the
+    // title provider's when Auto reuses it. A separate HAPI_AI_SEARCH_PROVIDER_*
+    // keeps the two apart. The cost of one search is what is bounded: one model
+    // call, AI_SEARCH_MAX_PROMPT_CHARACTERS of prompt, a timeout, and
+    // cancellation with the client.
     app.post(
         '/sessions/ai-search',
         bodyLimit({
