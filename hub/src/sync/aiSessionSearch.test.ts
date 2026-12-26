@@ -583,6 +583,35 @@ describe('hub aiSessionSearch', () => {
         expect(providerFetch).not.toHaveBeenCalled()
     })
 
+    it('sends nothing when canceled during the last settings check', async () => {
+        const providerFetch = mock(async () => new Response('{}'))
+        const runAiSearchPrompt = mock(async (_namespace: string, _machineId: string) => ({ ok: true, text: '{"results":[]}' }))
+        for (const providerConfig of [{ baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'm' }, null]) {
+            const controller = new AbortController()
+            await expect(runAiSessionSearch(singleHitEngine(runAiSearchPrompt), {
+                namespace: 'default', query: 'timeout', providerConfig, providerFetch, signal: controller.signal,
+                settingsUnchanged: async () => {
+                    controller.abort()
+                    return true
+                }
+            })).rejects.toMatchObject({ message: 'AI search was canceled' })
+        }
+        expect(providerFetch).not.toHaveBeenCalled()
+        expect(runAiSearchPrompt).not.toHaveBeenCalled()
+    })
+
+    it('leaves the model its own temperature and sends an effort only when set', async () => {
+        const bodies: Record<string, unknown>[] = []
+        const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body)))
+            return new Response(JSON.stringify({ choices: [{ message: { content: '{"results":[]}' } }] }))
+        }
+        const config = { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'm' }
+        await runAiSearchViaProvider(config, 'prompt', { fetchImpl })
+        await runAiSearchViaProvider({ ...config, reasoningEffort: 'low' }, 'prompt', { fetchImpl })
+        expect(bodies.map((body) => Object.keys(body).sort())).toEqual([['messages', 'model'], ['messages', 'model', 'reasoning_effort']])
+    })
+
     it('leaves the runner time to tidy up after ranking', async () => {
         const waits: number[] = []
         const engine: AiSearchEngineLike = {

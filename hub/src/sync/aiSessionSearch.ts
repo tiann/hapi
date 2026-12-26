@@ -96,6 +96,9 @@ export async function runAiSearchViaProvider(
     error?: string
     code?: 'unavailable' | 'timeout' | 'failed'
 }> {
+    if (options.signal?.aborted) {
+        return { ok: false, code: 'failed', error: 'AI search was canceled' }
+    }
     const fetchImpl = options.fetchImpl ?? fetch
     const timeoutMs = options.timeoutMs ?? config.timeoutMs ?? AI_SEARCH_DEFAULT_TIMEOUT_MS
     const controller = new AbortController()
@@ -114,9 +117,8 @@ export async function runAiSearchViaProvider(
             },
             body: JSON.stringify({
                 model: normalizeAiSearchModel(options.model) ?? config.model,
-                ...(config.reasoningEffort
-                    ? { reasoning_effort: config.reasoningEffort }
-                    : { temperature: 0 }),
+                // No temperature: reasoning models reject any but their own.
+                ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
                 messages: [
                     {
                         role: 'system',
@@ -693,6 +695,9 @@ export async function runAiSessionSearch(
     // ranker or machine meanwhile.
     if (options.settingsUnchanged && !await options.settingsUnchanged()) {
         throw rankerChangedError()
+    }
+    if (options.signal?.aborted) {
+        throw new AiSessionSearchError('failed', 'AI search was canceled', 502)
     }
     const rpcResult = targetAgent === AI_SEARCH_PROVIDER_AGENT
         ? await runAiSearchViaProvider(providerConfig!, prompt, {
