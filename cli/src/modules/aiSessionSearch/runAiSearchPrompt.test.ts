@@ -16,6 +16,12 @@ import {
     type SpawnAiSearchFn
 } from './runAiSearchPrompt'
 
+// The real deadline is 10 seconds.
+vi.mock('@hapi/protocol', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@hapi/protocol')>(),
+    AI_SEARCH_CLEANUP_TIMEOUT_MS: 2_000
+}))
+
 function makeFakeChild(behavior: {
     exitCode?: number | null
     stdout?: string
@@ -227,6 +233,28 @@ describe('runAiSearchPrompt', () => {
             await rm(dir, { recursive: true, force: true })
         }
     })
+
+    it.skipIf(process.platform === 'win32')('returns the agy answer and kills a cleanup that will not stop', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'hapi-test-agy-'))
+        const pidFile = join(dir, 'pid')
+        await writeFile(join(dir, 'agy'), [
+            '#!/bin/sh',
+            `if [ "$1" = conversations ]; then trap '' TERM; echo $$ > '${pidFile}'; while :; do sleep 1; done; fi`,
+            `echo '{"event":"init","conversation_id":"9b728930-295f-48e4-ad6f-c4916ec49037"}'`,
+            'cat > /dev/null',
+            `echo '{"event":"result","result":{"status":"SUCCESS","response":"done"}}'`
+        ].join('\n'), { mode: 0o755 })
+        try {
+            const startedAt = Date.now()
+            expect(await runAiSearchPrompt({ agent: 'agy', prompt: 'hello' }, { env: { PATH: `${dir}:${process.env.PATH}` } }))
+                .toEqual({ ok: true, text: 'done' })
+            expect(Date.now() - startedAt).toBeLessThan(8_000)
+            const pid = Number(await readFile(pidFile, 'utf8'))
+            await vi.waitFor(() => expect(isProcessAlive(pid)).toBe(false), { timeout: 5_000 })
+        } finally {
+            await rm(dir, { recursive: true, force: true })
+        }
+    }, 20_000)
 
     it('reports why codex failed without repeating the prompt it echoes', async () => {
         const stderr = 'OpenAI Codex\nuser\nsecret history\nwarning: slow\nERROR: model not supported\n'

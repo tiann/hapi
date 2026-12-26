@@ -142,13 +142,22 @@ async function deleteAgyConversation(command: string, stdout: string, env: NodeJ
     if (!id) return
     await new Promise<void>((resolve) => {
         const child = spawn(command, ['conversations', 'clean', '--yes', id], {
-            cwd, env, stdio: 'ignore', windowsHide: true, timeout: AI_SEARCH_CLEANUP_TIMEOUT_MS
+            cwd, env, stdio: 'ignore', windowsHide: true
         })
+        // The hub is waiting for the answer, so stop waiting at the deadline
+        // even if the process will not exit.
+        const deadline = setTimeout(() => {
+            logger.debug('[aiSearch] timed out deleting the agy conversation')
+            void killProcessByChildProcess(child, true)
+            resolve()
+        }, AI_SEARCH_CLEANUP_TIMEOUT_MS)
         child.on('error', (error) => {
+            clearTimeout(deadline)
             logger.debug('[aiSearch] could not delete the agy conversation', error)
             resolve()
         })
         child.on('close', (code) => {
+            clearTimeout(deadline)
             if (code !== 0) logger.debug(`[aiSearch] deleting the agy conversation exited with ${code}`)
             resolve()
         })

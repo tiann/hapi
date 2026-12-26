@@ -185,6 +185,28 @@ describe('GET/PUT /api/hub-settings', () => {
         expect(await put({ aiSearchMachineId: null })).toMatchObject({ status: 200, body: { aiSearchMachineId: null } })
     })
 
+    it('tells only the owner which machine AI search uses', async () => {
+        const { app, dataDir } = await createApp()
+        await app.request('/api/hub-settings', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ aiSearchMachineId: 'machine-1' })
+        })
+        const read = async (namespace: string) => {
+            const reader = new Hono<WebAppEnv>()
+            reader.use('*', async (c, next) => {
+                c.set('namespace', namespace)
+                await next()
+            })
+            reader.route('/api', createHubSettingsRoutes(dataDir))
+            return await (await reader.request('/api/hub-settings')).json()
+        }
+        expect(await read('default')).toHaveProperty('aiSearchMachineId', 'machine-1')
+        const other = await read('team')
+        expect(other).toHaveProperty('aiSearchAgent')
+        expect(other).not.toHaveProperty('aiSearchMachineId')
+    })
+
     it('merges and clears per-agent aiSearchModels for owner', async () => {
         const { app } = await createApp()
         const putClaude = await app.request('/api/hub-settings', {
@@ -395,7 +417,6 @@ describe('GET/PUT /api/hub-settings', () => {
             agentTitlePolicy: 'allow_rename',
             aiSearchAgent: 'auto',
             aiSearchModels: {},
-            aiSearchMachineId: null,
             peerSpawnDefaults: stockPeerSpawnDefaults
         })
 

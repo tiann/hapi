@@ -69,7 +69,9 @@ export function createHubSettingsRoutes(
     app.get('/hub-settings', async (c) => {
         c.header('Cache-Control', 'no-store')
         const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir))
-        return c.json(toHubSettings(settings))
+        const { aiSearchMachineId, ...shared } = toHubSettings(settings)
+        // Other namespaces cannot use the owner's machine, so do not name it.
+        return c.json(c.get('namespace') === 'default' ? { ...shared, aiSearchMachineId } : shared)
     })
 
     app.put('/hub-settings', async (c) => {

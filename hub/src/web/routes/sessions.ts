@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { compareSessionSummaries } from '@hapi/protocol'
 import {
     AiSessionSearchRequestSchema,
@@ -633,6 +634,10 @@ export function createSessionsRoutes(
                     configuredModels: config.models,
                     configuredMachineId: config.machineId,
                     expectedRanker: parsed.data.expectedRanker,
+                    settingsUnchanged: async () => isDeepStrictEqual(
+                        await readConfiguredAiSearchConfig(namespace),
+                        config
+                    ),
                     signal: c.req.raw.signal
                 })
                 const matchedIds = outcome.results.map((item) => item.session.id)

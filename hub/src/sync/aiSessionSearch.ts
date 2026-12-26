@@ -528,6 +528,14 @@ export function buildAiSearchCandidates(
     }
 }
 
+function rankerChangedError(): AiSessionSearchError {
+    return new AiSessionSearchError(
+        'ranker_changed',
+        'The AI search ranker changed since it was shown. Review the new recipient and search again.',
+        409
+    )
+}
+
 export async function runAiSessionSearch(
     engine: AiSearchEngineLike,
     options: {
@@ -539,6 +547,8 @@ export async function runAiSessionSearch(
         configuredModels?: AiSearchModels
         configuredMachineId?: string
         expectedRanker?: AiSearchExpectedRanker
+        /** Asked right before sending: are the settings passed here still the saved ones? */
+        settingsUnchanged?: () => Promise<boolean>
         timeoutMs?: number
         signal?: AbortSignal
         env?: TitleProviderEnvironment
@@ -618,11 +628,7 @@ export async function runAiSessionSearch(
         || expected.endpointId !== targetEntry?.endpointId
         || Boolean(expected.usesTitleProvider) !== Boolean(targetEntry?.usesTitleProvider)
     )) {
-        throw new AiSessionSearchError(
-            'ranker_changed',
-            'The AI search ranker changed since it was shown. Review the new recipient and search again.',
-            409
-        )
+        throw rankerChangedError()
     }
 
     const allSessions = engine.getSessionsByNamespace(options.namespace)
@@ -683,6 +689,11 @@ export async function runAiSessionSearch(
         allowedMessageIdsBySession.set(match.sessionId, messageIds)
     }
     const timeoutMs = options.timeoutMs ?? AI_SEARCH_DEFAULT_TIMEOUT_MS
+    // Runner discovery can take a while, and the owner may have saved another
+    // ranker or machine meanwhile.
+    if (options.settingsUnchanged && !await options.settingsUnchanged()) {
+        throw rankerChangedError()
+    }
     const rpcResult = targetAgent === AI_SEARCH_PROVIDER_AGENT
         ? await runAiSearchViaProvider(providerConfig!, prompt, {
             model: targetModel,

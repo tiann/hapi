@@ -181,6 +181,22 @@ describe('AI session search routes', () => {
             expect(providerRequests).toBe(0)
         })
 
+        it('sends nothing when another machine is saved while the runner is being checked', async () => {
+            writeSettings('{"aiSearchAgent":"pi"}')
+            let checks = 0
+            const response = await search({}, {
+                getAgentAvailability: async () => {
+                    // The first check is the disclosure, the second the search.
+                    if (++checks === 2) writeSettings('{"aiSearchAgent":"pi","aiSearchMachineId":"machine-2"}')
+                    return { agents: [{ agent: 'pi', available: true }] }
+                }
+            } as Partial<SyncEngine>)
+            expect(checks).toBe(2)
+            expect(response.status).toBe(409)
+            expect(await response.json()).toMatchObject({ code: 'ranker_changed' })
+            expect(runnerCalls).toBe(0)
+        })
+
         it('limits only the owner to the chosen machine', async () => {
             writeSettings('{"aiSearchAgent":"pi","aiSearchMachineId":"machine-elsewhere"}')
             expect((await search({})).status).toBe(503)
