@@ -3,6 +3,7 @@ import {
     AI_SEARCH_AGENTS,
     AI_SEARCH_CLI_AGENTS,
     AI_SEARCH_DEFAULT_LIMIT,
+    AI_SEARCH_RUNNER_GRACE_MS,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
     AI_SEARCH_MACHINE_UNAVAILABLE,
     AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS,
@@ -699,7 +700,7 @@ export async function runAiSessionSearch(
                 prompt,
                 timeoutMs
             },
-            timeoutMs + 5_000,
+            timeoutMs + AI_SEARCH_RUNNER_GRACE_MS,
             options.signal
         ).catch((error: unknown) => {
             // The runner left between discovery and dispatch; nothing was sent.

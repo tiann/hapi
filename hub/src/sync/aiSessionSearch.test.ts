@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test'
-import { AI_SEARCH_CLIENT_TIMEOUT_MS, MACHINE_CAPABILITIES } from '@hapi/protocol'
+import { AI_SEARCH_CLEANUP_TIMEOUT_MS, AI_SEARCH_CLIENT_TIMEOUT_MS, MACHINE_CAPABILITIES } from '@hapi/protocol'
 import {
     AiSessionSearchError,
     buildAiSearchCandidates,
@@ -581,6 +581,22 @@ describe('hub aiSessionSearch', () => {
         })
         expect(outcome.results).toEqual([])
         expect(providerFetch).not.toHaveBeenCalled()
+    })
+
+    it('leaves the runner time to tidy up after ranking', async () => {
+        const waits: number[] = []
+        const engine: AiSearchEngineLike = {
+            ...singleHitEngine(mock(async (_namespace: string, _machineId: string) => ({ ok: true, text: '{"results":[]}' }))),
+            getMachinesByNamespace: () => [makeMachine('m1')],
+            getAgentAvailability: async () => ({ agents: [{ agent: 'agy', available: true }] }),
+            runAiSearchPrompt: async (_namespace, _machineId, request, rpcTimeoutMs) => {
+                waits.push(rpcTimeoutMs! - request.timeoutMs!)
+                return { ok: true, text: '{"results":[]}' }
+            }
+        }
+        await runAiSessionSearch(engine, { namespace: 'default', query: 'timeout', providerConfig: null })
+        expect(waits).toHaveLength(1)
+        expect(waits[0]).toBeGreaterThan(AI_SEARCH_CLEANUP_TIMEOUT_MS)
     })
 
     it('runs single-turn AI search via a runner CLI', async () => {

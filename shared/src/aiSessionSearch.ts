@@ -46,6 +46,10 @@ export const AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS = 240_000
  */
 export const AI_SEARCH_CLIENT_TIMEOUT_MS = AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS + 45_000
 export const AI_SEARCH_MAX_TIMEOUT_MS = 90_000
+/** How long a runner may tidy up after ranking, before it returns the answer. */
+export const AI_SEARCH_CLEANUP_TIMEOUT_MS = 10_000
+/** What the hub waits for a runner beyond the ranking deadline: tidying up, then the reply. */
+export const AI_SEARCH_RUNNER_GRACE_MS = AI_SEARCH_CLEANUP_TIMEOUT_MS + 5_000
 export const AI_SEARCH_MAX_PROMPT_CHARACTERS = 80_000
 export const AI_SEARCH_MAX_MODEL_CHARACTERS = 128
 
@@ -144,8 +148,8 @@ export const AiSessionSearchRequestSchema = z.strictObject({
     limit: z.number().int().min(1).max(AI_SEARCH_MAX_LIMIT).optional(),
     /** Bounded by the hub route's request size limit. */
     sessionIds: z.array(z.string().min(1)).optional(),
-    /** When set, the hub refuses to send history to any other ranker (409). */
-    expectedRanker: AiSearchExpectedRankerSchema.optional()
+    /** Who the user was told gets the history; the hub sends it to nobody else (409). */
+    expectedRanker: AiSearchExpectedRankerSchema
 })
 export type AiSessionSearchRequest = z.infer<typeof AiSessionSearchRequestSchema>
 

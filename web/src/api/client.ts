@@ -657,9 +657,9 @@ export class ApiClient {
         options: {
             limit?: number
             sessionIds?: readonly string[]
-            expectedRanker?: AiSearchExpectedRanker
+            expectedRanker: AiSearchExpectedRanker
             signal?: AbortSignal
-        } = {}
+        }
     ): Promise<AiSessionSearchResponse> {
         // Always one request: each one is a model call.
         return await this.request<AiSessionSearchResponse>(
@@ -671,7 +671,7 @@ export class ApiClient {
                     query: query.trim(),
                     ...(options.limit !== undefined ? { limit: options.limit } : {}),
                     ...(options.sessionIds !== undefined ? { sessionIds: [...new Set(options.sessionIds)] } : {}),
-                    ...(options.expectedRanker !== undefined ? { expectedRanker: options.expectedRanker } : {})
+                    expectedRanker: options.expectedRanker
                 })
             }
         )

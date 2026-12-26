@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import { MACHINE_CAPABILITIES } from '@hapi/protocol'
+import { MACHINE_CAPABILITIES, type AiSearchAgentsResponse } from '@hapi/protocol'
 import { createConfiguration, resetConfigurationForTests } from '../../configuration'
 import { __resetSettingsReadCacheForTests, getSettingsFile, readSettingsOrThrowCached } from '../../config/settings'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
@@ -52,6 +52,7 @@ describe('AI session search routes', () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 query: 'needle',
+                expectedRanker: { agent: 'pi', model: null },
                 sessionIds: Array.from({ length: count }, (_, index) => `session-${index}`)
             })
         }, { disableRequestIdleTimeout: (request: Request) => { lifted.push(request) } })
@@ -136,16 +137,35 @@ describe('AI session search routes', () => {
             writeFileSync(getSettingsFile(homeDir), text)
         }
 
-        const search = (body: object, overrides?: Partial<SyncEngine>) => createApp(overrides).request('/api/sessions/ai-search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ query: 'needle', ...body })
-        })
+        // Submits like the web app: with the recipient the hub disclosed.
+        const search = async (body: object, overrides?: Partial<SyncEngine>) => {
+            const app = createApp(overrides)
+            const calls = runnerCalls
+            const data = await (await app.request('/api/sessions/ai-search/agents?rankerOnly=1')).json() as Partial<AiSearchAgentsResponse>
+            runnerCalls = calls
+            const { machineId, endpointId, usesTitleProvider } = data.agents?.find((entry) => entry.agent === data.resolvedAgent) ?? {}
+            const expectedRanker = {
+                agent: data.resolvedAgent ?? 'pi', model: data.resolvedModel ?? null, machineId, endpointId, usesTitleProvider
+            }
+            return app.request('/api/sessions/ai-search', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query: 'needle', expectedRanker, ...body })
+            })
+        }
 
         it('sends to the provider under Auto when settings are readable', async () => {
             writeSettings('{}')
             expect((await search({})).status).toBe(200)
             expect(providerRequests).toBe(1)
+        })
+
+        it('sends nothing when the request does not say who should get it', async () => {
+            for (const agent of ['provider', 'pi']) {
+                writeSettings(JSON.stringify({ aiSearchAgent: agent }))
+                expect((await search({ expectedRanker: undefined })).status).toBe(400)
+            }
+            expect([providerRequests, runnerCalls]).toEqual([0, 0])
         })
 
         it('ranks with the saved ranker and refuses a request that names another', async () => {

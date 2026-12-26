@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { DEFAULT_RPC_TIMEOUT_MS, getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS, type SessionStopPreparationLease } from '@hapi/protocol/rpcMethods'
 import {
+    AI_SEARCH_RUNNER_GRACE_MS,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
     RunAiSearchPromptResponseSchema,
     type RunAiSearchPromptRequest,
@@ -445,7 +446,7 @@ export class RpcGateway {
         namespace: string,
         machineId: string,
         request: RunAiSearchPromptRequest,
-        timeoutMs: number = AI_SEARCH_DEFAULT_TIMEOUT_MS + 5_000,
+        timeoutMs: number = AI_SEARCH_DEFAULT_TIMEOUT_MS + AI_SEARCH_RUNNER_GRACE_MS,
         signal?: AbortSignal
     ): Promise<RunAiSearchPromptResponse> {
         const result = await this.rpcCall(

@@ -665,8 +665,11 @@ describe('ApiClient session content search', () => {
             new Response(JSON.stringify({ results: [] }), { status: 200 })
         )
         try {
-            await new ApiClient('test-token').aiSearchSessions('cache', { sessionIds: [] })
-            expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ query: 'cache', sessionIds: [] })
+            await new ApiClient('test-token').aiSearchSessions('cache', {
+                sessionIds: [],
+                expectedRanker: { agent: 'pi', model: null }
+            })
+            expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ query: 'cache', sessionIds: [] })
         } finally {
             fetchMock.mockRestore()
         }

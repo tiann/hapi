@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve as resolvePath } from 'node:path'
 import spawn from 'cross-spawn'
 import {
+    AI_SEARCH_CLEANUP_TIMEOUT_MS,
     AI_SEARCH_CLI_AGENTS,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
     AI_SEARCH_MAX_TIMEOUT_MS,
@@ -71,7 +72,6 @@ const AGY_SETTINGS = {
         ]
     }
 }
-const AGY_CLEANUP_TIMEOUT_MS = 10_000
 
 export type SpawnAiSearchFn = (
     command: string,
@@ -142,7 +142,7 @@ async function deleteAgyConversation(command: string, stdout: string, env: NodeJ
     if (!id) return
     await new Promise<void>((resolve) => {
         const child = spawn(command, ['conversations', 'clean', '--yes', id], {
-            cwd, env, stdio: 'ignore', windowsHide: true, timeout: AGY_CLEANUP_TIMEOUT_MS
+            cwd, env, stdio: 'ignore', windowsHide: true, timeout: AI_SEARCH_CLEANUP_TIMEOUT_MS
         })
         child.on('error', (error) => {
             logger.debug('[aiSearch] could not delete the agy conversation', error)
