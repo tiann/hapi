@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { mkdir, mkdtemp, chmod, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { configuration } from '@/configuration';
 import { bootstrapSession, bootstrapExistingSession, isPreSharedCodexRow } from '@/agent/sessionFactory';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
@@ -13,7 +13,7 @@ import { logger } from '@/ui/logger';
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
 import { codexHome, saveRuntime, runtimeDirectory, runtimeAuthHash, findColdBinding, withThreadOwnership, type CodexRuntimeRecord } from './registry';
 import { startCodexGateway, record, string, type Envelope } from './gateway';
-import { resolveSharedCodex, sharedLaunchConfig, initializeSharedClient, checkSharedCapabilities, takeReservedSessionId, type SharedLaunchOptions } from './launch';
+import { appServerLaunch, resolveSharedCodex, sharedLaunchConfig, initializeSharedClient, checkSharedCapabilities, takeReservedSessionId, type SharedLaunchOptions } from './launch';
 import { SharedCodexRoot } from './root';
 import { buildForkSessionSummary } from '@hapi/protocol';
 
@@ -51,9 +51,6 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const token = randomBytes(32).toString('hex');
     const upstream = process.platform === 'win32' ? `ws://127.0.0.1:${await freePort()}` : `unix://${join(sockets, 'engine.sock')}`;
     const upstreamToken = process.platform === 'win32' ? randomBytes(32).toString('hex') : undefined;
-    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: home };
-    // Every thread injects its own identity. A launch from another agent must not inherit that root's identity.
-    delete env.HAPI_SESSION_ID;
     let server: ChildProcess | undefined;
     let gateway: Awaited<ReturnType<typeof startCodexGateway>> | undefined;
     let stopping = false;
@@ -76,6 +73,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const runtime: CodexRuntimeRecord = { id, pid: process.pid, marker: getProcessStartMarker(process.pid) ?? '',
         endpoint: '', command: command.command, args: command.args, codexHome: home, hub: configuration.apiUrl, authHash: runtimeAuthHash(), sessions: {} };
     if (!runtime.marker) throw new Error('Cannot verify the runtime process generation');
+    const engine = appServerLaunch(runtime, launch.serverArgs, { endpoint: upstream, token: upstreamToken });
     let writes = Promise.resolve();
     const persist = () => { writes = writes.catch(() => {}).then(() => saveRuntime(runtime)); return writes; };
     const control = new CodexAppServerClient({ endpoint: upstream, token: upstreamToken, cwd: launch.cwd });
@@ -344,9 +342,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     startup = (async () => {
         if (abortSignal?.aborted) throw new Error('Codex startup canceled');
         assertRunning();
-        server = spawn(command.command, [...command.args, 'app-server', ...launch.serverArgs, '--listen', upstream,
-            ...(upstreamToken ? ['--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(upstreamToken).digest('hex')] : [])],
-            { cwd: launch.cwd, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+        server = spawn(engine.command, engine.args,
+            { cwd: launch.cwd, env: engine.env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
         server.stderr?.on('data', data => logger.debug('[Codex shared] app-server', data.toString()));
         server.once('error', error => { void shutdown(error); });
         server.once('exit', (code, sig) => { void shutdown(new Error(`app-server exited (${code}, ${sig})`)); });

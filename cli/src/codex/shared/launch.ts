@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { resolveCodexCommand, type CodexCommand } from '../utils/codexExecutable';
@@ -41,6 +42,33 @@ export function resolveSharedCodex(): CodexCommand {
         throw new Error('Shared sessions require Codex >= 0.154.0. Upgrade the Codex executable on PATH.');
     }
     return command;
+}
+
+type SharedExecutable = CodexCommand & { codexHome: string };
+type SharedEndpoint = { endpoint: string; token?: string };
+
+/** The engine listens upstream; only the gateway endpoint is saved for terminals. */
+export function appServerLaunch(executable: SharedExecutable, serverArgs: string[], upstream: SharedEndpoint) {
+    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: executable.codexHome };
+    // Each thread injects its own identity, not the launching agent's.
+    delete env.HAPI_SESSION_ID;
+    const args = [...executable.args, 'app-server', ...serverArgs, '--listen', upstream.endpoint];
+    if (upstream.token) {
+        args.push('--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(upstream.token).digest('hex'));
+    }
+    return { command: executable.command, args, env };
+}
+
+/** Reuse the recorded executable and launcher prefix without resolving PATH on attach. */
+export function remoteResumeLaunch(runtime: SharedExecutable & SharedEndpoint, threadId: string, tuiArgs: string[]) {
+    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: runtime.codexHome };
+    const args = [...runtime.args, '--remote', runtime.endpoint];
+    if (runtime.token) {
+        env.HAPI_CODEX_REMOTE_TOKEN = runtime.token;
+        args.push('--remote-auth-token-env', 'HAPI_CODEX_REMOTE_TOKEN');
+    }
+    args.push('resume', threadId, ...tuiArgs);
+    return { command: runtime.command, args, env };
 }
 
 export function sharedLaunchConfig(options: SharedLaunchOptions, cwd: string): {
