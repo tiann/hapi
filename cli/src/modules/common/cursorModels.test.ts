@@ -605,6 +605,42 @@ describe('listCursorModels', () => {
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
     });
 
+    test('records CLI confirmation for a family the ACP snapshot ALSO already lists', async () => {
+        // Before this fix, liveDiscoveredFamilyBases only recorded a family
+        // when wires did NOT already have it -- a family confirmed by BOTH
+        // sources today left no persisted evidence of its own CLI
+        // confirmation. If a LATER ACP reseed drops that same family while
+        // CLI probing is blocked (the #3107 shape), that reseed has nothing
+        // to retain it by, even though the CLI confirmed it as recently as
+        // this cycle.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: []
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('gpt-5.5 - GPT 5.5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toContain('gpt-5.5');
+    });
+
     test('drops a variant-shaped SKU for a newly discovered family when the catalog is not parameterized', async () => {
         // Bare-only, non-parameterized catalogs keep base rows only -- that
         // rule applies to a live-discovered family's variant SKUs exactly
@@ -2339,6 +2375,69 @@ describe('listCursorModels', () => {
             'composer-2.5[fast=false]'
         ])
         expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toBeNull()
+    })
+
+    test('prefers a newer matching disk envelope over a stale warm response when the launcher is unverifiable', async () => {
+        // The warm fast path used to return cache.response as soon as its
+        // OWN identity matched ambient state, without checking whether a
+        // newer disk envelope (same identity, published by a session that
+        // ran and exited) had since arrived -- the very next branch already
+        // knows how to adopt that newer envelope, but never got a chance to
+        // run.
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-newer-envelope-'))
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const first = await listCursorModels()
+        expect(first.currentModelId).toBe('composer-2.5[fast=false]')
+
+        // A session using the SAME (still-unverifiable) install published a
+        // newer catalog and exited -- same identity, no swap, just newer
+        // evidence than what this process's own warm cache holds.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+            ],
+            currentModelId: 'gpt-5.6[fast=false]'
+        })
+
+        const second = await listCursorModels()
+
+        expect(second.currentModelId).toBe('gpt-5.6[fast=false]')
+        expect(second.availableModels?.map((row) => row.modelId)).toContain('gpt-5.6[fast=false]')
     })
 
     test('reuses a fresh catalog for the picker when the launcher payload is unverifiable', async () => {

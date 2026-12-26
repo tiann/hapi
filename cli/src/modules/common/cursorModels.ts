@@ -266,8 +266,18 @@ async function enrichCursorModelsWithCliSkus(
                 // strips the effort/speed suffix, cursorModelBaseId does
                 // not, so a family whose probe rows are all variant-suffixed
                 // (no bare row) would otherwise never match its own SKUs.
+                //
+                // Recorded even when `wires` ALREADY has this family (not
+                // just when it's CLI-only): a family both sources confirm
+                // today can still be dropped from a LATER ACP reseed while
+                // CLI probing is blocked, and without a liveDiscoveredBases
+                // entry recorded from THIS confirmation, that later reseed
+                // has no persisted evidence the CLI ever saw it -- the exact
+                // #3107 retention gap this value exists to close, just
+                // reached from a family that happened to start dual-
+                // confirmed instead of CLI-only.
                 .map((entry) => cursorCliSkuBaseId(entry.modelId))
-                .filter((base) => base.length > 0 && !wires.some((wire) => cursorModelBaseMatches(cursorModelBaseId(wire.modelId), base)));
+                .filter((base) => base.length > 0);
             liveDiscoveredBases = [...new Set([...liveDiscoveredBases, ...probedBases])];
         } catch {
             // Keep partial candidates from shared cache.
@@ -769,6 +779,16 @@ function rememberInMemoryCacheEnvelope(
     cache.capturedAt = envelope.capturedAt;
     cache.revision = envelope.revision;
     cache.liveDiscoveredFamilyBases = envelope.liveDiscoveredFamilyBases;
+    // KNOWN GAP (tiann/hapi#3133, declined on #1753): adopting envelope
+    // wholesale is correct when THIS cycle's own write is what landed (the
+    // common case -- envelope is then identical to what was just set), but
+    // when a DIFFERENT publication from the SAME install won the race and
+    // this write was rejected, it silently discards whatever family/SKU
+    // THIS cycle's own probe just discovered in favor of the winner's
+    // content. The merge-on-replace branch above in applyInMemoryCache
+    // already merges in that exact situation for an EARLIER version of this
+    // race (caught at its own `current` read); this is the narrower window
+    // between that read and this write's own internal CAS re-check.
     cache.response = envelope.response;
     cache.cursorSelector = envelope.cursorSelector ?? null;
     cache.resolvedPath = envelope.resolvedPath ?? null;
@@ -1083,6 +1103,22 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         // this fast path would keep serving the first one's now-stale
         // in-memory catalog.
         && cacheEntryMatchesAmbientIdentity(cache)
+        // Matching identity is not the same question as "is this still the
+        // BEST evidence available" -- a Cursor session that ran under the
+        // SAME (still-unverifiable) install can publish a newer, more
+        // complete disk envelope and then exit, and the branch below this
+        // one already knows how to adopt it. Returning here first would
+        // never give that branch a chance to run, serving stale or
+        // incomplete rows (missing a newly confirmed SKU, or showing a
+        // retired one) for the rest of the warm TTL.
+        && !(
+            sharedEnvelope
+            && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
+            && catalogSnapshotWasReplaced(
+                { capturedAt: cache.capturedAt, revision: cache.revision, response: cache.response },
+                sharedEnvelope
+            )
+        )
     ) {
         return cache.response;
     }
