@@ -24,7 +24,7 @@ export function registerCommonHandlers(rpcHandlerManager: RpcHandlerManager, wor
     registerBashHandlers(rpcHandlerManager, workingDirectory)
     registerClaudeModelHandlers(rpcHandlerManager)
     registerCodexModelHandlers(rpcHandlerManager)
-    registerCursorModelHandlers(rpcHandlerManager)
+    registerCursorModelHandlers(rpcHandlerManager, workingDirectory)
     registerOpencodeModelHandlers(rpcHandlerManager)
     registerOpencodeModelVariantsHandlers(rpcHandlerManager)
     registerPiModelHandlers(rpcHandlerManager)

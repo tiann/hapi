@@ -426,9 +426,11 @@ describe('cursorModelsSharedCache', () => {
         // legitimate, supported state for some launcher wrapper shapes, not
         // an error -- counts as equal here. Every caller also separately
         // requires the profile string to match, so this alone is never
-        // sufficient to cross two installs.
-        expect(cursorExecutableIdentityEqual(null, null, null, null)).toBe(true);
-        expect(cursorExecutableIdentityEqual(undefined, undefined, undefined, undefined)).toBe(true);
+        // sufficient to cross two installs. resolvedPath held at (null,
+        // null) throughout this block so only the selector dimension varies
+        // -- resolvedPath's own matrix is the next test.
+        expect(cursorExecutableIdentityEqual(null, null, null, null, null, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(undefined, undefined, undefined, undefined, undefined, undefined)).toBe(true);
         // Legacy-absent (undefined, e.g. an on-disk envelope written before
         // this field existed) vs unset (null, e.g. a runtime with no
         // HAPI_CURSOR_PATH configured) -- these MUST compare equal, or
@@ -436,29 +438,69 @@ describe('cursorModelsSharedCache', () => {
         // first time this field is read after being added, dropping
         // retention for every unfingerprintable launcher on every machine
         // (reintroducing #3107 via a schema addition, not a logic bug).
-        expect(cursorExecutableIdentityEqual(null, null, null, undefined)).toBe(true);
-        expect(cursorExecutableIdentityEqual(null, null, undefined, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, null, undefined, null, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, undefined, null, null, null)).toBe(true);
         // Both unverifiable, SAME explicitly selected override -- still equal.
-        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', '/opt/cursor/agent')).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', '/opt/cursor/agent', null, null)).toBe(true);
         // Both unverifiable, DIFFERENT selected override -- an operator
         // explicitly pointed at a different install. Must not match even
         // though neither side can be fingerprinted (this is the concrete
         // case a silent in-place upgrade, tiann/hapi#3118, is NOT: there
         // the override itself never changes).
-        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', '/opt/cursor-canary/agent')).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', '/opt/cursor-canary/agent', null, null)).toBe(false);
         // Both unverifiable, one side has no override set and the other
         // does -- a real configuration change, must not match.
-        expect(cursorExecutableIdentityEqual(null, null, null, '/opt/cursor/agent')).toBe(false);
-        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', null)).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, null, null, '/opt/cursor/agent', null, null)).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', null, null, null)).toBe(false);
         // Asymmetric -- one side verified, one not -- is NOT equal
         // regardless of selector. A real identity change (or an identity
         // that just became verifiable) must not silently match an
         // unverifiable one.
-        expect(cursorExecutableIdentityEqual(identity, null, null, null)).toBe(false);
-        expect(cursorExecutableIdentityEqual(null, identity, null, null)).toBe(false);
+        expect(cursorExecutableIdentityEqual(identity, null, null, null, null, null)).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, identity, null, null, null, null)).toBe(false);
         // Both verified and identical -- still equal, unchanged behavior
         // (selector is irrelevant once identity itself is verified).
-        expect(cursorExecutableIdentityEqual(identity, identity, null, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(identity, identity, null, null, null, null)).toBe(true);
+    });
+
+    test('cursorExecutableIdentityEqual treats two unverifiable identities as equal only when their resolved launcher path also matches', () => {
+        // Mirrors the selector matrix above, for resolvedPath -- the
+        // discriminator tiann/hapi#1753's review added for two opaque
+        // wrappers at DIFFERENT PATH locations (no HAPI_CURSOR_PATH
+        // override at all, so the selector alone cannot tell them apart).
+        // selector held at (null, null) throughout so only resolvedPath varies.
+        expect(cursorExecutableIdentityEqual(null, null, null, null, null, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, null, null, undefined, undefined)).toBe(true);
+        // Legacy-absent (undefined, an on-disk envelope written before this
+        // field existed) vs unset (null, a runtime that also resolves
+        // nothing) -- MUST compare equal. Note this pair does NOT by itself
+        // prove the wildcard behaviour: naive (a ?? null) === (b ?? null)
+        // ALSO treats undefined and null as equivalent, so both
+        // implementations pass this specific pair.
+        expect(cursorExecutableIdentityEqual(null, null, null, null, null, undefined)).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, null, null, undefined, null)).toBe(true);
+        // The pair that actually discriminates: legacy-absent (undefined)
+        // vs a runtime that resolves a REAL path (unlike cursorSelector,
+        // resolvedPath's normal live value on a working install is a
+        // string, not null -- this is the actual legacy-migration case,
+        // and the one a naive ?? comparison gets wrong: (undefined ?? null)
+        // !== ('/opt/cursor/agent' ?? null) would reject a legacy envelope
+        // against its own still-current install the first time this field
+        // is read after upgrading).
+        expect(cursorExecutableIdentityEqual(null, null, null, null, undefined, '/opt/cursor/agent')).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, null, null, '/opt/cursor/agent', undefined)).toBe(true);
+        // Both unverifiable, SAME resolved path -- still equal.
+        expect(cursorExecutableIdentityEqual(null, null, null, null, '/opt/cursor/agent', '/opt/cursor/agent')).toBe(true);
+        // Both unverifiable, DIFFERENT resolved path -- PATH pointed at two
+        // different wrapper locations. Must not match even with no
+        // HAPI_CURSOR_PATH override on either side (this is the case a
+        // silent in-place upgrade at the SAME path, tiann/hapi#3118, is
+        // NOT: there the resolved path itself never changes).
+        expect(cursorExecutableIdentityEqual(null, null, null, null, '/opt/cursor/agent', '/opt/cursor-canary/agent')).toBe(false);
+        // One side resolved a path, the other resolved nothing at all (Cursor
+        // not found on PATH) -- must not match.
+        expect(cursorExecutableIdentityEqual(null, null, null, null, null, '/opt/cursor/agent')).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, null, null, null, '/opt/cursor/agent', null)).toBe(false);
     });
 
     test('inherits persisted live-discovered bases across a write with an unverifiable executable identity, same profile', () => {

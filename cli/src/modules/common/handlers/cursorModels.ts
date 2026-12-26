@@ -7,14 +7,14 @@ import {
 } from '../cursorModels';
 import { getErrorMessage, rpcError } from '../rpcResponses';
 
-export function registerCursorModelHandlers(rpcHandlerManager: RpcHandlerManager): void {
+export function registerCursorModelHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
     rpcHandlerManager.registerHandler<Record<string, never>, ListCursorModelsResponse>(
         RPC_METHODS.ListCursorModels,
         async () => {
             logger.debug('List Cursor models request');
 
             try {
-                return await listCursorModels();
+                return await listCursorModels({ cwd: workingDirectory });
             } catch (error) {
                 logger.debug('Failed to list Cursor models:', error);
                 return rpcError(getErrorMessage(error, 'Failed to list Cursor models'));

@@ -56,6 +56,40 @@ export function currentCursorSelector(): string | null {
     return override.kind === 'unset' ? null : override.path;
 }
 
+/**
+ * The launcher path PATH lookup (or an absolute HAPI_CURSOR_PATH) actually
+ * resolved to, independent of whether the payload behind it could be
+ * fingerprinted. resolveCursorLaunchCommand's result is known BEFORE the
+ * opacity check that can make cursorExecutableIdentityFromResolvedPath
+ * return bare null -- without recording it separately, that null discards
+ * the one piece of evidence that two opaque launchers resolved from
+ * DIFFERENT locations (PATH pointing somewhere else, not merely the same
+ * wrapper file changing in place -- see the KNOWN GAP note below).
+ */
+export function currentResolvedCursorPath(): string | null {
+    return resolveCursorLaunchCommand();
+}
+
+/**
+ * Unlike cursorSelector (where "no override configured" is both the common
+ * case AND normalizes to null on every side, so undefined-vs-null is always
+ * safe to collapse), resolvedPath's normal live value on a working install
+ * is a REAL path, not null -- a disk envelope written before this field
+ * existed (undefined, key absent) would otherwise mismatch against that
+ * live path the first time it is read after upgrading, dropping retention
+ * for every existing unfingerprintable-launcher user: reintroducing #3107
+ * via this schema addition, the exact regression class #1753 exists to
+ * prevent. undefined on EITHER side (never captured, predates this field)
+ * must not block a match; only two sides that both HAVE an opinion --
+ * including an explicit null, meaning "resolved to nothing" -- may disagree.
+ */
+export function resolvedPathsCompatible(
+    a: string | null | undefined,
+    b: string | null | undefined
+): boolean {
+    return a === undefined || b === undefined || a === b;
+}
+
 // DUPLICATE: mirrors executableIdentitiesMatch in cli/src/modules/common/cursorModels.ts.
 // Two copies, not one shared function -- keep both in sync if either changes;
 // not deduplicated now to avoid import churn while Code review is engaged on
@@ -64,7 +98,9 @@ export function cursorExecutableIdentityEqual(
     a: CursorExecutableIdentity | null | undefined,
     b: CursorExecutableIdentity | null | undefined,
     selectorA: string | null | undefined,
-    selectorB: string | null | undefined
+    selectorB: string | null | undefined,
+    resolvedPathA: string | null | undefined,
+    resolvedPathB: string | null | undefined
 ): boolean {
     if (!a && !b) {
         // Neither side's executable identity could be fingerprinted -- a
@@ -75,21 +111,27 @@ export function cursorExecutableIdentityEqual(
         // match before trusting the result -- but profile alone is NOT a
         // reliable discriminator between two different unverifiable
         // installs sharing one profile, so this also requires the selected
-        // launcher override to match (see currentCursorSelector above).
-        // That closes the case where an operator explicitly points
-        // HAPI_CURSOR_PATH at a different install. It does NOT close a
-        // SILENT in-place upgrade with no override change at all:
-        // resolveCursorIdentityTarget marks a launcher opaque specifically
-        // when it is a stable wrapper that can dispatch to a
-        // separately-updated payload, so the wrapper (and the override
-        // pointing at it) does not change across exactly that upgrade.
+        // launcher override AND the resolved launcher path to match (see
+        // currentCursorSelector and currentResolvedCursorPath above). That
+        // closes both the case where an operator explicitly points
+        // HAPI_CURSOR_PATH at a different install, and the case where PATH
+        // itself resolves to a DIFFERENT opaque wrapper location with no
+        // HAPI_CURSOR_PATH override at all. It does NOT close a SILENT
+        // in-place upgrade of the SAME wrapper path with no override change
+        // and no PATH change at all: resolveCursorIdentityTarget marks a
+        // launcher opaque specifically when it is a stable wrapper that can
+        // dispatch to a separately-updated payload, so the wrapper itself
+        // (hence this resolved path, hence the override pointing at it) does
+        // not change across exactly that upgrade -- the two are the SAME
+        // path by construction, so resolvedPath cannot discriminate them.
         // KNOWN GAP (tiann/hapi#3118, declined on #1753): after a SILENT
-        // in-place upgrade of an unfingerprintable launcher (no operator
-        // override change), a stale liveDiscoveredFamilyBases entry may be
-        // served until the next full probe; a model the new version
-        // dropped can reach preflight and fail at the Cursor handshake
-        // instead of being rejected early.
-        return (selectorA ?? null) === (selectorB ?? null);
+        // in-place upgrade of an unfingerprintable launcher at an UNCHANGED
+        // path (no operator override change, no PATH change), a stale
+        // liveDiscoveredFamilyBases entry may be served until the next full
+        // probe; a model the new version dropped can reach preflight and
+        // fail at the Cursor handshake instead of being rejected early.
+        return (selectorA ?? null) === (selectorB ?? null)
+            && resolvedPathsCompatible(resolvedPathA, resolvedPathB);
     }
     return Boolean(
         a && b
@@ -112,12 +154,13 @@ function cursorCaptureIdentityMatchesExisting(
     executable: CursorExecutableIdentity | null | undefined,
     profile: string | null | undefined,
     selector: string | null | undefined,
+    resolvedPath: string | null | undefined,
     existing: SharedCacheEnvelope | null
 ): boolean {
     if (!existing) {
         return false;
     }
-    return cursorExecutableIdentityEqual(executable, existing.cursorExecutable, selector, existing.cursorSelector)
+    return cursorExecutableIdentityEqual(executable, existing.cursorExecutable, selector, existing.cursorSelector, resolvedPath, existing.resolvedPath)
         && (profile ?? null) === (existing.cursorProfile ?? null);
 }
 
@@ -189,6 +232,14 @@ type SharedCacheEnvelope = {
      */
     cursorSelector?: string | null;
     /**
+     * Resolved launcher path at capture time -- see currentResolvedCursorPath.
+     * Distinguishes two different opaque launcher locations the selector
+     * alone cannot (PATH pointing somewhere else, with no HAPI_CURSOR_PATH
+     * override at all); does not distinguish a silent in-place upgrade of
+     * the SAME path (see the KNOWN GAP on cursorExecutableIdentityEqual).
+     */
+    resolvedPath?: string | null;
+    /**
      * Family bases ever confirmed by a live --list-models probe for this
      * executable+profile, accumulated across writes rather than recomputed
      * fresh each time. Every path that rewrites this envelope (enrichment,
@@ -224,6 +275,7 @@ export type CursorCatalogCapture = {
     cursorExecutable: CursorExecutableIdentity | null;
     cursorProfile: string | null;
     cursorSelector?: string | null;
+    resolvedPath?: string | null;
 };
 
 export type WriteSharedCursorModelsCacheOptions = {
@@ -254,6 +306,7 @@ export type SharedCursorModelsCacheEnvelope = {
     cursorExecutable: CursorExecutableIdentity | null;
     cursorProfile: string | null;
     cursorSelector?: string | null;
+    resolvedPath?: string | null;
     liveDiscoveredFamilyBases: readonly string[];
     response: CursorModelsResponse;
 };
@@ -268,7 +321,7 @@ export type SharedCursorModelsCacheEnvelope = {
  * contamination the rest of this file guards against, reached through this
  * fallback instead of the disk envelope.
  */
-const catalogOriginByProfile = new Map<string, { cursorExecutable: CursorExecutableIdentity | null; cursorSelector: string | null; capturedAt: number }>();
+const catalogOriginByProfile = new Map<string, { cursorExecutable: CursorExecutableIdentity | null; cursorSelector: string | null; resolvedPath: string | null; capturedAt: number }>();
 
 function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
@@ -292,6 +345,13 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
             cursorExecutable: parsed.cursorExecutable ?? null,
             cursorProfile: typeof parsed.cursorProfile === 'string' ? parsed.cursorProfile : null,
             cursorSelector: typeof parsed.cursorSelector === 'string' ? parsed.cursorSelector : null,
+            // Preserve undefined (key absent -- envelope predates this
+            // field) distinctly from explicit null (captured, resolved to
+            // nothing) -- see resolvedPathsCompatible's own doc for why
+            // these must NOT collapse to the same value here.
+            resolvedPath: typeof parsed.resolvedPath === 'string'
+                ? parsed.resolvedPath
+                : (parsed.resolvedPath === null ? null : undefined),
             liveDiscoveredFamilyBases: Array.isArray(parsed.liveDiscoveredFamilyBases)
                 ? parsed.liveDiscoveredFamilyBases.filter((base): base is string => typeof base === 'string')
                 : undefined,
@@ -790,6 +850,10 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
         cursorExecutable: envelope.cursorExecutable ?? null,
         cursorProfile: envelope.cursorProfile ?? null,
         cursorSelector: envelope.cursorSelector ?? null,
+        // NOT `?? null`: collapsing undefined here would lose the
+        // legacy-predates-this-field distinction resolvedPathsCompatible
+        // depends on (see its own doc comment).
+        resolvedPath: envelope.resolvedPath,
         liveDiscoveredFamilyBases: envelope.liveDiscoveredFamilyBases ?? [],
         response: envelope.response
     };
@@ -805,7 +869,7 @@ export function captureCursorCatalogOriginIdentity(
         const cursorExecutable = getResolvedCursorExecutableIdentity(
             options.cwd ? { cwd: options.cwd } : {}
         );
-        catalogOriginByProfile.set(profile, { cursorExecutable, cursorSelector: currentCursorSelector(), capturedAt: Date.now() });
+        catalogOriginByProfile.set(profile, { cursorExecutable, cursorSelector: currentCursorSelector(), resolvedPath: currentResolvedCursorPath(), capturedAt: Date.now() });
         return cursorExecutable;
     }
     return existing.cursorExecutable;
@@ -823,14 +887,15 @@ function liveCatalogCapture(cwd?: string): CursorCatalogCapture {
     const profile = getCursorCatalogProfileDir(cwd ? { cwd } : {});
     let origin = catalogOriginByProfile.get(profile);
     if (!origin) {
-        origin = { cursorExecutable: getResolvedCursorExecutableIdentity(), cursorSelector: currentCursorSelector(), capturedAt: Date.now() };
+        origin = { cursorExecutable: getResolvedCursorExecutableIdentity(), cursorSelector: currentCursorSelector(), resolvedPath: currentResolvedCursorPath(), capturedAt: Date.now() };
         catalogOriginByProfile.set(profile, origin);
     }
     return {
         capturedAt: origin.capturedAt,
         cursorExecutable: origin.cursorExecutable,
         cursorProfile: profile,
-        cursorSelector: origin.cursorSelector
+        cursorSelector: origin.cursorSelector,
+        resolvedPath: origin.resolvedPath
     };
 }
 
@@ -1029,7 +1094,16 @@ export function writeSharedCursorModelsCache(
             const writtenSelector = options.preserveCapture
                 ? (existing?.cursorSelector ?? null)
                 : (live.cursorSelector ?? null);
-            const existingIdentityMatches = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, writtenSelector, existing);
+            // NOT `existing?.resolvedPath ?? null` on the preserveCapture
+            // branch: collapsing a legacy existing envelope's genuine
+            // undefined (predates this field) into a confirmed null here
+            // would "launder" it the first time anything re-persists that
+            // envelope, permanently losing the wildcard resolvedPathsCompatible
+            // depends on for that install.
+            const writtenResolvedPath = options.preserveCapture
+                ? existing?.resolvedPath
+                : (live.resolvedPath ?? null);
+            const existingIdentityMatches = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, writtenSelector, writtenResolvedPath, existing);
             const inheritedFamilyBases = existingIdentityMatches
                 ? (existing?.liveDiscoveredFamilyBases ?? [])
                 : [];
@@ -1086,6 +1160,7 @@ export function writeSharedCursorModelsCache(
                 cursorExecutable: writtenExecutable,
                 cursorProfile: writtenProfile,
                 cursorSelector: writtenSelector,
+                resolvedPath: writtenResolvedPath,
                 liveDiscoveredFamilyBases: persistedFamilyBases,
                 response: responseToWrite
             };
@@ -1122,6 +1197,7 @@ export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): 
     catalogOriginByProfile.set(profile, {
         cursorExecutable: existing?.cursorExecutable ?? null,
         cursorSelector: existing?.cursorSelector ?? null,
+        resolvedPath: existing?.resolvedPath ?? null,
         capturedAt
     });
 }

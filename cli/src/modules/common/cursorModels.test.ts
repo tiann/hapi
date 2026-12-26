@@ -51,6 +51,7 @@ vi.mock('./cursorAcpModelProbe', () => ({
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import {
     captureCursorCatalogOriginIdentity,
+    currentResolvedCursorPath,
     getCursorCatalogProfileDir,
     getResolvedCursorExecutableIdentity,
     readSharedCursorModelsCache,
@@ -718,6 +719,59 @@ describe('listCursorModels', () => {
         expect(spawnMock).toHaveBeenCalledTimes(1);
     });
 
+    test('keeps a confirmed family when the ACP-active warm fallback re-filters the same in-memory response', async () => {
+        // First cycle (ACP inactive): a live --list-models probe confirms
+        // grok-5-high even though the ACP wire catalog never advertised it
+        // (grok-5-high, not bare grok-5 -- cursorCliSkuBaseId strips the
+        // -high suffix, so modelId !== base and the match can only succeed
+        // through the liveDiscoveredBases-aware branch, not the bare-id
+        // shortcut).
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            parameterized: true
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5-high - Grok 5 High\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const first = await listCursorModels()
+        expect(first.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high')
+
+        // Second cycle: ACP now active, with no snapshot of its own and a
+        // disk envelope that now belongs to a DIFFERENT profile -- neither
+        // the ACP-snapshot branch nor the shared-envelope branch applies,
+        // forcing the warm IN-MEMORY fallback (cache.expiresAt > Date.now())
+        // populated by the first cycle above to serve this request.
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot(null)
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        })
+
+        const second = await listCursorModels()
+
+        expect(second.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high')
+    })
+
     test('does not erase a previously confirmed live-discovered family on an ACP-active catalog read', async () => {
         // grok-5 has no ACP wire at all -- it was confirmed only by an
         // earlier live probe, under the same executable this read will
@@ -750,31 +804,45 @@ describe('listCursorModels', () => {
         // always returned false whenever either side's executable was
         // null, so liveDiscoveredFamilyBases got dropped on every read for
         // this whole launcher class, reopening #3107 for it specifically.
+        //
+        // PATH is blanked, not just the test's own fakeAgent uninstalled:
+        // resolveCursorLaunchCommand can still resolve a REAL ambient
+        // binary on a dev machine's own PATH (opaque to fingerprinting, but
+        // not null at the resolvedPath level) -- "unverifiable on both
+        // sides" must hold deterministically, not by accident of whatever
+        // happens to be installed on the host running this test.
         fakeAgent?.restore()
         fakeAgent = null
-        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+        const previousPath = process.env.PATH
+        process.env.PATH = ''
+        try {
+            expect(getResolvedCursorExecutableIdentity()).toBeNull()
 
-        const profile = getCursorCatalogProfileDir()
-        writeSharedCursorModelsCache({
-            success: true,
-            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
-            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
-            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
-        }, {
-            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: profile },
-            extraFamilyBases: ['grok-5']
-        })
-        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+            const profile = getCursorCatalogProfileDir()
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+                cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+            }, {
+                capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: profile },
+                extraFamilyBases: ['grok-5']
+            })
+            expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
 
-        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
-        setCursorAcpModelsSnapshot({
-            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
-            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
-        })
+            vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+            setCursorAcpModelsSnapshot({
+                availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+            })
 
-        const result = await listCursorModels()
+            const result = await listCursorModels()
 
-        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+            expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousPath
+        }
     });
 
     test('does not let SKU enrichment overwrite a newer catalog published during the probe', async () => {
@@ -1489,6 +1557,54 @@ describe('listCursorModels', () => {
             secondAgent.restore();
         }
     });
+
+    test('preserves a capture\'s own null executable fingerprint instead of adopting a fresh ambient resolve', async () => {
+        // capture.cursorExecutable was null (opaque launcher at capture
+        // time) -- a `??` fallback here would silently replace that null
+        // with whatever resolves NOW, across the intervening ACP probe
+        // await. If a fingerprintable launcher takes the opaque one's place
+        // in that gap (PATH change, in-place swap), the TOCTOU check in
+        // runCursorModelProbe then compares that SAME fresh resolve against
+        // itself -- self-agreeing, unable to ever reject -- instead of
+        // comparing it against the null the capture actually recorded,
+        // which would correctly mismatch and reject.
+        fakeAgent?.restore()
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        const installedMidProbe: { agent: { path: string; restore: () => void } | null } = { agent: null }
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(async () => {
+            installedMidProbe.agent = installFakeCursorAgent()
+            return {
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            }
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5 - Composer 2.5\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        try {
+            await listCursorModels()
+
+            expect(spawnMock).not.toHaveBeenCalled()
+        } finally {
+            installedMidProbe.agent?.restore()
+        }
+    })
 
     test('does not cache CLI slug probe when ACP probe returns no wires', async () => {
         acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({

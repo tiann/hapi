@@ -3090,7 +3090,9 @@ function syncCursorModelsFromAcp(
             sharedEnvelope.cursorExecutable,
             capture.cursorExecutable,
             sharedEnvelope.cursorSelector,
-            capture.cursorSelector
+            capture.cursorSelector,
+            sharedEnvelope.resolvedPath,
+            capture.resolvedPath
         )
         && (sharedEnvelope.cursorProfile ?? null) === (capture.cursorProfile ?? null)
     );

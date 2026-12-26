@@ -21,10 +21,12 @@ import { getErrorMessage } from './rpcResponses';
 import {
     captureCursorCatalogOriginIdentity,
     currentCursorSelector,
+    currentResolvedCursorPath,
     getCursorCatalogProfileDir,
     getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
     readSharedCursorModelsCacheEnvelope,
+    resolvedPathsCompatible,
     snapshotLiveCatalogCapture,
     writeSharedCursorModelsCache,
     _resetSharedCursorModelsCacheForTests,
@@ -204,7 +206,7 @@ async function enrichCursorModelsWithCliSkus(
      * merge-on-replace branch below guards against, reached from this
      * function's own disk read instead.
      */
-    expectedIdentity: { cursorExecutable: CursorExecutableIdentity | null; cursorProfile: string | null; cursorSelector?: string | null } | null
+    expectedIdentity: { cursorExecutable: CursorExecutableIdentity | null; cursorProfile: string | null; cursorSelector?: string | null; resolvedPath?: string | null } | null
 ): Promise<EnrichedCliSkusResult> {
     const wires = (response.availableModels ?? []).filter((entry) => isCursorAcpCatalogModelId(entry.modelId));
     if (wires.length === 0) {
@@ -235,7 +237,9 @@ async function enrichCursorModelsWithCliSkus(
             sharedEnvelope.cursorExecutable,
             expectedIdentity.cursorExecutable,
             sharedEnvelope.cursorSelector,
-            expectedIdentity.cursorSelector
+            expectedIdentity.cursorSelector,
+            sharedEnvelope.resolvedPath,
+            expectedIdentity.resolvedPath
         )
         && (sharedEnvelope.cursorProfile ?? null) === (expectedIdentity.cursorProfile ?? null)
     );
@@ -292,6 +296,16 @@ interface CacheEntry {
     response: ListCursorModelsResponse;
     capturedAt?: number;
     revision?: number;
+    /**
+     * Family bases this cycle (or a prior one, carried forward) confirmed
+     * live, alongside cache.response -- without storing this, a later
+     * re-filter of the SAME warm response (e.g. the ACP-active fallback,
+     * which must re-attach cliModelSkus against whatever cache.response's
+     * own availableModels currently show) has no record that a CLI-only
+     * family was already confirmed, and silently drops it again even
+     * though nothing proved it wrong since cache.response was built.
+     */
+    liveDiscoveredFamilyBases?: readonly string[];
 }
 
 const CACHE_TTL_MS = 60_000;
@@ -361,7 +375,7 @@ export function parseCursorModelsOutput(output: string): {
 }
 
 async function runCursorModelProbe(
-    expectedIdentity?: { cursorExecutable: CursorExecutableIdentity | null; cursorProfile: string | null; cursorSelector?: string | null } | null
+    expectedIdentity?: { cursorExecutable: CursorExecutableIdentity | null; cursorProfile: string | null; cursorSelector?: string | null; resolvedPath?: string | null } | null
 ): Promise<ListCursorModelsResponse> {
     if (!tryAcquireAgentCliSpawnLeaseSync(resolveHapiHomeDir())) {
         throw new Error('Cursor ACP transport is active');
@@ -422,7 +436,9 @@ async function runCursorModelProbe(
                     getResolvedCursorExecutableIdentity(),
                     expectedIdentity.cursorExecutable,
                     currentCursorSelector(),
-                    expectedIdentity.cursorSelector
+                    expectedIdentity.cursorSelector,
+                    currentResolvedCursorPath(),
+                    expectedIdentity.resolvedPath
                 )
             ) {
                 releaseLeaseOnce();
@@ -550,20 +566,34 @@ async function applyInMemoryCache(
 ): Promise<ListCursorModelsResponse> {
     const expectedIdentity = persist === 'enrichment'
         ? (sourceEnvelope
-            ? { cursorExecutable: sourceEnvelope.cursorExecutable, cursorProfile: sourceEnvelope.cursorProfile, cursorSelector: sourceEnvelope.cursorSelector }
+            ? { cursorExecutable: sourceEnvelope.cursorExecutable, cursorProfile: sourceEnvelope.cursorProfile, cursorSelector: sourceEnvelope.cursorSelector, resolvedPath: sourceEnvelope.resolvedPath }
             // No surviving disk envelope to enrich (seedCursorModelsCache's
             // own write did not land, or belongs to a different identity) --
             // capture, when the caller has one, is still this call's own
             // correctly-resolved identity and must be used instead of
             // falling through to ambient resolution below.
             : (capture
-                ? { cursorExecutable: capture.cursorExecutable, cursorProfile: capture.cursorProfile, cursorSelector: capture.cursorSelector }
+                ? { cursorExecutable: capture.cursorExecutable, cursorProfile: capture.cursorProfile, cursorSelector: capture.cursorSelector, resolvedPath: capture.resolvedPath }
                 : null))
-        : {
-            cursorExecutable: capture?.cursorExecutable ?? getResolvedCursorExecutableIdentity(),
-            cursorProfile: capture?.cursorProfile ?? getCursorCatalogProfileDir(),
-            cursorSelector: capture?.cursorSelector ?? currentCursorSelector()
-        };
+        : (capture
+            // capture is a unit: a genuinely null cursorExecutable/cursorSelector
+            // INSIDE a supplied capture means "this capture's own identity is
+            // unverifiable", and must be preserved as null, not treated as
+            // absent and replaced by a fresh ambient resolve (?? treats null
+            // the same as undefined, which is exactly the bug here -- a
+            // capture from an opaque launcher silently adopts whatever
+            // resolves right now across the intervening await, and the
+            // TOCTOU check below ends up comparing that fresh resolve
+            // against itself: self-agreeing, unable to ever fail). Only
+            // fall through to ambient resolution when no capture object was
+            // supplied at all.
+            ? { cursorExecutable: capture.cursorExecutable, cursorProfile: capture.cursorProfile, cursorSelector: capture.cursorSelector, resolvedPath: capture.resolvedPath }
+            : {
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: getCursorCatalogProfileDir(),
+                cursorSelector: currentCursorSelector(),
+                resolvedPath: currentResolvedCursorPath()
+            });
     // Same profile this call's own identity resolution above already settled
     // on -- reused rather than re-resolved, so the cache entry this write
     // lands in always agrees with the identity gate that just ran.
@@ -599,7 +629,9 @@ async function applyInMemoryCache(
                     sourceEnvelope.cursorExecutable,
                     current.cursorExecutable,
                     sourceEnvelope.cursorSelector,
-                    current.cursorSelector
+                    current.cursorSelector,
+                    sourceEnvelope.resolvedPath,
+                    current.resolvedPath
                 )
                 && (sourceEnvelope.cursorProfile ?? null) === (current.cursorProfile ?? null)
             ) {
@@ -619,6 +651,7 @@ async function applyInMemoryCache(
                 );
                 cache.expiresAt = Date.now() + CACHE_TTL_MS;
                 cache.response = merged;
+                cache.liveDiscoveredFamilyBases = mergedFamilyBases;
                 writeSharedCursorModelsCache(merged, {
                     preserveCapture: true,
                     expectedCapturedAt: current.capturedAt,
@@ -626,12 +659,22 @@ async function applyInMemoryCache(
                     expectedAvailableModelIds: catalogAvailableModelIds(current.response),
                     extraFamilyBases: mergedFamilyBases
                 });
-                rememberInMemoryCacheEnvelope(profile);
+                // preserveCapture persists UNDER current's own identity, not
+                // sourceEnvelope's (expectedIdentity, in scope below, is
+                // built from sourceEnvelope) -- the two differ by
+                // construction in this branch.
+                rememberInMemoryCacheEnvelope(profile, {
+                    cursorExecutable: current.cursorExecutable,
+                    cursorProfile: current.cursorProfile,
+                    cursorSelector: current.cursorSelector,
+                    resolvedPath: current.resolvedPath
+                });
                 return merged;
             }
         }
         cache.expiresAt = Date.now() + CACHE_TTL_MS;
         cache.response = enriched;
+        cache.liveDiscoveredFamilyBases = liveDiscoveredBases;
         writeSharedCursorModelsCache(
             enriched,
             persist === 'enrichment'
@@ -646,16 +689,55 @@ async function applyInMemoryCache(
                 }
                 : (capture ? { capture, extraFamilyBases: liveDiscoveredBases } : { extraFamilyBases: liveDiscoveredBases })
         );
-        rememberInMemoryCacheEnvelope(profile);
+        rememberInMemoryCacheEnvelope(profile, expectedIdentity);
     }
     return enriched;
 }
 
-function rememberInMemoryCacheEnvelope(profile: string): void {
+function rememberInMemoryCacheEnvelope(
+    profile: string,
+    expectedIdentity: { cursorExecutable: CursorExecutableIdentity | null; cursorProfile: string | null; cursorSelector?: string | null; resolvedPath?: string | null } | null
+): void {
     const cache = getCacheEntry(profile);
     const envelope = readSharedCursorModelsCacheEnvelope();
-    cache.capturedAt = envelope?.capturedAt;
-    cache.revision = envelope?.revision;
+    // The write just above is best-effort and can silently no-op (a CAS
+    // mismatch, an interloper winning the race, the preserveCapture
+    // vacuous-pass guard) -- a fresh disk read right after is NOT proof
+    // THIS write is what landed. Stamping cache.capturedAt/cache.revision
+    // from an envelope that actually belongs to a DIFFERENT install (same
+    // profile, different identity) would make inMemoryCacheMatchesEnvelope
+    // (the sole reader of these two fields) treat that interloper's
+    // envelope as "already in sync" on a later request, serving cache.response
+    // (THIS cycle's own, now-stale data) under the interloper's metadata.
+    // UNTESTED: reaching the mismatch branch requires a second installation
+    // to win a write race at the exact moment of THIS write's own rename --
+    // not reliably reproducible without either a flaky test or exporting
+    // internals purely for inspection. Accepted without a dedicated test
+    // because the failure direction is conservative: on mismatch this
+    // leaves cache.capturedAt/revision at their old values rather than
+    // guessing, which only costs an extra re-validation on the next read
+    // (inMemoryCacheMatchesEnvelope sees a stale revision and returns
+    // false). A guard whose failure mode were "silently trust the
+    // interloper" would need one; this one's failure mode is "do more
+    // work", which the existing suite already exercises as a passing path.
+    if (
+        !envelope
+        || !expectedIdentity
+        || !executableIdentitiesMatch(
+            envelope.cursorExecutable,
+            expectedIdentity.cursorExecutable,
+            envelope.cursorSelector,
+            expectedIdentity.cursorSelector,
+            envelope.resolvedPath,
+            expectedIdentity.resolvedPath
+        )
+        || (envelope.cursorProfile ?? null) !== (expectedIdentity.cursorProfile ?? null)
+    ) {
+        return;
+    }
+    cache.capturedAt = envelope.capturedAt;
+    cache.revision = envelope.revision;
+    cache.liveDiscoveredFamilyBases = envelope.liveDiscoveredFamilyBases;
 }
 
 function inMemoryCacheMatchesEnvelope(
@@ -742,7 +824,9 @@ function executableIdentitiesMatch(
     left: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined,
     right: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined,
     selectorLeft: string | null | undefined,
-    selectorRight: string | null | undefined
+    selectorRight: string | null | undefined,
+    resolvedPathLeft: string | null | undefined,
+    resolvedPathRight: string | null | undefined
 ): boolean {
     if (!left && !right) {
         // Neither side's executable identity could be fingerprinted -- a
@@ -751,22 +835,27 @@ function executableIdentitiesMatch(
         // the resolved Cursor profile directory to match before trusting
         // the result -- but profile alone is NOT a reliable discriminator
         // between two different unverifiable installs sharing one profile,
-        // so this also requires the selected launcher override to match
-        // (see currentCursorSelector in cursorModelsSharedCache.ts). That
+        // so this also requires the selected launcher override AND the
+        // resolved launcher path to match (see currentCursorSelector and
+        // currentResolvedCursorPath in cursorModelsSharedCache.ts). That
         // closes the case where an operator explicitly points
-        // HAPI_CURSOR_PATH at a different install. It does NOT close a
-        // SILENT in-place upgrade with no override change at all:
+        // HAPI_CURSOR_PATH at a different install, and the case where PATH
+        // itself resolves to a DIFFERENT opaque wrapper location with no
+        // override at all. It does NOT close a SILENT in-place upgrade of
+        // the SAME wrapper path with no override change and no PATH change:
         // resolveCursorIdentityTarget marks a launcher opaque specifically
         // when it is a stable wrapper that can dispatch to a
-        // separately-updated payload, so the wrapper (and the override
-        // pointing at it) does not change across exactly that upgrade.
+        // separately-updated payload, so the wrapper (hence this resolved
+        // path, hence the override pointing at it) does not change across
+        // exactly that upgrade -- the two are the SAME path by construction.
         // KNOWN GAP (tiann/hapi#3118, declined on #1753): after a SILENT
-        // in-place upgrade of an unfingerprintable launcher (no operator
-        // override change), a stale liveDiscoveredFamilyBases entry may be
-        // served until the next full probe; a model the new version
-        // dropped can reach preflight and fail at the Cursor handshake
-        // instead of being rejected early.
-        return (selectorLeft ?? null) === (selectorRight ?? null);
+        // in-place upgrade of an unfingerprintable launcher at an UNCHANGED
+        // path (no operator override change, no PATH change), a stale
+        // liveDiscoveredFamilyBases entry may be served until the next full
+        // probe; a model the new version dropped can reach preflight and
+        // fail at the Cursor handshake instead of being rejected early.
+        return (selectorLeft ?? null) === (selectorRight ?? null)
+            && resolvedPathsCompatible(resolvedPathLeft, resolvedPathRight);
     }
     return Boolean(
         left
@@ -796,7 +885,8 @@ function catalogCaptureFromAcpSnapshot(acp: CursorModelsSnapshot, profile: strin
         capturedAt: acp.capturedAt,
         cursorExecutable: acp.cursorExecutable,
         cursorProfile: profile,
-        cursorSelector: currentCursorSelector()
+        cursorSelector: currentCursorSelector(),
+        resolvedPath: currentResolvedCursorPath()
     };
 }
 
@@ -804,11 +894,12 @@ function snapshotMatchesCurrentExecutable(acp: CursorModelsSnapshot): boolean {
     if (!acp.cursorExecutable) {
         return true;
     }
-    // CursorModelsSnapshot has no profile or selector field at all (the
-    // early return above already short-circuits the null-executable case,
-    // so this call never reaches the selector-dependent branch) -- a
-    // separate, pre-existing gap tracked as tiann/hapi#3117, not this one.
-    return executableIdentitiesMatch(acp.cursorExecutable, getResolvedCursorExecutableIdentity(), null, null);
+    // CursorModelsSnapshot has no profile, selector, or resolvedPath field
+    // at all (the early return above already short-circuits the
+    // null-executable case, so this call never reaches the
+    // selector/resolvedPath-dependent branch) -- a separate, pre-existing
+    // gap tracked as tiann/hapi#3117, not this one.
+    return executableIdentitiesMatch(acp.cursorExecutable, getResolvedCursorExecutableIdentity(), null, null, null, null);
 }
 
 function snapshotCanPublishLive(acp: CursorModelsSnapshot): boolean {
@@ -822,8 +913,8 @@ function snapshotCanPublishLive(acp: CursorModelsSnapshot): boolean {
 }
 
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
-async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsResponse> {
-    const requestedProfile = getCursorCatalogProfileDir({ cwd: getInvokedCwd() });
+async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListCursorModelsResponse> {
+    const requestedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
     const cache = getCacheEntry(requestedProfile);
     const acp = getCursorAcpModelsSnapshot();
     if (acp && acp.availableModels.length > 0 && snapshotMatchesCurrentExecutable(acp)) {
@@ -840,6 +931,7 @@ async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsRespons
         sharedEnvelope
         && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
         && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
+        && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
     );
     if (sharedEnvelopeMatchesProfile && sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
@@ -849,17 +941,22 @@ async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsRespons
             cache.response.cliModelSkus ?? [],
             sharedEnvelopeMatchesProfile ? (sharedEnvelope?.response.cliModelSkus ?? []) : []
         );
-        return attachCliSkusToResponse(cache.response, cachedSkus);
+        return attachCliSkusToResponse(cache.response, cachedSkus, cache.liveDiscoveredFamilyBases ?? []);
     }
     return { success: true, availableModels: [], currentModelId: null };
 }
 
-export async function listCursorModels(): Promise<ListCursorModelsResponse> {
+export async function listCursorModels(options: { cwd?: string } = {}): Promise<ListCursorModelsResponse> {
+    // The caller's own resolved directory -- a session-scoped RPC registration
+    // (apiSession.ts) already knows this is session.path, not this process's
+    // own invoked cwd; a machine-scoped one (apiMachine.ts) has only its own
+    // invokedCwd to offer. Falling back to getInvokedCwd() here covers
+    // callers with no session context at all (the runner's own prewarm).
+    const invokedCwd = options.cwd ?? getInvokedCwd();
     if (isAgentAcpTransportActive()) {
-        return listCursorModelsWhileAcpActive();
+        return listCursorModelsWhileAcpActive(invokedCwd);
     }
 
-    const invokedCwd = getInvokedCwd();
     // Resolved once, up front: every in-memory cache read/write below (and the
     // inflight dedup further down) must agree on the same profile a concurrent
     // request for a DIFFERENT profile would resolve differently, or this
@@ -904,6 +1001,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
         // require it for the "both null" case).
         && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
         && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
+        && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
         && (envelopeAgeMs(sharedEnvelope) ?? Number.POSITIVE_INFINITY) <= CACHE_TTL_MS
         && (sharedEnvelope.response.availableModels?.length ?? 0) > 0
     ) {
@@ -911,6 +1009,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
         cache.response = sharedEnvelope.response;
         cache.capturedAt = sharedEnvelope.capturedAt;
         cache.revision = sharedEnvelope.revision;
+        cache.liveDiscoveredFamilyBases = sharedEnvelope.liveDiscoveredFamilyBases;
         return sharedEnvelope.response;
     }
 
@@ -982,6 +1081,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
                 sharedEnvelope
                 && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
                 && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
+                && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
             );
             if (sharedEnvelopeMatchesRequestedProfile && sharedEnvelope) {
                 return sharedEnvelope.response;
@@ -998,6 +1098,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
                 sharedEnvelope
                 && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
                 && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
+                && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
             ) {
                 return sharedEnvelope.response;
             }
@@ -1039,7 +1140,9 @@ export function seedCursorModelsCache(
             rawSourceEnvelope.cursorExecutable,
             capture?.cursorExecutable ?? null,
             rawSourceEnvelope.cursorSelector,
-            capture?.cursorSelector ?? null
+            capture?.cursorSelector ?? null,
+            rawSourceEnvelope.resolvedPath,
+            capture?.resolvedPath ?? null
         )
         && (rawSourceEnvelope.cursorProfile ?? null) === (capture?.cursorProfile ?? null)
         ? rawSourceEnvelope
