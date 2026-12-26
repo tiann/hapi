@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
-    checkIfRunnerRunningAndCleanupStaleStateMock,
+    checkIfRunnerRunningMock,
     listRunnerSessionsMock,
     stopRunnerMock,
     stopRunnerSessionMock,
@@ -13,7 +13,7 @@ const {
     existsSyncMock,
     statSyncMock
 } = vi.hoisted(() => ({
-    checkIfRunnerRunningAndCleanupStaleStateMock: vi.fn(),
+    checkIfRunnerRunningMock: vi.fn(),
     listRunnerSessionsMock: vi.fn(async () => []),
     stopRunnerMock: vi.fn(async () => {}),
     stopRunnerSessionMock: vi.fn(async (_sessionId: string): Promise<'stopped' | 'already_gone' | 'still_alive'> => 'stopped'),
@@ -36,7 +36,7 @@ vi.mock('node:fs', async () => {
 })
 
 vi.mock('@/runner/controlClient', () => ({
-    checkIfRunnerRunningAndCleanupStaleState: checkIfRunnerRunningAndCleanupStaleStateMock,
+    checkIfRunnerRunning: checkIfRunnerRunningMock,
     listRunnerSessions: listRunnerSessionsMock,
     stopRunner: stopRunnerMock,
     stopRunnerSession: stopRunnerSessionMock
@@ -83,7 +83,7 @@ describe('runnerCommand start', () => {
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
             throw new Error(`process.exit:${code ?? 'undefined'}`)
         }) as never)
-        checkIfRunnerRunningAndCleanupStaleStateMock
+        checkIfRunnerRunningMock
             .mockResolvedValueOnce(true)
             .mockResolvedValueOnce(false)
             .mockResolvedValueOnce(true)
@@ -111,7 +111,7 @@ describe('runnerCommand start', () => {
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
             throw new Error(`process.exit:${code ?? 'undefined'}`)
         }) as never)
-        checkIfRunnerRunningAndCleanupStaleStateMock
+        checkIfRunnerRunningMock
             .mockResolvedValueOnce(false)
             .mockResolvedValueOnce(true)
 

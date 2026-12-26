@@ -8,7 +8,7 @@
 import chalk from 'chalk'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
-import { checkIfRunnerRunningAndCleanupStaleState } from '@/runner/controlClient'
+import { checkIfRunnerRunning } from '@/runner/controlClient'
 import { findRunawayHappyProcesses, findAllHappyProcesses } from '@/runner/doctor'
 import { readRunnerState } from '@/persistence'
 import { existsSync, readdirSync, statSync } from 'node:fs'
@@ -207,7 +207,7 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
     // Runner status - shown for both 'all' and 'runner' filters
     console.log(chalk.bold('\n🤖 Runner Status'));
     try {
-        const isRunning = await checkIfRunnerRunningAndCleanupStaleState();
+        const isRunning = await checkIfRunnerRunning();
         const state = await readRunnerState();
 
         if (isRunning && state) {

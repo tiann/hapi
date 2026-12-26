@@ -23,7 +23,7 @@ vi.mock('./runnerOwnership', () => ({ classifyRunnerOwnership: ownershipMock }))
 
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 
-import { checkIfRunnerRunningAndCleanupStaleState, stopRunner, stopRunnerSession } from './controlClient'
+import { checkIfRunnerRunning, stopRunner, stopRunnerSession } from './controlClient'
 
 describe('runner control client stop-session contract', () => {
     beforeEach(() => {
@@ -58,18 +58,17 @@ describe('runner control client stop-session contract', () => {
     })
 })
 
-describe('checkIfRunnerRunningAndCleanupStaleState', () => {
+describe('checkIfRunnerRunning', () => {
     it.each([
-        ['owner', true, 0],
-        ['unknown', false, 0],
-        ['stale', false, 1],
-    ] as const)('handles %s ownership', async (ownership, running, cleanups) => {
-        clearRunnerStateMock.mockClear()
+        ['owner', true],
+        ['unknown', false],
+        ['stale', false],
+    ] as const)('handles %s ownership without deleting the state', async (ownership, running) => {
         readRunnerStateMock.mockResolvedValue({ pid: 42, httpPort: 3210 })
         ownershipMock.mockReturnValue(ownership)
 
-        await expect(checkIfRunnerRunningAndCleanupStaleState()).resolves.toBe(running)
-        expect(clearRunnerStateMock).toHaveBeenCalledTimes(cleanups)
+        await expect(checkIfRunnerRunning()).resolves.toBe(running)
+        expect(clearRunnerStateMock).not.toHaveBeenCalled()
     })
 })
 

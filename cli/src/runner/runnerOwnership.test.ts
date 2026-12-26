@@ -44,25 +44,34 @@ describe.each([
         expect(classifyRunnerOwnership({ pid: process.pid, processGeneration: generation })).toBe('stale')
     })
 
-    it.each([
-        ['runner', 'owner'],
-        ['unknown', 'unknown'],
-        ['dead', 'stale'],
-        ['foreign', 'stale'],
-    ] as const)('maps a matching generation with %s identity to %s', (identity, expected) => {
+    it.each(['runner', 'foreign', 'unknown'] as const)('decides by generation when the identity probe reports %s', (identity) => {
         mocks.identity.mockReturnValue(identity)
-        expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe(expected)
-    })
-
-    it.each(['runner', 'unknown'] as const)('treats another generation with %s identity as stale', (identity) => {
-        mocks.identity.mockReturnValue(identity)
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe('owner')
         expect(classifyRunnerOwnership({ pid: PID, processGeneration: 'previous' })).toBe('stale')
     })
 
-    it('does not guess when either generation is missing', () => {
-        expect(classifyRunnerOwnership({ pid: PID })).toBe('unknown')
+    it.each([
+        ['runner', 'unknown'],
+        ['unknown', 'unknown'],
+        ['dead', 'stale'],
+        ['foreign', 'stale'],
+    ] as const)('maps %s identity to %s when a generation is missing', (identity, expected) => {
+        mocks.identity.mockReturnValue(identity)
+        expect(classifyRunnerOwnership({ pid: PID })).toBe(expected)
         mocks.startMarker.mockReturnValue(null)
         mocks.pidStat.mockReturnValue(undefined)
-        expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe('unknown')
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe(expected)
     })
+})
+
+it('does not treat a Linux zombie as the owner', () => {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'linux' })
+    try {
+        mocks.bootId.mockReturnValue('boot')
+        mocks.pidStat.mockReturnValue({ state: 'Z', starttime: '100' })
+        mocks.identity.mockReturnValue('foreign')
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: 'boot:100' })).toBe('stale')
+    } finally {
+        Object.defineProperty(process, 'platform', originalPlatform)
+    }
 })

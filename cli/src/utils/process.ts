@@ -253,7 +253,8 @@ export function getHapiRunnerProcessIdentity(pid: number): RunnerProcessIdentity
 }
 
 function getPosixProcessCommandLine(pid: number): string | null {
-  const result = spawn.sync('ps', ['-p', String(pid), '-o', 'command='], {
+  // -ww: an exported COLUMNS would otherwise truncate the runner arguments.
+  const result = spawn.sync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
     stdio: 'pipe',
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   });

@@ -19,8 +19,10 @@ function getProcessGeneration(pid: number): string | null {
     // `ps lstart` is derived from the wall clock on Linux, so it changes when the
     // clock is adjusted. Kernel start ticks do not, but they restart on every boot.
     const bootId = getSystemBootId()
-    const startTicks = readLinuxPidStat(pid)?.starttime
-    return bootId && startTicks ? `${bootId}:${startTicks}` : null
+    const stat = readLinuxPidStat(pid)
+    // A zombie keeps its start ticks but no longer runs.
+    if (!bootId || !stat || stat.state === 'Z') return null
+    return `${bootId}:${stat.starttime}`
 }
 
 export function getOwnRunnerRecord(): RunnerOwnerRecord {
@@ -32,11 +34,12 @@ export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwners
     // PID here was left behind by an earlier process (common in containers).
     if (record.pid === process.pid) return 'stale'
 
-    const identity = getHapiRunnerProcessIdentity(record.pid)
-    if (identity === 'dead' || identity === 'foreign') return 'stale'
-
     const currentGeneration = getProcessGeneration(record.pid)
-    if (!record.processGeneration || currentGeneration === null) return 'unknown'
-    if (currentGeneration !== record.processGeneration) return 'stale'
-    return identity === 'runner' ? 'owner' : 'unknown'
+    if (record.processGeneration && currentGeneration !== null) {
+        return currentGeneration === record.processGeneration ? 'owner' : 'stale'
+    }
+
+    // Without both generations, only a process that cannot be a runner is conclusive.
+    const identity = getHapiRunnerProcessIdentity(record.pid)
+    return identity === 'dead' || identity === 'foreign' ? 'stale' : 'unknown'
 }

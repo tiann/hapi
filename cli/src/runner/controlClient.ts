@@ -140,30 +140,18 @@ export async function stopRunnerHttp(): Promise<void> {
  * We can destructure the response on the caller for richer output.
  * For instance when running `hapi runner status` we can show more information.
  */
-export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolean> {
+export async function checkIfRunnerRunning(): Promise<boolean> {
   const state = await readRunnerState();
   if (!state) {
     return false;
   }
 
-  // Verify the PID is still the runner that wrote this state. It may have been
-  // reused by an unrelated process or by the runner of another HAPI_HOME.
+  // The PID may have been reused by an unrelated process or by the runner of
+  // another HAPI_HOME. Leave a stale file in place: the next lock owner
+  // overwrites it, and deleting it here could remove that owner's new state.
   const ownership = classifyRunnerOwnership(state);
-  if (ownership === 'owner') {
-    return true;
-  }
-
-  if (ownership === 'unknown') {
-    // The pid is alive but may not be ours. Reporting it as the runner would let
-    // callers signal it, and clearing the state would lose track of a runner that
-    // may be healthy. Do neither.
-    logger.debug('[RUNNER RUN] Runner ownership could not be verified, leaving state untouched');
-    return false;
-  }
-
-  logger.debug('[RUNNER RUN] Recorded runner is gone or its PID was reused, cleaning up state');
-  await cleanupRunnerState();
-  return false;
+  logger.debug(`[RUNNER RUN] Ownership of recorded runner PID ${state.pid}: ${ownership}`);
+  return ownership === 'owner';
 }
 
 /**
@@ -175,7 +163,7 @@ export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolea
  */
 export async function isRunnerRunningCurrentlyInstalledHappyVersion(): Promise<boolean> {
   logger.debug('[RUNNER CONTROL] Checking if runner is running same version');
-  const runningRunner = await checkIfRunnerRunningAndCleanupStaleState();
+  const runningRunner = await checkIfRunnerRunning();
   if (!runningRunner) {
     logger.debug('[RUNNER CONTROL] No runner running, returning false');
     return false;

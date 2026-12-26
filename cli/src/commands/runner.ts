@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { startRunner } from '@/runner/run'
 import {
-    checkIfRunnerRunningAndCleanupStaleState,
+    checkIfRunnerRunning,
     listRunnerSessions,
     stopRunner,
     stopRunnerSession
@@ -72,7 +72,7 @@ function extractWorkspaceRootArgs(args: string[]): string[] | undefined {
 
 async function waitForRunnerToStop(maxAttempts = 50): Promise<boolean> {
     for (let i = 0; i < maxAttempts; i++) {
-        if (!(await checkIfRunnerRunningAndCleanupStaleState())) {
+        if (!(await checkIfRunnerRunning())) {
             return true
         }
         await new Promise(resolve => setTimeout(resolve, 100))
@@ -128,7 +128,7 @@ export const runnerCommand: CommandDefinition = {
         }
 
         if (runnerSubcommand === 'start') {
-            if (await checkIfRunnerRunningAndCleanupStaleState()) {
+            if (await checkIfRunnerRunning()) {
                 console.log('Existing runner detected, stopping it before starting a new one...')
                 await stopRunner()
 
@@ -153,7 +153,7 @@ export const runnerCommand: CommandDefinition = {
 
             let started = false
             for (let i = 0; i < 50; i++) {
-                if (await checkIfRunnerRunningAndCleanupStaleState()) {
+                if (await checkIfRunnerRunning()) {
                     started = true
                     break
                 }

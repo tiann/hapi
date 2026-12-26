@@ -2151,7 +2151,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // Re-acquire the lock with a long window (the child has likely
             // either succeeded and we're seeing a stale state, or it gave
             // up - in either case the lock should be available shortly).
-            const reacquired = await acquireRunnerLock(60, 500);
+            let reacquired: Awaited<ReturnType<typeof acquireRunnerLock>>;
+            try {
+              reacquired = await acquireRunnerLock(60, 500);
+            } catch (error) {
+              // Not evidence of another runner: exit with an error so a supervisor retries.
+              logger.debug('[RUNNER RUN] Could not check or change the runner lock after failed handoff', error);
+              clearInterval(restartOnStaleVersionAndHeartbeat);
+              process.exit(1);
+              return;
+            }
             if (!reacquired) {
               // Lock is held by someone else (third-party runner, or a
               // child that succeeded but state file hasn't reflected the
