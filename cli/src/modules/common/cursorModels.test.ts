@@ -51,6 +51,7 @@ vi.mock('./cursorAcpModelProbe', () => ({
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import {
     captureCursorCatalogOriginIdentity,
+    getCursorCatalogProfileDir,
     getResolvedCursorExecutableIdentity,
     readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
@@ -741,6 +742,40 @@ describe('listCursorModels', () => {
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
     });
 
+    test('does not erase a previously confirmed live-discovered family when the executable identity is unverifiable on both sides', async () => {
+        // No fake Cursor agent on PATH for this test -- getResolvedCursorExecutableIdentity()
+        // returns null, a legitimate "cannot fingerprint this launcher"
+        // state, not an error. Before the fix, the identity-match gate
+        // always returned false whenever either side's executable was
+        // null, so liveDiscoveredFamilyBases got dropped on every read for
+        // this whole launcher class, reopening #3107 for it specifically.
+        fakeAgent?.restore()
+        fakeAgent = null
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        const profile = getCursorCatalogProfileDir()
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: profile },
+            extraFamilyBases: ['grok-5']
+        })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+    });
+
     test('does not let SKU enrichment overwrite a newer catalog published during the probe', async () => {
         writeSharedCursorModelsCache({
             success: true,
@@ -1022,6 +1057,44 @@ describe('listCursorModels', () => {
 
         expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+    });
+
+    test('does not import a cached SKU variant from a different Cursor profile even when the family base is legitimately shared', async () => {
+        // Unlike grok-5 above (no wire at all), gpt-5.5 IS a legitimate wire
+        // base for THIS profile too -- both profiles' Cursor installs happen
+        // to offer the same family. The foreign profile's own confirmed
+        // variant (gpt-5.5-high) is NOT necessarily something THIS profile's
+        // Cursor install actually supports; sharing a family base is not the
+        // same as sharing every variant under it. gpt-5.5-high must share
+        // cursorCliSkuBaseId's base ('gpt-5.5') with the wire below, or the
+        // ordinary wire-base filter -- not the identity gate under test --
+        // would be what excludes it, same as grok-5 above. Before the fix,
+        // `shared.cliModelSkus` was read with no identity check at all, so
+        // this foreign variant would ride in under the shared base name.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        }, {
+            capture: {
+                capturedAt: Date.now(),
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: '/some/other/profile/.cursor'
+            }
+        })
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            parameterized: true
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
     });
 
     test('prefers ACP wire probe over CLI slug probe when cache is empty', async () => {
@@ -1631,6 +1704,119 @@ describe('listCursorModels', () => {
 
         expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(origin)
         expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).not.toEqual(upgraded)
+    })
+
+    test('still dedupes concurrent requests for the SAME Cursor profile to one probe', async () => {
+        // Positive control for the next test: without this, a change that
+        // disabled in-flight dedup entirely would still pass "different
+        // profiles don't share a result" trivially.
+        let release: ((value: { success: true; availableModels: Array<{ modelId: string; name: string }>; currentModelId: string }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+            release = resolve
+        }))
+
+        const first = listCursorModels()
+        const second = listCursorModels()
+
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+
+        release?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        })
+        const [firstResult, secondResult] = await Promise.all([first, second])
+        expect(firstResult.currentModelId).toBe('composer-2.5[fast=true]')
+        expect(secondResult.currentModelId).toBe('composer-2.5[fast=true]')
+    })
+
+    test('does not let a concurrent request for a different Cursor profile join this one\'s in-flight discovery', async () => {
+        // The module-level in-flight promise used to be a single shared
+        // slot with no profile check at all: ANY concurrent caller joined
+        // whichever cycle was already running, regardless of its own
+        // invoking cwd / CURSOR_CONFIG_DIR. listCursorModels is the picker
+        // RPC's entry point, reachable by any session concurrently, so two
+        // different profiles racing with no warm cache yet is ordinary, not
+        // an edge case.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-a-'))
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-b-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            const releases: Array<(value: { success: true; availableModels: Array<{ modelId: string; name: string }>; currentModelId: string }) => void> = []
+            acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+                releases.push(resolve)
+            }))
+
+            process.env.CURSOR_CONFIG_DIR = profileA
+            const forProfileA = listCursorModels()
+
+            process.env.CURSOR_CONFIG_DIR = profileB
+            const forProfileB = listCursorModels()
+
+            // Two separate cycles, not one shared in-flight promise.
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(2)
+
+            releases[0]?.({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]'
+            })
+            releases[1]?.({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            })
+            const [resultA, resultB] = await Promise.all([forProfileA, forProfileB])
+            expect(resultA.currentModelId).toBe('composer-2.5[fast=true]')
+            expect(resultB.currentModelId).toBe('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+            rmSync(profileB, { recursive: true, force: true })
+        }
+    })
+
+    test('does not leak one profile\'s warm in-memory catalog into a concurrent different-profile request', async () => {
+        // The in-memory `cache` used by the ACP-active fallback branch (no
+        // ACP snapshot, no disk envelope) used to be a single global object,
+        // same class of bug as inflightByProfile above but for the warm READ
+        // path instead of the cold-discovery dedup. A profile with no catalog
+        // of its own would otherwise read back whatever profile's response
+        // happened to be sitting in that shared slot.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-cache-profile-a-'))
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-cache-profile-b-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]'
+            })
+
+            process.env.CURSOR_CONFIG_DIR = profileA
+            const resultA = await listCursorModels()
+            expect(resultA.currentModelId).toBe('composer-2.5[fast=true]')
+
+            // Disk envelope gone (a fresh machine, or simply never written
+            // for profile B) -- but profile A's in-memory entry is still
+            // warm from the call above. isAgentAcpTransportActive simulates
+            // the ACP-active branch, which falls through to the bare
+            // in-memory cache when neither an ACP snapshot nor a disk
+            // envelope is available.
+            _resetSharedCursorModelsCacheForTests()
+            vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+            process.env.CURSOR_CONFIG_DIR = profileB
+
+            const resultB = await listCursorModels()
+            expect(resultB.availableModels ?? []).toEqual([])
+            expect(resultB.currentModelId ?? null).toBeNull()
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+            rmSync(profileB, { recursive: true, force: true })
+        }
     })
 })
 

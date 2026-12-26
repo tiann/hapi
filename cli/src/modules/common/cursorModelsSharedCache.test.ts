@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+    captureCursorCatalogOriginIdentity,
+    cursorExecutableIdentityEqual,
     cursorExecutableIdentityFromResolvedPath,
     getCursorCatalogProfileDir,
     readSharedCursorModelsCache,
@@ -207,6 +209,155 @@ describe('cursorModelsSharedCache', () => {
         ]);
     });
 
+    test('merges a previously confirmed SKU into a later live write from the same executable+profile that does not resupply it', () => {
+        // Unlike the preserveCapture merge above, this is two ordinary live
+        // writes (e.g. two enrichment cycles) for the SAME install. The
+        // second cycle's own probe/ACP response did not happen to surface
+        // gpt-5.5-high again -- that must not erase it, or confirmed SKUs
+        // would flicker in and out depending on what each individual cycle
+        // happened to return, not what the install actually supports.
+        const binary = join(testHapiHome, 'cursor-agent-sku-merge');
+        writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const identity = cursorExecutableIdentityFromResolvedPath(binary)!;
+        const capture = { capturedAt: Date.now(), cursorExecutable: identity, cursorProfile: '/home/x/.cursor' };
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        }, { capture });
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high');
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: []
+        }, { capture: { ...capture, capturedAt: capture.capturedAt + 1000 } });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high');
+    });
+
+    test('does not carry a confirmed SKU into a later live write from a different executable', () => {
+        const binaryA = join(testHapiHome, 'cursor-agent-sku-a');
+        writeFileSync(binaryA, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const binaryB = join(testHapiHome, 'cursor-agent-sku-b');
+        writeFileSync(binaryB, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 2)]));
+        const identityA = cursorExecutableIdentityFromResolvedPath(binaryA)!;
+        const identityB = cursorExecutableIdentityFromResolvedPath(binaryB)!;
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        }, { capture: { capturedAt: Date.now(), cursorExecutable: identityA, cursorProfile: '/home/x/.cursor' } });
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('gpt-5.5-high');
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: []
+        }, { capture: { capturedAt: Date.now() + 1000, cursorExecutable: identityB, cursorProfile: '/home/x/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high');
+    });
+
+    test('does not let a concurrent capture for a different Cursor profile corrupt an ambient write\'s own profile stamp', () => {
+        // captureCursorCatalogOriginIdentity/liveCatalogCapture's fallback
+        // used to be single process-wide slots, not keyed by profile. Once
+        // two different profiles' capture cycles can genuinely run
+        // concurrently in this process (cursorModels.ts's inflightByProfile),
+        // a profile-B capture landing while profile A's write is about to
+        // fall back to the shared identity would stamp A's disk envelope
+        // with B's profile string -- the exact cross-profile contamination
+        // this file's write-time identity gates exist to prevent, reached
+        // through this fallback instead of a caller-supplied capture.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-origin-profile-a-'));
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-origin-profile-b-'));
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA;
+            const resolvedProfileA = getCursorCatalogProfileDir();
+
+            // Ambient write for profile A: no explicit capture, so it falls
+            // back to the shared identity machinery and lazily captures
+            // profile A's own origin under this same ambient profile.
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[fast=false]'
+            });
+            expect(readSharedCursorModelsCacheEnvelope()?.cursorProfile).toBe(resolvedProfileA);
+
+            // A concurrent cold-discovery cycle for a DIFFERENT profile
+            // captures its own identity in the shared store while profile
+            // A's own entry is sitting there. CURSOR_CONFIG_DIR is an
+            // absolute path, so passing `cwd: profileB` alone would be a
+            // no-op (an absolute env value makes path.resolve ignore cwd
+            // entirely) -- the env var itself has to change to really
+            // represent a different profile's process/capture.
+            process.env.CURSOR_CONFIG_DIR = profileB;
+            captureCursorCatalogOriginIdentity({ cwd: profileB });
+            process.env.CURSOR_CONFIG_DIR = profileA;
+
+            // Still profile A's ambient write -- CURSOR_CONFIG_DIR is back
+            // to profile A. Must still stamp as profile A, not the other
+            // profile's capture that just landed.
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[fast=false]'
+            });
+            expect(readSharedCursorModelsCacheEnvelope()?.cursorProfile).toBe(resolvedProfileA);
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            rmSync(profileA, { recursive: true, force: true });
+            rmSync(profileB, { recursive: true, force: true });
+        }
+    });
+
+    test('rejects a preserveCapture write that supplies no expectation when a different write already landed on disk', () => {
+        // The scenario the :924 fix's own sibling gap depends on: a caller
+        // read NO envelope at all (first write attempt for its own profile,
+        // so none of expectedRevision/expectedCapturedAt/
+        // expectedAvailableModelIds could be computed), then before this
+        // write's own lock-protected read, a DIFFERENT profile's write
+        // landed first -- now reachable, since concurrent cold-discovery
+        // cycles for different profiles can both be in flight
+        // (inflightByProfile). preserveCapture's contract ("add rows under
+        // whatever install is already on disk") must not silently adopt
+        // that other write's identity just because no expectation was
+        // supplied to check against.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        });
+        const foreignEnvelope = readSharedCursorModelsCacheEnvelope();
+        expect(foreignEnvelope?.cursorProfile).toBe('/some/other/profile/.cursor');
+
+        // No expectedRevision/expectedCapturedAt/expectedAvailableModelIds --
+        // this caller never read an envelope to compute one from.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]',
+            cliModelSkus: [{ modelId: 'composer-2.5-variant', name: 'Composer Variant' }]
+        }, { preserveCapture: true });
+
+        const afterEnvelope = readSharedCursorModelsCacheEnvelope();
+        expect(afterEnvelope?.cursorProfile).toBe('/some/other/profile/.cursor');
+        expect(afterEnvelope?.response.currentModelId).toBe('gpt-5.5[fast=false]');
+        expect(afterEnvelope?.response.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('composer-2.5-variant');
+    });
+
     test('inherits a persisted live-discovered family on a write that supplies no fresh extraFamilyBases, for the same executable+profile', () => {
         // Isolates the write layer's own inheritance from enrichment's: no
         // probe runs here at all, so if writeSharedCursorModelsCache did not
@@ -260,6 +411,76 @@ describe('cursorModelsSharedCache', () => {
             currentModelId: 'gpt-5.5[fast=false]',
             cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
         }, { capture: { capturedAt: Date.now() + 1000, cursorExecutable: identityB, cursorProfile: '/home/x/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5');
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual([]);
+    });
+
+    test('cursorExecutableIdentityEqual treats two unverifiable identities as equal, but not an unverifiable one against a known one', () => {
+        const binary = join(testHapiHome, 'cursor-agent-equal');
+        writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
+        const identity = cursorExecutableIdentityFromResolvedPath(binary)!;
+
+        // Both unverifiable (null) -- a legitimate, supported state for some
+        // launcher wrapper shapes, not an error -- counts as equal here.
+        // Every caller also separately requires the profile string to match,
+        // so this alone is never sufficient to cross two installs.
+        expect(cursorExecutableIdentityEqual(null, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(undefined, undefined)).toBe(true);
+        // Asymmetric -- one side verified, one not -- is NOT equal. A real
+        // identity change (or an identity that just became verifiable)
+        // must not silently match an unverifiable one.
+        expect(cursorExecutableIdentityEqual(identity, null)).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, identity)).toBe(false);
+        // Both verified and identical -- still equal, unchanged behavior.
+        expect(cursorExecutableIdentityEqual(identity, identity)).toBe(true);
+    });
+
+    test('inherits persisted live-discovered bases across a write with an unverifiable executable identity, same profile', () => {
+        // The write's own identity has a null cursorExecutable -- a
+        // legitimate, supported state (see cursorExecutableIdentityEqual's
+        // own tests), not an error. Before the fix, cursorCaptureIdentityMatchesExisting
+        // always returned false whenever either side's executable was null,
+        // so liveDiscoveredFamilyBases got dropped to [] on every write for
+        // this whole launcher class, permanently -- reopening #3107 for it.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/home/x/.cursor' }, extraFamilyBases: ['grok-5'] });
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture: { capturedAt: Date.now() + 1000, cursorExecutable: null, cursorProfile: '/home/x/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+    });
+
+    test('does not inherit persisted live-discovered bases across two unverifiable identities with different profiles', () => {
+        // Both sides unverifiable is not sufficient alone -- the profile
+        // string (an independent, realpath'd filesystem path) still has to
+        // match, or two genuinely different unverifiable installs sharing
+        // this cache file would cross-contaminate each other's provenance.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/home/profile-a/.cursor' }, extraFamilyBases: ['grok-5'] });
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { capture: { capturedAt: Date.now() + 1000, cursorExecutable: null, cursorProfile: '/home/profile-b/.cursor' } });
 
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5');
         expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual([]);
