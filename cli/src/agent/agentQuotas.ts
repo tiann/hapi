@@ -18,7 +18,7 @@ import type {
     CodexRateLimitWindow
 } from '@/codex/appServerTypes'
 import { resolveHapiHomeDir } from '@/configuration'
-import { hasAgyAuthRequiredOutput, hasAgyModelListing } from '@/modules/common/agyModels'
+import { hasAgyAuthRequiredOutput } from '@/modules/common/agyModels'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
 import { getAgentAvailability } from './agentAvailability'
@@ -27,15 +27,15 @@ import { probeCursorQuota } from './cursorQuota'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
-// agy 1.5.x needs about 4s for `models` and 6s for a headless `/usage`, so the
-// shared 5s provider timeout failed every Antigravity quota read.
-const AGY_PROBE_TIMEOUT_MS = 10_000
-// One deadline bounds the models check plus the parallel usage and credits
-// pair: each command gets only the time left in the hub's 20s quota window,
-// minus 3s to write the response. A slow agy then cannot time out the whole
-// machine quota request.
-const AGY_PROBE_BUDGET_MS = 20_000 - 3_000
-const AGY_ERROR_CACHE_TTL_MS = 60_000
+// `agy usage` answers in about 3s from a local disk, but took 20s with agy and
+// its data on a slow NFS home. A read may therefore outlive the request that
+// started it; its result then answers the next one.
+const AGY_USAGE_TIMEOUT_MS = 90_000
+const AGY_CREDITS_TIMEOUT_MS = 10_000
+// The hub gives the whole machine 20s, so a slow agy must not hold back the
+// other accounts: leave 3s to write the response.
+const AGY_RESPONSE_WAIT_MS = 20_000 - 3_000
+const AGY_LAST_READING_MAX_AGE_MS = 15 * 60_000
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_INIT_REQ_ID = 'hapi-claude-quota-init'
 const CLAUDE_STATUS_REQ_ID = 'hapi-claude-quota-status'
@@ -205,10 +205,11 @@ let cachedResponse: { startedAt: number; expiresAt: number; response: AgentQuota
 let inflightPromise: Promise<AgentQuotasResponse> | null = null
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
 let liveAgyTierLabel: string | null = null
-let agyErrorUntil = 0
-let agyErrorNote: string | null = null
-let agyProbeInflight: Promise<AgentQuotaAccount> | null = null
-let agyRefreshInflight: Promise<AgentQuotaAccount> | null = null
+// The latest finished read, good or failed, reused by ordinary polls until it expires.
+let agyRecentRead: { account: AgentQuotaAccount; expiresAt: number } | null = null
+// The latest successful reading, shown when a newer read outlasts the request.
+let agyLastReading: AgentQuotaAccount | null = null
+let agyReadInflight: Promise<AgentQuotaAccount> | null = null
 
 function shortHash(value: string): string {
     return createHash('sha256').update(value).digest('hex').slice(0, 16)
@@ -731,16 +732,12 @@ type AgyCommandOutput = {
     exitCode: number | null
 }
 
-function agyCommandTimeoutMs(deadlineAt: number): number {
-    return Math.min(AGY_PROBE_TIMEOUT_MS, Math.max(0, deadlineAt - Date.now()))
-}
-
 async function runAgyCommand(
     command: string,
     args: string[],
     label: string,
     env: NodeJS.ProcessEnv,
-    timeoutMs: number = AGY_PROBE_TIMEOUT_MS
+    timeoutMs: number
 ): Promise<AgyCommandOutput> {
     return new Promise((resolve, reject) => {
         const useProcessGroup = process.platform !== 'win32'
@@ -790,237 +787,121 @@ async function runAgyCommand(
     })
 }
 
-function runAgyHeadlessCommand(
-    command: string,
-    promptCommand: string,
-    env: NodeJS.ProcessEnv,
-    timeoutMs?: number
-): Promise<AgyCommandOutput> {
-    return runAgyCommand(command, ['-p', promptCommand, '--output-format', 'json'], promptCommand, env, timeoutMs)
-}
+async function readAgyQuota(command: string, env: NodeJS.ProcessEnv): Promise<AgentQuotaAccount> {
+    const failed = (status: 'unauthenticated' | 'error', note: string): AgentQuotaAccount => ({
+        agent: 'agy',
+        available: true,
+        status,
+        buckets: [],
+        note,
+        updatedAt: Date.now()
+    })
 
-function clearAgyErrorCache(): void {
-    agyErrorUntil = 0
-    agyErrorNote = null
-}
-
-function cacheAgyError(note: string): void {
-    agyErrorUntil = Date.now() + AGY_ERROR_CACHE_TTL_MS
-    agyErrorNote = note
-}
-
-type AgyAuthCheck =
-    | { outcome: 'authenticated' }
-    | { outcome: 'unauthenticated' }
-    | { outcome: 'error'; note: string }
-
-function classifyAgyAuthCheck(result: AgyCommandOutput): AgyAuthCheck {
-    // The sign-in message can arrive on either stream, but only stdout carries
-    // the model listing; a diagnostic on stderr must not stand in for one.
-    if (hasAgyAuthRequiredOutput(`${result.stdout}\n${result.stderr}`)) {
-        return { outcome: 'unauthenticated' }
-    }
-    if (result.exitCode !== 0) {
-        const exitLabel = result.exitCode === null ? 'signal' : `exit ${result.exitCode}`
-        return { outcome: 'error', note: `Antigravity auth check failed (${exitLabel})` }
-    }
-    if (!hasAgyModelListing(result.stdout)) {
-        return { outcome: 'error', note: 'Antigravity auth check found no model listing' }
-    }
-    return { outcome: 'authenticated' }
-}
-
-async function checkAgyAuthentication(
-    command: string,
-    env: NodeJS.ProcessEnv,
-    options?: { refresh?: boolean; timeoutMs?: number }
-): Promise<AgyAuthCheck> {
-    if (!options?.refresh) {
-        if (agyErrorUntil > Date.now() && agyErrorNote) return { outcome: 'error', note: agyErrorNote }
-    }
     try {
-        const result = await runAgyCommand(command, ['models'], 'models', env, options?.timeoutMs)
-        const classified = classifyAgyAuthCheck(result)
-        if (classified.outcome === 'unauthenticated') clearAgyErrorCache()
-        if (classified.outcome === 'error') cacheAgyError(classified.note)
-        return classified
+        // Signed out, `agy usage` exits with a message, while the `-p` commands
+        // open an interactive sign-in. Nothing with `-p` may run before this
+        // one has succeeded.
+        const usageOut = await runAgyCommand(command, ['usage', '--json'], 'usage', env, AGY_USAGE_TIMEOUT_MS)
+        const usage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
+        if (usage?.unauthenticated) {
+            agyLastReading = null
+            return failed('unauthenticated', 'Not signed in to Antigravity')
+        }
+        if (usageOut.exitCode !== 0 || !usage) {
+            return failed('error', 'Unable to parse Antigravity quota output')
+        }
+
+        const reading: AgentQuotaAccount = {
+            agent: 'agy',
+            available: true,
+            status: 'ok',
+            accountLabel: null,
+            planLabel: liveAgyTierLabel ?? readPersistedLiveQuotaState(env).agyTierLabel ?? null,
+            creditsLabel: null,
+            buckets: usage.buckets,
+            updatedAt: Date.now()
+        }
+        // Available to a waiting request even if credits take too long.
+        agyLastReading = reading
+
+        const creditsOut = await runAgyCommand(
+            command, ['-p', '/credits', '--output-format', 'json'], '/credits', env, AGY_CREDITS_TIMEOUT_MS
+        ).catch(() => null)
+        const credits = creditsOut ? parseAgyCreditsCommandJson(creditsOut.stdout) : null
+        if (credits !== null && credits > 0) {
+            agyLastReading = { ...reading, creditsLabel: `${credits.toLocaleString('en-US')} G1 credits` }
+        }
+        return agyLastReading
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const note = message.includes('timed out')
-            ? 'Antigravity auth check timed out'
-            : 'Antigravity auth check failed'
-        cacheAgyError(note)
-        return { outcome: 'error', note }
+        return failed('error', error instanceof Error ? error.message : 'Failed to query Antigravity quota')
     }
+}
+
+/** Joins the running read, or starts one: agy never runs twice at a time for quotas. */
+function startAgyRead(command: string, env: NodeJS.ProcessEnv): Promise<AgentQuotaAccount> {
+    agyReadInflight ??= readAgyQuota(command, env).then((account) => {
+        // A sign-in must show on the next poll, so that verdict is not kept.
+        agyRecentRead = account.status === 'unauthenticated'
+            ? null
+            : { account, expiresAt: Date.now() + CACHE_TTL_MS }
+        agyReadInflight = null
+        return account
+    })
+    return agyReadInflight
 }
 
 export async function probeAgyQuota(
     env: NodeJS.ProcessEnv = process.env,
-    options?: { refresh?: boolean; deadlineAt?: number }
+    options?: { refresh?: boolean }
 ): Promise<AgentQuotaAccount> {
-    const updatedAt = Date.now()
-    const availability = getAgentAvailability('agy', env)
-    if (!availability.available) {
+    if (!getAgentAvailability('agy', env).available) {
         return {
             agent: 'agy',
             available: false,
             status: 'unavailable',
             buckets: [],
-            updatedAt
+            updatedAt: Date.now()
         }
     }
 
-    const executable = getAgentLaunchCommand('agy', env)
     const refresh = options?.refresh === true
-    if (!refresh) {
-        if (agyErrorUntil > updatedAt && agyErrorNote) {
-            return {
-                agent: 'agy',
-                available: true,
-                status: 'error',
-                buckets: [],
-                note: agyErrorNote,
-                updatedAt
-            }
-        }
-    }
-    // One auth check + print sequence at a time, shared by every caller, so
-    // concurrent quota requests can never multiply the print-mode invocations.
-    if (agyProbeInflight) {
-        if (!refresh) return agyProbeInflight
-        if (agyRefreshInflight) return agyRefreshInflight
-        // The hub bounds the whole machine quota response, so the refresh's
-        // budget starts when the refresh arrives, not when the joined probe
-        // finishes: the fresh attempt only gets the time that is left.
-        const deadlineAt = Date.now() + AGY_PROBE_BUDGET_MS
-        const previous = agyProbeInflight
-        agyRefreshInflight = previous.then((result) => {
-            // The joined probe may have failed before the refresh started, so
-            // any non-success verdict can be stale: one fresh attempt lets the
-            // refresh answer from the current connection instead.
-            if (result.status !== 'unauthenticated' && result.status !== 'error') return result
-            if (agyProbeInflight && agyProbeInflight !== previous) return agyProbeInflight
-            agyProbeInflight = null
-            if (deadlineAt <= Date.now()) {
-                // The response window closed while the joined probe ran, so a
-                // fresh sequence must not start; the other accounts still ship.
-                const expired: AgentQuotaAccount = {
-                    agent: 'agy',
-                    available: true,
-                    status: 'error',
-                    buckets: [],
-                    note: 'Antigravity quota refresh ran out of time',
-                    updatedAt: Date.now()
-                }
-                return expired
-            }
-            return probeAgyQuota(env, { refresh: true, deadlineAt })
-        }).finally(() => {
-            agyRefreshInflight = null
-        })
-        return agyRefreshInflight
+    if (!refresh && agyRecentRead && agyRecentRead.expiresAt > Date.now()) {
+        return agyRecentRead.account
     }
 
-    const probe = (async (): Promise<AgentQuotaAccount> => {
-        // A refresh that joined an in-flight probe hands down the deadline it
-        // arrived under, so the fresh attempt cannot outlive the response window.
-        const deadlineAt = options?.deadlineAt ?? Date.now() + AGY_PROBE_BUDGET_MS
-        const auth = await checkAgyAuthentication(executable, env, {
-            refresh,
-            timeoutMs: agyCommandTimeoutMs(deadlineAt)
-        })
-        if (auth.outcome === 'unauthenticated') {
-            return {
-                agent: 'agy',
-                available: true,
-                status: 'unauthenticated',
-                buckets: [],
-                note: 'Not signed in to Antigravity',
-                updatedAt
-            }
-        }
-        if (auth.outcome === 'error') {
-            return {
-                agent: 'agy',
-                available: true,
-                status: 'error',
-                buckets: [],
-                note: auth.note,
-                updatedAt
-            }
-        }
-        // The auth check succeeded: a stale error verdict must not short-circuit
-        // later normal polls.
-        clearAgyErrorCache()
+    const command = getAgentLaunchCommand('agy', env)
+    const joined = agyReadInflight
+    // A joined read may have failed before the refresh was asked for, for
+    // example before the user signed in, so a refresh then reads once more.
+    const read = refresh && joined
+        ? joined.then((account) => account.status === 'ok' ? account : startAgyRead(command, env))
+        : startAgyRead(command, env)
 
-        try {
-            // Start both commands before waiting: credits must not wait for
-            // usage, but a failed usage still drops credits instead of
-            // returning partial data.
-            const usage = runAgyHeadlessCommand(executable, '/usage', env, agyCommandTimeoutMs(deadlineAt))
-            // If usage fails, credits can run until its own timeout while an explicit refresh starts a new probe.
-            const credits = runAgyHeadlessCommand(executable, '/credits', env, agyCommandTimeoutMs(deadlineAt))
-                .catch(() => ({ stdout: '', stderr: '', exitCode: null }))
-            const usageOut = await usage
-
-            const parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
-            if (parsedUsage?.unauthenticated) {
-                clearAgyErrorCache()
-                return {
-                    agent: 'agy',
-                    available: true,
-                    status: 'unauthenticated',
-                    buckets: [],
-                    note: 'Not signed in to Antigravity',
-                    updatedAt
-                }
-            }
-
-            if (usageOut.exitCode !== 0 || !parsedUsage) {
-                cacheAgyError('Unable to parse Antigravity quota output')
-                return {
-                    agent: 'agy',
-                    available: true,
-                    status: 'error',
-                    buckets: [],
-                    note: 'Unable to parse Antigravity quota output',
-                    updatedAt
-                }
-            }
-
-            const creditsOut = await credits
-            const remainingCredits = parseAgyCreditsCommandJson(creditsOut.stdout)
-            const creditsLabel = remainingCredits !== null && remainingCredits > 0
-                ? `${remainingCredits.toLocaleString('en-US')} G1 credits`
-                : null
-
-            return {
-                agent: 'agy',
-                available: true,
-                status: 'ok',
-                accountLabel: null,
-                planLabel: liveAgyTierLabel ?? readPersistedLiveQuotaState(env).agyTierLabel ?? null,
-                creditsLabel,
-                buckets: parsedUsage.buckets,
-                updatedAt
-            }
-        } catch (error) {
-            const note = error instanceof Error ? error.message : 'Failed to query Antigravity quota'
-            cacheAgyError(note)
-            return {
-                agent: 'agy',
-                available: true,
-                status: 'error',
-                buckets: [],
-                note,
-                updatedAt
-            }
-        }
-    })()
-    agyProbeInflight = probe
-    return await probe.finally(() => {
-        if (agyProbeInflight === probe) agyProbeInflight = null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outOfTime = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), AGY_RESPONSE_WAIT_MS)
     })
+    const account = await Promise.race([read, outOfTime])
+    clearTimeout(timer)
+    if (account) return account
+
+    // Drop the response this request is about to cache once the read finishes.
+    void read.then(() => {
+        cachedResponse = null
+    })
+    const now = Date.now()
+    if (agyLastReading && now - agyLastReading.updatedAt < AGY_LAST_READING_MAX_AGE_MS) {
+        const minutes = Math.max(1, Math.round((now - agyLastReading.updatedAt) / 60_000))
+        return { ...agyLastReading, note: `Read about ${minutes} min ago; Antigravity is slow to answer` }
+    }
+    return {
+        agent: 'agy',
+        available: true,
+        status: 'error',
+        buckets: [],
+        note: 'Antigravity is slow to answer; refresh again in a moment',
+        updatedAt: now
+    }
 }
 
 type ClaudeControlProbeResult = {
@@ -1456,9 +1337,8 @@ export function _resetAgentQuotasCacheForTests(): void {
     inflightPromise = null
     liveClaudeBuckets.clear()
     liveAgyTierLabel = null
-    agyErrorUntil = 0
-    agyErrorNote = null
-    agyProbeInflight = null
-    agyRefreshInflight = null
+    agyRecentRead = null
+    agyLastReading = null
+    agyReadInflight = null
     claudeStatusProbeOverrideForTests = null
 }
