@@ -1238,6 +1238,31 @@ describe('listCursorModels', () => {
         expect(result.error).toContain('ACP transport is active')
     })
 
+    test('does not adopt a different profile\'s surviving snapshot as this seed\'s own enrichment source', async () => {
+        // seedCursorModelsCache's own enrichment read used to trust whatever
+        // envelope happened to be on disk with no identity check at all --
+        // a different profile's real, non-empty catalog would get treated
+        // as "this seed's surviving snapshot" (the "an older session's live
+        // write is skipped" case below) purely because it was sitting on
+        // disk when this seed call happened to run, triggering a probe and
+        // a rewrite attributed to the FOREIGN profile's own identity.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        })
+
+        seedCursorModelsCache(
+            { success: true, availableModels: [], currentModelId: null },
+            { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/this/seed/own/.cursor' }
+        )
+        await new Promise((resolve) => setTimeout(resolve, 30))
+
+        expect(spawnMock).not.toHaveBeenCalled()
+    })
+
     test('prefers live ACP snapshot over cache while ACP transport is active', async () => {
         vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
         seedCursorModelsCache({
@@ -1427,6 +1452,36 @@ describe('listCursorModels', () => {
         ])
     })
 
+    test('does not enrich from a different profile\'s envelope while ACP transport is active', async () => {
+        // With no ACP snapshot set, listCursorModelsWhileAcpActive falls
+        // through to "session child writes the on-disk cache; prefer it
+        // over this process's in-memory entry" -- that fallback used to
+        // trust whatever envelope was on disk with no profile check at all.
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=true]'
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        })
+
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-acp-active-profile-a-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA
+
+            const result = await listCursorModels()
+
+            expect(result.currentModelId).not.toBe('gpt-5.6[fast=true]')
+            expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+        }
+    })
+
     test('serves a newer trusted disk catalog instead of stale in-memory rows', async () => {
         writeSharedCursorModelsCache({
             success: true,
@@ -1476,6 +1531,10 @@ describe('listCursorModels', () => {
         writeFileSync(join(testHapiHome, 'cache', 'cursor-models.json'), JSON.stringify({
             version: 2,
             capturedAt: Date.now(),
+            // This profile's OWN prior disk cache -- must match for the
+            // untrusted-fallback reads (no probe evidence of their own) to
+            // still serve it, now that those are profile-gated.
+            cursorProfile: getCursorCatalogProfileDir(),
             response: {
                 success: true,
                 availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
@@ -1554,6 +1613,77 @@ describe('listCursorModels', () => {
         const second = await listCursorModels()
         expect(second.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
         expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+    })
+
+    test('does not reuse a different profile\'s fresh disk envelope when the executable identity is unverifiable', async () => {
+        // getResolvedCursorExecutableIdentity() is ambient (ignores cwd), so
+        // it resolves to the SAME null value for every concurrent profile's
+        // request when the launcher cannot be fingerprinted -- the disk-
+        // envelope reuse branch this exercises had no profile check of its
+        // own, unlike the in-memory cache branch right above it (already
+        // profile-keyed via cacheByProfile). Without one, this profile's
+        // request would trust a DIFFERENT profile's fresh envelope just
+        // because the executable identity check could not discriminate.
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-cross-profile-'))
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-a-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            // A different profile's fresh envelope, written directly (no
+            // probe needed) -- simulates another HAPI process / CURSOR_CONFIG_DIR
+            // sharing this cache file.
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            }, {
+                capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+            })
+
+            process.env.CURSOR_CONFIG_DIR = profileA
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [],
+                currentModelId: null
+            })
+
+            const result = await listCursorModels()
+
+            expect(result.currentModelId).not.toBe('gpt-5.6[fast=true]')
+            expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+        }
     })
 
     test('keeps probe rows bound to the executable captured before overlapping discovery', async () => {

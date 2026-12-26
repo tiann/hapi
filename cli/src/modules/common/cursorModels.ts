@@ -24,7 +24,6 @@ import {
     getCursorSessionChildCwd,
     getResolvedCursorExecutableIdentity,
     getSharedCursorModelsCacheAgeMs,
-    readSharedCursorModelsCache,
     readSharedCursorModelsCacheEnvelope,
     snapshotLiveCatalogCapture,
     writeSharedCursorModelsCache,
@@ -646,11 +645,20 @@ function executableIdentitiesMatch(
         // Neither side's executable identity could be fingerprinted -- a
         // legitimate, supported state for some launcher wrapper shapes, not
         // an error. Every caller of this function also separately requires
-        // the resolved Cursor profile directory (an independent, realpath'd
-        // absolute filesystem path, not a label two installs could share) to
-        // match before trusting the result, so treating "both unverifiable"
-        // as equal here cannot by itself cross-match two genuinely different
-        // unverifiable installs.
+        // the resolved Cursor profile directory to match before trusting
+        // the result -- but that is NOT a reliable discriminator between
+        // two different unverifiable installs sharing one profile:
+        // resolveCursorIdentityTarget marks a launcher opaque specifically
+        // when it is a stable wrapper that can dispatch to a
+        // separately-updated payload (an in-place Cursor upgrade is the
+        // sharp case -- same wrapper, same profile, different binary). This
+        // loosening accepts that known gap in exchange for not permanently
+        // losing retention for every unfingerprintable launcher.
+        // KNOWN GAP (tiann/hapi#3118, declined on #1753): after an in-place
+        // upgrade of an unfingerprintable launcher, a stale
+        // liveDiscoveredFamilyBases entry may be served until the next full
+        // probe; a model the new version dropped can reach preflight and
+        // fail at the Cursor handshake instead of being rejected early.
         return true;
     }
     return Boolean(
@@ -703,21 +711,27 @@ function snapshotCanPublishLive(acp: CursorModelsSnapshot): boolean {
 
 /** ACP session snapshot (Zed-style); falls back to seeded / on-disk cache from the last live session. */
 async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsResponse> {
+    const requestedProfile = getCursorCatalogProfileDir({ cwd: getInvokedCwd() });
+    const cache = getCacheEntry(requestedProfile);
     const acp = getCursorAcpModelsSnapshot();
     if (acp && acp.availableModels.length > 0 && snapshotMatchesCurrentExecutable(acp)) {
         return applyInMemoryCache(snapshotResponse(acp), 'live', null, catalogCaptureFromAcpSnapshot(acp));
     }
-    // Session child writes the on-disk cache; prefer it over this process's in-memory entry.
+    // Session child writes the on-disk cache; prefer it over this process's
+    // in-memory entry -- but only when it belongs to THIS profile. The disk
+    // envelope can belong to a DIFFERENT Cursor profile sharing this cache
+    // file (another HAPI process, a different CURSOR_CONFIG_DIR); treating
+    // it as this session's own enrichment source, or merging its SKUs
+    // below, would leak a foreign profile's catalog into this response.
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
-    if (sharedEnvelope) {
+    const sharedEnvelopeMatchesProfile = Boolean(sharedEnvelope && (sharedEnvelope.cursorProfile ?? null) === requestedProfile);
+    if (sharedEnvelopeMatchesProfile && sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
-    const cache = getCacheEntry(getCursorCatalogProfileDir({ cwd: getInvokedCwd() }));
     if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
-        const shared = readSharedCursorModelsCache();
         const cachedSkus = mergeCliModelSkus(
             cache.response.cliModelSkus ?? [],
-            shared?.cliModelSkus ?? []
+            sharedEnvelopeMatchesProfile ? (sharedEnvelope?.response.cliModelSkus ?? []) : []
         );
         return attachCliSkusToResponse(cache.response, cachedSkus);
     }
@@ -760,6 +774,12 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     if (
         !currentIdentity
         && sharedEnvelope
+        // An unverifiable executable identity is process-wide ambient state
+        // (getResolvedCursorExecutableIdentity takes no cwd), so it is null
+        // for EVERY concurrent profile's request alike -- without a profile
+        // check here, any one of them would blindly trust whatever disk
+        // envelope happens to exist, including a different profile's.
+        && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
         && (envelopeAgeMs(sharedEnvelope) ?? Number.POSITIVE_INFINITY) <= CACHE_TTL_MS
         && (sharedEnvelope.response.availableModels?.length ?? 0) > 0
     ) {
@@ -822,8 +842,16 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
 
             // CLI `--list-models` returns slug ids without bracket params; never cache
             // those for the web picker (New Session would show only Default + current slug).
-            // A readable untrusted cache is still better picker evidence than an empty list.
-            if (sharedEnvelope) {
+            // A readable untrusted cache is still better picker evidence than an empty list
+            // -- but only THIS profile's own envelope. The disk cache can belong to a
+            // DIFFERENT Cursor profile sharing this file (another HAPI process, a
+            // different CURSOR_CONFIG_DIR); this fallback has no identity to check
+            // (the probe above found nothing usable), so a profile match is the only
+            // evidence left that it is not serving a foreign install's catalog.
+            const sharedEnvelopeMatchesRequestedProfile = Boolean(
+                sharedEnvelope && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
+            );
+            if (sharedEnvelopeMatchesRequestedProfile && sharedEnvelope) {
                 return sharedEnvelope.response;
             }
             if (acpResponse.success) {
@@ -834,7 +862,7 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
             }
             return probeResponse ?? acpResponse;
         } catch (error) {
-            if (sharedEnvelope) {
+            if (sharedEnvelope && (sharedEnvelope.cursorProfile ?? null) === requestedProfile) {
                 return sharedEnvelope.response;
             }
             return {
@@ -862,7 +890,19 @@ export function seedCursorModelsCache(
     if ((response.availableModels?.length ?? 0) > 0) {
         writeSharedCursorModelsCache(response, capture ? { capture, extraFamilyBases } : { extraFamilyBases });
     }
-    const sourceEnvelope = readSharedCursorModelsCacheEnvelope();
+    const rawSourceEnvelope = readSharedCursorModelsCacheEnvelope();
+    // The disk envelope can belong to a DIFFERENT Cursor profile sharing this
+    // cache file (another HAPI process, a different CURSOR_CONFIG_DIR) --
+    // only treat it as THIS seed's own surviving snapshot when its identity
+    // matches what this call is actually seeding. Otherwise `enrichResponse`
+    // below would silently become a foreign profile's response, and
+    // applyInMemoryCache's enrichment identity (derived from sourceEnvelope)
+    // would adopt that foreign identity as if it were this seed's own.
+    const sourceEnvelope = rawSourceEnvelope
+        && executableIdentitiesMatch(rawSourceEnvelope.cursorExecutable, capture?.cursorExecutable ?? null)
+        && (rawSourceEnvelope.cursorProfile ?? null) === (capture?.cursorProfile ?? null)
+        ? rawSourceEnvelope
+        : null;
     // An older session's live write is skipped when a newer capture is already
     // on disk. SKU follow-up must enrich that surviving snapshot, not republish
     // the skipped rows under the newer capture metadata. Matching model ids are
