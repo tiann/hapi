@@ -1871,6 +1871,29 @@ describe('AgyAcpRemoteLauncher steer', () => {
         await run;
     });
 
+    it('summarizes a Stop before the echo without segments', async () => {
+        const backend = new FakeAgyBackend();
+        const { queue, client, run, handlers, releaseFirst } = await startHeldTurn(backend);
+        queue.push('also lint', REVIEW, 'steer-1');
+        await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' });
+        backend.onCancel = () => {
+            releaseFirst();
+            backend.steerCompletions[0]!.resolve('cancelled');
+        };
+
+        await handlers.get(RPC_METHODS.Abort)!();
+
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
+        queue.close();
+        await run;
+
+        const summaries = roundSummaries(client);
+        expect(summaries).toHaveLength(1);
+        expect(summaries[0]!.agy_usage).toMatchObject({ input_tokens: 100, output_tokens: 4 });
+        expect(summaries[0]!.segments).toBeUndefined();
+    });
+
     it('Stop drops a steer agy never answers and stops agy (no late approvals)', async () => {
         const backend = new FakeAgyBackend();
         const { session, queue, client, run, created, handlers, releaseFirst } = await startHeldTurn(backend);

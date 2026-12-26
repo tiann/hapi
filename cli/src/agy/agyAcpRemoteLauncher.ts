@@ -200,6 +200,8 @@ export type AgyTurnRequest = {
     steerLocalId: string | null;
     answeredAt: number | null;
     usage: UsageMessage | null;
+    /** Steers only: set once the steer counts as delivered. */
+    confirmed?: boolean;
 };
 
 /**
@@ -1817,8 +1819,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     ? Math.max(0, turn.answeredAt - turn.sentAt)
                     : null;
                 const generationMs = turn.generation.generationMs(turn.sentAt, turn.answeredAt);
+                // agy may never have read a steer held as indeterminate, so only
+                // an accepted one starts a segment.
+                const confirmed = turn.requests.filter((request) => request.steerLocalId === null || request.confirmed);
                 session.sendAgentMessage(agyRoundSummary(turn.usage, durationMs, this.currentModelId, generationMs, turn.numTurns ?? turn.transcriptNumTurns ?? null,
-                    agyRoundSegments(turn.sentAt, turn.requests, turn.generation)));
+                    agyRoundSegments(turn.sentAt, confirmed, turn.generation)));
                 this.messagesSinceContextUsage += 1;
             }
             if (
@@ -2268,6 +2273,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (resolved) return;
             resolved = true;
             forgetEcho();
+            request.confirmed = true;
             session.queue.commitReservation(taken);
             this.messageBuffer.addMessage(taken.item.message, 'user');
             session.client.emitMessagesConsumed([localId], { steered: true });
