@@ -4,11 +4,9 @@ import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
 import type { CommandDefinition } from './types'
 import { Flavors } from '@hapi/protocol/modes'
-import type { PermissionModeOf } from '@hapi/protocol/types'
 import { CodexCollaborationModeSchema } from '@hapi/protocol/schemas'
-import type { ReasoningEffort } from '@/codex/appServerTypes'
 import { parseReasoningEffortValue } from '@/codex/utils/reasoningEffort'
-import { resolveSharedCodex } from '@/codex/shared/launch'
+import { resolveSharedCodex, type SharedLaunchOptions } from '@/codex/shared/launch'
 import { parseFlavorPermissionMode, permissionModeForFlag } from './agentCommandOptions'
 
 const CODEX_PERMISSION_MODE_FLAGS = [
@@ -33,27 +31,11 @@ function parseCollaborationMode(value: string): 'default' | 'plan' {
     return parsed.data
 }
 
-export const codexCommand: CommandDefinition = {
-    name: 'codex',
-    requiresRuntimeAssets: true,
-    run: async ({ commandArgs }) => {
+function sharedLauncher(flavor: 'codex' | 'dcl'): CommandDefinition['run'] {
+    return async ({ commandArgs }) => {
         try {
             const { runCodex } = await import('@/codex/runCodex')
-
-            const options: {
-                startedBy?: 'runner' | 'terminal'
-                codexArgs?: string[]
-                permissionMode?: PermissionModeOf<typeof Flavors.codex>
-                resumeSessionId?: string
-                resumeLast?: boolean
-                resumeAll?: boolean
-                existingSessionId?: string
-                reservedSessionId?: string
-                model?: string
-                modelReasoningEffort?: ReasoningEffort
-                serviceTier?: string
-                collaborationMode?: 'default' | 'plan'
-            } = {}
+            const options: SharedLaunchOptions = flavor === 'dcl' ? { flavor } : {}
             const unknownArgs: string[] = []
             let hasExplicitPermissionMode = false
 
@@ -61,11 +43,11 @@ export const codexCommand: CommandDefinition = {
                 const arg = commandArgs[i]
                 const flagMode = hasExplicitPermissionMode
                     ? undefined
-                    : permissionModeForFlag(arg, Flavors.codex, CODEX_PERMISSION_MODE_FLAGS)
-                if (i === 0 && arg === 'resume') {
+                    : permissionModeForFlag(arg, Flavors[flavor], flavor === 'codex' ? CODEX_PERMISSION_MODE_FLAGS : [])
+                if ((i === 0 && arg === 'resume') || (flavor === 'dcl' && arg === '--resume')) {
                     const candidate = commandArgs[i + 1]
                     if (!candidate || candidate.startsWith('-')) {
-                        if (!commandArgs.includes('--last')) throw new Error('Use hapi resume to choose a HAPI session, or hapi codex resume <native-id> / --last')
+                        if (!commandArgs.includes('--last')) throw new Error(`Use hapi resume to choose a HAPI session, or hapi ${flavor} resume <native-id> / --last`)
                         options.resumeLast = true
                         continue
                     }
@@ -81,7 +63,7 @@ export const codexCommand: CommandDefinition = {
                     unknownArgs.push(...commandArgs.slice(i))
                     break
                 } else if (i === 0 && ['fork', 'exec', 'review', 'login', 'logout'].includes(arg)) {
-                    throw new Error(`Use native codex ${arg} outside HAPI, or /${arg} in an attached terminal`)
+                    throw new Error(`Use native ${flavor} ${arg} outside HAPI, or /${arg} in an attached terminal`)
                 } else if (arg === '--started-by') {
                     options.startedBy = commandArgs[++i] as 'runner' | 'terminal'
                 } else if (arg === '--hapi-session-id') {
@@ -97,26 +79,29 @@ export const codexCommand: CommandDefinition = {
                     }
                     options.existingSessionId = sessionId
                 } else if (arg === '--permission-mode') {
-                    const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors.codex)
+                    const parsed = parseFlavorPermissionMode(commandArgs, i, Flavors[flavor])
                     options.permissionMode = parsed.mode
                     i = parsed.nextIndex
                     hasExplicitPermissionMode = true
                 } else if (flagMode !== undefined) {
                     options.permissionMode = flagMode
-                    unknownArgs.push(arg)
-                } else if (arg === '--model') {
+                    if (flavor === 'codex') unknownArgs.push(arg)
+                } else if (arg === '--model' || (flavor === 'dcl' && arg === '-m')) {
                     const model = commandArgs[++i]
-                    if (!model) {
+                    if (!model || (flavor === 'dcl' && model.startsWith('-'))) {
                         throw new Error('Missing --model value')
                     }
                     options.model = model
-                    unknownArgs.push('--model', model)
-                } else if (arg === '--model-reasoning-effort') {
+                    if (flavor === 'codex') unknownArgs.push('--model', model)
+                } else if (arg === '--model-reasoning-effort' || (flavor === 'dcl' && arg === '--effort')) {
                     const effort = commandArgs[++i]
-                    if (!effort) {
-                        throw new Error('Missing --model-reasoning-effort value')
+                    if (!effort || (flavor === 'dcl' && effort.startsWith('-'))) {
+                        throw new Error(`Missing ${arg} value`)
                     }
                     options.modelReasoningEffort = parseReasoningEffortValue(effort)
+                } else if (flavor === 'dcl' && arg.startsWith('-')) {
+                    if (hasExplicitPermissionMode && arg === '--yolo') continue
+                    throw new Error(`Unsupported DeepSeek Code launch flag: ${arg}`)
                 } else if (arg === '--service-tier') {
                     const tier = commandArgs[++i]
                     if (!tier) {
@@ -137,7 +122,7 @@ export const codexCommand: CommandDefinition = {
                 options.codexArgs = unknownArgs
             }
 
-            resolveSharedCodex()
+            resolveSharedCodex(flavor)
             await initializeToken()
             if (options.startedBy === 'runner') {
                 await maybeAutoStartServer()
@@ -155,3 +140,6 @@ export const codexCommand: CommandDefinition = {
         }
     }
 }
+
+export const codexCommand: CommandDefinition = { name: 'codex', requiresRuntimeAssets: true, run: sharedLauncher('codex') }
+export const dclCommand: CommandDefinition = { name: 'dcl', requiresRuntimeAssets: true, run: sharedLauncher('dcl') }

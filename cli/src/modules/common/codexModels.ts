@@ -2,13 +2,16 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { CodexModelsResponse, CodexModelSummary } from '@hapi/protocol/apiTypes';
+import { z } from 'zod';
+import type { CodexModelsResponse, CodexModelSummary, CodexPermissionModeSummary } from '@hapi/protocol/apiTypes';
+import { DCL_NATIVE_PERMISSION_MODES } from '@hapi/protocol/modes';
 import { CodexAppServerClient } from '@/codex/codexAppServerClient';
 import { resolveModelCatalogArgs } from '@/codex/utils/modelCatalog';
 import { resolveCodexHome } from '@/codex/utils/codexHome';
 import { getErrorMessage } from './rpcResponses';
 
 export interface ListCodexModelsRequest {
+    flavor?: 'codex' | 'dcl';
     includeHidden?: boolean;
 }
 
@@ -18,7 +21,7 @@ function asNonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function normalizeSupportedReasoningEfforts(value: unknown): string[] | undefined {
+function normalizeSupportedReasoningEfforts(value: unknown, preserveEmpty: boolean): string[] | undefined {
     if (!Array.isArray(value)) {
         return undefined;
     }
@@ -33,7 +36,7 @@ function normalizeSupportedReasoningEfforts(value: unknown): string[] | undefine
         })
         .filter((entry): entry is string => entry !== null);
 
-    return efforts.length > 0 ? efforts : undefined;
+    return efforts.length > 0 || preserveEmpty ? efforts : undefined;
 }
 
 // The Codex model catalog advertises which service tiers are available for a
@@ -64,7 +67,7 @@ function normalizeServiceTiers(value: unknown): string[] | undefined {
     return tokens.size > 0 ? [...tokens] : undefined;
 }
 
-export function normalizeCodexModel(entry: unknown): CodexModelSummary | null {
+export function normalizeCodexModel(entry: unknown, flavor: 'codex' | 'dcl' = 'codex'): CodexModelSummary | null {
     if (!entry || typeof entry !== 'object') {
         return null;
     }
@@ -81,15 +84,70 @@ export function normalizeCodexModel(entry: unknown): CodexModelSummary | null {
         isDefault: record.isDefault === true,
         defaultReasoningEffort: asNonEmptyString(record.defaultReasoningEffort),
         defaultServiceTier: asNonEmptyString(record.defaultServiceTier),
-        supportedReasoningEfforts: normalizeSupportedReasoningEfforts(record.supportedReasoningEfforts),
+        supportedReasoningEfforts: normalizeSupportedReasoningEfforts(record.supportedReasoningEfforts, flavor === 'dcl'),
         serviceTiers: normalizeServiceTiers(record.serviceTiers)
     };
+}
+
+type ModelCatalog = { models: CodexModelSummary[]; permissionModes?: CodexModelsResponse['permissionModes'] };
+
+const dclPermissionModeSchema = z.object({
+    id: z.enum(DCL_NATIVE_PERMISSION_MODES),
+    displayName: z.string(),
+    description: z.string(),
+    isDefault: z.boolean()
+});
+
+async function readDclPermissionModes(client: Pick<CodexAppServerClient, 'request'>): Promise<CodexPermissionModeSummary[] | undefined> {
+    let response: unknown;
+    try {
+        response = await client.request('permissionMode/list', {});
+    } catch (error) {
+        // Only older servers lacking this method should fall back to HAPI modes.
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === -32601) return undefined;
+        throw error;
+    }
+    const { data } = z.object({ data: z.array(z.unknown()) }).parse(response);
+    const modes: CodexPermissionModeSummary[] = [];
+    for (const entry of data) {
+        const mode = dclPermissionModeSchema.safeParse(entry);
+        if (mode.success && !modes.some(existing => existing.id === mode.data.id)) modes.push(mode.data);
+    }
+    return modes;
+}
+
+export async function readModelCatalog(
+    client: Pick<CodexAppServerClient, 'listModels' | 'request'>,
+    includeHidden: boolean,
+    flavor: 'codex' | 'dcl'
+): Promise<ModelCatalog> {
+    const catalog: ModelCatalog = { models: [] };
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    while (true) {
+        const page = await client.listModels({ includeHidden, cursor });
+        if (Array.isArray(page.data)) {
+            for (const entry of page.data) {
+                const model = normalizeCodexModel(entry, flavor);
+                if (model) catalog.models.push(model);
+            }
+        }
+        const next = page.nextCursor;
+        if (typeof next !== 'string' || !next.trim() || seen.has(next)) break;
+        seen.add(next);
+        cursor = next;
+    }
+    if (flavor === 'dcl') {
+        const modes = await readDclPermissionModes(client);
+        if (modes !== undefined) catalog.permissionModes = modes;
+    }
+    return catalog;
 }
 
 interface CacheEntry {
     expiresAt: number;
     fingerprint: string;
-    models: CodexModelSummary[];
+    catalog: ModelCatalog;
 }
 
 // A model lookup starts a fresh app-server. Keep successful discovery for a
@@ -97,7 +155,7 @@ interface CacheEntry {
 // catalog changes. File checks happen only when discovery is requested.
 const CACHE_TTL_MS = 24 * 60 * 60_000;
 const cache = new Map<boolean, CacheEntry>();
-const inflight = new Map<boolean, { fingerprint: string; promise: Promise<CodexModelSummary[]> }>();
+const inflight = new Map<boolean, { fingerprint: string; promise: Promise<ModelCatalog> }>();
 
 async function readOptionalFile(path: string): Promise<Buffer | null> {
     try {
@@ -130,11 +188,13 @@ async function catalogFingerprint(): Promise<string> {
     return hash.digest('hex');
 }
 
-export async function listCodexModels(includeHidden: boolean = false): Promise<CodexModelSummary[]> {
+export async function listCodexModels(includeHidden: boolean = false, flavor: 'codex' | 'dcl' = 'codex'): Promise<ModelCatalog> {
+    // DCL has independent provider settings. Neither read nor cache by CODEX_HOME.
+    if (flavor === 'dcl') return fetchCodexModelsFromAppServer(includeHidden, flavor);
     const fingerprint = await catalogFingerprint();
     const cached = cache.get(includeHidden);
     if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
-        return cached.models;
+        return cached.catalog;
     }
 
     const existing = inflight.get(includeHidden);
@@ -143,15 +203,15 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
     }
 
     const promise = fetchCodexModelsFromAppServer(includeHidden)
-        .then((models) => {
-            if (models.length > 0 && inflight.get(includeHidden)?.promise === promise) {
+        .then((catalog) => {
+            if (catalog.models.length > 0 && inflight.get(includeHidden)?.promise === promise) {
                 cache.set(includeHidden, {
                     expiresAt: Date.now() + CACHE_TTL_MS,
                     fingerprint,
-                    models
+                    catalog
                 });
             }
-            return models;
+            return catalog;
         })
         .finally(() => {
             if (inflight.get(includeHidden)?.promise === promise) inflight.delete(includeHidden);
@@ -161,16 +221,16 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
     return promise;
 }
 
-async function fetchCodexModelsFromAppServer(includeHidden: boolean): Promise<CodexModelSummary[]> {
+async function fetchCodexModelsFromAppServer(includeHidden: boolean, flavor: 'codex' | 'dcl' = 'codex'): Promise<ModelCatalog> {
     // Model discovery is account-scoped. Never inherit a session/runner cwd:
     // project config or a deleted worktree must not alter or break the catalog.
-    const client = new CodexAppServerClient({ cwd: homedir() });
+    const client = new CodexAppServerClient({ cwd: homedir(), ...(flavor === 'dcl' ? { flavor } : {}) });
 
     try {
         await client.connect();
         await client.initialize({
             clientInfo: {
-                name: 'hapi-codex-models',
+                name: `hapi-${flavor}-models`,
                 version: '1.0.0'
             },
             capabilities: {
@@ -178,12 +238,9 @@ async function fetchCodexModelsFromAppServer(includeHidden: boolean): Promise<Co
             }
         });
 
-        const response = await client.listModels({ includeHidden });
-        return Array.isArray(response.data)
-            ? response.data.map(normalizeCodexModel).filter((model): model is CodexModelSummary => model !== null)
-            : [];
+        return await readModelCatalog(client, includeHidden, flavor);
     } catch (error) {
-        throw new Error(getErrorMessage(error, 'Failed to list Codex models'));
+        throw new Error(getErrorMessage(error, `Failed to list ${flavor === 'dcl' ? 'DeepSeek Code' : 'Codex'} models`));
     } finally {
         await client.disconnect().catch(() => undefined);
     }

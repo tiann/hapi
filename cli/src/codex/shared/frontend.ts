@@ -27,9 +27,10 @@ export async function attachSharedSession(runtime: CodexRuntimeRecord, sessionId
     const session = await (await ApiClient.create()).getSession(sessionId);
     if (runtime.sessions[sessionId]?.namespace !== session.namespace) throw new Error('Shared runtime namespace mismatch');
     const { threadId } = z.object({ threadId: z.string() }).parse(await runtimeControl(runtime, 'hapi/attach', sessionId));
-    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Native Codex attachment needs a terminal: ${sessionId}`);
+    const agent = runtime.flavor === 'dcl' ? 'DeepSeek Code' : 'Codex';
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Native ${agent} attachment needs a terminal: ${sessionId}`);
     signal?.throwIfAborted();
-    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: runtime.codexHome };
+    const env: NodeJS.ProcessEnv = { ...process.env, [runtime.flavor === 'dcl' ? 'DEEPSEEK_CODE_DATA_DIR' : 'CODEX_HOME']: runtime.codexHome };
     const authEnv = 'HAPI_CODEX_REMOTE_TOKEN';
     if (runtime.token) env[authEnv] = runtime.token;
     // The resume picker can leave Bun reading the TTY after Ink unmounts.
@@ -44,7 +45,7 @@ export async function attachSharedSession(runtime: CodexRuntimeRecord, sessionId
         await new Promise<void>((resolve, reject) => {
             child.once('error', reject);
             child.once('exit', code => code && code !== 130 && !signal?.aborted
-                ? reject(new Error(`Codex terminal exited (${code})`)) : resolve());
+                ? reject(new Error(`${agent} terminal exited (${code})`)) : resolve());
             signal?.addEventListener('abort', stop, { once: true });
             process.on('SIGTERM', stop); process.on('SIGINT', stop); process.on('SIGHUP', stop);
             if (signal?.aborted) stop();
@@ -58,10 +59,12 @@ export async function attachSharedSession(runtime: CodexRuntimeRecord, sessionId
 
 export async function runSharedCodex(raw: SharedLaunchOptions): Promise<void> {
     const options = SharedLaunchSchema.parse({ ...raw, workingDirectory: raw.workingDirectory ?? getInvokedCwd() });
+    const agent = options.flavor === 'dcl' ? 'DeepSeek Code' : 'Codex';
     // reservedSessionId is fresh adopt-stub — never treat as reopen (#1911 Codex Major).
     if (options.existingSessionId && !options.reservedSessionId) {
         const api = await ApiClient.create();
         const session = await api.getSession(options.existingSessionId);
+        if (session.metadata?.flavor && session.metadata.flavor !== (options.flavor ?? 'codex')) throw new Error('Existing session belongs to another agent');
         if (session.metadata?.codexRuntime?.kind === 'attached') throw new Error('Use hapi attach for this external thread; owned resume is disabled');
         const runtime = await findRuntime(session.id);
         if (runtime) {
@@ -69,8 +72,8 @@ export async function runSharedCodex(raw: SharedLaunchOptions): Promise<void> {
             return attachSharedSession(runtime, session.id);
         }
         if (session.active) throw new Error('Existing session is active in another or legacy runtime. Stop it explicitly before cold resume; no hot migration.');
-        options.resumeSessionId ??= session.metadata?.codexSessionId;
-        if (!options.resumeSessionId) throw new Error('Existing HAPI session has no Codex thread binding');
+        options.resumeSessionId ??= options.flavor === 'dcl' ? session.metadata?.dclSessionId : session.metadata?.codexSessionId;
+        if (!options.resumeSessionId) throw new Error(`Existing HAPI session has no ${agent} thread binding`);
     }
     const runner = await readRunnerState();
     if (runner && isProcessAlive(runner.pid) && !runner.sharedCodexRuntime) {
@@ -78,7 +81,7 @@ export async function runSharedCodex(raw: SharedLaunchOptions): Promise<void> {
     }
     const launch = sharedLaunchConfig(options, options.workingDirectory!);
     if (options.startedBy === 'runner') return runSharedRuntime(options);
-    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Native Codex launch needs a terminal');
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Native ${agent} launch needs a terminal`);
     // Normal CLI ownership: no detached worker, inherited IPC or adoption loop.
     // A terminal attaching above never enters this owner's lifecycle.
     const stop = new AbortController();
@@ -87,7 +90,7 @@ export async function runSharedCodex(raw: SharedLaunchOptions): Promise<void> {
     const running = runSharedRuntime(options, ready, stop.signal);
     let attachment: Promise<void> | undefined;
     try {
-        const runtime = await Promise.race([readiness, running.then(() => { throw new Error('Codex stopped before startup completed'); })]);
+        const runtime = await Promise.race([readiness, running.then(() => { throw new Error(`${agent} stopped before startup completed`); })]);
         attachment = attachSharedSession(runtime.runtime, runtime.sessionId, launch.tuiArgs, stop.signal);
         await Promise.race([attachment, running]);
     } finally {

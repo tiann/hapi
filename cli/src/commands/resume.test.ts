@@ -109,6 +109,21 @@ describe('resumeCommand', () => {
         existsSyncMock.mockReturnValue(true)
     })
 
+    it('resumes an active DCL session without a handoff or Codex collaboration mode', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-id', flavor: 'dcl', directory: '/tmp/project', machineId: 'machine-1',
+            active: true, thinking: false, controlledByUser: false, agentSessionId: 'native-id',
+            model: 'deepseek', modelReasoningEffort: 'high', permissionMode: 'read-only'
+        })
+        await resumeCommand.run(createContext(['hapi-id']))
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runCodexMock).toHaveBeenCalledWith({
+            existingSessionId: 'hapi-id', flavor: 'dcl', workingDirectory: '/tmp/project',
+            resumeSessionId: 'native-id', startedBy: 'terminal', permissionMode: 'read-only',
+            model: 'deepseek', modelReasoningEffort: 'high'
+        })
+    })
+
     it('resumes a Codex target by HAPI session id', async () => {
         getLocalResumeTargetMock.mockResolvedValue({
             sessionId: 'hapi-session-1',

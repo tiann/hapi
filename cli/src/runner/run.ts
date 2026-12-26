@@ -34,7 +34,7 @@ import {
     wrapperHasActiveSiblingRoots,
 } from '@/runner/sharedSessionStop';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
-import { getRewindStopPreparation, RUNNER_CAPABILITIES } from '@hapi/protocol';
+import { getFlavorLabel, getRewindStopPreparation, isCodexAppServerFlavor, isKnownFlavor, RUNNER_CAPABILITIES, usesModelReasoningEffort } from '@hapi/protocol';
 import { monotonicTimeMs, withRetry } from '@/utils/time';
 import { isRetryableConnectionError } from '@/utils/errorUtils';
 
@@ -1049,9 +1049,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // Wait for webhook to populate session with happySessionId
         logger.debug(`[RUNNER RUN] Waiting for session webhook for PID ${pid}`);
 
-        const recoverableStartup = options.agent === 'codex' ? waitForRecoverableStartup<TrackedSession>({
+        const recoverableStartup = isCodexAppServerFlavor(agent) ? waitForRecoverableStartup<TrackedSession>({
           timeoutMs: webhookTimeoutMs,
-          timeoutMessage: `Codex startup is still unconfirmed for PID ${pid}; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.`,
+          timeoutMessage: `${getFlavorLabel(agent)} startup is still unconfirmed for PID ${pid}; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.`,
           sessionId: session => session.happySessionId!,
           onLateReady: session => {
             if (trackHubId) spawnSession.recoverChild(trackHubId, { type: 'success', sessionId: session.happySessionId! });
@@ -2244,28 +2244,10 @@ export function buildCliArgs(
   if (agent === 'gemini') {
     throw new Error('Gemini CLI is no longer supported and cannot be launched (Google sunset the consumer Gemini CLI on 2026-06-18).');
   }
-  const agentCommand = agent === 'codex'
-    ? 'codex'
-    : agent === 'cursor'
-      ? 'cursor'
-      : agent === 'grok'
-        ? 'grok'
-        : agent === 'kimi'
-          ? 'kimi'
-          : agent === 'copilot'
-            ? 'copilot'
-            : agent === 'opencode'
-            ? 'opencode'
-            : agent === 'dsh'
-              ? 'dsh'
-              : agent === 'pi'
-                ? 'pi'
-                : agent === 'agy'
-                  ? 'agy'
-                  : 'claude';
-  const args = [agentCommand];
+  const agentCommand = isKnownFlavor(agent) ? agent : 'claude';
+  const args: string[] = [agentCommand];
   if (options.resumeSessionId) {
-    if (agent === 'codex') {
+    if (isCodexAppServerFlavor(agent)) {
       args.push('resume', options.resumeSessionId);
     } else if (agent === 'cursor') {
       args.push('--resume', options.resumeSessionId);
@@ -2288,8 +2270,8 @@ export function buildCliArgs(
     args.push('--resume-session-at', options.resumeSessionAt);
   }
   const startingMode = options.startingMode || 'remote';
-  // Codex shares one engine; Runner owns the wrapper, not a remote mode.
-  if (agent !== 'codex') args.push('--hapi-starting-mode', startingMode);
+  // Shared engines let Runner own the wrapper, not a remote mode.
+  if (!isCodexAppServerFlavor(agent)) args.push('--hapi-starting-mode', startingMode);
   args.push('--started-by', 'runner');
   // Stamp the HAPI row id on argv for orphan reap after tracking loss (#1910).
   // Adopt-stub (`--hapi-session-id`) vs reopen (`--existing-session-id`) are
@@ -2311,7 +2293,7 @@ export function buildCliArgs(
   if (options.effort && (agent === 'claude' || agent === 'grok' || agent === 'pi' || agent === 'agy' || agent === 'kimi' || agent === 'copilot')) {
     args.push('--effort', options.effort);
   }
-  if (options.modelReasoningEffort && (agent === 'codex' || agent === 'opencode')) {
+  if (options.modelReasoningEffort && usesModelReasoningEffort(agent)) {
     args.push('--model-reasoning-effort', options.modelReasoningEffort);
   }
   if (options.serviceTier && agent === 'codex') {

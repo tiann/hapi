@@ -99,7 +99,8 @@ export function getAgentAvailability(
     return {
         agent,
         available: false,
-        reason: context === 'runner' && agent === 'codex' && Boolean(env.HAPI_CODEX_APP_SERVER_BIN)
+        reason: (context === 'runner' && agent === 'codex' && Boolean(env.HAPI_CODEX_APP_SERVER_BIN))
+            || (agent === 'dcl' && Boolean(env.HAPI_DCL_PATH?.trim()))
             ? 'invalid_configuration'
             : 'not_found',
     }

@@ -102,6 +102,7 @@ describe('startup deadlines', () => {
     });
     it('gives fresh and resumed Codex the same 30 second budget and other agents 15 seconds', () => {
         expect(sessionStartupTimeout('codex')).toBe(30_000);
+        expect(sessionStartupTimeout('dcl')).toBe(30_000);
         expect(sessionStartupTimeout('claude')).toBe(15_000);
         expect(sessionStartupTimeout(undefined)).toBe(15_000);
     });

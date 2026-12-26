@@ -144,6 +144,19 @@ const RESUME_FLAVORS = {
             })
         }
     },
+    dcl: {
+        policy: { kind: 'skipHandoff' },
+        launch: async (target, mode) => {
+            const { runCodex } = await import('@/codex/runCodex')
+            await runCodex({
+                ...baseFields(target),
+                flavor: 'dcl',
+                permissionMode: storedMode(Flavors.dcl, mode),
+                model: target.model ?? undefined,
+                modelReasoningEffort: storedReasoningEffort(target.modelReasoningEffort)
+            })
+        }
+    },
     gemini: {
         // Reject BEFORE the handoff below so an active Gemini session is left
         // running/readable rather than being stopped by handoffSessionToLocal

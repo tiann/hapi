@@ -40,6 +40,7 @@ Examples:
   hapi                       Choose an installed agent
   hapi claude --resume       Resume a Claude session
   hapi codex --yolo          Start Codex with automatic approvals
+  hapi dcl --effort high     Start DeepSeek Code with high reasoning effort
   hapi auth login            Configure authentication
 
 Agent options belong after the agent name; supported options vary by agent.
