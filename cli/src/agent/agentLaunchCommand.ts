@@ -94,6 +94,15 @@ export function pinCursorResolveCwdToProcess(): string {
  * ACCEPTED RESIDUAL (declined on #1753): relative PATH entries resolve against
  * the trusted runner cwd, not the session workspace. Restoring workspace-relative
  * lookup would relaunch the workspace hijack and desync preflight from launch.
+ *
+ * KNOWN GAP (tiann/hapi#3134, declined on #1753): an absolute HAPI_CURSOR_PATH
+ * pointing directly at the Windows `cursor-agent.ps1` launcher passes this
+ * resolution (the file exists and is accessible) and reports Cursor as
+ * available, but cross-spawn does not invoke PowerShell for a bare `.ps1`
+ * path the way Windows' own shell association does -- every consumer of this
+ * resolved command (discovery, launch, resume) then fails to actually spawn
+ * it. Distinct from tiann/hapi#3074, which is about trusting this launcher's
+ * identity FINGERPRINT, not whether it can be spawned at all.
  */
 export function resolveCursorLaunchCommand(
     env: LaunchEnvironment = process.env,

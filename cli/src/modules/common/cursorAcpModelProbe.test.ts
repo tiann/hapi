@@ -81,6 +81,20 @@ describe('runCursorAcpModelProbe', () => {
         expect(cursorProbeResponseHasWireCatalog(result)).toBe(true);
     });
 
+    test('preserves a caller-supplied workspace path that ends in a space', async () => {
+        // A valid POSIX directory name can legitimately end in a space.
+        // Trimming it here would resolve a DIFFERENT (or nonexistent)
+        // directory than the one the caller's own profile capture used.
+        harness.snapshot = {
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        };
+
+        await runCursorAcpModelProbe('/tmp/My Workspace ');
+
+        expect(createCursorAcpBackend).toHaveBeenCalledWith({ cwd: '/tmp/My Workspace ' });
+    });
+
     test('returns error when ACP initialize fails', async () => {
         harness.initializeError = new Error('agent acp unavailable');
 

@@ -15,7 +15,12 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
  * Zed-style wire catalog. Used for New Session when no on-disk ACP cache exists.
  */
 export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorModelsResponse> {
-    const resolvedCwd = cwd?.trim() || getInvokedCwd();
+    // Not `cwd?.trim()` -- a caller-supplied workspace path is allowed to
+    // legitimately end in a space; trimming it here can make it resolve to a
+    // DIFFERENT (or nonexistent) directory than what the caller actually
+    // captured its profile under. Only fall back to ambient resolution when
+    // no directory was supplied at all.
+    const resolvedCwd = cwd || getInvokedCwd();
     captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
     let backend: ReturnType<typeof createCursorAcpBackend> | undefined;
 
