@@ -52,6 +52,8 @@ import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { pinCursorResolveCwdToProcess } from '@/agent/agentLaunchCommand';
+import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { identifyGrokAliases } from '@/agent/grokCommand';
@@ -665,6 +667,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       const agent = options.agent ?? 'claude';
       if (agent === 'grok') await identifyGrokAliases();
       const cursorResolveCwd = pinCursorResolveCwdToProcess();
+      // Machine-level discovery (scheduleCursorModelsPrewarm, the machine RPC
+      // handler) resolves a relative CURSOR_CONFIG_DIR against this runner's
+      // OWN invoked cwd, same as getCursorCatalogProfileDir does here. A
+      // spawned session instead resolves it against ITS workspace
+      // (session.path) -- a different directory whenever the session isn't
+      // the runner's own cwd. Passing the ALREADY-RESOLVED absolute value
+      // through means the child's own resolution (same function, relative
+      // value already made absolute) lands on this exact path regardless of
+      // its own cwd, instead of two profiles the runner's warm cache and the
+      // session's own catalog lookups silently disagree on.
+      const cursorCatalogProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() });
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -866,7 +879,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         extraEnv = {
           ...extraEnv,
           // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
-          HAPI_CURSOR_RESOLVE_CWD: cursorResolveCwd
+          HAPI_CURSOR_RESOLVE_CWD: cursorResolveCwd,
+          // Keep the Cursor catalog profile the same one machine-level
+          // discovery already resolved, regardless of a relative
+          // CURSOR_CONFIG_DIR resolving differently against the session's
+          // own workspace cwd.
+          CURSOR_CONFIG_DIR: cursorCatalogProfileDir
         };
 
         // --cursor-worktree only when Cursor itself creates the worktree.

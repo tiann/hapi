@@ -5,6 +5,8 @@ import { EventEmitter } from 'node:events'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CodexRuntimeRecord } from '@/codex/shared/registry'
 import type { startRunnerControlServer } from './controlServer'
+import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache'
+import { getInvokedCwd } from '@/utils/invokedCwd'
 
 // Exercise the real runner closure end to end so the test can observe what
 // reportSessionChildExited receives after a stop and a later child exit.
@@ -259,5 +261,36 @@ describe('runner intentional-stop marker cleanup', () => {
         expect(spawnOptions?.env?.HAPI_CURSOR_RESOLVE_CWD).toBe(process.cwd())
 
         child.emit('exit', 0, null)
+    })
+
+    it('wires CURSOR_CONFIG_DIR as an already-resolved absolute path into the spawned session child\'s env', async () => {
+        // Machine-level discovery (scheduleCursorModelsPrewarm, the machine
+        // RPC handler) resolves a relative CURSOR_CONFIG_DIR against this
+        // runner's own invoked cwd. A spawned session resolves the SAME
+        // relative value against ITS workspace cwd instead -- a different
+        // directory whenever the session isn't the runner's own cwd -- so
+        // the runner's own prewarmed profile and the session's own catalog
+        // lookups silently disagree unless the runner passes through the
+        // ALREADY-RESOLVED absolute value. This proves that value actually
+        // reaches the child, not just this runner process's own resolution.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        process.env.CURSOR_CONFIG_DIR = 'cursor-home-relative'
+        try {
+            const expectedProfileDir = getCursorCatalogProfileDir({ cwd: getInvokedCwd() })
+            const child = makeFakeChild(6500)
+            mocks.spawnHappyCLI.mockImplementation(() => child)
+            const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-cursor-config-dir' })
+            await confirmSpawn(spawnPromise, 'sess-cursor-config-dir', 6500)
+            await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-cursor-config-dir' })
+
+            const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
+            expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).toBe(expectedProfileDir)
+            expect(spawnOptions?.env?.CURSOR_CONFIG_DIR).not.toBe('cursor-home-relative')
+
+            child.emit('exit', 0, null)
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+        }
     })
 })

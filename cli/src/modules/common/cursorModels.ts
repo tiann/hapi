@@ -306,6 +306,19 @@ interface CacheEntry {
      * though nothing proved it wrong since cache.response was built.
      */
     liveDiscoveredFamilyBases?: readonly string[];
+    /**
+     * Selector + resolved launcher path ambient when this entry's response
+     * was captured. cache is already keyed by profile (getCacheEntry), so
+     * this does not need to repeat a profile check -- it exists for the
+     * executable-unverifiable case, where the fingerprint alone cannot tell
+     * two different opaque installs sharing one profile apart. The shared
+     * disk envelope is not a reliable stand-in for what THIS entry was
+     * produced under: it can belong to a different profile, be stale, or
+     * not exist at all, so this is stamped directly alongside
+     * cache.response rather than re-derived from disk at read time.
+     */
+    cursorSelector?: string | null;
+    resolvedPath?: string | null;
 }
 
 const CACHE_TTL_MS = 60_000;
@@ -652,6 +665,8 @@ async function applyInMemoryCache(
                 cache.expiresAt = Date.now() + CACHE_TTL_MS;
                 cache.response = merged;
                 cache.liveDiscoveredFamilyBases = mergedFamilyBases;
+                cache.cursorSelector = current.cursorSelector ?? null;
+                cache.resolvedPath = current.resolvedPath ?? null;
                 writeSharedCursorModelsCache(merged, {
                     preserveCapture: true,
                     expectedCapturedAt: current.capturedAt,
@@ -675,6 +690,8 @@ async function applyInMemoryCache(
         cache.expiresAt = Date.now() + CACHE_TTL_MS;
         cache.response = enriched;
         cache.liveDiscoveredFamilyBases = liveDiscoveredBases;
+        cache.cursorSelector = expectedIdentity?.cursorSelector ?? null;
+        cache.resolvedPath = expectedIdentity?.resolvedPath ?? null;
         writeSharedCursorModelsCache(
             enriched,
             persist === 'enrichment'
@@ -703,19 +720,33 @@ function rememberInMemoryCacheEnvelope(
     // The write just above is best-effort and can silently no-op (a CAS
     // mismatch, an interloper winning the race, the preserveCapture
     // vacuous-pass guard) -- a fresh disk read right after is NOT proof
-    // THIS write is what landed. Stamping cache.capturedAt/cache.revision
-    // from an envelope that actually belongs to a DIFFERENT install (same
-    // profile, different identity) would make inMemoryCacheMatchesEnvelope
-    // (the sole reader of these two fields) treat that interloper's
-    // envelope as "already in sync" on a later request, serving cache.response
-    // (THIS cycle's own, now-stale data) under the interloper's metadata.
-    // UNTESTED: reaching the mismatch branch requires a second installation
-    // to win a write race at the exact moment of THIS write's own rename --
-    // not reliably reproducible without either a flaky test or exporting
-    // internals purely for inspection. Accepted without a dedicated test
-    // because the failure direction is conservative: on mismatch this
-    // leaves cache.capturedAt/revision at their old values rather than
-    // guessing, which only costs an extra re-validation on the next read
+    // THIS write is what landed. On an IDENTITY mismatch (a different
+    // install's envelope), this guard declines entirely -- see below.
+    //
+    // But identity matching is not sufficient on its own: the SAME install
+    // can legitimately publish a newer catalog (same executable+profile)
+    // that wins the CAS race against THIS cycle's own rejected enrichment
+    // write. The envelope read here then reflects that winning publication
+    // (right revision/capturedAt), while `cache.response` still holds this
+    // cycle's own stale attempt -- stamping only capturedAt/revision/
+    // liveDiscoveredFamilyBases from `envelope` without ALSO adopting
+    // envelope.response would leave cache.response and cache.revision
+    // permanently out of sync: inMemoryCacheMatchesEnvelope only compares
+    // wire ids + currentModelId, so two publications that happen to share
+    // both (e.g. same models, only `parameterized` differs) would read as
+    // "already in sync" forever after, serving the stale response under the
+    // winning publication's own metadata on every later warm request.
+    // Adopting envelope.response here is safe even when THIS write DID
+    // land (envelope.response is then identical to what was just set).
+    //
+    // UNTESTED (the identity-MISMATCH branch only): reaching that specific
+    // branch requires a second installation to win a write race at the
+    // exact moment of THIS write's own rename -- not reliably reproducible
+    // without either a flaky test or exporting internals purely for
+    // inspection. Accepted without a dedicated test because its failure
+    // direction is conservative: on mismatch this leaves cache.capturedAt/
+    // revision/response at their old values rather than guessing, which
+    // only costs an extra re-validation on the next read
     // (inMemoryCacheMatchesEnvelope sees a stale revision and returns
     // false). A guard whose failure mode were "silently trust the
     // interloper" would need one; this one's failure mode is "do more
@@ -738,6 +769,9 @@ function rememberInMemoryCacheEnvelope(
     cache.capturedAt = envelope.capturedAt;
     cache.revision = envelope.revision;
     cache.liveDiscoveredFamilyBases = envelope.liveDiscoveredFamilyBases;
+    cache.response = envelope.response;
+    cache.cursorSelector = envelope.cursorSelector ?? null;
+    cache.resolvedPath = envelope.resolvedPath ?? null;
 }
 
 function inMemoryCacheMatchesEnvelope(
@@ -900,6 +934,21 @@ function sharedEnvelopeMatchesProfile(
     );
 }
 
+/**
+ * Whether a warm CacheEntry's own stamped selector/resolvedPath still match
+ * ambient identity right now. Used instead of re-deriving the answer from
+ * the shared disk envelope (sharedEnvelopeMatchesProfile): a warm in-memory
+ * entry can still be correct after an opaque wrapper swap even when no
+ * process has re-written the disk envelope yet, and -- the gap this closes
+ * -- can also be WRONG while the disk envelope happens to belong to a
+ * different profile or doesn't exist, cases sharedEnvelopeMatchesProfile
+ * cannot speak to at all since it has no envelope to check.
+ */
+function cacheEntryMatchesAmbientIdentity(cache: CacheEntry): boolean {
+    return (cache.cursorSelector ?? null) === (currentCursorSelector() ?? null)
+        && resolvedPathsCompatible(cache.resolvedPath, currentResolvedCursorPath());
+}
+
 function snapshotResponse(acp: CursorModelsSnapshot): ListCursorModelsResponse {
     return {
         success: true,
@@ -963,7 +1012,18 @@ async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListC
     if (envelopeMatchesProfile && sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
-    if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
+    if (
+        cache.expiresAt > Date.now()
+        && (cache.response.availableModels?.length ?? 0) > 0
+        // This profile's own disk envelope may not match here (checked
+        // above) or may not exist at all -- neither says whether THIS
+        // entry is still good, so cache's own stamped selector+resolvedPath
+        // (see CacheEntry) are checked directly, same as the idle-path
+        // fallback in listCursorModels. Without this, a wrapper swap mid-
+        // TTL would keep serving the FIRST wrapper's warm rows here with no
+        // check at all.
+        && cacheEntryMatchesAmbientIdentity(cache)
+    ) {
         const cachedSkus = mergeCliModelSkus(
             cache.response.cliModelSkus ?? [],
             envelopeMatchesProfile ? (sharedEnvelope?.response.cliModelSkus ?? []) : []
@@ -1013,15 +1073,16 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         // cache.response was populated under whatever identity was ambient
         // at THAT time, not necessarily the one ambient now -- with the
         // executable unverifiable on both occasions, neither capture can be
-        // fingerprinted, so (same shape as the disk-envelope check right
-        // below) profile+selector+resolvedPath are the only evidence left
-        // that the install has not changed since. sharedEnvelope is the one
-        // durable record of what identity this profile's catalog was last
-        // confirmed under; without this, two different opaque installs
-        // sharing a profile could swap and this fast path would keep
-        // serving the first one's now-stale in-memory catalog.
-        && sharedEnvelope
-        && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
+        // fingerprinted, so cache's own stamped selector+resolvedPath (see
+        // CacheEntry) are the only evidence left that the install has not
+        // changed since. Checked against cache's own stamp, not the shared
+        // disk envelope: the disk envelope can belong to a different
+        // profile, be stale, or not exist at all, none of which say
+        // anything about whether THIS entry is still good. Without this,
+        // two different opaque installs sharing a profile could swap and
+        // this fast path would keep serving the first one's now-stale
+        // in-memory catalog.
+        && cacheEntryMatchesAmbientIdentity(cache)
     ) {
         return cache.response;
     }
@@ -1043,6 +1104,8 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         cache.capturedAt = sharedEnvelope.capturedAt;
         cache.revision = sharedEnvelope.revision;
         cache.liveDiscoveredFamilyBases = sharedEnvelope.liveDiscoveredFamilyBases;
+        cache.cursorSelector = sharedEnvelope.cursorSelector ?? null;
+        cache.resolvedPath = sharedEnvelope.resolvedPath ?? null;
         return sharedEnvelope.response;
     }
 
@@ -1080,7 +1143,13 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             // handoff can recapture the process-wide origin while the probe
             // is still finishing.
             const capture = snapshotLiveCatalogCapture({ cwd: invokedCwd });
-            const acpResponse = await runCursorAcpModelProbe();
+            // Without this, the ACP probe resolves its own profile from
+            // ambient getInvokedCwd() while `capture` above (and the CLI
+            // enrichment that follows) is pinned to invokedCwd -- an RPC
+            // handler supplying a working directory different from this
+            // process's own invoked cwd would then have its ACP wire
+            // catalog published under the WRONG profile.
+            const acpResponse = await runCursorAcpModelProbe(invokedCwd);
             if (cursorProbeResponseHasWireCatalog(acpResponse)) {
                 // `return promise` lets `finally` clear inflight while SKU
                 // enrichment is still running, so a second picker can recapture.
