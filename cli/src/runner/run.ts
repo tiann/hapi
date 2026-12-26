@@ -1869,6 +1869,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const fileState: RunnerLocallyPersistedState = {
       sharedCodexRuntime: true,
       pid: process.pid,
+      processStartMarker: getProcessStartMarker(process.pid) ?? undefined,
       httpPort: controlPort,
       startTime: new Date().toLocaleString(),
       startedWithCliVersion: packageJson.version,

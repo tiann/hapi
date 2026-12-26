@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
 import { readFileSync, readlinkSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { posix } from 'node:path';
 import { monotonicTimeMs } from '@/utils/time';
 import { stopWindowsProcessTree, type WindowsStopReport } from './windowsProcessStop';
 import { windowsSystemTool } from './windowsSystemTools';
@@ -261,14 +261,14 @@ export function resolveProcessHapiHome(
   const rawHapiHome = env.HAPI_HOME;
   if (rawHapiHome) {
     if (/^~(?=[\\/]|$)/.test(rawHapiHome)) {
-      if (!targetHome || !isAbsolute(targetHome)) return null;
-      return resolve(rawHapiHome.replace(/^~/, targetHome));
+      if (!targetHome || !posix.isAbsolute(targetHome)) return null;
+      return posix.resolve(rawHapiHome.replace(/^~/, targetHome));
     }
-    if (isAbsolute(rawHapiHome)) return resolve(rawHapiHome);
-    return cwd ? resolve(cwd, rawHapiHome) : null;
+    if (posix.isAbsolute(rawHapiHome)) return posix.resolve(rawHapiHome);
+    return cwd ? posix.resolve(cwd, rawHapiHome) : null;
   }
-  if (!targetHome || !isAbsolute(targetHome)) return null;
-  return resolve(join(targetHome, '.hapi'));
+  if (!targetHome || !posix.isAbsolute(targetHome)) return null;
+  return posix.resolve(posix.join(targetHome, '.hapi'));
 }
 
 /** Linux-only /proc lookup; other platforms return null so callers fail closed. */

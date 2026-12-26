@@ -21,7 +21,7 @@ Control Flow:
    - Version check: `isRunnerRunningCurrentlyInstalledHappyVersion()` compares CLI binary mtime
    - If version mismatch: calls `stopRunner()` to kill old runner before proceeding
    - If same version running: exits with "Runner already running"
-   - Lock acquisition: `acquireRunnerLock()` creates exclusive lock file to prevent multiple runners
+   - Lock acquisition: `acquireRunnerLock()` creates exclusive lock file to prevent multiple runners. A lock or state file left by a crash is replaced once its PID is dead or belongs to another process or `HAPI_HOME`; if ownership cannot be verified, startup leaves the recorded process and lock alone
    - Direct-connect setup: `authAndSetupMachineIfNeeded()` ensures `CLI_API_TOKEN` is set and `machineId` exists
    - HTTP server: starts Fastify on random port for local CLI control (list, stop, spawn)
    - State persistence: writes PID, version, HTTP port, mtime to runner.state.json

@@ -7,10 +7,10 @@
 import { FileHandle } from 'node:fs/promises'
 import { readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
-import { resolve as resolvePath } from 'node:path'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { configuration } from '@/configuration'
-import { getHapiRunnerProcessIdentity, getProcessHapiHome, getProcessStartMarker } from '@/utils/process';
+import { classifyRunnerOwnership, type RunnerOwnerRecord } from '@/runner/runnerOwnership'
+import { getProcessStartMarker } from '@/utils/process';
 
 interface Settings {
   // This ID is used as the actual database ID on the server
@@ -36,6 +36,8 @@ const defaultSettings: Settings = {}
 export interface RunnerLocallyPersistedState {
   sharedCodexRuntime?: boolean;
   pid: number;
+  /** See RunnerOwnerRecord: tells this runner apart from a later process with the same PID. */
+  processStartMarker?: string;
   httpPort: number;
   startTime: string;
   startedWithCliVersion: string;
@@ -186,147 +188,63 @@ export function writeRunnerState(state: RunnerLocallyPersistedState): void {
 }
 
 /**
- * Clean up runner state file and lock file
+ * Clean up runner state file. The lock is left alone: a new runner may already
+ * hold it without having written its state yet.
  */
 export async function clearRunnerState(): Promise<void> {
   if (existsSync(configuration.runnerStateFile)) {
     await unlink(configuration.runnerStateFile);
   }
-  // Also clean up lock file if it exists (for stale cleanup)
-  if (existsSync(configuration.runnerLockFile)) {
-    try {
-      await unlink(configuration.runnerLockFile);
-    } catch {
-      // Lock file might be held by running runner, ignore error
-    }
-  }
 }
 
-interface LegacyRunnerLock {
-  format: 'legacy'
-  pid: number
-  raw: string
-}
-
-interface MetadataRunnerLock {
-  format: 'metadata'
-  pid: number
-  startMarker?: string
-  hapiHome?: string
-  raw: string
-}
-
-interface UnknownRunnerLock {
-  format: 'unknown'
-  raw: string
-}
-
-type ParsedRunnerLock = LegacyRunnerLock | MetadataRunnerLock | UnknownRunnerLock
-type LockHolderStatus = 'same-home-runner' | 'stale' | 'unknown'
-
-function parseRunnerLock(raw: string): ParsedRunnerLock {
-  const trimmed = raw.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const pid = Number(trimmed);
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      return { format: 'legacy', pid, raw };
-    }
-  }
+/** Returns null for a lock without an owner, e.g. one truncated by a power loss. */
+function parseRunnerLock(raw: string): RunnerOwnerRecord | null {
   try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const value = parsed as Record<string, unknown>;
-      if (
-        value.version === 1
-        && typeof value.pid === 'number'
-        && Number.isSafeInteger(value.pid)
-        && value.pid > 0
-      ) {
-        return {
-          format: 'metadata',
-          pid: value.pid,
-          startMarker: typeof value.startMarker === 'string' && value.startMarker.length > 0
-            ? value.startMarker
-            : undefined,
-          hapiHome: typeof value.hapiHome === 'string' && value.hapiHome.length > 0
-            ? value.hapiHome
-            : undefined,
-          raw,
-        };
-      }
+    const parsed: unknown = JSON.parse(raw);
+    // Runners before the JSON format wrote only their PID.
+    const record = typeof parsed === 'number' ? { pid: parsed } : parsed as Partial<RunnerOwnerRecord> | null;
+    if (!record || typeof record.pid !== 'number' || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+      return null;
     }
+    return {
+      pid: record.pid,
+      processStartMarker: typeof record.processStartMarker === 'string' ? record.processStartMarker : undefined,
+    };
   } catch {
-    // Fall through to unknown.
+    return null;
   }
-  return { format: 'unknown', raw };
 }
 
-function serializeRunnerLock(): string {
-  const metadata: Record<string, unknown> = {
-    version: 1,
-    pid: process.pid,
-    hapiHome: resolvePath(configuration.happyHomeDir),
-  };
-  const startMarker = getProcessStartMarker(process.pid);
-  if (startMarker) {
-    metadata.startMarker = startMarker;
-  }
-  return JSON.stringify(metadata);
-}
-
-function normalizeHapiHomeDir(homeDir: string): string {
-  const normalized = resolvePath(homeDir);
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
-function isSameHapiHome(candidate: string | undefined, expected: string): boolean {
-  if (!candidate) return false;
-  return normalizeHapiHomeDir(candidate) === normalizeHapiHomeDir(expected);
-}
-
-function classifyLockHolder(lock: ParsedRunnerLock, expectedHome: string): LockHolderStatus {
-  if (lock.format === 'unknown') {
-    return 'unknown';
-  }
-
-  // A start-marker mismatch proves the PID was reused by a different process
-  // generation. A failed probe is not proof, so keep checking identity.
-  if (lock.format === 'metadata' && lock.startMarker) {
-    const currentMarker = getProcessStartMarker(lock.pid);
-    if (currentMarker !== null && currentMarker !== lock.startMarker) {
-      return 'stale';
-    }
-  }
-
-  const identity = getHapiRunnerProcessIdentity(lock.pid);
-  if (identity === 'dead' || identity === 'foreign') {
-    return 'stale';
-  }
-  if (identity === 'unknown') {
-    return 'unknown';
-  }
-
-  if (lock.format === 'metadata' && lock.hapiHome) {
-    return isSameHapiHome(lock.hapiHome, expectedHome) ? 'same-home-runner' : 'stale';
-  }
-
-  const holderHome = getProcessHapiHome(lock.pid);
-  if (holderHome === null) {
-    return 'unknown';
-  }
-  return isSameHapiHome(holderHome, expectedHome) ? 'same-home-runner' : 'stale';
-}
-
-function removeLockIfUnchanged(lockFile: string, expectedRaw: string): boolean {
+function readRunnerLock(): string | null {
   try {
-    if (readFileSync(lockFile, 'utf-8') !== expectedRaw) {
-      return false;
-    }
-    unlinkSync(lockFile);
-    return true;
+    return readFileSync(configuration.runnerLockFile, 'utf-8');
   } catch (error: any) {
-    return error?.code === 'ENOENT';
+    if (error.code === 'ENOENT') return null;
+    throw error;
   }
+}
+
+/**
+ * Create the lock, replacing `staleLock` if it is still the file's content.
+ * Every lock creation and removal runs under the same cross-process guard, so
+ * the content cannot change between the comparison and the replacement.
+ */
+async function createRunnerLock(content: string, staleLock: string | null): Promise<FileHandle | null> {
+  return withSettingsFileLock(configuration.runnerLockFile, async () => {
+    const currentLock = readRunnerLock();
+    if (currentLock !== staleLock) return null;
+    if (currentLock !== null) unlinkSync(configuration.runnerLockFile);
+
+    const fileHandle = await open(configuration.runnerLockFile, 'wx');
+    try {
+      await fileHandle.writeFile(content);
+      return fileHandle;
+    } catch (error) {
+      await fileHandle.close().catch(() => {});
+      unlinkSync(configuration.runnerLockFile);
+      throw error;
+    }
+  });
 }
 
 /**
@@ -338,50 +256,34 @@ export async function acquireRunnerLock(
   maxAttempts: number = 5,
   delayIncrementMs: number = 200
 ): Promise<FileHandle | null> {
+  const ownRecord: RunnerOwnerRecord = {
+    pid: process.pid,
+    processStartMarker: getProcessStartMarker(process.pid) ?? undefined,
+  };
+  const content = JSON.stringify(ownRecord);
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      // 'wx' ensures we only create if it doesn't exist (atomic lock acquisition)
-      const fileHandle = await open(configuration.runnerLockFile, 'wx');
-      try {
-        await fileHandle.writeFile(serializeRunnerLock());
-        return fileHandle;
-      } catch (writeError) {
-        await fileHandle.close().catch(() => {});
-        try {
-          unlinkSync(configuration.runnerLockFile);
-        } catch {
-          // Ignore cleanup failure and surface the write error.
-        }
-        throw writeError;
+      // Classify outside the guard: process probes can outlast its lease.
+      const existingLock = readRunnerLock();
+      const existingOwner = existingLock === null ? null : parseRunnerLock(existingLock);
+      if (existingOwner === null || classifyRunnerOwnership(existingOwner) === 'stale') {
+        const fileHandle = await createRunnerLock(content, existingLock);
+        if (fileHandle) return fileHandle;
       }
-    } catch (error: any) {
-      if (error.code === 'EEXIST') {
-        try {
-          const raw = readFileSync(configuration.runnerLockFile, 'utf-8');
-          const lock = parseRunnerLock(raw);
-          if (classifyLockHolder(lock, configuration.happyHomeDir) === 'stale') {
-            if (removeLockIfUnchanged(configuration.runnerLockFile, raw)) {
-              continue; // Retry acquisition
-            }
-          }
-        } catch {
-          // Lock content could not be read while another process holds or
-          // replaces it. Treat as held so a concurrent starter is never doubled.
-        }
-      }
+    } catch {
+      // The lock or its guard is unavailable. Retry, and never assume ownership.
+    }
 
-      if (attempt === maxAttempts) {
-        return null;
-      }
-      const delayMs = attempt * delayIncrementMs;
-      await new Promise(resolve => setTimeout(resolve, delayMs));
+    if (attempt < maxAttempts) {
+      await new Promise(resolve => setTimeout(resolve, attempt * delayIncrementMs));
     }
   }
   return null;
 }
 
 /**
- * Release runner lock by closing handle and deleting lock file
+ * Release runner lock by closing handle and deleting the lock file if it is still ours
  */
 export async function releaseRunnerLock(lockHandle: FileHandle): Promise<void> {
   try {
@@ -389,8 +291,11 @@ export async function releaseRunnerLock(lockHandle: FileHandle): Promise<void> {
   } catch { }
 
   try {
-    if (existsSync(configuration.runnerLockFile)) {
-      unlinkSync(configuration.runnerLockFile);
-    }
+    await withSettingsFileLock(configuration.runnerLockFile, async () => {
+      const currentLock = readRunnerLock();
+      if (currentLock !== null && parseRunnerLock(currentLock)?.pid === process.pid) {
+        unlinkSync(configuration.runnerLockFile);
+      }
+    });
   } catch { }
 }

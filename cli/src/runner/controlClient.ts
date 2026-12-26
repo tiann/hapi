@@ -10,9 +10,10 @@ import packageJson from '../../package.json';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isBunCompiled, projectPath } from '@/projectPath';
-import { isProcessAlive, getHapiRunnerProcessIdentity, killProcess } from '@/utils/process';
+import { isProcessAlive, killProcess } from '@/utils/process';
 import { configuration } from '@/configuration';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders, isRunnerStateCompatibleWithIdentity } from './runnerIdentity';
+import { classifyRunnerOwnership } from './runnerOwnership';
 
 export function getInstalledCliMtimeMs(): number | undefined {
   if (isBunCompiled()) {
@@ -145,21 +146,22 @@ export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolea
     return false;
   }
 
-  // Verify PID is alive AND belongs to hapi (not a reused PID from another process)
-  const identity = getHapiRunnerProcessIdentity(state.pid);
-  if (identity === 'runner') {
+  // Verify the PID is still this HAPI_HOME's runner. It may have been reused by
+  // an unrelated process or by the runner of another HAPI_HOME.
+  const ownership = classifyRunnerOwnership(state);
+  if (ownership === 'owner') {
     return true;
   }
 
-  if (identity === 'unknown') {
-    // The pid is alive but unidentifiable. Reporting it as the runner would let
-    // callers signal a process that may not be ours, and clearing the state would
-    // drop the lock that keeps a second runner from starting. Do neither.
-    logger.debug('[RUNNER RUN] Runner PID could not be identified, leaving state untouched');
+  if (ownership === 'unknown') {
+    // The pid is alive but may not be ours. Reporting it as the runner would let
+    // callers signal it, and clearing the state would lose track of a runner that
+    // may be healthy. Do neither.
+    logger.debug('[RUNNER RUN] Runner ownership could not be verified, leaving state untouched');
     return false;
   }
 
-  logger.debug('[RUNNER RUN] Runner PID not running or not a hapi process, cleaning up state');
+  logger.debug('[RUNNER RUN] Recorded runner is gone or its PID was reused, cleaning up state');
   await cleanupRunnerState();
   return false;
 }
@@ -296,12 +298,12 @@ export async function stopRunner() {
     }
 
     // Every stop is a signal to the persisted pid and port, so gate the whole
-    // sequence on a confirmed identity. Callers derive their decision from a
-    // boolean, and a pid we cannot identify may belong to an unrelated process
-    // that reused it, whose port may have been reused as well.
-    const identity = getHapiRunnerProcessIdentity(state.pid);
-    if (identity !== 'runner') {
-      logger.debug(`Not stopping PID ${state.pid}: identity is ${identity}`);
+    // sequence on confirmed ownership. Callers derive their decision from a
+    // boolean, and the pid may have been reused by an unrelated process or by
+    // another HAPI_HOME's runner, whose port may have been reused as well.
+    const ownership = classifyRunnerOwnership(state);
+    if (ownership !== 'owner') {
+      logger.debug(`Not stopping PID ${state.pid}: ownership is ${ownership}`);
       return;
     }
 
