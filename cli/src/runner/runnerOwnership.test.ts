@@ -127,10 +127,9 @@ describe('isRunnerRecordStale', () => {
 })
 
 it.each([
-    [null, 'boot:100', '100', 'runner', 'owner'],
-    ['boot', ':100', '100', 'runner', 'owner'],
-    [null, ':100', '100', 'runner', 'owner'],
-    [null, ':100', '100', 'unknown', 'unknown'],
+    [null, 'boot:100', '100', 'runner', 'unknown'],
+    ['boot', ':100', '100', 'runner', 'unknown'],
+    [null, ':100', '100', 'runner', 'unknown'],
     [null, ':100', '100', 'foreign', 'stale'],
     [null, 'boot:100', '200', 'runner', 'stale'],
     ['boot', 'other-boot:100', '100', 'runner', 'stale'],

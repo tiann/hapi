@@ -234,21 +234,22 @@ function readWmicCommandLine(stdout: string): string | null {
 }
 
 /**
- * `unknown` means the process is alive but its command line could not be read.
+ * `unknown` means the process may be alive but could not be identified.
  * Callers must not signal or clean up on that answer: the pid may belong to an
  * unrelated process that reused it, and it may equally be a healthy runner.
  */
 export type RunnerProcessIdentity = 'runner' | 'foreign' | 'unknown' | 'dead';
 
 export function getHapiRunnerProcessIdentity(pid: number): RunnerProcessIdentity {
-  if (!isProcessAlive(pid)) {
+  // An inconclusive liveness probe is not proof of exit.
+  if (probeProcessLiveness(pid) === 'exited') {
     return 'dead';
   }
   const commandLine = isWindows()
     ? getWindowsProcessCommandLine(pid)
     : getPosixProcessCommandLine(pid);
   if (commandLine === null) {
-    return isProcessAlive(pid) ? 'unknown' : 'dead';
+    return probeProcessLiveness(pid) === 'exited' ? 'dead' : 'unknown';
   }
   return isRunnerCommand(commandLine) ? 'runner' : 'foreign';
 }

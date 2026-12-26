@@ -46,6 +46,8 @@ function unavailable(command: string) {
     }
 }
 
+const NO_TASKS = 'INFO: No tasks are running which match the specified criteria.'
+
 describe('preparation signal deadline on POSIX', () => {
     beforeEach(() => {
         setPlatform('linux')
@@ -167,6 +169,13 @@ describe('getHapiRunnerProcessIdentity on Windows', () => {
         expect(getHapiRunnerProcessIdentity(9124)).toBe('runner')
     })
 
+    it('reports unknown when no Windows probe gives an answer', () => {
+        spawnSyncMock.mockImplementation((cmd: string) => unavailable(cmd))
+        vi.spyOn(process, 'kill').mockImplementation(() => { throw new Error('unreliable on Windows') })
+
+        expect(getHapiRunnerProcessIdentity(9124)).toBe('unknown')
+    })
+
     it('recognizes a runner whose arguments are quoted', () => {
         spawnSyncMock.mockImplementation((cmd: string) => cmd === windowsSystemTool('powershell')
             ? completed('"C:\\Program Files\\hapi.exe" "runner" "start-sync"')
@@ -237,27 +246,15 @@ describe('getHapiRunnerProcessIdentity on Windows', () => {
     })
 
     it('reports dead when the pid exits while the probes run', () => {
-        vi.spyOn(process, 'kill')
-            .mockReturnValueOnce(true)
-            .mockImplementationOnce(() => {
-                throw new Error('ESRCH')
-            })
-        spawnSyncMock.mockImplementation((cmd: string) => {
-            if (cmd === windowsSystemTool('tasklist')) return unavailable(cmd)
-            return unavailable(cmd)
-        })
+        const taskList = [completed('hapi.exe 8328 Console 1 90,000 K'), completed(NO_TASKS)]
+        spawnSyncMock.mockImplementation((cmd: string) =>
+            cmd === windowsSystemTool('tasklist') ? taskList.shift() : unavailable(cmd))
 
         expect(getHapiRunnerProcessIdentity(8328)).toBe('dead')
     })
 
     it('reports dead without probing when the pid is already gone', () => {
-        vi.spyOn(process, 'kill').mockImplementation(() => {
-            throw new Error('ESRCH')
-        })
-        spawnSyncMock.mockImplementation((cmd: string) => {
-            if (cmd === windowsSystemTool('tasklist')) return unavailable(cmd)
-            return completed('')
-        })
+        spawnSyncMock.mockImplementation((cmd: string) => completed(cmd === windowsSystemTool('tasklist') ? NO_TASKS : ''))
 
         expect(getHapiRunnerProcessIdentity(8328)).toBe('dead')
         expect(spawnSyncMock.mock.calls.every((call) => call[0] === windowsSystemTool('tasklist'))).toBe(true)

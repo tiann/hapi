@@ -41,19 +41,18 @@ export function getOwnRunnerRecord(): RunnerOwnerRecord {
     return ownRecord
 }
 
-type GenerationMatch = 'same' | 'same-ticks' | 'different' | 'unknown'
-
-function compareGeneration(record: RunnerOwnerRecord, probeTimeoutMs?: number): GenerationMatch {
+function compareGeneration(record: RunnerOwnerRecord, probeTimeoutMs?: number): RunnerOwnership {
     const recorded = record.processGeneration
     const current = recorded ? getProcessGeneration(record.pid, probeTimeoutMs) : null
     if (!recorded || current === null) return 'unknown'
 
     // A sandbox, e.g. systemd ProcSubset=pid, can hide the boot ID from one or
-    // both sides. Different start ticks still prove a different process.
+    // both sides. Different start ticks still prove a different process, but
+    // equal ticks can recur after a reboot.
     const bootIdMissing = current.startsWith(':') || recorded.startsWith(':')
     const sameTicks = current.split(':').at(-1) === recorded.split(':').at(-1)
-    if (bootIdMissing && sameTicks) return 'same-ticks'
-    return current === recorded ? 'same' : 'different'
+    if (bootIdMissing && sameTicks) return 'unknown'
+    return current === recorded ? 'owner' : 'stale'
 }
 
 export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwnership {
@@ -61,13 +60,12 @@ export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwners
     // PID here was left behind by an earlier process (common in containers).
     if (record.pid === process.pid) return 'stale'
 
-    const generation = compareGeneration(record)
-    if (generation === 'same') return 'owner'
-    if (generation === 'different') return 'stale'
+    const ownership = compareGeneration(record)
+    if (ownership !== 'unknown') return ownership
 
+    // Only a process that cannot be a runner is conclusive now.
     const identity = getHapiRunnerProcessIdentity(record.pid)
-    if (identity === 'dead' || identity === 'foreign') return 'stale'
-    return identity === 'runner' && generation === 'same-ticks' ? 'owner' : 'unknown'
+    return identity === 'dead' || identity === 'foreign' ? 'stale' : 'unknown'
 }
 
 const QUICK_PROBE_BUDGET_MS = 3_000
@@ -79,8 +77,8 @@ const QUICK_PROBE_BUDGET_MS = 3_000
  */
 export function isRunnerRecordStale(record: RunnerOwnerRecord): boolean {
     const deadline = monotonicTimeMs() + QUICK_PROBE_BUDGET_MS
-    const generation = compareGeneration(record, QUICK_PROBE_BUDGET_MS)
-    if (generation !== 'unknown') return generation === 'different'
+    const ownership = compareGeneration(record, QUICK_PROBE_BUDGET_MS)
+    if (ownership !== 'unknown') return ownership === 'stale'
 
     const remainingMs = Math.floor(deadline - monotonicTimeMs())
     return remainingMs > 0 && probeProcessLiveness(record.pid, remainingMs) === 'exited'
