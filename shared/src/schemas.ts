@@ -237,6 +237,7 @@ export const MetadataSchema = z.object({
         workspace: z.enum(['current', 'worktree'])
     }).optional(),
     codexSessionId: z.string().optional(),
+    dclSessionId: z.string().optional(),
     // A bridge to an externally owned app-server, never an owned cold-resume target.
     codexRuntime: z.object({
         kind: z.literal('attached'),

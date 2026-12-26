@@ -60,6 +60,7 @@ public enum NativeIdDedup {
         "agy": "agySessionId",
         "claude": "claudeSessionId",
         "codex": "codexSessionId",
+        "dcl": "dclSessionId",
         "copilot": "copilotSessionId",
         "cursor": "cursorSessionId",
         "gemini": "geminiSessionId",
@@ -80,8 +81,7 @@ public enum NativeIdDedup {
     /// Only Gemini keeps one identity across machines.
     private static let unscopedFields: Set<String> = ["geminiSessionId"]
 
-    /// Codex declares the runtime binding that is part of its identity.
-    private static let runtimeBoundField = "codexSessionId"
+    private static let runtimeBoundFields: Set<String> = ["codexSessionId", "dclSessionId"]
 
     public static func isMachineScopedField(_ field: String) -> Bool {
         !unscopedFields.contains(field)
@@ -92,6 +92,7 @@ public enum NativeIdDedup {
         case "agySessionId": return metadata.agySessionId
         case "claudeSessionId": return metadata.claudeSessionId
         case "codexSessionId": return metadata.codexSessionId
+        case "dclSessionId": return metadata.dclSessionId
         case "copilotSessionId": return metadata.copilotSessionId
         case "cursorSessionId": return metadata.cursorSessionId
         case "geminiSessionId": return metadata.geminiSessionId
@@ -113,7 +114,7 @@ public enum NativeIdDedup {
         for field in fields {
             guard let value = value(of: metadata, field: field), !value.isEmpty else { continue }
             let machineId = isMachineScopedField(field) ? metadata.machineId.flatMap { $0.isEmpty ? nil : $0 } : nil
-            let bindingId = field == runtimeBoundField ? metadata.codexRuntime?.bindingId : nil
+            let bindingId = runtimeBoundFields.contains(field) ? metadata.codexRuntime?.bindingId : nil
             return NativeIdDedupIdentity(field: field, value: value, machineId: machineId, bindingId: bindingId)
         }
         return nil
