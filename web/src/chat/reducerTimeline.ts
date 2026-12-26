@@ -115,21 +115,25 @@ function attachRoundSegments(blocks: ChatBlock[], tailIndex: number, summary: Ro
     if (!segments) return
     const isUser = (block: ChatBlock) => block.kind === 'user-text' || (block.kind === 'cli-output' && block.source === 'user')
     const tail = blocks[tailIndex]
-    if (tail && tail.kind !== 'user-text' && tail.kind !== 'agent-event' && tail.roundSummary) {
+    const steerIndexOf = (steerLocalId: string | undefined) =>
+        steerLocalId ? blocks.findLastIndex(block => block.kind === 'user-text' && block.localId === steerLocalId) : -1
+    // The last segment belongs to the reply that follows the final steer; with
+    // no such reply the summary block is the last reply before the steer and
+    // keeps the whole-turn totals without a segment.
+    const lastSteerIndex = steerIndexOf(segments[segments.length - 1].steer_local_id)
+    if (tail && tailIndex > lastSteerIndex && tail.kind !== 'user-text' && tail.kind !== 'agent-event' && tail.roundSummary) {
         tail.roundSummary = { ...tail.roundSummary, segment: { ...segments[segments.length - 1], last: true } }
     }
     const models = Object.keys(summary.modelUsage)
     for (let segmentIndex = segments.length - 1; segmentIndex > 0; segmentIndex -= 1) {
-        const steerLocalId = segments[segmentIndex].steer_local_id
-        const steerIndex = steerLocalId
-            ? blocks.findLastIndex(block => block.kind === 'user-text' && block.localId === steerLocalId)
-            : -1
+        const steerIndex = steerIndexOf(segments[segmentIndex].steer_local_id)
         if (steerIndex === -1) return
         let firstIndex = -1
         for (let index = steerIndex - 1; index >= 0 && !isUser(blocks[index]); index -= 1) {
             if (blocks[index].kind !== 'agent-event') firstIndex = index
             else if (firstIndex !== -1) break
         }
+        if (firstIndex === tailIndex) continue
         const target = blocks[firstIndex]
         if (!target || target.kind === 'user-text' || target.kind === 'agent-event') continue
         target.roundSummary = {

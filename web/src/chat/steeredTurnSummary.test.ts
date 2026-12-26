@@ -106,6 +106,29 @@ describe('summary of a turn split by a steer', () => {
         ])
     })
 
+    it('keeps the whole-turn totals on the last reply when no reply follows the final steer', () => {
+        const turn = { turn_id: 'turn-1' }
+        const tokens = (outputTokens: number, at: number) => codexData({
+            type: 'token_count', flavor: 'codex', model: 'gpt', scope_role: 'parent', ...turn,
+            info: { last: { inputTokens: 100, outputTokens, cachedInputTokens: 50 }, total: { inputTokens: 100, outputTokens } }
+        }, at)
+        expect(footers([
+            user('go', 1_000), reply('one', 5_000, turn), tokens(30, 5_500), user('steer 1', 9_000),
+            reply('two', 13_000, turn), tokens(50, 13_500), user('steer 2', 17_000),
+            codexData({
+                type: 'turn_duration', flavor: 'codex', durationMs: 16_000, generationMs: 9_000, generationOutputTokens: 80, ...turn,
+                segments: [
+                    { duration_ms: 8_000, output_tokens: 30, generation_ms: 5_000, generation_output_tokens: 30 },
+                    { steer_local_id: 'steer 1', duration_ms: 4_000, output_tokens: 20, generation_ms: 3_000, generation_output_tokens: 20 },
+                    { steer_local_id: 'steer 2', duration_ms: 4_000 }
+                ]
+            }, 18_000)
+        ])).toEqual([
+            ['Model: gpt', 'Tokens: 130 (100 in · 30 out)', 'Cached input: 50%', 'Until steer: 8s · 30 out · 6.0 tok/s'],
+            ['Model: gpt', 'Tokens: 150 (100 in · 50 out)', 'Cached input: 50%', 'Round: 16s · 1 turn · 8.9 tok/s']
+        ])
+    })
+
     it('adds the segment to the per-request tokens Codex already shows', () => {
         const turn = { turn_id: 'turn-1' }
         const tokens = (outputTokens: number, at: number) => codexData({
