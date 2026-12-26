@@ -1,4 +1,4 @@
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdir, mkdtemp, chmod, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
 import { bootstrapSession, bootstrapExistingSession, isPreSharedCodexRow } from '@/agent/sessionFactory';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
+import { runGit } from '@/utils/git';
 import { getProcessStartMarker, killProcessByChildProcess } from '@/utils/process';
 import { logger } from '@/ui/logger';
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
@@ -20,10 +21,7 @@ export type RuntimeReady = { sessionId: string; runtime: CodexRuntimeRecord };
 type Reservation = { root: SharedCodexRoot; resumeId?: string };
 
 function gitInfo(cwd: string): { sha: string | null; branch: string | null; originUrl: string | null } {
-    const git = (...args: string[]) => {
-        try { return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; }
-        catch { return null; }
-    };
+    const git = (...args: string[]) => runGit(args, cwd, 3_000);
     let originUrl = git('remote', 'get-url', 'origin');
     if (originUrl && /^https?:/.test(originUrl)) {
         try { const url = new URL(originUrl); url.username = ''; url.password = ''; url.search = ''; url.hash = ''; originUrl = url.toString(); }
