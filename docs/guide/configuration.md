@@ -179,7 +179,9 @@ itself. That is not always the same as having no tools:
 - `agy` runs as an agent that declares no tools. It has no switch to turn off
   your `hooks.json`, so your own hooks still run and can see the prompt; the
   search box says so before you submit. It
-  saves every conversation, so HAPI deletes the one a search creates.
+  saves every conversation, so HAPI tries to delete the one a search creates.
+  If that fails or takes over 10 seconds, the conversation stays on that
+  machine, including the history excerpts it was sent.
 
 A `codex` or `agy` version that does not accept these settings fails the search
 instead of running with more access.
