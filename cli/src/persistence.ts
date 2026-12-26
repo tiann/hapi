@@ -7,9 +7,10 @@
 import { FileHandle } from 'node:fs/promises'
 import { readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
+import { resolve as resolvePath } from 'node:path'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { configuration } from '@/configuration'
-import { isProcessAlive } from '@/utils/process';
+import { getHapiRunnerProcessIdentity, getProcessHapiHome, getProcessStartMarker } from '@/utils/process';
 
 interface Settings {
   // This ID is used as the actual database ID on the server
@@ -201,6 +202,133 @@ export async function clearRunnerState(): Promise<void> {
   }
 }
 
+interface LegacyRunnerLock {
+  format: 'legacy'
+  pid: number
+  raw: string
+}
+
+interface MetadataRunnerLock {
+  format: 'metadata'
+  pid: number
+  startMarker?: string
+  hapiHome?: string
+  raw: string
+}
+
+interface UnknownRunnerLock {
+  format: 'unknown'
+  raw: string
+}
+
+type ParsedRunnerLock = LegacyRunnerLock | MetadataRunnerLock | UnknownRunnerLock
+type LockHolderStatus = 'same-home-runner' | 'stale' | 'unknown'
+
+function parseRunnerLock(raw: string): ParsedRunnerLock {
+  const trimmed = raw.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const pid = Number(trimmed);
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      return { format: 'legacy', pid, raw };
+    }
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const value = parsed as Record<string, unknown>;
+      if (
+        value.version === 1
+        && typeof value.pid === 'number'
+        && Number.isSafeInteger(value.pid)
+        && value.pid > 0
+      ) {
+        return {
+          format: 'metadata',
+          pid: value.pid,
+          startMarker: typeof value.startMarker === 'string' && value.startMarker.length > 0
+            ? value.startMarker
+            : undefined,
+          hapiHome: typeof value.hapiHome === 'string' && value.hapiHome.length > 0
+            ? value.hapiHome
+            : undefined,
+          raw,
+        };
+      }
+    }
+  } catch {
+    // Fall through to unknown.
+  }
+  return { format: 'unknown', raw };
+}
+
+function serializeRunnerLock(): string {
+  const metadata: Record<string, unknown> = {
+    version: 1,
+    pid: process.pid,
+    hapiHome: resolvePath(configuration.happyHomeDir),
+  };
+  const startMarker = getProcessStartMarker(process.pid);
+  if (startMarker) {
+    metadata.startMarker = startMarker;
+  }
+  return JSON.stringify(metadata);
+}
+
+function normalizeHapiHomeDir(homeDir: string): string {
+  const normalized = resolvePath(homeDir);
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function isSameHapiHome(candidate: string | undefined, expected: string): boolean {
+  if (!candidate) return false;
+  return normalizeHapiHomeDir(candidate) === normalizeHapiHomeDir(expected);
+}
+
+function classifyLockHolder(lock: ParsedRunnerLock, expectedHome: string): LockHolderStatus {
+  if (lock.format === 'unknown') {
+    return 'unknown';
+  }
+
+  // A start-marker mismatch proves the PID was reused by a different process
+  // generation. A failed probe is not proof, so keep checking identity.
+  if (lock.format === 'metadata' && lock.startMarker) {
+    const currentMarker = getProcessStartMarker(lock.pid);
+    if (currentMarker !== null && currentMarker !== lock.startMarker) {
+      return 'stale';
+    }
+  }
+
+  const identity = getHapiRunnerProcessIdentity(lock.pid);
+  if (identity === 'dead' || identity === 'foreign') {
+    return 'stale';
+  }
+  if (identity === 'unknown') {
+    return 'unknown';
+  }
+
+  if (lock.format === 'metadata' && lock.hapiHome) {
+    return isSameHapiHome(lock.hapiHome, expectedHome) ? 'same-home-runner' : 'stale';
+  }
+
+  const holderHome = getProcessHapiHome(lock.pid);
+  if (holderHome === null) {
+    return 'unknown';
+  }
+  return isSameHapiHome(holderHome, expectedHome) ? 'same-home-runner' : 'stale';
+}
+
+function removeLockIfUnchanged(lockFile: string, expectedRaw: string): boolean {
+  try {
+    if (readFileSync(lockFile, 'utf-8') !== expectedRaw) {
+      return false;
+    }
+    unlinkSync(lockFile);
+    return true;
+  } catch (error: any) {
+    return error?.code === 'ENOENT';
+  }
+}
+
 /**
  * Acquire an exclusive lock file for the runner.
  * The lock file proves the runner is running and prevents multiple instances.
@@ -214,23 +342,31 @@ export async function acquireRunnerLock(
     try {
       // 'wx' ensures we only create if it doesn't exist (atomic lock acquisition)
       const fileHandle = await open(configuration.runnerLockFile, 'wx');
-      // Write PID to lock file for debugging
-      await fileHandle.writeFile(String(process.pid));
-      return fileHandle;
+      try {
+        await fileHandle.writeFile(serializeRunnerLock());
+        return fileHandle;
+      } catch (writeError) {
+        await fileHandle.close().catch(() => {});
+        try {
+          unlinkSync(configuration.runnerLockFile);
+        } catch {
+          // Ignore cleanup failure and surface the write error.
+        }
+        throw writeError;
+      }
     } catch (error: any) {
       if (error.code === 'EEXIST') {
-        // Lock file exists, check if process is still running
         try {
-          const lockPid = readFileSync(configuration.runnerLockFile, 'utf-8').trim();
-          if (lockPid && !isNaN(Number(lockPid))) {
-            if (!isProcessAlive(Number(lockPid))) {
-              // Process doesn't exist, remove stale lock
-              unlinkSync(configuration.runnerLockFile);
+          const raw = readFileSync(configuration.runnerLockFile, 'utf-8');
+          const lock = parseRunnerLock(raw);
+          if (classifyLockHolder(lock, configuration.happyHomeDir) === 'stale') {
+            if (removeLockIfUnchanged(configuration.runnerLockFile, raw)) {
               continue; // Retry acquisition
             }
           }
         } catch {
-          // Can't read lock file, might be corrupted
+          // Lock content could not be read while another process holds or
+          // replaces it. Treat as held so a concurrent starter is never doubled.
         }
       }
 

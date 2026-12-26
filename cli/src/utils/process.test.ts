@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
+import { getHapiRunnerProcessIdentity, getProcessHapiHome, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness, resolveProcessHapiHome } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -688,5 +688,38 @@ describe('probeProcessLiveness', () => {
         throwingKill()
         expect(probeProcessLiveness(4242)).toBe('exited')
         expect(spawnSyncMock).not.toHaveBeenCalled()
+    })
+})
+
+
+describe('resolveProcessHapiHome', () => {
+    it('uses HAPI_HOME and falls back to HOME/.hapi', () => {
+        expect(resolveProcessHapiHome({ HOME: '/home/example', HAPI_HOME: '/srv/hapi' }, '/tmp')).toBe('/srv/hapi')
+        expect(resolveProcessHapiHome({ HOME: '/home/example' }, '/tmp')).toBe('/home/example/.hapi')
+    })
+
+    it('expands ~ using the target HOME and resolves relative paths against cwd', () => {
+        expect(resolveProcessHapiHome({ HOME: '/home/example', HAPI_HOME: '~/custom' }, '/tmp')).toBe('/home/example/custom')
+        expect(resolveProcessHapiHome({ HOME: '/home/example', HAPI_HOME: 'relative-home' }, '/srv/app')).toBe('/srv/app/relative-home')
+    })
+
+    it('returns null when the home cannot be resolved', () => {
+        expect(resolveProcessHapiHome({ HAPI_HOME: 'relative-home' }, null)).toBeNull()
+        expect(resolveProcessHapiHome({ HAPI_HOME: '~/custom' }, '/tmp')).toBeNull()
+    })
+})
+
+describe('getProcessHapiHome', () => {
+    afterEach(() => {
+        if (originalPlatformDescriptor) {
+            Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+        }
+    })
+
+    it('returns null on non-Linux platforms so callers fail closed', () => {
+        setPlatform('darwin')
+        expect(getProcessHapiHome(process.pid)).toBeNull()
+        setPlatform('win32')
+        expect(getProcessHapiHome(process.pid)).toBeNull()
     })
 })
