@@ -1622,6 +1622,9 @@ export function createSessionsRoutes(
             if (flavor === 'codex') {
                 return c.json({ error: 'Model selection can only be changed for remote Codex sessions' }, 409)
             }
+            if (flavor === 'dcl') {
+                return c.json({ error: 'Model selection can only be changed for remote DeepSeek Code sessions' }, 409)
+            }
             if (flavor === 'cursor') {
                 return c.json({ error: 'Model selection can only be changed for remote Cursor sessions' }, 409)
             }
@@ -1674,7 +1677,7 @@ export function createSessionsRoutes(
 
         const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
         if (!usesModelReasoningEffort(flavor)) {
-            return c.json({ error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }, 400)
+            return c.json({ error: 'Model reasoning effort is not supported for this session' }, 400)
         }
         if (sessionResult.session.agentState?.controlledByUser === true && !sessionResult.session.metadata?.capabilities?.concurrentClients) {
             return c.json({ error: 'Model reasoning effort can only be changed for remote sessions' }, 409)
@@ -2587,7 +2590,7 @@ export function createSessionsRoutes(
         }
     })
 
-    app.get('/sessions/:id/codex-models', async (c) => {
+    app.on('GET', ['/sessions/:id/codex-models', '/sessions/:id/dcl-models'], async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {
             return engine
@@ -2598,11 +2601,12 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-        if (flavor !== 'codex') {
+        const flavor = c.req.path.endsWith('/dcl-models') ? 'dcl' : 'codex'
+        const label = flavor === 'dcl' ? 'DeepSeek Code' : 'Codex'
+        if (sessionResult.session.metadata?.flavor !== flavor) {
             return c.json({
                 success: false,
-                error: 'Codex models are only available for Codex sessions'
+                error: `${label} models are only available for ${label} sessions`
             }, 400)
         }
 
@@ -2619,7 +2623,7 @@ export function createSessionsRoutes(
             }
             return c.json({
                 success: false,
-                error: error instanceof Error ? error.message : 'Failed to list Codex models'
+                error: error instanceof Error ? error.message : `Failed to list ${label} models`
             }, 500)
         }
     })

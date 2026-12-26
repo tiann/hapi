@@ -286,6 +286,9 @@ export function createMachinesRoutes(
             }, 400)
         }
 
+        if (effectiveAgent === 'dcl' && (parsed.data.serviceTier !== undefined || parsed.data.collaborationMode !== undefined)) {
+            return c.json({ error: 'DeepSeek Code does not support service tier or collaboration mode' }, 400)
+        }
         const resolved = resolvePeerSpawnConfig({
             ...(parsed.data.agent !== undefined ? { agent: parsed.data.agent } : {}),
             ...(parsed.data.permissionMode !== undefined ? { permissionMode: parsed.data.permissionMode } : {}),
@@ -578,7 +581,7 @@ export function createMachinesRoutes(
         }
     })
 
-    app.get('/machines/:id/codex-models', async (c) => {
+    app.on('GET', ['/machines/:id/codex-models', '/machines/:id/dcl-models'], async (c) => {
         const engine = getSyncEngine()
         if (!engine) {
             return c.json({ success: false, error: 'Not connected' }, 503)
@@ -591,7 +594,9 @@ export function createMachinesRoutes(
         }
 
         try {
-            const result = await engine.listCodexModelsForMachine(machineId)
+            const result = c.req.path.endsWith('/dcl-models')
+                ? await engine.listCodexModelsForMachine(machineId, 'dcl')
+                : await engine.listCodexModelsForMachine(machineId)
             return c.json(result)
         } catch (error) {
             if (error instanceof RpcTargetMissingError) {

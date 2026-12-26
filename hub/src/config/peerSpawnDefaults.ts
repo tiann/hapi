@@ -1,5 +1,6 @@
 import {
     mergePeerSpawnDefaults,
+    resolveDefaultPermissionMode,
     type PeerSpawnDefaults,
     type ResolvedPeerSpawnDefaults
 } from '@hapi/protocol/peerSpawnDefaults'
@@ -57,6 +58,9 @@ export function applyPeerSpawnDefaultsPatch(
         ...existing,
         ...(patch.agent !== undefined ? { agent: patch.agent } : {}),
         ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {})
+    }
+    if (patch.agent === 'dcl' && existing.agent !== 'dcl' && patch.permissionMode === undefined) {
+        next.permissionMode = resolveDefaultPermissionMode('dcl', existing)
     }
     if (patch.models !== undefined) {
         const nextModels = applyPeerSpawnModelsPatch(existing.models, patch.models)

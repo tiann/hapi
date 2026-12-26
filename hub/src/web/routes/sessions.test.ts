@@ -668,6 +668,51 @@ describe('sessions routes', () => {
         })
     })
 
+    it('forwards DCL native permissions and model effort changes, including reset', async () => {
+        const session = createSession({ metadata: { path: '/tmp/project', host: 'localhost', flavor: 'dcl' } })
+        const { app, applySessionConfigCalls } = createApp(session)
+        const post = (route: string, body: unknown) => app.request(`/api/sessions/session-1/${route}`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+        })
+        expect((await post('permission-mode', { mode: 'accept-edits' })).status).toBe(200)
+        expect((await post('model-reasoning-effort', { modelReasoningEffort: 'minimal' })).status).toBe(200)
+        expect((await post('model-reasoning-effort', { modelReasoningEffort: null })).status).toBe(200)
+        expect(applySessionConfigCalls).toEqual([
+            ['session-1', { permissionMode: 'accept-edits' }],
+            ['session-1', { modelReasoningEffort: 'minimal' }],
+            ['session-1', { modelReasoningEffort: null }]
+        ])
+    })
+
+    it('passes through the active DCL session catalog and rejects cross-flavor lookups before RPC', async () => {
+        const session = createSession({ metadata: { path: '/tmp/project', host: 'localhost', flavor: 'dcl' } })
+        const calls: string[] = []
+        const permissionModes = [{ id: 'ask' as const, displayName: 'Ask', description: 'Ask before editing', isDefault: true }]
+        const listCodexModelsForSession: SyncEngine['listCodexModelsForSession'] = async id => {
+            calls.push(id)
+            return {
+                success: true,
+                models: [{ id: 'deepseek', displayName: 'DeepSeek', isDefault: true, supportedReasoningEfforts: ['minimal'] }],
+                permissionModes
+            }
+        }
+        const { app } = createApp(session, { listCodexModelsForSession })
+        const codex = createApp(createSession(), { listCodexModelsForSession })
+        const path = '/api/sessions/session-1/dcl-models'
+        expect((await app.request('/api/sessions/session-1/codex-models')).status).toBe(400)
+        expect((await codex.app.request(path)).status).toBe(400)
+        expect(calls).toEqual([])
+
+        const response = await app.request(path)
+        expect(response.status).toBe(200)
+        expect(calls).toEqual(['session-1'])
+        expect(await response.json()).toEqual({
+            success: true,
+            models: [{ id: 'deepseek', displayName: 'DeepSeek', isDefault: true, supportedReasoningEfforts: ['minimal'] }],
+            permissionModes
+        })
+    })
+
     it('returns a stable code when the Codex session model RPC target is absent', async () => {
         const session = createSession()
         const { app } = createApp(session, {
@@ -960,7 +1005,7 @@ describe('sessions routes', () => {
 
         expect(response.status).toBe(400)
         expect(await response.json()).toEqual({
-            error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions'
+            error: 'Model reasoning effort is not supported for this session'
         })
         expect(applySessionConfigCalls).toEqual([])
     })
@@ -3404,18 +3449,19 @@ describe('per-flavor model and effort config gates', () => {
         effort: { effort: 'high' }
     }
     const FLAVORS = [
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
+        'agy', 'claude', 'codex', 'dcl', 'dsh', 'copilot', 'cursor',
         'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
     ] as const
     const MODEL_CHANGE = new Set<string | null>([
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi', null
+        'agy', 'claude', 'codex', 'dcl', 'dsh', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode', 'pi', null
     ])
     const EFFORT = new Set<string | null>([
         'agy', 'claude', 'copilot', 'grok', 'kimi', 'pi', null
     ])
-    const MRE = new Set<string | null>(['codex', 'opencode', 'dsh'])
+    const MRE = new Set<string | null>(['codex', 'dcl', 'opencode', 'dsh'])
     const MODEL_LOCAL_MESSAGES: Record<string, string> = {
         codex: 'Model selection can only be changed for remote Codex sessions',
+        dcl: 'Model selection can only be changed for remote DeepSeek Code sessions',
         cursor: 'Model selection can only be changed for remote Cursor sessions',
         grok: 'Model selection can only be changed for remote Grok sessions',
         claude: 'Model selection can only be changed for remote Claude sessions',
@@ -3440,7 +3486,7 @@ describe('per-flavor model and effort config gates', () => {
             return message ? { status: 409, error: message } : { status: 200 }
         }
         if (op === 'modelReasoningEffort') {
-            if (!MRE.has(flavor)) return { status: 400, error: 'Model reasoning effort is only supported for Codex, OpenCode, and DSH sessions' }
+            if (!MRE.has(flavor)) return { status: 400, error: 'Model reasoning effort is not supported for this session' }
             return local
                 ? { status: 409, error: 'Model reasoning effort can only be changed for remote sessions' }
                 : { status: 200 }
