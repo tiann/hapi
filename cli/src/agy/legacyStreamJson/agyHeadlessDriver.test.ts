@@ -108,6 +108,10 @@ function createSession(clientOverrides: Record<string, unknown> = {}) {
     return { session, queue, client, sent };
 }
 
+function storedMetadata(client: { updateMetadata: ReturnType<typeof vi.fn> }): object {
+    return client.updateMetadata.mock.calls.reduce((metadata, [update]) => (update as (m: object) => object)(metadata), {} as object);
+}
+
 const FULL_TURN = [
     '{"event":"init","conversation_id":"conv-1","init":{"cwd":"/tmp","tools":["run_command"],"permission_mode":"request-review"}}',
     '{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":0,"state":"DONE","step_type":"user_input"}}',
@@ -299,6 +303,9 @@ describe('AgyHeadlessDriver', () => {
         expect(session.sessionId).toBe('conv-1');
         expect(client.emitSessionReady).toHaveBeenCalled();
         expect(sent.length).toBeGreaterThan(0);
+        // The replacement lacks the earlier messages, so a later `agy acp`
+        // launch must not offer to fork them.
+        expect(storedMetadata(client)).toMatchObject({ agySessionId: 'conv-1', conversationHistoryDiverged: true });
     });
 
     it('handles NDJSON lines split across stdout chunks', async () => {

@@ -448,6 +448,11 @@ export class AcpSdkBackend implements AgentBackend {
         return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'resume'));
     }
 
+    supportsSessionFork(): boolean {
+        const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
+        return Boolean(capabilities && Object.prototype.hasOwnProperty.call(capabilities, 'fork'));
+    }
+
     /**
      * Whether the initialize result advertises inline image prompt content
      * (`agentCapabilities.promptCapabilities.image`, e.g. DSH 0.2.2+).
@@ -622,6 +627,43 @@ export class AcpSdkBackend implements AgentBackend {
         this.setActiveSessionId(sessionId);
         this.captureSessionMetadata(sessionId, response);
         return sessionId;
+    }
+
+    /**
+     * Copies a session into a new one and returns the new id; the active
+     * session stays the same. With `afterMessageId` the copy ends after the
+     * turn containing that message. Sent once: a retry after a lost reply
+     * would leave a second copy behind.
+     */
+    async forkSession(
+        config: AgentSessionConfig & { sessionId: string },
+        afterMessageId?: string
+    ): Promise<string> {
+        if (!this.transport) {
+            throw new Error('ACP transport not initialized');
+        }
+        const meta = {
+            ...config.meta,
+            ...(afterMessageId ? { jetbrains: { air: { fork: { messageId: afterMessageId } } } } : {})
+        };
+        const response = await this.transport.sendRequest('session/fork', {
+            sessionId: config.sessionId,
+            cwd: config.cwd,
+            mcpServers: config.mcpServers,
+            ...(Object.keys(meta).length > 0 ? { _meta: meta } : {})
+        });
+        const sessionId = isObject(response) ? asString(response.sessionId) : null;
+        if (!sessionId) {
+            throw new Error('Invalid session/fork response from ACP agent');
+        }
+        return sessionId;
+    }
+
+    async closeSession(sessionId: string): Promise<void> {
+        if (!this.transport) {
+            throw new Error('ACP transport not initialized');
+        }
+        await this.transport.sendRequest('session/close', { sessionId });
     }
 
     async setModel(

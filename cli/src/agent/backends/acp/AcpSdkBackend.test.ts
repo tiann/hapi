@@ -1671,6 +1671,54 @@ describe('AcpSdkBackend', () => {
         }]);
     });
 
+    it('forkSession copies a session up to a turn without switching the active session', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        const calls: Array<{ method: string; params: unknown }> = [];
+        const backendInternal = backend as unknown as {
+            activeSessionId: string | null;
+            transport: {
+                sendRequest: (method: string, params: unknown) => Promise<unknown>;
+                close: () => Promise<void>;
+            } | null;
+        };
+        backendInternal.activeSessionId = 'source';
+        backendInternal.transport = {
+            sendRequest: async (method, params) => {
+                calls.push({ method, params });
+                return { sessionId: 'child' };
+            },
+            close: async () => {}
+        };
+        const config = { sessionId: 'source', cwd: '/tmp/project', mcpServers: [] };
+
+        expect(await backend.forkSession(config)).toBe('child');
+        expect(await backend.forkSession({ ...config, meta: { antigravity: { a: 1 } } }, 'step-4')).toBe('child');
+        await backend.closeSession('child');
+
+        expect(calls).toEqual([
+            { method: 'session/fork', params: config },
+            {
+                method: 'session/fork',
+                params: { ...config, _meta: { antigravity: { a: 1 }, jetbrains: { air: { fork: { messageId: 'step-4' } } } } }
+            },
+            { method: 'session/close', params: { sessionId: 'child' } }
+        ]);
+        expect(backendInternal.activeSessionId).toBe('source');
+    });
+
+    it('forkSession sends one request and reports a response without a session id', async () => {
+        const backend = new AcpSdkBackend({ command: 'agy' });
+        let requests = 0;
+        (backend as unknown as { transport: unknown }).transport = {
+            sendRequest: async () => { requests += 1; return {}; },
+            close: async () => {}
+        };
+
+        await expect(backend.forkSession({ sessionId: 'source', cwd: '/tmp', mcpServers: [] }))
+            .rejects.toThrow('Invalid session/fork response from ACP agent');
+        expect(requests).toBe(1);
+    });
+
     it('does not retry a terminal session/resume rejection (dsh: mismatched cwd / active session)', async () => {
         // dsh answers a resume whose cwd does not realpath-match the stored
         // session (or one that is still active elsewhere) with a TERMINAL
