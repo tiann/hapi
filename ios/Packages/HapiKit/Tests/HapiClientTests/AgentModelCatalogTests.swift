@@ -159,12 +159,17 @@ struct AgentSessionConfigTests {
         effort: String? = nil,
         modelReasoningEffort: String? = nil,
         active: Bool = true,
-        piSelectedModel: PiModelReference? = nil
+        piSelectedModel: PiModelReference? = nil,
+        agyAvailableModes: [String]? = nil
     ) -> Session {
         Session(
             id: "s1", namespace: "default", seq: 1, createdAt: 1, updatedAt: 1,
             active: active, activeAt: 1,
-            metadata: SessionMetadata(path: "/repo", host: "box", flavor: flavor, piSelectedModel: piSelectedModel),
+            metadata: SessionMetadata(
+                path: "/repo", host: "box", flavor: flavor,
+                piSelectedModel: piSelectedModel,
+                agyAvailableModes: agyAvailableModes
+            ),
             metadataVersion: 1, agentState: nil, agentStateVersion: 1, thinking: false, thinkingAt: 0,
             model: model, modelReasoningEffort: modelReasoningEffort, effort: effort
         )
@@ -227,6 +232,24 @@ struct AgentSessionConfigTests {
             codexModels: .idle, agentModels: .loaded(AgentModelsResponse(success: true)), agentEfforts: settled
         )
         #expect(ready.effortOptions?.map(\.value) == [nil, "low", "max"])
+    }
+
+    @Test func agyPermissionModesGateAutoOnTheAdvertisedList() {
+        let unadvertised = buildSessionConfigState(detail: detail(flavor: "agy"), summary: nil, codexModels: .idle)
+        #expect(unadvertised.permissionModes.map(\.mode) == [.requestReview, .acceptEdits, .plan, .alwaysProceed])
+
+        let advertised = buildSessionConfigState(
+            detail: detail(flavor: "agy", agyAvailableModes: ["default", "auto"]),
+            summary: nil, codexModels: .idle
+        )
+        #expect(advertised.permissionModes.map(\.mode) == [.requestReview, .acceptEdits, .auto, .plan, .alwaysProceed])
+
+        // Other flavors ignore the advertised list entirely.
+        let claude = buildSessionConfigState(
+            detail: detail(flavor: "claude", agyAvailableModes: ["auto"]),
+            summary: nil, codexModels: .idle
+        )
+        #expect(claude.permissionModes.map(\.mode) == [.default, .acceptEdits, .auto, .bypassPermissions, .plan])
     }
 
     @Test func piResolvesTheProviderAndItsThinkingLevels() {

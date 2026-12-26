@@ -37,6 +37,9 @@ export function buildAgyHeadlessArgs(opts: {
     mode?: 'accept-edits' | 'plan';
     effort?: AgyEffortLevel;
 }): string[] {
+    if (opts.permissionMode === 'auto') {
+        throw new Error('Antigravity Auto mode requires agy acp (stream-json does not support it)');
+    }
     const selection = splitAgyModelSelection(opts.model);
     if (selection.effort && opts.effort && selection.effort !== opts.effort) {
         throw new Error(`Antigravity model ${opts.model} conflicts with effort ${opts.effort}`);

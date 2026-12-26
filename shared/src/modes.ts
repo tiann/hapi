@@ -7,6 +7,7 @@ export {
     CREATABLE_AGENT_FLAVORS,
     Flavors,
     STEERING_SUPPORTED_FLAVORS,
+    getLaunchablePermissionModesForFlavor,
     getPermissionModesForFlavor,
     hasActiveSteeringTurn,
     isPermissionModeAllowedForFlavor,
@@ -115,6 +116,43 @@ export function getPermissionModeOptionsForFlavor(flavor?: string | null): Permi
     }))
 }
 
+/**
+ * Whether a session may be offered or set to `mode`. Flavor declarations are
+ * necessary but not sufficient for agy's `auto`, which is only advertised by
+ * some agy ACP builds/platforms; the CLI publishes the advertised ids in
+ * `metadata.agyAvailableModes`. (ACP mode ids are agy-native; `'auto'` is the
+ * one id that coincides with a HAPI `PermissionMode`.)
+ */
+export function isPermissionModeAvailableForSession(
+    mode: PermissionMode,
+    metadata?: SteeringSessionMetadata | null
+): boolean {
+    if (!getPermissionModesForFlavor(metadata?.flavor).includes(mode)) {
+        return false
+    }
+    if (metadata?.flavor === 'agy' && mode === 'auto') {
+        return metadata.agyAvailableModes?.includes('auto') === true
+    }
+    return true
+}
+
+export function getPermissionModesForSession(
+    metadata?: SteeringSessionMetadata | null
+): readonly PermissionMode[] {
+    return getPermissionModesForFlavor(metadata?.flavor)
+        .filter((mode) => isPermissionModeAvailableForSession(mode, metadata))
+}
+
+export function getPermissionModeOptionsForSession(
+    metadata?: SteeringSessionMetadata | null
+): PermissionModeOption[] {
+    return getPermissionModesForSession(metadata).map((mode) => ({
+        mode,
+        label: getPermissionModeLabel(mode),
+        tone: getPermissionModeTone(mode)
+    }))
+}
+
 export function getCodexCollaborationModeOptions(): CodexCollaborationModeOption[] {
     return CODEX_COLLABORATION_MODES.map((mode) => ({
         mode,
@@ -127,6 +165,7 @@ export type SteeringSessionMetadata = {
     cursorSessionId?: string | null
     cursorSessionProtocol?: 'acp' | 'stream-json' | null
     agyProtocol?: 'acp' | null
+    agyAvailableModes?: readonly string[] | null
 }
 
 export type SteeringSessionState = {

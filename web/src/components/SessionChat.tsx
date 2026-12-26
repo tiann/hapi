@@ -1576,7 +1576,8 @@ function SessionChatInner(props: SessionChatProps) {
         props.api,
         props.session.id,
         agentFlavor,
-        codexCollaborationModeSupported
+        codexCollaborationModeSupported,
+        props.session.metadata?.agyAvailableModes
     )
 
     const handleAcknowledgeModelError = useCallback(async () => {
@@ -2639,6 +2640,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onSchedule={updatePendingSchedule}
                         onClearSchedule={() => updatePendingSchedule(null)}
                         permissionMode={props.session.permissionMode}
+                        agyAvailableModes={props.session.metadata?.agyAvailableModes}
                         collaborationMode={codexCollaborationModeSupported ? props.session.collaborationMode : undefined}
                         copilotAgentMode={agentFlavor === 'copilot' ? props.session.copilotAgentMode : undefined}
                         model={agentFlavor === 'agy' ? agyCurrentModel : props.session.model}

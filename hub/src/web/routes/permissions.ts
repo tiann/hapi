@@ -1,4 +1,4 @@
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
+import { isPermissionModeAvailableForSession } from '@hapi/protocol'
 import { PermissionModeSchema } from '@hapi/protocol/schemas'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -56,11 +56,11 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
         }
 
         const mode = parsed.data.mode
-        if (mode !== undefined) {
-            const flavor = session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAllowedForFlavor(mode, flavor)) {
-                return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
-            }
+        if (mode !== undefined && !isPermissionModeAvailableForSession(mode, {
+            flavor: session.metadata?.flavor ?? 'claude',
+            agyAvailableModes: session.metadata?.agyAvailableModes
+        })) {
+            return c.json({ error: 'Invalid permission mode for session flavor' }, 400)
         }
         const allowTools = parsed.data.allowTools
         const decision = parsed.data.decision

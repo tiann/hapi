@@ -100,7 +100,7 @@ extension AgentFlavor {
         case .dsh:
             return []
         case .agy:
-            return [.requestReview, .acceptEdits, .plan, .alwaysProceed]
+            return [.requestReview, .acceptEdits, .auto, .plan, .alwaysProceed]
         case .cursor:
             return [.default, .plan, .ask, .debug, .autoReview, .yolo]
         case .pi:
@@ -125,6 +125,40 @@ public func permissionModeOptions(forFlavor flavor: String?) -> [PermissionModeO
 /// Ports `isPermissionModeAllowedForFlavor(mode, flavor)`.
 public func isPermissionModeAllowed(_ mode: PermissionMode, forFlavor flavor: String?) -> Bool {
     permissionModes(forFlavor: flavor).contains(mode)
+}
+
+/// Ports `isPermissionModeAvailableForSession(mode, metadata)` (`shared/src/modes.ts`):
+/// flavor catalogs are necessary but not sufficient for agy's `auto`, which
+/// some agy ACP builds/platforms do not advertise.
+public func isPermissionModeAvailable(
+    _ mode: PermissionMode,
+    forFlavor flavor: String?,
+    agyAvailableModes: [String]?
+) -> Bool {
+    guard isPermissionModeAllowed(mode, forFlavor: flavor) else { return false }
+    if flavor == "agy" && mode == .auto {
+        return agyAvailableModes?.contains("auto") == true
+    }
+    return true
+}
+
+/// Ports `getPermissionModesForSession(metadata)` (`shared/src/modes.ts`).
+public func permissionModes(
+    forFlavor flavor: String?,
+    agyAvailableModes: [String]?
+) -> [PermissionMode] {
+    permissionModes(forFlavor: flavor).filter {
+        isPermissionModeAvailable($0, forFlavor: flavor, agyAvailableModes: agyAvailableModes)
+    }
+}
+
+/// Ports `getPermissionModeOptionsForSession(metadata)` (`shared/src/modes.ts`).
+public func permissionModeOptions(
+    forFlavor flavor: String?,
+    agyAvailableModes: [String]?
+) -> [PermissionModeOption] {
+    permissionModes(forFlavor: flavor, agyAvailableModes: agyAvailableModes)
+        .map(PermissionModeOption.init(mode:))
 }
 
 // MARK: - Codex collaboration modes

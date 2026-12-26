@@ -38,8 +38,10 @@ function createSession(): Session {
 function createApp(opts?: {
     approvePermission?: SyncEngine['approvePermission']
     denyPermission?: SyncEngine['denyPermission']
+    metadata?: Session['metadata']
 }) {
     const session = createSession()
+    if (opts?.metadata !== undefined) session.metadata = opts.metadata
     const engine = {
         resolveSessionAccess: () => ({ ok: true, sessionId: session.id, session }),
         approvePermission: opts?.approvePermission ?? (async () => {}),
@@ -81,6 +83,32 @@ describe('permissions routes (tiann/hapi#1735)', () => {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ answers: { '0': ['Alpha'] } })
+        })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true })
+    })
+
+    it('rejects an approve mode the session does not offer (same gate as the mode route)', async () => {
+        const app = createApp({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
+        })
+        const res = await app.request('/api/sessions/session-1/permissions/request-1/approve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto' })
+        })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
+    })
+
+    it('accepts an approve mode once the session advertises it (agy auto)', async () => {
+        const app = createApp({
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
+        })
+        const res = await app.request('/api/sessions/session-1/permissions/request-1/approve', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto' })
         })
         expect(res.status).toBe(200)
         expect(await res.json()).toEqual({ ok: true })

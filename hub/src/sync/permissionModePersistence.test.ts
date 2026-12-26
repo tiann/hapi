@@ -158,4 +158,143 @@ describe('permission mode persistence', () => {
         expect(configRpcCalls).toBe(0)
     })
 
+    it('resolves a stored agy auto onto a launchable mode when resuming (launch rule covers resume)', async () => {
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+
+        const machine = engine.getOrCreateMachine(
+            'machine-1',
+            { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+            null,
+            'default'
+        )
+        engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+
+        const session = engine.getOrCreateSession(
+            'resume-agy-auto-launch-rule',
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                machineId: machine.id,
+                flavor: 'agy',
+                agySessionId: 'agy-resume-token',
+                // Advertised: the session may run Auto turns, but Auto is still
+                // never a launch mode.
+                agyAvailableModes: ['default', 'auto']
+            },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+
+        engine.handleSessionAlive({
+            sid: session.id,
+            time: Date.now(),
+            permissionMode: 'auto'
+        })
+        engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+        const restartedEngine = simulateHubRestart(store)
+        restartedEngine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+
+        let capturedSpawnPermissionMode: string | undefined
+        ;(restartedEngine as any).rpcGateway.spawnSession = async (
+            _machineId: string,
+            _directory: string,
+            _agent: string,
+            _model?: string,
+            _modelReasoningEffort?: string,
+            _yolo?: boolean,
+            _sessionType?: string,
+            _worktreeName?: string,
+            _resumeSessionId?: string,
+            _effort?: string,
+            permissionMode?: string
+        ) => {
+            capturedSpawnPermissionMode = permissionMode
+            restartedEngine.handleSessionAlive({
+                sid: session.id,
+                time: Date.now(),
+                permissionMode: permissionMode as never
+            })
+            return { type: 'success', sessionId: session.id }
+        }
+        ;(restartedEngine as any).waitForSessionActive = async () => true
+
+        // No explicit mode: the resume must not hand the stored session mode
+        // 'auto' to the runner (its `--permission-mode` parse would reject it
+        // and every resume would fail); it resolves to agy's launch fallback.
+        const result = await restartedEngine.resumeSession(session.id, 'default')
+
+        expect(result).toEqual({ type: 'success', sessionId: session.id })
+        expect(capturedSpawnPermissionMode).toBe('request-review')
+    })
+
+    it('resolves an explicit agy auto resume body onto a launchable mode (web sends the session mode)', async () => {
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+
+        const machine = engine.getOrCreateMachine(
+            'machine-1',
+            { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+            null,
+            'default'
+        )
+        engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+
+        const session = engine.getOrCreateSession(
+            'resume-agy-auto-body-launch-rule',
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                machineId: machine.id,
+                flavor: 'agy',
+                agySessionId: 'agy-resume-token',
+                agyAvailableModes: ['default', 'auto']
+            },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+
+        engine.handleSessionAlive({
+            sid: session.id,
+            time: Date.now(),
+            permissionMode: 'auto'
+        })
+        engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+        const restartedEngine = simulateHubRestart(store)
+        restartedEngine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+
+        let capturedSpawnPermissionMode: string | undefined
+        ;(restartedEngine as any).rpcGateway.spawnSession = async (
+            _machineId: string,
+            _directory: string,
+            _agent: string,
+            _model?: string,
+            _modelReasoningEffort?: string,
+            _yolo?: boolean,
+            _sessionType?: string,
+            _worktreeName?: string,
+            _resumeSessionId?: string,
+            _effort?: string,
+            permissionMode?: string
+        ) => {
+            capturedSpawnPermissionMode = permissionMode
+            restartedEngine.handleSessionAlive({
+                sid: session.id,
+                time: Date.now(),
+                permissionMode: permissionMode as never
+            })
+            return { type: 'success', sessionId: session.id }
+        }
+        ;(restartedEngine as any).waitForSessionActive = async () => true
+
+        // The web resume body carries the session's current mode ('auto');
+        // the engine must still hand a launchable mode to the runner.
+        const result = await restartedEngine.resumeSession(session.id, 'default', { permissionMode: 'auto' })
+
+        expect(result).toEqual({ type: 'success', sessionId: session.id })
+        expect(capturedSpawnPermissionMode).toBe('request-review')
+    })
+
 })

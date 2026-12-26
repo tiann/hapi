@@ -2,7 +2,7 @@ import React from 'react';
 import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { RPC_METHODS, splitAgyModelSelection, isPermissionModeAvailableForSession } from '@hapi/protocol';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
@@ -104,6 +104,8 @@ export function agyAcpModeForPermission(mode: PermissionMode | undefined): strin
     switch (mode) {
         case 'acceptEdits':
             return 'accept-edits';
+        case 'auto':
+            return 'auto';
         case 'plan':
             return 'plan';
         case 'request-review':
@@ -1191,6 +1193,24 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
+    private publishAvailableModes(acpSessionId: string): void {
+        const reported = this.backend?.getSessionModesMetadata(acpSessionId)?.availableModes;
+        this.session.client.updateMetadata((metadata) => {
+            if (reported && reported.length > 0) {
+                const existing = metadata.agyAvailableModes;
+                if (Array.isArray(existing)
+                    && existing.length === reported.length
+                    && existing.every((id, index) => id === reported[index])) {
+                    return metadata;
+                }
+                return { ...metadata, agyAvailableModes: [...reported] };
+            }
+            if (metadata.agyAvailableModes === undefined) return metadata;
+            const { agyAvailableModes: _modes, ...rest } = metadata;
+            return rest;
+        });
+    }
+
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
         this.hasReceivedAvailableCommands = true;
         this.cachedAvailableCommands = commands.map((command) => ({ ...command }));
@@ -1363,6 +1383,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (reportedCommands.length > 0) {
                 this.recordAvailableCommands(reportedCommands);
             }
+            this.publishAvailableModes(acpSessionId);
             this.syncTranscriptCursor();
             session.onSessionFound(acpSessionId);
             session.client.emitSessionReady();
@@ -1488,6 +1509,13 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     /** Apply the batch's mode and model; false when the turn must not run. */
     private async applyTurnConfig(backend: AcpSdkBackend, acpSessionId: string, mode: AgyMode): Promise<boolean> {
+        if (!isPermissionModeAvailableForSession(mode.permissionMode, {
+            flavor: 'agy',
+            agyAvailableModes: backend.getSessionModesMetadata(acpSessionId)?.availableModes
+        })) {
+            this.reportTurnError('Antigravity Auto mode is not advertised by this agy session');
+            return false;
+        }
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
         const acpMode = agyAcpModeForPermission(mode.permissionMode);

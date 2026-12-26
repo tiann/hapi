@@ -3568,7 +3568,12 @@ class ChatViewModel(
             active = detail?.active ?: summary?.active ?: false,
             controlledByUser = terminalControlled(detail),
             permissionMode = detail?.permissionMode,
-            permissionModes = PermissionModes.forFlavor(flavor),
+            // Session-aware gating (web getPermissionModesForSession): agy
+            // auto appears only when the session's ACP build advertises it.
+            permissionModes = PermissionModes.forSession(
+                flavor,
+                detail?.metadata?.agyAvailableModes,
+            ),
             model = model,
             modelOptions = modelOptions,
             modelOptionsLoading = modelOptionsLoading,

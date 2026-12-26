@@ -55,6 +55,13 @@ describe('PermissionField', () => {
         expect(onChange).toHaveBeenCalledWith('plan')
     })
 
+    it('omits agy Auto from the create form (advertised per session, never a launch mode)', () => {
+        renderField({ agent: 'agy' })
+        const values = screen.getAllByRole('option').map(option => (option as HTMLOptionElement).value)
+        expect(values).not.toContain('auto')
+        expect(screen.queryByText(/advertises Auto per session/i)).toBeNull()
+    })
+
     it('renders Claude permission modes as a native select', () => {
         const onChange = vi.fn()
         renderField({ agent: 'claude', nativeValue: 'default', onNativeChange: onChange })

@@ -79,6 +79,7 @@ class FakeAgyBackend {
     readonly resumeSessionConfigs: Array<{ sessionId: string; cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> }> = [];
     readonly cancelCalls: string[] = [];
     currentModelId = 'gemini-4-argon-medium';
+    availableModes: string[] = [];
     resumeError: Error | null = null;
     setModelError: Error | null = null;
     promptScripts: PromptScript[] = [];
@@ -141,6 +142,9 @@ class FakeAgyBackend {
     }
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
+    }
+    getSessionModesMetadata() {
+        return { availableModes: this.availableModes };
     }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
@@ -1085,6 +1089,67 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.prompts).toHaveLength(5);
         expect(backend.setModeCalls).toEqual(['default', 'default', 'default', 'plan', 'accept-edits']);
         expect(backend.setModelCalls).toEqual(['gemini-3.8-flash-low', 'gemini-3.8-flash-high']);
+    });
+
+    it('publishes the ACP-advertised modes into session metadata and clears stale ones', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'accept-edits', 'auto', 'plan'];
+        queue.push('hello', { ...REVIEW }, 'local-1');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const advertised = client.updateMetadata.mock.calls
+            .reduce((current, [update]) => (update as (m: object) => object)(current), {}) as {
+            agyAvailableModes?: string[];
+        };
+        expect(advertised.agyAvailableModes).toEqual(['default', 'accept-edits', 'auto', 'plan']);
+    });
+
+    it('clears a stale advertised list when agy reports no modes', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = [];
+        queue.push('hello', { ...REVIEW }, 'local-1');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        const metadata = client.updateMetadata.mock.calls
+            .reduce<Record<string, unknown>>((current, [update]) => (update as (m: unknown) => Record<string, unknown>)(current), {
+                agyAvailableModes: ['auto']
+            }) as { agyAvailableModes?: string[] };
+        expect(metadata.agyAvailableModes).toBeUndefined();
+    });
+
+    it('refuses an Auto turn agy does not advertise instead of downgrading it', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        queue.push('go', { permissionMode: 'auto' }, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.setModeCalls).toEqual([]);
+        expect(backend.prompts).toEqual([]);
+        expect(sessionEvents(session.client as never)).toContainEqual({
+            type: 'error',
+            message: 'Antigravity Auto mode is not advertised by this agy session'
+        });
+    });
+
+    it('switches to Auto only when agy advertises it', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'accept-edits', 'auto', 'plan'];
+        queue.push('go', { permissionMode: 'auto' }, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.setModeCalls).toEqual(['auto']);
+        expect(backend.prompts).toEqual([[{ type: 'text', text: 'go' }]]);
     });
 
     it('switches back to agy default model when the selection is cleared', async () => {
@@ -2690,6 +2755,7 @@ describe('agy ACP helpers', () => {
     it('maps HAPI permission modes to agy ACP modes', () => {
         expect(agyAcpModeForPermission('request-review')).toBe('default');
         expect(agyAcpModeForPermission('always-proceed')).toBe('default');
+        expect(agyAcpModeForPermission('auto')).toBe('auto');
         expect(agyAcpModeForPermission('acceptEdits')).toBe('accept-edits');
         expect(agyAcpModeForPermission('plan')).toBe('plan');
         expect(agyAcpModeForPermission(undefined)).toBe('default');

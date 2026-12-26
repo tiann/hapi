@@ -23,8 +23,8 @@ async function runStreamJsonAgy(session: AgySession, reason: string): Promise<'s
     // A session that ran on `agy acp` before must not keep the marker that
     // enables steering.
     session.client.updateMetadata((metadata) => {
-        if (metadata.agyProtocol === undefined) return metadata;
-        const { agyProtocol: _acp, ...rest } = metadata;
+        if (metadata.agyProtocol === undefined && metadata.agyAvailableModes === undefined) return metadata;
+        const { agyProtocol: _acp, agyAvailableModes: _modes, ...rest } = metadata;
         return rest;
     });
     return agyHeadlessDriver(session);

@@ -5,7 +5,9 @@ import {
     CREATABLE_AGENT_FLAVORS,
     getPermissionModeLabel,
     getPermissionModeTone,
+    getPermissionModesForSession,
     hasActiveSteeringTurn,
+    isPermissionModeAvailableForSession,
     isSteeringSupportedForFlavor,
     isSteeringSupportedForSession,
     STEERING_SUPPORTED_FLAVORS,
@@ -142,6 +144,29 @@ describe('hasActiveSteeringTurn', () => {
         if (metadata?.flavor !== 'cursor') {
             expect(isSteeringSupportedForFlavor(metadata?.flavor)).toBe(false)
         }
+    })
+})
+
+describe('agy Auto availability from advertised ACP modes', () => {
+    test('agy auto is unavailable until the session advertises it', () => {
+        expect(isPermissionModeAvailableForSession('auto', { flavor: 'agy' })).toBe(false)
+        expect(isPermissionModeAvailableForSession('auto', { flavor: 'agy', agyAvailableModes: ['default', 'plan'] })).toBe(false)
+        expect(isPermissionModeAvailableForSession('auto', { flavor: 'agy', agyAvailableModes: [] })).toBe(false)
+    })
+
+    test('agy auto is available once the CLI publishes it', () => {
+        expect(isPermissionModeAvailableForSession('auto', { flavor: 'agy', agyAvailableModes: ['default', 'auto'] })).toBe(true)
+        expect(getPermissionModesForSession({ flavor: 'agy', agyAvailableModes: ['default', 'auto'] }))
+            .toEqual(['request-review', 'acceptEdits', 'auto', 'plan', 'always-proceed'])
+        expect(getPermissionModesForSession({ flavor: 'agy' }))
+            .toEqual(['request-review', 'acceptEdits', 'plan', 'always-proceed'])
+    })
+
+    test('other modes stay flavor-gated only, and non-agy flavors ignore the advertised list', () => {
+        expect(isPermissionModeAvailableForSession('plan', { flavor: 'agy' })).toBe(true)
+        expect(isPermissionModeAvailableForSession('auto', { flavor: 'claude' })).toBe(true)
+        expect(isPermissionModeAvailableForSession('bypassPermissions', { flavor: 'claude' })).toBe(true)
+        expect(isPermissionModeAvailableForSession('always-proceed', { flavor: 'claude', agyAvailableModes: ['auto'] })).toBe(false)
     })
 })
 

@@ -24,9 +24,11 @@ agent's integration; their supported syntax varies by agent.
 | Kimi | `hapi kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hapi opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
 | DeepSeek Harness | `hapi dsh` | ACP (`dsh --profile acp` or configured server) | — | ✓ | Managed by DSH ACP composition | ✓* |
-| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `plan` `always-proceed` | ✓ |
+| Antigravity (agy) | `hapi agy` | ACP (`agy acp`, agy 1.5.0+); persistent stream-json for older agy | — | ✓ | `request-review` `acceptEdits` `auto`* `plan` `always-proceed` | ✓ |
 | Pi | `hapi pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
+
+\* agy advertises `auto` per session over ACP (agy 1.5.4+, some platforms), so HAPI offers it only for sessions whose advertised modes include it; it is never a launch mode — create forms don't offer it and `--permission-mode auto` / spawn bodies reject it.
 
 Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command that prints a clear error, and existing Gemini sessions remain viewable in the web UI but cannot be resumed.
 
@@ -464,7 +466,12 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   agy's `plan` mode, which writes a plan instead of running commands or
   edits. `always-proceed` approves every request automatically, including
   one a PreToolUse hook marks `force_ask` (agy does not tell HAPI a request
-  came from a hook). On ACP, mode changes apply to the next message without
+  came from a hook). `auto` is agy's `auto` mode; agy 1.5.4+ advertises it
+  over ACP only on some platforms, so HAPI offers it for a session only when
+  that session's ACP `availableModes` include `auto` (the CLI publishes them
+  in the session metadata), and the legacy stream-json driver rejects it
+  instead of downgrading it to `--dangerously-skip-permissions`. On ACP, mode
+  changes apply to the next message without
   restarting agy. Conversation titles come from agy when available; otherwise
   HAPI uses a cleaned first-prompt preview. On ACP each response's
   details show the turn's token usage.

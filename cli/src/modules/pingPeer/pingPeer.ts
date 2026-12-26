@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import axios, { type AxiosInstance } from 'axios'
 import {
     extractAssistantPlainText,
-    getPermissionModesForFlavor,
+    getPermissionModesForSession,
     isObject,
     isSteeringSupportedForSession,
     hasActiveSteeringTurn,
@@ -81,6 +81,8 @@ export type PingPeerSessionSummary = {
         agentSessionId?: string
         cursorSessionId?: string | null
         cursorSessionProtocol?: 'acp' | 'stream-json' | null
+        /** Mode ids the session's agy ACP build advertises (gates agy `auto`). */
+        agyAvailableModes?: string[] | null
         summary?: { text?: string } | null
         promptTitle?: string
         capabilities?: { concurrentClients?: boolean } | null
@@ -1310,7 +1312,12 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
     const live = await getSession(apiUrl, jwt, matched.id, http)
     // Hub treats a missing flavor as claude; mirror it so the allowed list matches.
     const flavor = live.metadata?.flavor ?? matched.metadata?.flavor ?? 'claude'
-    const allowed: readonly string[] = getPermissionModesForFlavor(flavor)
+    // Same session-aware gate as the web picker (hub /permission-mode): agy
+    // auto counts only when the session advertises it.
+    const allowed: readonly string[] = getPermissionModesForSession({
+        flavor,
+        agyAvailableModes: live.metadata?.agyAvailableModes
+    })
     if (allowed.length === 0) {
         throw new PingPeerError('bad_args', `${flavor} sessions do not support permission modes`)
     }

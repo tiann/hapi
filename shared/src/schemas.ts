@@ -253,6 +253,8 @@ export const MetadataSchema = z.object({
     agySessionId: z.string().optional(),
     /** Set while an agy session runs on `agy acp`; absent otherwise. */
     agyProtocol: z.literal('acp').optional(),
+    /** Mode ids advertised by agy ACP `session/new`/`session/load`/`session/resume`; gates agy-only modes such as `auto`. */
+    agyAvailableModes: z.array(z.string()).optional(),
     cursorSessionId: z.string().optional(),
     cursorSessionProtocol: z.enum(['acp', 'stream-json']).optional(),
     // Drives the web `CursorMigrationBanner`:

@@ -19,7 +19,7 @@ import { RunnerStateSchema } from '@hapi/protocol/schemas'
 import { isObject, resolveHapiYoloPermissionMode, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
-    getPermissionModesForFlavor,
+    getLaunchablePermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from '@hapi/protocol/modes'
@@ -616,10 +616,12 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         effort: options.effort
     }, hubDefaults)
 
-    // Validate explicit permission against the resolved agent (hub default when
-    // agent is omitted) — not a Claude preview before settings load. `yolo` names
-    // the auto-approve intent; `resolved` already holds the agent's own mode for it.
-    const supportedModes = getPermissionModesForFlavor(resolved.agent)
+    // Validate explicit permission against the resolved agent's launch catalog
+    // (hub default when agent is omitted) — not a Claude preview before settings
+    // load. Session-only modes (agy auto) are not launchable here either. `yolo`
+    // names the auto-approve intent; `resolved` already holds the agent's own
+    // mode for it.
+    const supportedModes = getLaunchablePermissionModesForFlavor(resolved.agent)
     const isYoloAlias = options.permissionMode === 'yolo'
         && resolveHapiYoloPermissionMode(resolved.agent) !== null
     if (

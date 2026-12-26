@@ -217,6 +217,31 @@ describe('spawnPeer', () => {
         expect(http.post).toHaveBeenCalledTimes(1)
     })
 
+    it('rejects agy auto before spawn: auto is session-advertised, never a launch mode', async () => {
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                throw new Error(`spawn must not run; unexpected POST ${url}`)
+            }
+        })
+
+        await expect(spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            agent: 'agy',
+            permissionMode: 'auto',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null
+        })).rejects.toMatchObject({ code: 'bad_args' })
+
+        expect(http.post).toHaveBeenCalledTimes(1)
+    })
+
     it('accepts read-only when agent is omitted and hub default is Codex', async () => {
         let spawnedBody: Record<string, unknown> | undefined
         const http = createHttpMock({
