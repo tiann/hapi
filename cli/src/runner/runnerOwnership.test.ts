@@ -14,7 +14,7 @@ vi.mock('@/utils/process', () => ({
     readLinuxPidStat: mocks.pidStat,
 }))
 
-import { classifyRunnerOwnership, getOwnRunnerRecord } from './runnerOwnership'
+import { classifyRunnerOwnership } from './runnerOwnership'
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
 const PID = 424242
@@ -36,8 +36,25 @@ describe.each([
         Object.defineProperty(process, 'platform', originalPlatform)
     })
 
-    it('records its own generation', () => {
-        expect(getOwnRunnerRecord()).toEqual({ pid: process.pid, processGeneration: generation })
+    it('records its own generation once and survives a failed first probe', async () => {
+        vi.resetModules()
+        const { getOwnRunnerRecord } = await import('./runnerOwnership')
+        mocks.startMarker.mockReturnValueOnce(null)
+        mocks.pidStat.mockReturnValueOnce(undefined)
+        const record = { pid: process.pid, processGeneration: generation }
+        expect(getOwnRunnerRecord()).toEqual(record)
+
+        mocks.startMarker.mockReturnValue(null)
+        mocks.pidStat.mockReturnValue(undefined)
+        expect(getOwnRunnerRecord()).toEqual(record)
+    })
+
+    it('fails when its own generation cannot be read', async () => {
+        vi.resetModules()
+        const { getOwnRunnerRecord } = await import('./runnerOwnership')
+        mocks.startMarker.mockReturnValue(null)
+        mocks.pidStat.mockReturnValue(undefined)
+        expect(() => getOwnRunnerRecord()).toThrow('start time')
     })
 
     it('treats a leftover record of our own PID as stale', () => {

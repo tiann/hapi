@@ -23,7 +23,7 @@ vi.mock('./runnerOwnership', () => ({ classifyRunnerOwnership: ownershipMock }))
 
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 
-import { checkIfRunnerRunning, stopRunner, stopRunnerSession } from './controlClient'
+import { checkIfRunnerRunning, listRunnerSessions, stopRunner, stopRunnerSession } from './controlClient'
 
 describe('runner control client stop-session contract', () => {
     beforeEach(() => {
@@ -55,6 +55,26 @@ describe('runner control client stop-session contract', () => {
         })))
 
         await expect(stopRunnerSession('session-1')).resolves.toBe('still_alive')
+    })
+})
+
+describe('runner control client ownership', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals()
+        vi.clearAllMocks()
+    })
+
+    it.each([
+        ['owner', ['session']],
+        ['unknown', ['session']],
+        ['stale', []],
+    ] as const)('uses the saved port of a record with %s ownership only if it is not stale', async (ownership, sessions) => {
+        readRunnerStateMock.mockResolvedValue({ pid: 42, httpPort: 3210 })
+        ownershipMock.mockReturnValue(ownership)
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ children: ['session'] })))
+
+        await expect(listRunnerSessions()).resolves.toEqual(sessions)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(sessions.length)
     })
 })
 

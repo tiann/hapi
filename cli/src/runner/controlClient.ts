@@ -46,7 +46,9 @@ async function runnerPost(path: string, body?: any): Promise<{ error?: string } 
     };
   }
 
-  if (!isProcessAlive(state.pid)) {
+  // The saved port may now belong to another HAPI_HOME's runner. Unknown
+  // ownership is allowed so sessions can still reach a runner of an older version.
+  if (classifyRunnerOwnership(state) === 'stale') {
     const errorMessage = 'Runner is not running, file is stale';
     logger.debug(`[CONTROL CLIENT] ${errorMessage}`);
     return {

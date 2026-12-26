@@ -3,7 +3,7 @@ import { getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, r
 /** Identity persisted by a runner in its lock and state files. */
 export interface RunnerOwnerRecord {
     pid: number
-    /** Distinguishes processes that reuse the same PID. Absent when it could not be read. */
+    /** Distinguishes processes that reuse the same PID. Absent in records of older versions. */
     processGeneration?: string
 }
 
@@ -18,15 +18,26 @@ function getProcessGeneration(pid: number): string | null {
     if (process.platform !== 'linux') return getProcessStartMarker(pid)
     // `ps lstart` is derived from the wall clock on Linux, so it changes when the
     // clock is adjusted. Kernel start ticks do not, but they restart on every boot.
-    const bootId = getSystemBootId()
     const stat = readLinuxPidStat(pid)
     // A zombie keeps its start ticks but no longer runs.
-    if (!bootId || !stat || stat.state === 'Z') return null
-    return `${bootId}:${stat.starttime}`
+    if (!stat || stat.state === 'Z') return null
+    return `${getSystemBootId() ?? ''}:${stat.starttime}`
 }
 
+const OWN_GENERATION_ATTEMPTS = 3
+let ownRecord: RunnerOwnerRecord | undefined
+
+/**
+ * The same record goes into the lock and every state write. Throws if this
+ * process cannot be identified, because later commands could not recognize it.
+ */
 export function getOwnRunnerRecord(): RunnerOwnerRecord {
-    return { pid: process.pid, processGeneration: getProcessGeneration(process.pid) ?? undefined }
+    for (let attempt = 0; !ownRecord && attempt < OWN_GENERATION_ATTEMPTS; attempt++) {
+        const processGeneration = getProcessGeneration(process.pid)
+        if (processGeneration) ownRecord = { pid: process.pid, processGeneration }
+    }
+    if (!ownRecord) throw new Error('Could not read the start time of this runner process')
+    return ownRecord
 }
 
 export function classifyRunnerOwnership(record: RunnerOwnerRecord): RunnerOwnership {
