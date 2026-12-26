@@ -102,9 +102,16 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
         args: buildCursorAcpArgs(opts),
         env: cursorSpawnEnv(command, {
             ...env,
-            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Export the
-            // same absolute profile the catalog capture records.
-            CURSOR_CONFIG_DIR: getCursorCatalogProfileDir(),
+            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Every call
+            // site does captureCursorCatalogOriginIdentity({ cwd: opts.cwd })
+            // (session.path) immediately before constructing this backend --
+            // that resolves profile via getCursorCatalogProfileDir({ cwd })
+            // directly, so the backend must match it exactly here, not this
+            // process's own getInvokedCwd() (a DIFFERENT session's basis
+            // when opts.cwd belongs to a remote session). Using
+            // getInvokedCwd() would connect under one profile while the
+            // launcher's own origin capture believes it is a different one.
+            CURSOR_CONFIG_DIR: getCursorCatalogProfileDir({ cwd: opts.cwd }),
         }),
         flavor: 'cursor',
         spawnCwd: cursorAcpSpawnCwd(command, opts.cwd),

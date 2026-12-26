@@ -221,24 +221,66 @@ describe('createCursorAcpBackend', () => {
         }
     });
 
-    it('exports an absolute Cursor profile when CURSOR_CONFIG_DIR is relative', () => {
+    it('exports an absolute Cursor profile relative to the session workspace, not the runner process cwd', () => {
+        // captureCursorCatalogOriginIdentity({ cwd: session.path }) stamps
+        // origin via getCursorCatalogProfileDir({ cwd: session.path })
+        // directly, immediately before every createCursorAcpBackend call --
+        // this backend must resolve a relative CURSOR_CONFIG_DIR the same
+        // way (against opts.cwd), or the launcher's captured origin and the
+        // ACP child it actually connects would disagree on profile whenever
+        // this process's own cwd differs from the session workspace.
         const previousNative = process.env.CURSOR_CONFIG_DIR;
         const previousCwd = process.cwd();
-        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-'));
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-runner-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-workspace-'));
         try {
             mkdirSync(join(runnerCwd, 'cursor-home'), { recursive: true });
+            mkdirSync(join(workspace, 'cursor-home'), { recursive: true });
             process.chdir(runnerCwd);
             process.env.CURSOR_CONFIG_DIR = 'cursor-home';
             withFakeCursorAgent(() => {
-                const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+                const backend = createCursorAcpBackend({ cwd: workspace });
                 const internal = backend as unknown as { options?: { env?: Record<string, string> } };
-                expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(join(runnerCwd, 'cursor-home'));
+                expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(join(workspace, 'cursor-home'));
             });
         } finally {
             process.chdir(previousCwd);
             if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
             else process.env.CURSOR_CONFIG_DIR = previousNative;
             rmSync(runnerCwd, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    it('ignores HAPI_INVOKED_CWD when resolving a relative Cursor profile, using the session workspace instead', () => {
+        // HAPI_INVOKED_CWD governs THIS process's own request handling
+        // (listCursorModels' requestedProfile); it has no bearing on a
+        // backend being spawned for session.path, which can be a different
+        // session's workspace entirely. If this ever got resolved via
+        // getInvokedCwd() instead of opts.cwd, the launcher's own
+        // captureCursorCatalogOriginIdentity({ cwd: session.path }) would
+        // disagree with the profile this backend actually connects under.
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD;
+        const invokedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-invoked-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-workspace-'));
+        try {
+            mkdirSync(join(invokedCwd, 'cursor-home'), { recursive: true });
+            mkdirSync(join(workspace, 'cursor-home'), { recursive: true });
+            process.env.HAPI_INVOKED_CWD = invokedCwd;
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            withFakeCursorAgent(() => {
+                const backend = createCursorAcpBackend({ cwd: workspace });
+                const internal = backend as unknown as { options?: { env?: Record<string, string> } };
+                expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(join(workspace, 'cursor-home'));
+            });
+        } finally {
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd;
+            rmSync(invokedCwd, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
         }
     });
 

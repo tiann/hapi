@@ -424,6 +424,7 @@ import {
     readSharedCursorModelsCache,
     writeSharedCursorModelsCache
 } from '@/modules/common/cursorModelsSharedCache';
+import * as cursorModelsSharedCache from '@/modules/common/cursorModelsSharedCache';
 import { setAutoBridgeTransientModelErrors } from './cursorModelErrorBridgePrefs';
 import { enqueueCursorUserMessage } from './cursorUserMessageQueue';
 import { _syncCursorModelsFromAcpForTests } from './cursorAcpRemoteLauncher';
@@ -7867,5 +7868,31 @@ describe('syncCursorModelsFromAcp cross-profile SKU gating', () => {
         });
 
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high');
+    });
+});
+
+describe('launchedCatalogCapture is session.path-aware, not ambient', () => {
+    // snapshotLiveCatalogCapture used to resolve its own cursorProfile
+    // ambiently (no cwd) even when called immediately after
+    // captureCursorCatalogOriginIdentity({ cwd: session.path }) -- the same
+    // bug class fixed on the listCursorModels() live-discovery path (#1753).
+    // Spy on the call argument directly rather than driving a full connect
+    // and inspecting the shared-cache envelope end-to-end: this is the
+    // mechanical substitution that was actually made at each of the 4
+    // launcher call sites, and asserting the argument is both a narrower,
+    // more direct test of that change and avoids needing real filesystem
+    // state at session.path ('/tmp/project', shared by ~20 other tests in
+    // this file) or additional cleanup that could leak into them.
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('passes { cwd: session.path } to snapshotLiveCatalogCapture on initial connect', async () => {
+        const spy = vi.spyOn(cursorModelsSharedCache, 'snapshotLiveCatalogCapture');
+        const session = makeSession(null);
+
+        await cursorAcpRemoteLauncher(session);
+
+        expect(spy).toHaveBeenCalledWith({ cwd: session.path });
     });
 });

@@ -327,8 +327,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(`[MODEL:${spawnModel}]`, 'system');
             }
 
+            // cwd: session.path keeps this in agreement with the
+            // capture line above -- covered directly by the
+            // 'launchedCatalogCapture is session.path-aware' spy test in
+            // cursorAcpRemoteLauncher.test.ts (this call site specifically).
             captureCursorCatalogOriginIdentity({ cwd: session.path });
-            this.launchedCatalogCapture = snapshotLiveCatalogCapture();
+            this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
             backend = createCursorAcpBackend({
                 cwd: session.path,
                 model: spawnModel,
@@ -444,8 +448,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
+                        // Mechanical mirror of the initial-connect site
+                        // above (same cwd argument on both calls); proven
+                        // there via a spy test, not re-asserted per call site.
                         captureCursorCatalogOriginIdentity({ cwd: session.path });
-                        this.launchedCatalogCapture = snapshotLiveCatalogCapture();
+                        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -504,8 +511,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
+                        // Mechanical mirror of the initial-connect site
+                        // above (same cwd argument on both calls); proven
+                        // there via a spy test, not re-asserted per call site.
                         captureCursorCatalogOriginIdentity({ cwd: session.path });
-                        this.launchedCatalogCapture = snapshotLiveCatalogCapture();
+                        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -2568,8 +2578,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         resumeSessionId: string;
     }): Promise<void> {
         const session = this.session;
+        // Mechanical mirror of the initial-connect site in connectBackend
+        // (same cwd argument on both calls); proven there via a spy test,
+        // not re-asserted per call site.
         captureCursorCatalogOriginIdentity({ cwd: session.path });
-        this.launchedCatalogCapture = snapshotLiveCatalogCapture();
+        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
         const backend = createCursorAcpBackend({
             cwd: session.path,
             model: args.spawnModel,

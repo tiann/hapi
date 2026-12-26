@@ -10,7 +10,6 @@ import {
 } from '@hapi/protocol';
 import { getCursorPathOverride, isAbsoluteLaunchPath, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
-import { isBunCompiled, projectPath } from '@/projectPath';
 
 function getHapiHomeDir(): string {
     return resolveHapiHomeDir();
@@ -741,15 +740,6 @@ export function readSharedCursorModelsCacheExecutableIdentity(): CursorExecutabl
     return identity;
 }
 
-/**
- * Session-child cwd used by Cursor overlay / relative profile resolution.
- * Compiled runners start the child in the workspace; source-mode Bun keeps
- * `--cwd` at the CLI project root.
- */
-export function getCursorSessionChildCwd(spawnDirectory: string): string {
-    return isBunCompiled() ? spawnDirectory : projectPath();
-}
-
 /** Effective Cursor profile directory used for catalog provenance. */
 export function getCursorCatalogProfileDir(
     options: { cwd?: string } = {}
@@ -813,12 +803,16 @@ export function captureCursorCatalogOriginIdentity(
     return existing.cursorExecutable;
 }
 
-function liveCatalogCapture(): CursorCatalogCapture {
-    // No cwd override, same convention as every other ambient (no explicit
-    // cwd) caller in this file -- cwd only changes this when
-    // CURSOR_CONFIG_DIR/HAPI_CURSOR_MCP_CONFIG_DIR is relative, since an
-    // absolute env value makes path.resolve ignore cwd entirely.
-    const profile = getCursorCatalogProfileDir();
+function liveCatalogCapture(cwd?: string): CursorCatalogCapture {
+    // cwd only changes this when CURSOR_CONFIG_DIR/HAPI_CURSOR_MCP_CONFIG_DIR
+    // is relative, since an absolute env value makes path.resolve ignore cwd
+    // entirely. Callers that already resolved an invokedCwd-aware (or
+    // session.path-aware) profile for this same cycle must pass it through
+    // here too -- an ambient (no-cwd) resolution can name a DIFFERENT
+    // profile than the one captureCursorCatalogOriginIdentity was just
+    // called with, stamping the wrong profile on both the probe this
+    // capture pins and the envelope it is later persisted under.
+    const profile = getCursorCatalogProfileDir(cwd ? { cwd } : {});
     let origin = catalogOriginByProfile.get(profile);
     if (!origin) {
         origin = { cursorExecutable: getResolvedCursorExecutableIdentity(), cursorSelector: currentCursorSelector(), capturedAt: Date.now() };
@@ -833,8 +827,8 @@ function liveCatalogCapture(): CursorCatalogCapture {
 }
 
 /** Capture metadata for the rows a probe or ACP session is about to publish. */
-export function snapshotLiveCatalogCapture(): CursorCatalogCapture {
-    return liveCatalogCapture();
+export function snapshotLiveCatalogCapture(options: { cwd?: string } = {}): CursorCatalogCapture {
+    return liveCatalogCapture(options.cwd);
 }
 
 /** Age of the on-disk catalog in ms, or null when there is no cache file. */
