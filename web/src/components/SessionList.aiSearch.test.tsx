@@ -288,6 +288,18 @@ describe('SessionList AI search', () => {
         expect(screen.queryByRole('link', { name: 'Change model' })).not.toBeInTheDocument()
     })
 
+    it('says the chosen machine is offline and sends nothing', async () => {
+        const { getAiSearchAgents } = setup([newest])
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'codex', resolvedAgent: null, resolvedModel: null, configuredMachineId: 'gone',
+            agents: [{ agent: 'codex', available: false, reason: 'machine_unavailable' }]
+        })
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('machine chosen for AI search is offline'))
+        expect(screen.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/hapi/settings/general#ai-search')
+        expect(screen.queryByTestId('ai-search-ready')).not.toBeInTheDocument()
+    })
+
     it('says the provider settings are incomplete', async () => {
         const { getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockResolvedValue({

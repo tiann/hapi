@@ -1,10 +1,17 @@
 import { z } from 'zod'
 
 /**
- * Only CLI adapters with an enforced zero-tool boundary are allowed to run
- * session-search ranking on a runner.
+ * CLIs that may rank sessions on a runner, in the order Auto tries them.
+ *
+ * The prompt holds untrusted history, so the bar for this list is that the
+ * model cannot run commands, change files, or go online by itself. It is not
+ * "no tools at all": codex and agy cannot drop every built-in tool, and what
+ * they keep (a refused patch tool, a task list) cannot do any of those things.
+ * Injected text can then at worst skew the order or the reasons, because the
+ * hub accepts only session and message IDs it sent. Before adding a CLI, try
+ * each of those actions against the real one with the flags it would run with.
  */
-export const AI_SEARCH_CLI_AGENTS = ['claude', 'pi'] as const
+export const AI_SEARCH_CLI_AGENTS = ['claude', 'pi', 'codex', 'agy'] as const
 
 export const AiSearchCliAgentSchema = z.enum(AI_SEARCH_CLI_AGENTS)
 export type AiSearchCliAgent = z.infer<typeof AiSearchCliAgentSchema>
@@ -19,6 +26,9 @@ export type AiSearchAgent = z.infer<typeof AiSearchAgentSchema>
 
 export const AiSearchAgentSettingSchema = z.enum(['auto', ...AI_SEARCH_AGENTS])
 export type AiSearchAgentSetting = z.infer<typeof AiSearchAgentSettingSchema>
+
+/** CLI status reason when the machine the owner chose is offline or cannot rank. */
+export const AI_SEARCH_MACHINE_UNAVAILABLE = 'machine_unavailable'
 
 /** Provider status reason when its dedicated connection settings are incomplete or malformed. */
 export const AI_SEARCH_PROVIDER_MISCONFIGURED = 'misconfigured'
@@ -35,8 +45,6 @@ export const AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS = 240_000
  * under the 5 minutes at which fetch implementations drop an idle response.
  */
 export const AI_SEARCH_CLIENT_TIMEOUT_MS = AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS + 45_000
-/** MCP deadline for the tool call: the client wait plus signing in to the hub. */
-export const AI_SEARCH_TOOL_TIMEOUT_MS = AI_SEARCH_CLIENT_TIMEOUT_MS + 10_000
 export const AI_SEARCH_MAX_TIMEOUT_MS = 90_000
 export const AI_SEARCH_MAX_PROMPT_CHARACTERS = 80_000
 export const AI_SEARCH_MAX_MODEL_CHARACTERS = 128
@@ -44,7 +52,9 @@ export const AI_SEARCH_MAX_MODEL_CHARACTERS = 128
 export const AiSearchModelsSchema = z.object({
     provider: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional(),
     claude: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional(),
-    pi: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional()
+    pi: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional(),
+    codex: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional(),
+    agy: z.string().max(AI_SEARCH_MAX_MODEL_CHARACTERS).optional()
 })
 export type AiSearchModels = z.infer<typeof AiSearchModelsSchema>
 
@@ -88,7 +98,14 @@ export const AiSearchAgentsResponseSchema = z.object({
     resolvedAgent: AiSearchAgentSchema.nullable(),
     resolvedModel: z.string().nullable().optional(),
     models: AiSearchModelsSchema.optional(),
-    agents: z.array(AiSearchAgentStatusSchema)
+    agents: z.array(AiSearchAgentStatusSchema),
+    /** The machine CLI rankers are limited to; null lets the hub pick one. */
+    configuredMachineId: z.string().nullable().optional(),
+    /** Online machines and the rankers each has. Left out of `rankerOnly` answers. */
+    machines: z.array(z.object({
+        machineId: z.string(),
+        agents: z.array(AiSearchCliAgentSchema)
+    })).optional()
 })
 export type AiSearchAgentsResponse = z.infer<typeof AiSearchAgentsResponseSchema>
 

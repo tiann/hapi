@@ -111,6 +111,8 @@ export const HubSettingsResponseSchema = z.object({
     aiSearchAgent: AiSearchAgentSettingSchema.optional(),
     /** Optional per-agent model overrides for AI history session search. */
     aiSearchModels: AiSearchModelsSchema.optional(),
+    /** Machine whose CLIs rank AI history session search; null picks any online one. */
+    aiSearchMachineId: z.string().nullable().optional(),
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
 })
 
@@ -126,6 +128,7 @@ export const UpdateHubSettingsRequestSchema = z
         agentTitlePolicy: AgentTitlePolicySchema.optional(),
         aiSearchAgent: AiSearchAgentSettingSchema.optional(),
         aiSearchModels: AiSearchModelsSchema.optional(),
+        aiSearchMachineId: z.string().trim().min(1).max(256).nullable().optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
     .refine(
@@ -138,6 +141,7 @@ export const UpdateHubSettingsRequestSchema = z
             || data.agentTitlePolicy !== undefined
             || data.aiSearchAgent !== undefined
             || data.aiSearchModels !== undefined
+            || data.aiSearchMachineId !== undefined
             || data.peerSpawnDefaults !== undefined,
         { message: 'At least one hub setting field is required' }
     )

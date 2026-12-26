@@ -15,13 +15,6 @@ import {
     PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION,
     LIST_PEERS_INCLUDE_INACTIVE_PARAM_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
-import {
-    AI_SEARCH_SESSIONS_LIMIT_DESCRIPTION,
-    AI_SEARCH_SESSIONS_QUERY_DESCRIPTION,
-    AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
-    AI_SEARCH_SESSIONS_TOOL_TITLE,
-} from '@/modules/aiSessionSearch/aiSearchSessionsMcp';
-import { AI_SEARCH_TOOL_TIMEOUT_MS } from '@hapi/protocol';
 import packageJson from '../../package.json';
 import { PI_DISPLAY_IMAGE_TOOL_DESCRIPTION } from '@/modules/common/displayToolDescriptions';
 
@@ -53,14 +46,12 @@ const PEER_TOOL_NAMES = Object.freeze({
     ping: 'mcp__hapi__ping_peer',
     spawn: 'mcp__hapi__spawn_peer',
     list: 'mcp__hapi__list_peers',
-    search: 'mcp__hapi__search_peers',
-    aiSearch: 'mcp__hapi__ai_search_sessions'
+    search: 'mcp__hapi__search_peers'
 });
 const PEER_TOOL_APPROVALS = Object.freeze({
     [PEER_TOOL_NAMES.inspect]: 'Read metadata and recent messages from another HAPI session?',
     [PEER_TOOL_NAMES.ping]: 'Send a message to another HAPI session?',
-    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?',
-    [PEER_TOOL_NAMES.aiSearch]: 'Search historical HAPI sessions with AI? Titles, summaries, and message snippets of candidate sessions, including recent ones that may not match, are sent to the ranking model configured on the hub. Selected results, with message excerpts, are returned to this agent.'
+    [PEER_TOOL_NAMES.spawn]: 'Create a new HAPI session with an injected work request?'
 });
 const SEARCH_PEERS_TOOL_DESCRIPTION = ${JSON.stringify('Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.')};
 
@@ -89,9 +80,7 @@ export default function hapiPiExtension(pi) {
                 pi.registerMcpServer(MCP_SERVER_NAME, {
                     url: mcpUrl,
                     exposure: 'direct',
-                    description: 'HAPI peer-session tools for this HAPI session',
-                    // Seconds. Pi's default of 60 is shorter than an AI search may take.
-                    timeout: ${AI_SEARCH_TOOL_TIMEOUT_MS / 1000}
+                    description: 'HAPI peer-session tools for this HAPI session'
                 });
                 peerToolsAvailable = true;
             } catch (error) {
@@ -135,29 +124,12 @@ export default function hapiPiExtension(pi) {
         let cachedMcpSessionId = null;
 
         async function callMcpTool(toolName, args, signal) {
-            let stopWatchingAbort = () => {};
             async function doCall(sessionId) {
                 const headers = {
                     'Content-Type': 'application/json',
                     'Accept': 'application/json, text/event-stream'
                 };
                 if (sessionId) headers['mcp-session-id'] = sessionId;
-                const requestId = 1 + Math.floor(Math.random() * 100000);
-                // Dropping the connection does not cancel an MCP request.
-                const onAbort = () => {
-                    fetch(serverUrl, {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify({
-                            jsonrpc: '2.0',
-                            method: 'notifications/cancelled',
-                            params: { requestId, reason: 'Canceled by user' }
-                        })
-                    }).catch(() => {});
-                };
-                stopWatchingAbort();
-                signal?.addEventListener('abort', onAbort, { once: true });
-                stopWatchingAbort = () => signal?.removeEventListener('abort', onAbort);
                 return await fetch(serverUrl, {
                     method: 'POST',
                     headers,
@@ -168,7 +140,7 @@ export default function hapiPiExtension(pi) {
                             name: toolName,
                             arguments: args || {}
                         },
-                        id: requestId
+                        id: Math.floor(Math.random() * 100000)
                     }),
                     signal
                 });
@@ -216,7 +188,6 @@ export default function hapiPiExtension(pi) {
             }
 
             const text = await res.text();
-            stopWatchingAbort();
             let data = null;
             for (const line of text.split('\\n')) {
                 if (line.startsWith('data: ')) {
@@ -317,19 +288,6 @@ export default function hapiPiExtension(pi) {
             }),
             async execute(_toolCallId, params, third, _fourth, fifth) {
                 return await executePeerTool('search_peers', params, extractSignal(third, fifth));
-            }
-        });
-
-        piInstance.registerTool({
-            name: PEER_TOOL_NAMES.aiSearch,
-            label: ${JSON.stringify(AI_SEARCH_SESSIONS_TOOL_TITLE)},
-            description: ${JSON.stringify(AI_SEARCH_SESSIONS_TOOL_DESCRIPTION)},
-            parameters: Type.Object({
-                query: Type.String({ minLength: 1, maxLength: 500, description: ${JSON.stringify(AI_SEARCH_SESSIONS_QUERY_DESCRIPTION)} }),
-                limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: ${JSON.stringify(AI_SEARCH_SESSIONS_LIMIT_DESCRIPTION)} }))
-            }),
-            async execute(_toolCallId, params, third, _fourth, fifth) {
-                return await executePeerTool('ai_search_sessions', params, extractSignal(third, fifth));
             }
         });
 

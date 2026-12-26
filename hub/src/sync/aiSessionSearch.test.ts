@@ -88,7 +88,7 @@ describe('hub aiSessionSearch', () => {
         })
     })
 
-    it('prefers the text-only hub provider, then zero-tool CLI agents (claude, pi)', async () => {
+    it('prefers the hub provider, then the first available CLI', async () => {
         const engine: AiSearchEngineLike = {
             getMachinesByNamespace: () => [makeMachine('m1')],
             getSessionsByNamespace: () => [],
@@ -109,7 +109,7 @@ describe('hub aiSessionSearch', () => {
         })
         expect(withoutProvider.resolvedAgent).toBe('pi')
         expect(withoutProvider.resolvedModel).toBe('openai/gpt-5-mini')
-        expect(withoutProvider.agents.map((a) => a.agent)).toEqual(['provider', 'claude', 'pi'])
+        expect(withoutProvider.agents.map((a) => a.agent)).toEqual(['provider', 'claude', 'pi', 'codex', 'agy'])
 
         const withProvider = await resolveAiSearchAgents(engine, 'default', 'auto', {}, {
             providerConfig: { baseUrl: 'https://search.example/v1', apiKey: 'k', model: 'gpt-fast' }
@@ -418,6 +418,73 @@ describe('hub aiSessionSearch', () => {
             .toEqual(['claude', 'pi'])
     })
 
+    describe('with a chosen machine', () => {
+        function twoMachines(online: string[] = ['m1', 'm2']) {
+            const runAiSearchPrompt = mock(async (_namespace: string, _machineId: string) => ({ ok: true, text: '{"results":[]}' }))
+            const probed: string[] = []
+            const engine: AiSearchEngineLike = {
+                ...singleHitEngine(runAiSearchPrompt),
+                getMachinesByNamespace: () => [
+                    { ...makeMachine('m1', online.includes('m1')), activeAt: 2_000 },
+                    makeMachine('m2', online.includes('m2'))
+                ],
+                getAgentAvailability: async (id) => {
+                    probed.push(id)
+                    return { agents: id === 'm1'
+                        ? [{ agent: 'claude', available: true }, { agent: 'codex', available: true }]
+                        : [{ agent: 'claude', available: false, reason: 'not_found' }, { agent: 'codex', available: true }] }
+                }
+            }
+            return { engine, probed, runAiSearchPrompt }
+        }
+
+        it('ranks there even when another machine was active more recently', async () => {
+            const { engine, probed, runAiSearchPrompt } = twoMachines()
+            const outcome = await runAiSessionSearch(engine, {
+                namespace: 'default', query: 'timeout', providerConfig: null, configuredMachineId: 'm2'
+            })
+            // m2 has no claude, so Auto uses its codex rather than claude on m1.
+            expect([outcome.agent, outcome.machineId]).toEqual(['codex', 'm2'])
+            expect(runAiSearchPrompt.mock.calls.map((call) => call[1])).toEqual(['m2'])
+            expect(probed).toEqual(['m2'])
+        })
+
+        it('sends nothing to another machine while it is offline', async () => {
+            const { engine, probed, runAiSearchPrompt } = twoMachines(['m1'])
+            for (const configuredAgent of ['auto', 'codex'] as const) {
+                await expect(runAiSessionSearch(engine, {
+                    namespace: 'default', query: 'timeout', configuredAgent, providerConfig: null, configuredMachineId: 'm2'
+                })).rejects.toMatchObject({ code: 'unavailable', message: expect.stringContaining('machine chosen for AI search is offline') })
+            }
+            expect(probed).toEqual([])
+            expect(runAiSearchPrompt).not.toHaveBeenCalled()
+        })
+
+        it('refuses a search disclosed for the machine chosen before', async () => {
+            const { engine, runAiSearchPrompt } = twoMachines()
+            await expect(runAiSessionSearch(engine, {
+                namespace: 'default', query: 'timeout', configuredAgent: 'codex', providerConfig: null, configuredMachineId: 'm2',
+                expectedRanker: { agent: 'codex', model: null, machineId: 'm1' }
+            })).rejects.toMatchObject({ code: 'ranker_changed' })
+            expect(runAiSearchPrompt).not.toHaveBeenCalled()
+        })
+
+        it('still lists the other machines for settings, but only its own agents', async () => {
+            const { engine } = twoMachines()
+            const settings = await resolveAiSearchAgents(engine, 'default', 'auto', {}, {
+                providerConfig: null, configuredMachineId: 'm2'
+            })
+            expect(settings.configuredMachineId).toBe('m2')
+            expect(settings.machines).toEqual([
+                { machineId: 'm1', agents: ['claude', 'codex'] },
+                { machineId: 'm2', agents: ['codex'] }
+            ])
+            expect(settings.agents.filter((entry) => entry.available)).toEqual([
+                { agent: 'codex', available: true, machineId: 'm2' }
+            ])
+        })
+    })
+
     it('caps the provider timeout below the client deadline', () => {
         expect(readAiSearchProviderConfig({
             HAPI_AI_SEARCH_PROVIDER_BASE_URL: 'https://search.example/v1',
@@ -516,7 +583,7 @@ describe('hub aiSessionSearch', () => {
         expect(providerFetch).not.toHaveBeenCalled()
     })
 
-    it('runs single-turn AI search via zero-tool CLI when configured', async () => {
+    it('runs single-turn AI search via a runner CLI', async () => {
         const sessions = [
             makeSession('s-old', 'Fix AGY timeout race', 100),
             makeSession('s-new', 'Update docs typo', 900)
@@ -607,7 +674,7 @@ describe('hub aiSessionSearch', () => {
         expect(outcome.results[0]?.match).toBeNull()
     })
 
-    it('throws 503 unavailable when neither provider nor zero-tool CLI is available', async () => {
+    it('throws 503 unavailable when neither provider nor CLI is available', async () => {
         const engine: AiSearchEngineLike = {
             getMachinesByNamespace: () => [makeMachine('m1', true, [MACHINE_CAPABILITIES.AgentAvailability])],
             getSessionsByNamespace: () => [],

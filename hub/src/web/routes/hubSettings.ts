@@ -46,6 +46,7 @@ function serializeHubSettings(settings: Settings): HubSettingsResponse {
         agentTitlePolicy: agentTitlePolicyFromSettings(settings),
         aiSearchAgent: normalizeAiSearchAgentSetting(settings.aiSearchAgent),
         aiSearchModels: normalizeAiSearchModels(settings.aiSearchModels),
+        aiSearchMachineId: settings.aiSearchMachineId ?? null,
         peerSpawnDefaults: mergePeerSpawnDefaults(settings.peerSpawnDefaults)
     }
 }
@@ -88,7 +89,8 @@ export function createHubSettingsRoutes(
             parsed.data.followUpDefault,
             parsed.data.agentTitlePolicy,
             parsed.data.aiSearchAgent,
-            parsed.data.aiSearchModels
+            parsed.data.aiSearchModels,
+            parsed.data.aiSearchMachineId
         ].filter((value) => value !== undefined).length
         if (providedFieldCount > 1) {
             return c.json({ error: 'Update one hub setting per request' }, 400)
@@ -157,6 +159,11 @@ export function createHubSettingsRoutes(
                     }
                 }
                 settings.aiSearchModels = nextModels
+            }
+            if (parsed.data.aiSearchMachineId === null) {
+                delete settings.aiSearchMachineId
+            } else if (parsed.data.aiSearchMachineId !== undefined) {
+                settings.aiSearchMachineId = parsed.data.aiSearchMachineId
             }
             if (parsed.data.peerSpawnDefaults !== undefined) {
                 settings.peerSpawnDefaults = applyPeerSpawnDefaultsPatch(

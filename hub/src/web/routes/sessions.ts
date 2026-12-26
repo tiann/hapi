@@ -540,12 +540,15 @@ export function createSessionsRoutes(
     // Falling back to Auto here could send history to a recipient other than the
     // ranker the operator chose, so unreadable settings refuse the search.
     // Read from disk: the cache can still serve an earlier choice.
-    const readConfiguredAiSearchConfig = async () => {
+    const readConfiguredAiSearchConfig = async (namespace: string) => {
         try {
             const settings = await readSettingsOrThrow(getSettingsFile(getConfiguration().dataDir))
             return {
                 agent: settings.aiSearchAgent ?? 'auto',
-                models: settings.aiSearchModels ?? {}
+                models: settings.aiSearchModels ?? {},
+                // The owner picks one of their own machines, which no other
+                // namespace may use. Those keep choosing among their own.
+                machineId: namespace === 'default' ? settings.aiSearchMachineId : undefined
             }
         } catch {
             throw new AiSessionSearchError(
@@ -563,8 +566,10 @@ export function createSessionsRoutes(
         }
         c.header('Cache-Control', 'no-store')
         try {
-            const config = await readConfiguredAiSearchConfig()
-            return c.json(await resolveAiSearchAgents(engine, c.get('namespace'), config.agent, config.models, {
+            const namespace = c.get('namespace')
+            const config = await readConfiguredAiSearchConfig(namespace)
+            return c.json(await resolveAiSearchAgents(engine, namespace, config.agent, config.models, {
+                configuredMachineId: config.machineId,
                 rankerOnly: c.req.query('rankerOnly') === '1'
             }))
         } catch (error) {
@@ -575,6 +580,13 @@ export function createSessionsRoutes(
         }
     })
 
+    // Each search is one model call on the owner's quota, up to
+    // AI_SEARCH_MAX_PROMPT_CHARACTERS of prompt. There is deliberately no rate
+    // or concurrency limit: a search runs only when someone submits one in the
+    // web app, never while typing and never from an agent (it is not an MCP
+    // tool), and refusing the searches people ask for would defeat the feature.
+    // The bounded prompt, the timeout, and canceling with the client are what
+    // keep the cost of one search in check.
     app.post(
         '/sessions/ai-search',
         bodyLimit({
@@ -607,7 +619,7 @@ export function createSessionsRoutes(
 
             const namespace = c.get('namespace')
             try {
-                const config = await readConfiguredAiSearchConfig()
+                const config = await readConfiguredAiSearchConfig(namespace)
                 const outcome = await runAiSessionSearch(engine, {
                     namespace,
                     query: parsed.data.query,
@@ -615,6 +627,7 @@ export function createSessionsRoutes(
                     sessionIds: parsed.data.sessionIds,
                     configuredAgent: config.agent,
                     configuredModels: config.models,
+                    configuredMachineId: config.machineId,
                     expectedRanker: parsed.data.expectedRanker,
                     signal: c.req.raw.signal
                 })

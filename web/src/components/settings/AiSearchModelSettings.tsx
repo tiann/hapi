@@ -6,7 +6,9 @@ import type {
     AiSearchModels
 } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
+import { useAgyModels } from '@/hooks/queries/useAgyModels'
 import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
+import { useCodexModels } from '@/hooks/queries/useCodexModels'
 import { usePiModelsForMachine } from '@/hooks/queries/usePiModelsForMachine'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -41,6 +43,16 @@ export function AiSearchModelSettings(props: {
         machineId,
         enabled: Boolean(activeAgent === 'pi' && machineId),
         isolated: true
+    })
+    const codexModels = useCodexModels({
+        api: props.api,
+        machineId,
+        enabled: Boolean(activeAgent === 'codex' && machineId)
+    })
+    const agyModels = useAgyModels({
+        api: props.api,
+        machineId,
+        enabled: Boolean(activeAgent === 'agy' && machineId)
     })
 
     if (!activeAgent) {
@@ -111,6 +123,12 @@ export function AiSearchModelSettings(props: {
             }
         })
         loading = piModels.isLoading
+    } else if (activeAgent === 'codex') {
+        options = codexModels.models.map((item) => ({ value: item.id, label: item.displayName || item.id }))
+        loading = codexModels.isLoading
+    } else if (activeAgent === 'agy') {
+        options = agyModels.availableModels.map((item) => ({ value: item.modelId, label: item.name ?? item.modelId }))
+        loading = agyModels.isLoading
     }
 
     const value = props.models[activeAgent] ?? ''

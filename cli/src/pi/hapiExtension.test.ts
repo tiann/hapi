@@ -102,7 +102,6 @@ describe('pi peer MCP integration', () => {
             url: 'http://127.0.0.1:12345/',
             exposure: 'direct',
             description: 'HAPI peer-session tools for this HAPI session',
-            timeout: 295,
         });
         expect(harness.prompt()).toContain('read it with mcp__hapi__inspect_peer');
         expect(harness.prompt()).toContain(PEER_CONTACT_SUMMARY);
@@ -130,11 +129,6 @@ describe('pi peer MCP integration', () => {
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__list_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__search_peers' }));
         expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__spawn_peer' }));
-        expect(harness.registerTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'mcp__hapi__ai_search_sessions' }));
-        expect(harness.registeredTools.get('mcp__hapi__ai_search_sessions')?.parameters?.query).toMatchObject({
-            minLength: 1,
-            maxLength: 500,
-        });
         // Parity with MCP zod .max(256) so Pi advertises the limit before the forward.
         expect(harness.registeredTools.get('mcp__hapi__search_peers')?.parameters?.query).toMatchObject({
             minLength: 1,
@@ -177,7 +171,6 @@ describe('pi peer MCP integration', () => {
         'mcp__hapi__inspect_peer',
         'mcp__hapi__ping_peer',
         'mcp__hapi__spawn_peer',
-        'mcp__hapi__ai_search_sessions',
     ])('requires confirmation for %s', async (toolName) => {
         vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
         const harness = loadExtension();
@@ -191,16 +184,6 @@ describe('pi peer MCP integration', () => {
             block: true,
             reason: 'The user did not approve this HAPI peer tool call.',
         });
-    });
-
-    it('says what an AI search sends before asking for approval', async () => {
-        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
-        const harness = loadExtension();
-        const toolCall = harness.handlers.get('tool_call')![0];
-        const confirm = vi.fn(async (_title: string, _message: string) => false);
-        await toolCall({ toolName: 'mcp__hapi__ai_search_sessions', input: {} }, { ui: { confirm } });
-
-        expect(confirm.mock.calls[0]![1]).toMatch(/Titles, summaries, and message snippets of candidate sessions.*are sent to the ranking model/);
     });
 
     it('allows a confirmed sensitive peer tool and does not gate list_peers', async () => {
@@ -287,33 +270,6 @@ describe('pi peer MCP integration', () => {
 
         await spawnTool.execute('call-id-2', { directory: '/tmp', message: 'test' }, controller.signal);
         expect(fetchMock).toHaveBeenCalled();
-    });
-
-    it('tells the MCP server to cancel an aborted tool call', async () => {
-        vi.stubEnv('HAPI_PI_MCP_URL', 'http://127.0.0.1:12345/');
-        const harness = loadExtension({ registerMcpServer: false });
-        const searchTool = harness.registeredTools.get('mcp__hapi__ai_search_sessions');
-        const controller = new AbortController();
-        const bodies: any[] = [];
-        vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
-            const body = JSON.parse(String(options.body));
-            bodies.push(body);
-            if (body.method === 'tools/call') {
-                return await new Promise((_resolve, reject) => {
-                    options.signal!.addEventListener('abort', () => reject(new Error('aborted')));
-                    queueMicrotask(() => controller.abort());
-                });
-            }
-            return { ok: true, status: 200, headers: new Headers({ 'mcp-session-id': 's1' }) };
-        }));
-
-        await expect(searchTool.execute('call-id', { query: 'race' }, controller.signal)).rejects.toThrow();
-
-        const call = bodies.find((body) => body.method === 'tools/call');
-        expect(bodies.at(-1)).toMatchObject({
-            method: 'notifications/cancelled',
-            params: { requestId: call.id },
-        });
     });
 
     it('throws on tool failure so older and newer Pi versions record errors', async () => {

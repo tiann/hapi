@@ -77,6 +77,26 @@ describe('AiSearchModelSettings', () => {
         expect(screen.queryByTestId('ai-search-model-claude')).not.toBeInTheDocument()
     })
 
+    it('lists codex and agy models from the machine that ranks', async () => {
+        const api = {
+            getMachineCodexModels: vi.fn(async () => ({ success: true, models: [{ id: 'gpt-fast', displayName: 'GPT Fast', isDefault: true }] })),
+            getMachineAgyModels: vi.fn(async () => ({ success: true, availableModels: [{ modelId: 'gemini-low', name: 'Gemini (Low)' }] }))
+        }
+        const agents = [
+            { agent: 'codex' as const, available: true, machineId: 'm2' },
+            { agent: 'agy' as const, available: true, machineId: 'm3' }
+        ]
+        const props = { api: api as unknown as ApiClient, agents, models: {} }
+        renderPicker({ ...props, configuredAgent: 'codex' })
+        expect(await screen.findByRole('option', { name: 'GPT Fast' })).toHaveValue('gpt-fast')
+        expect(api.getMachineCodexModels).toHaveBeenCalledWith('m2')
+        expect(api.getMachineAgyModels).not.toHaveBeenCalled()
+
+        renderPicker({ ...props, configuredAgent: 'agy' })
+        expect(await screen.findByRole('option', { name: 'Gemini (Low)' })).toHaveValue('gemini-low')
+        expect(api.getMachineAgyModels).toHaveBeenCalledWith('m3', { refresh: false })
+    })
+
     it('follows the resolved agent when configuredAgent is auto', () => {
         const onChangeModel = vi.fn()
         renderPicker({

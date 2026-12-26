@@ -154,12 +154,33 @@ before.
 
 ### AI session search
 
-AI search in the web session list, and the `ai_search_sessions` tool for
-agents, make one model call to rank sessions. The hub owner chooses the ranker
-in **Settings → General**, and requests cannot override it: the hub provider
-below, or the `claude` or `pi` CLI on a connected runner, run without tools.
-**Auto** uses the hub provider when one is configured, then the first available
-CLI.
+AI search in the web session list makes one model call to rank sessions. It
+runs only when you submit a search, and agents cannot start one. Searches are
+not rate limited: each uses the quota of the ranker you chose.
+
+The hub owner chooses the ranker in **Settings → General**, and requests cannot
+override it: the hub provider below, or the `claude`, `pi`, `codex`, or `agy`
+CLI on a connected runner. **Auto** uses the hub provider when one is
+configured, then the first available CLI in that order.
+
+The owner can also choose which machine's CLI ranks. **Auto** takes the most
+recently active machine that has the CLI. A chosen machine is never replaced by
+another: AI search is unavailable while it is offline. The choice applies to the
+owner's namespace; other namespaces use their own machines.
+
+CLIs run so that the model cannot run commands, change files, or go online by
+itself. That is not always the same as having no tools:
+
+- `claude` and `pi` run without tools.
+- `codex` runs in a read-only sandbox with its shell, web search, and other
+  acting features off. It ignores `config.toml`, so custom model providers set
+  there are not used.
+- `agy` runs as an agent that declares no tools. It has no switch to turn off
+  your `hooks.json`, so your own hooks still run and can see the prompt. It
+  saves every conversation, so HAPI deletes the one a search creates.
+
+A `codex` or `agy` version that does not accept these settings fails the search
+instead of running with more access.
 
 The ranker sees a shortlist, not your whole history: sessions whose details or
 messages contain words from the query come first, then recent ones. An older
@@ -286,7 +307,7 @@ machine that connects to a hub.
 | `HAPI_HTTP_MCP_URL` | – | – | Target for `hapi mcp` when `--url` is not given. |
 | `HAPI_WAIT_ACTIVE_SECS` | – | `60` | Default `--wait` for `hapi spawn-peer`. |
 | `HAPI_SESSION_SUMMARY_CONTRACT` | – | Hub setting | Overrides `sessionSummaryContract` for sessions started by this process. `0`, `false`, `off` or `no` disables; any other non-empty value enables. |
-| `HAPI_DISABLE_PEER_TOOLS` | – | – | `1`, `true` or `yes` removes the peer tools (`list_peers`, `search_peers`, `ai_search_sessions`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents and makes the peer CLI commands fail. Usually set on the runner. See [Installation](./installation.md#disabling-peer-tools-on-a-runner). |
+| `HAPI_DISABLE_PEER_TOOLS` | – | – | `1`, `true` or `yes` removes the peer tools (`list_peers`, `search_peers`, `inspect_peer`, `ping_peer`, `spawn_peer`) from wrapped agents and makes the peer CLI commands fail. Usually set on the runner. See [Installation](./installation.md#disabling-peer-tools-on-a-runner). |
 | `HAPI_TERMINAL_SHELL` | PowerShell 7, Windows PowerShell, then `cmd.exe` | Windows only: shell for web terminals. On macOS and Linux, web terminals use `$SHELL`, falling back to `/bin/zsh` (macOS) or `/bin/bash`. |
 | `HAPI_EXPERIMENTAL` | – | – | Reserved flag (`true`, `1`, `yes`); no current feature depends on it. |
 | `DEBUG` | – | – | Any value enables verbose logs and stack traces. |

@@ -1,7 +1,7 @@
 /**
  * HAPI MCP STDIO Bridge
  *
- * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `search_peers`, `ai_search_sessions`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
+ * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `search_peers`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
  * `display_links` is Cursor-only and is registered only when `--tools` includes it.
  * On invocation it forwards the tool call to an existing HAPI HTTP MCP server
  * using the StreamableHTTPClientTransport.
@@ -33,7 +33,6 @@ import {
   SPAWN_PEER_TOOL_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
 import {
-  AI_SEARCH_TOOL_TIMEOUT_MS,
   SESSION_NAME_MAX_LENGTH,
   assertBoundDisplayLinksSession,
   buildDisplayLinksToolName,
@@ -58,12 +57,6 @@ import {
   sessionJobInputSchema,
 } from '@/modules/sessionJob/sessionJobMcp';
 import {
-  AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
-  AI_SEARCH_SESSIONS_TOOL_NAME,
-  AI_SEARCH_SESSIONS_TOOL_TITLE,
-  aiSearchSessionsInputSchema,
-} from '@/modules/aiSessionSearch/aiSearchSessionsMcp';
-import {
   SESSION_WAITING_TOOL_DESCRIPTION,
   SESSION_WAITING_TOOL_NAME,
   sessionWaitingInputSchema,
@@ -77,7 +70,6 @@ const DEFAULT_TOOL_NAMES = [
   'display_media',
   'list_peers',
   'search_peers',
-  AI_SEARCH_SESSIONS_TOOL_NAME,
   'ping_peer',
   'inspect_peer',
   'spawn_peer',
@@ -783,36 +775,6 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
             return {
               content: [
                 { type: 'text' as const, text: `Failed to search peers: ${error instanceof Error ? error.message : String(error)}` },
-              ],
-              isError: true,
-            };
-          }
-        }
-      );
-    }
-
-    if (toolNames.has(AI_SEARCH_SESSIONS_TOOL_NAME)) {
-      server.registerTool<any, any>(
-        AI_SEARCH_SESSIONS_TOOL_NAME,
-        {
-          description: AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
-          title: AI_SEARCH_SESSIONS_TOOL_TITLE,
-          inputSchema: aiSearchSessionsInputSchema,
-        },
-        async (args: Record<string, unknown>, extra: { signal: AbortSignal }) => {
-          try {
-            const client = await ensureHttpClient();
-            // Ranking can outlast the SDK's 60s default request timeout.
-            const response = await client.callTool(
-              { name: AI_SEARCH_SESSIONS_TOOL_NAME, arguments: args },
-              undefined,
-              { timeout: AI_SEARCH_TOOL_TIMEOUT_MS, signal: extra.signal }
-            );
-            return response as any;
-          } catch (error) {
-            return {
-              content: [
-                { type: 'text' as const, text: `Failed to AI-search sessions: ${error instanceof Error ? error.message : String(error)}` },
               ],
               isError: true,
             };

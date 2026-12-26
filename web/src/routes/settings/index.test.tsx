@@ -251,6 +251,7 @@ vi.mock('@/lib/app-context', () => ({
             getHubSettings,
             updateHubSettings,
             getAiSearchAgents,
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
             getUsageSummary,
             getUsageQuotas,
             getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
@@ -462,6 +463,19 @@ describe('responsive settings pages', () => {
         expect(pinned).toHaveAttribute('aria-checked', 'true')
         fireEvent.click(within(pinned.closest<HTMLElement>('[role="radiogroup"]')!).getByRole('radio', { name: 'Auto' }))
         await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ aiSearchAgent: 'auto' }))
+    })
+
+    it('can undo an offline AI search machine when no ranker is left', async () => {
+        getHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchMachineId: 'gone' })
+        updateHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchMachineId: null })
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: null, configuredMachineId: 'gone', machines: [],
+            agents: [{ agent: 'codex', available: false, reason: 'machine_unavailable' }]
+        })
+        renderPage(<SettingsGeneralPage />)
+
+        fireEvent.change(await screen.findByTestId('ai-search-machine'), { target: { value: '' } })
+        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ aiSearchMachineId: null }))
     })
 
     it('restores the saved AI search model and says so when a save fails', async () => {

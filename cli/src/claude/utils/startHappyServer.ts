@@ -23,12 +23,6 @@ import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_TOOL_DESCRIPTION, DISPLAY_LINKS_TOOL_DESCRIPTION, DISPLAY_MEDIA_TOOL_DESCRIPTION, DISPLAY_VIDEO_TOOL_DESCRIPTION } from "@/modules/common/displayToolDescriptions";
 import { CHANGE_TITLE_TOOL_DESCRIPTION } from "@/modules/common/titleInstruction";
 import { isNameOnceTitleLockEnforced } from "@/modules/common/agentTitlePolicy";
-import { aiSearchSessions, formatAiSearchSessionsResult } from "@/modules/aiSessionSearch/aiSearchSessions";
-import {
-    AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
-    AI_SEARCH_SESSIONS_TOOL_TITLE,
-    aiSearchSessionsInputSchema,
-} from "@/modules/aiSessionSearch/aiSearchSessionsMcp";
 import { resolveSkill } from "@/modules/common/skills";
 import {
     SESSION_NAME_MAX_LENGTH,
@@ -120,7 +114,6 @@ export type HapiMcpToolName =
     | 'display_links'
     | 'list_peers'
     | 'search_peers'
-    | 'ai_search_sessions'
     | 'ping_peer'
     | 'inspect_peer'
     | 'spawn_peer'
@@ -369,7 +362,6 @@ export function resolveMcpSpawnPeerCwd(options: {
 const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
     'display_media',
     'display_video',
-    'ai_search_sessions',
     'ping_peer',
     'inspect_peer',
     'spawn_peer'
@@ -378,8 +370,7 @@ const CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
 /**
  * Map HAPI MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`,
- * `inspect_peer`, `spawn_peer`, and `ai_search_sessions` off the auto-allow
- * list so they still prompt.
+ * `inspect_peer`, and `spawn_peer` off the auto-allow list so they still prompt.
  * `list_peers` / `search_peers` stay allowed (discovery shortlist / keyword inventory).
  */
 export function toClaudeAllowedHapiMcpTools(toolNames: string[]): string[] {
@@ -1191,50 +1182,6 @@ function createHapiMcpServer(
                 };
             }
         });
-
-        registerTool('ai_search_sessions', {
-            description: AI_SEARCH_SESSIONS_TOOL_DESCRIPTION,
-            title: AI_SEARCH_SESSIONS_TOOL_TITLE,
-            inputSchema: aiSearchSessionsInputSchema,
-        }, async (args: { query: string; limit?: number }, extra: { signal: AbortSignal }) => {
-            logger.debug('[hapiMCP] ai_search_sessions');
-            try {
-                const limit = args.limit ?? 15;
-                const response = await aiSearchSessions({
-                    query: args.query,
-                    limit: Math.min(50, limit + 1),
-                    signal: extra.signal,
-                });
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: formatAiSearchSessionsResult(response, {
-                                excludeSessionId: client.sessionId,
-                                maxRows: limit,
-                            }),
-                        },
-                    ],
-                    isError: false,
-                };
-            } catch (error) {
-                const message = error instanceof PingPeerError
-                    ? error.message
-                    : error instanceof Error
-                        ? error.message
-                        : String(error);
-                logger.debug('[hapiMCP] ai_search_sessions failed');
-                return {
-                    content: [
-                        {
-                            type: 'text' as const,
-                            text: `Failed to AI-search sessions: ${message}`,
-                        },
-                    ],
-                    isError: true,
-                };
-            }
-        });
     }
 
 
@@ -1320,7 +1267,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames.push(buildDisplayLinksToolName(client.sessionId));
     }
     if (!peerToolsDisabled) {
-        for (const name of ['list_peers', 'search_peers', 'ai_search_sessions', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
+        for (const name of ['list_peers', 'search_peers', 'ping_peer', 'inspect_peer', 'spawn_peer'] as const) {
             if (includeTool(name)) toolNames.push(name);
         }
     }

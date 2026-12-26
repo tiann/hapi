@@ -4,7 +4,8 @@ import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { AiSessionSearchResponse, SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import { ApiError, type ApiClient } from '@/api/client'
-import { AI_SEARCH_MAX_QUERY_CHARACTERS, AI_SEARCH_PROVIDER_MISCONFIGURED, type AiSearchExpectedRanker } from '@hapi/protocol'
+import { getDistinctMachineLabel } from '@/hooks/useMachineLabels'
+import { AI_SEARCH_MACHINE_UNAVAILABLE, AI_SEARCH_MAX_QUERY_CHARACTERS, AI_SEARCH_PROVIDER_MISCONFIGURED, type AiSearchExpectedRanker } from '@hapi/protocol'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { AiSearchSettingsLink } from '@/components/AiSearchSettingsLink'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
@@ -3775,7 +3776,10 @@ export function SessionList(props: {
             const usesProvider = data.configuredAgent === 'auto' || data.configuredAgent === 'provider'
             return t(usesProvider && data.agents.some(entry => entry.reason === AI_SEARCH_PROVIDER_MISCONFIGURED)
                 ? 'sessions.search.ai.misconfigured'
-                : 'sessions.search.ai.unavailable')
+                : data.configuredAgent !== 'provider'
+                    && data.agents.some(entry => entry.reason === AI_SEARCH_MACHINE_UNAVAILABLE)
+                    ? 'sessions.search.ai.machineUnavailable'
+                    : 'sessions.search.ai.unavailable')
         }
         const status = data.agents.find(entry => entry.agent === data.resolvedAgent)
         const name = data.resolvedAgent !== 'provider'
@@ -3783,15 +3787,8 @@ export function SessionList(props: {
             : status?.usesTitleProvider
                 ? t('sessions.search.ai.titleProvider')
                 : t('sessions.search.ai.searchProvider')
-        // The same CLI and model can run on several machines, so name the machine,
-        // adding its ID when the label is missing or shared.
-        const machineId = status?.machineId
-        const machineLabel = machineId ? machineLabelsById[machineId] : undefined
-        const labelIsShared = Object.entries(machineLabelsById)
-            .some(([id, label]) => id !== machineId && label === machineLabel)
-        const machine = machineId && (machineLabel && !labelIsShared
-            ? machineLabel
-            : [machineLabel, machineId.slice(0, 8)].filter(Boolean).join(' '))
+        // The same CLI and model can run on several machines, so name the machine.
+        const machine = status?.machineId && getDistinctMachineLabel(status.machineId, machineLabelsById)
         const details = [status?.endpointHost, machine, data.resolvedModel].filter(Boolean).join(' · ')
         return t('sessions.search.ai.disclosure', {
             target: details ? `${name} (${details})` : name

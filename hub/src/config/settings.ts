@@ -80,6 +80,8 @@ export interface Settings {
     aiSearchAgent?: import('@hapi/protocol').AiSearchAgentSetting
     /** Optional per-agent model overrides for AI history session search. */
     aiSearchModels?: import('@hapi/protocol').AiSearchModels
+    /** Machine whose CLIs rank AI history session search; absent picks any online one. */
+    aiSearchMachineId?: string
     /**
      * Hub-side provider API keys / endpoints managed from Settings.
      * Env vars still win when set at process start (ops override).

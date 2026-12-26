@@ -13,12 +13,15 @@ import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
+import { AiSearchMachineSetting } from '@/components/settings/AiSearchMachineSetting'
 import { AiSearchModelSettings } from '@/components/settings/AiSearchModelSettings'
 import { PasskeySettings } from '@/components/settings/PasskeySettings'
 import { PeerDefaultModels } from '@/components/settings/PeerDefaultModels'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
 import { SettingsChoiceGroup, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { queryKeys } from '@/lib/query-keys'
 
 const locales: ReadonlyArray<{ value: Locale; label: string }> = [
@@ -42,7 +45,9 @@ function getNamespace(token: string | null): string | null {
 }
 
 function isAiSearchPatch(patch: UpdateHubSettingsRequest): boolean {
-    return patch.aiSearchAgent !== undefined || patch.aiSearchModels !== undefined
+    return patch.aiSearchAgent !== undefined
+        || patch.aiSearchModels !== undefined
+        || patch.aiSearchMachineId !== undefined
 }
 
 export default function SettingsGeneralPage() {
@@ -77,6 +82,9 @@ export default function SettingsGeneralPage() {
         staleTime: 15_000,
         retry: false,
     })
+
+    const { machines } = useMachines(api, isOwner)
+    const machineLabelsById = useMachineLabels(machines)
 
     const [aiSearchSave, setAiSearchSave] = useState({ failures: 0, failed: false })
     const hubSettingsMutation = useMutation({
@@ -120,6 +128,7 @@ export default function SettingsGeneralPage() {
             label: t('settings.general.aiSearch.agent.unavailable', { agent: configuredAiSearchAgent })
         })
     }
+    const configuredAiSearchMachineId = hubSettingsQuery.data?.aiSearchMachineId ?? null
     const aiSearchColumns: 2 | 3 | 4 = aiSearchChoiceOptions.length >= 4
         ? 4
         : aiSearchChoiceOptions.length === 3
@@ -246,7 +255,8 @@ export default function SettingsGeneralPage() {
                         description={t('settings.general.aiSearch.description')}
                     >
                         {hubSettingsQuery.data ? (
-                            aiSearchAgentsQuery.data && aiSearchChoiceOptions.length > 1 ? (
+                            aiSearchAgentsQuery.data
+                                && (aiSearchChoiceOptions.length > 1 || configuredAiSearchMachineId) ? (
                                 <>
                                     <SettingsChoiceGroup
                                         label={t('settings.general.aiSearch.agent.label')}
@@ -259,6 +269,16 @@ export default function SettingsGeneralPage() {
                                             hubSettingsMutation.mutate({
                                                 aiSearchAgent: value
                                             })
+                                        }}
+                                    />
+                                    <AiSearchMachineSetting
+                                        configuredAgent={configuredAiSearchAgent}
+                                        discovery={aiSearchAgentsQuery.data}
+                                        configuredMachineId={configuredAiSearchMachineId}
+                                        machineLabelsById={machineLabelsById}
+                                        disabled={hubSettingsMutation.isPending}
+                                        onChange={(machineId) => {
+                                            hubSettingsMutation.mutate({ aiSearchMachineId: machineId })
                                         }}
                                     />
                                     <AiSearchModelSettings

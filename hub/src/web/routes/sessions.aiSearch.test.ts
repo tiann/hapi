@@ -93,7 +93,7 @@ describe('AI session search routes', () => {
             __resetSettingsReadCacheForTests()
         })
 
-        function createApp(overrides: Partial<SyncEngine> = {}) {
+        function createApp(overrides: Partial<SyncEngine> = {}, namespace = 'default') {
             const session = {
                 id: 'session-1', namespace: 'default', seq: 1, createdAt: 1, updatedAt: 1,
                 active: false, activeAt: 1, metadata: { path: '/tmp/needle', host: 'localhost' }, metadataVersion: 1,
@@ -125,7 +125,7 @@ describe('AI session search routes', () => {
             } as unknown as SyncEngine
             const app = new Hono<WebAppEnv>()
             app.use('*', async (c, next) => {
-                c.set('namespace', 'default')
+                c.set('namespace', namespace)
                 await next()
             })
             app.route('/api', createSessionsRoutes(() => engine))
@@ -159,6 +159,16 @@ describe('AI session search routes', () => {
             expect(response.status).toBe(200)
             expect((await response.json() as { agent: string }).agent).toBe('pi')
             expect(providerRequests).toBe(0)
+        })
+
+        it('limits only the owner to the chosen machine', async () => {
+            writeSettings('{"aiSearchAgent":"pi","aiSearchMachineId":"machine-elsewhere"}')
+            expect((await search({})).status).toBe(503)
+            expect(runnerCalls).toBe(0)
+
+            // The owner's machine means nothing to a namespace that cannot use it.
+            const response = await createApp({}, 'team').request('/api/sessions/ai-search/agents?rankerOnly=1')
+            expect(await response.json()).toMatchObject({ resolvedAgent: 'pi', configuredMachineId: null })
         })
 
         it('reports a runner that disconnects before dispatch as unavailable', async () => {

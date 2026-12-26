@@ -193,6 +193,7 @@ describe('UpdateHubSettingsRequestSchema refine survival', () => {
         agentTitlePolicy: 'name_once',
         aiSearchAgent: 'claude',
         aiSearchModels: { claude: 'sonnet' },
+        aiSearchMachineId: 'machine-1',
         peerSpawnDefaults: { agent: 'claude' },
         sessionStartTimeoutMs: 60_000
     }

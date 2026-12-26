@@ -4,6 +4,7 @@ import {
     AI_SEARCH_CLI_AGENTS,
     AI_SEARCH_DEFAULT_LIMIT,
     AI_SEARCH_DEFAULT_TIMEOUT_MS,
+    AI_SEARCH_MACHINE_UNAVAILABLE,
     AI_SEARCH_PROVIDER_MAX_TIMEOUT_MS,
     AI_SEARCH_PROVIDER_MISCONFIGURED,
     AI_SEARCH_PROVIDER_AGENT,
@@ -268,6 +269,8 @@ export async function resolveAiSearchAgents(
     options: {
         env?: TitleProviderEnvironment
         providerConfig?: AiSearchProviderConfig | 'invalid' | null
+        /** The only machine whose CLIs may rank. Never replaced by another when offline. */
+        configuredMachineId?: string
         /** Tried first, so a disclosed runner is kept while it can still rank. */
         preferredMachineId?: string
         /** Resolve only the ranker a search would use, probing no more than that needs. */
@@ -279,7 +282,8 @@ export async function resolveAiSearchAgents(
         ? readAiSearchProviderConfig(options.env)
         : options.providerConfig
     const providerConfig = providerSetting === 'invalid' ? null : providerSetting
-    const machines = engine.getMachinesByNamespace(namespace)
+    const { configuredMachineId } = options
+    const capableMachines = engine.getMachinesByNamespace(namespace)
         .filter((machine) =>
             machine.active
             && hasCapability(machine, MACHINE_CAPABILITIES.AiSessionSearch)
@@ -289,6 +293,9 @@ export async function resolveAiSearchAgents(
             Number(b.id === options.preferredMachineId) - Number(a.id === options.preferredMachineId)
             || (b.activeAt ?? b.updatedAt ?? 0) - (a.activeAt ?? a.updatedAt ?? 0)
         )
+    const mayRank = (machine: Machine) => !configuredMachineId || machine.id === configuredMachineId
+    // Settings also lists the machines the owner could switch to.
+    const machines = options.rankerOnly ? capableMachines.filter(mayRank) : capableMachines
 
     const statusByAgent = new Map<AiSearchAgent, AiSearchAgentStatus>()
     statusByAgent.set(AI_SEARCH_PROVIDER_AGENT, providerConfig
@@ -309,7 +316,9 @@ export async function resolveAiSearchAgents(
             agent,
             available: false,
             ...(models[agent] ? { model: models[agent] } : {}),
-            reason: machines.length === 0 ? 'no_capable_runner' : 'not_found'
+            reason: machines.some(mayRank)
+                ? 'not_found'
+                : configuredMachineId ? AI_SEARCH_MACHINE_UNAVAILABLE : 'no_capable_runner'
         })
     }
 
@@ -318,9 +327,9 @@ export async function resolveAiSearchAgents(
     const preferredAgent = configuredAgent !== 'auto'
         ? configuredAgent
         : providerSetting ? AI_SEARCH_PROVIDER_AGENT : AI_SEARCH_CLI_AGENTS[0]
-    const isSettled = () => options.rankerOnly
-        ? preferredAgent === AI_SEARCH_PROVIDER_AGENT || statusByAgent.get(preferredAgent)?.available === true
-        : AI_SEARCH_CLI_AGENTS.every((agent) => statusByAgent.get(agent)?.available)
+    const isSettled = () => options.rankerOnly === true
+        && (preferredAgent === AI_SEARCH_PROVIDER_AGENT || statusByAgent.get(preferredAgent)?.available === true)
+    const machineRankers: NonNullable<AiSearchAgentsResponse['machines']> = []
 
     // Probed together so several unresponsive runners cost one timeout.
     const probes = isSettled() ? [] : machines.map((machine) => ({
@@ -331,6 +340,11 @@ export async function resolveAiSearchAgents(
         const { machine } = probe
         const availability = await probe.availability
         if (!availability) continue
+        const rankers = AI_SEARCH_CLI_AGENTS.filter((agent) =>
+            availability.agents.some((item) => item.agent === agent && item.available)
+        )
+        if (rankers.length > 0) machineRankers.push({ machineId: machine.id, agents: rankers })
+        if (!mayRank(machine)) continue
         for (const agent of AI_SEARCH_CLI_AGENTS) {
             const current = statusByAgent.get(agent)
             if (current?.available) continue
@@ -371,9 +385,11 @@ export async function resolveAiSearchAgents(
         resolvedModel,
         models,
         // Agents left unprobed have no known status to report.
-        agents: options.rankerOnly && isSettled()
+        agents: isSettled()
             ? agents.filter((entry) => entry.agent === (resolvedAgent ?? preferredAgent))
-            : agents
+            : agents,
+        configuredMachineId: configuredMachineId ?? null,
+        ...(options.rankerOnly ? {} : { machines: machineRankers })
     }
 }
 
@@ -520,6 +536,7 @@ export async function runAiSessionSearch(
         sessionIds?: readonly string[]
         configuredAgent?: AiSearchAgentSetting
         configuredModels?: AiSearchModels
+        configuredMachineId?: string
         expectedRanker?: AiSearchExpectedRanker
         timeoutMs?: number
         signal?: AbortSignal
@@ -558,6 +575,7 @@ export async function runAiSessionSearch(
         {
             env: options.env,
             providerConfig: providerSetting,
+            configuredMachineId: options.configuredMachineId,
             preferredMachineId: options.expectedRanker?.machineId,
             rankerOnly: true
         }
@@ -577,8 +595,11 @@ export async function runAiSessionSearch(
     if (!targetAgent || !targetMachineId || (targetAgent === AI_SEARCH_PROVIDER_AGENT && !providerConfig)) {
         const detail = providerSetting === 'invalid' && (configuredAgent === 'auto' || configuredAgent === AI_SEARCH_PROVIDER_AGENT)
             ? 'The AI search provider is misconfigured. Set HAPI_AI_SEARCH_PROVIDER_BASE_URL, _API_KEY, and _MODEL together on the hub, or unset all three.'
+            : configuredAgent !== AI_SEARCH_PROVIDER_AGENT
+                && availability.agents.some((entry) => entry.reason === AI_SEARCH_MACHINE_UNAVAILABLE)
+            ? 'The machine chosen for AI search is offline or cannot rank searches. Bring it back online or choose another in Settings.'
             : configuredAgent === 'auto'
-            ? `No text-only hub provider or zero-tool CLI agent (${AI_SEARCH_CLI_AGENTS.join(', ')}) is available for AI search`
+            ? `No hub provider or supported CLI agent (${AI_SEARCH_CLI_AGENTS.join(', ')}) is available for AI search`
             : `Configured AI search ranker "${configuredAgent}" is not available`
         throw new AiSessionSearchError('unavailable', detail, 503)
     }
