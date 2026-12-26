@@ -21,28 +21,34 @@ export function agyStepMessageId(stepIndex: number): string {
     return `step-${stepIndex}`;
 }
 
-/** Publishes what this conversation supports; a new conversation invalidates the recorded points. */
+/**
+ * Publishes what this conversation supports. `replaced` means agy started a new
+ * conversation in place of the resumed one: the HAPI transcript keeps messages
+ * the new conversation never saw, so forks stay off for the session from then on.
+ */
 export function withAgyConversationHistory(
     metadata: Metadata,
-    opts: { supportsFork: boolean; newConversation: boolean }
+    opts: { supportsFork: boolean; replaced: boolean }
 ): Metadata {
+    if (opts.replaced || metadata.conversationHistoryDiverged === true) return withAgyConversationReplaced(metadata);
     const { conversationHistory: _stale, ...capabilities } = metadata.capabilities ?? {};
-    const { conversationHistoryPoints, conversationHistoryIndexes, ...rest } = metadata;
     const support = opts.supportsFork ? 'supported' : 'unsupported';
     const conversationHistory = toConversationHistoryCapabilities({
         forkCurrent: support,
         forkAtMessage: support,
         rewindToMessage: 'unsupported'
     });
-    return {
-        ...rest,
-        ...(!opts.newConversation && conversationHistoryPoints ? { conversationHistoryPoints } : {}),
-        ...(!opts.newConversation && conversationHistoryIndexes ? { conversationHistoryIndexes } : {}),
-        capabilities: { ...capabilities, ...(conversationHistory ? { conversationHistory } : {}) }
-    };
+    return { ...metadata, capabilities: { ...capabilities, ...(conversationHistory ? { conversationHistory } : {}) } };
+}
+
+export function withAgyConversationReplaced(metadata: Metadata): Metadata {
+    const { conversationHistoryPoints: _points, conversationHistoryIndexes: _indexes, ...rest } = metadata;
+    const { conversationHistory: _history, ...capabilities } = rest.capabilities ?? {};
+    return { ...rest, capabilities, conversationHistoryDiverged: true };
 }
 
 export function withAgyHistoryPoint(metadata: Metadata, localId: string, stepBeforePrompt: number): Metadata {
+    if (metadata.conversationHistoryDiverged === true) return metadata;
     return {
         ...metadata,
         conversationHistoryPoints: { ...metadata.conversationHistoryPoints, [localId]: true },

@@ -90,6 +90,8 @@ type UsageMessage = Extract<AgentMessage, { type: 'usage' }>;
 const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
 const PROMPT_SEND_POLL_MS = 50;
+/** As long as the hub waits for a fork child to become ready. */
+const REPLACED_CONVERSATION_ACK_MS = 60_000;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
 // Cold web opens load only the latest 20 messages; re-emit an unchanged
@@ -1374,10 +1376,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.syncTranscriptCursor();
             session.onSessionFound(acpSessionId);
             const supportsFork = backend.supportsSessionFork();
-            const newConversation = acpSessionId !== resumeSessionId;
+            const replaced = resumeSessionId !== null && acpSessionId !== resumeSessionId;
             session.client.updateMetadata((metadata) =>
-                withAgyConversationHistory(metadata, { supportsFork, newConversation }));
-            session.client.emitSessionReady();
+                withAgyConversationHistory(metadata, { supportsFork, replaced }));
+            if (replaced) {
+                // The hub accepts a fork child once it is ready and still bound to
+                // the forked conversation, so it must learn of a replacement first.
+                void session.client.flushMetadata(REPLACED_CONVERSATION_ACK_MS).then((stored) => {
+                    if (stored && this.acpSessionId === acpSessionId) session.client.emitSessionReady();
+                });
+            } else {
+                session.client.emitSessionReady();
+            }
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
                 if (this.shouldExit || signal.aborted) {

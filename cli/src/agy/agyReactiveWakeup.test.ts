@@ -211,7 +211,8 @@ function makeHarness(permissionMode: AgyMode['permissionMode'] = 'always-proceed
         setSteerDeliveryState: vi.fn(async () => true),
         getMetadata: vi.fn(() => null),
         keepAlive: vi.fn(),
-        emitSessionReady: vi.fn()
+        emitSessionReady: vi.fn(),
+        flushMetadata: vi.fn(async () => true)
     };
     const session = new AgySession({
         api: {} as never,

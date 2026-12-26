@@ -330,7 +330,8 @@ function makeClient() {
         setSteerDeliveryState: vi.fn(async () => true),
         getMetadata: vi.fn(() => null),
         keepAlive: vi.fn(),
-        emitSessionReady: vi.fn()
+        emitSessionReady: vi.fn(),
+        flushMetadata: vi.fn(async () => true)
     };
 }
 
@@ -4049,7 +4050,13 @@ describe('agy conversation history', () => {
             JSON.stringify({ step_index, source, type, status: 'DONE', content: `step ${step_index}` }) + '\n').join(''));
     }
 
-    function startHistorySession(opts: { resume?: string; metadata?: Record<string, unknown>; supportsFork?: boolean } = {}) {
+    function startHistorySession(opts: {
+        resume?: string;
+        resumeError?: Error;
+        metadata?: Record<string, unknown>;
+        supportsFork?: boolean;
+        flushMetadata?: () => Promise<boolean>;
+    } = {}) {
         const { session, queue, client } = makeSession(opts.resume ?? null);
         let metadata: Record<string, unknown> = opts.metadata ?? {};
         client.updateMetadata.mockImplementation((update: (current: object) => object) => {
@@ -4058,6 +4065,8 @@ describe('agy conversation history', () => {
         client.getMetadata.mockImplementation(() => metadata as never);
         const backend = new FakeAgyBackend();
         backend.supportsFork = opts.supportsFork ?? true;
+        if (opts.resumeError) backend.resumeError = opts.resumeError;
+        if (opts.flushMetadata) client.flushMetadata.mockImplementation(opts.flushMetadata);
         const { run } = launch(session, [backend], { brainDir });
         const turn = async (localId: string, conversationId: string, rows: Row[]) => {
             const done = sessionEvents(client).filter((event) => (event as { type?: string }).type === 'ready').length;
@@ -4110,22 +4119,57 @@ describe('agy conversation history', () => {
         await h.stop();
     });
 
-    it('drops the recorded points when agy could not resume the conversation', async () => {
-        const { session, queue, client } = makeSession('gone');
-        let metadata: Record<string, unknown> = { conversationHistoryPoints: { m2: true }, conversationHistoryIndexes: { m2: 2 } };
-        client.updateMetadata.mockImplementation((update: (current: object) => object) => {
-            metadata = update(metadata) as Record<string, unknown>;
+    describe('when agy cannot resume the conversation and starts a new one', () => {
+        function startReplaced(flushMetadata: () => Promise<boolean>) {
+            return startHistorySession({
+                resume: 'gone',
+                resumeError: new Error('not found'),
+                flushMetadata,
+                metadata: { conversationHistoryPoints: { m2: true }, conversationHistoryIndexes: { m2: 2 } }
+            });
+        }
+
+        it('stops offering forks, since the new conversation lacks the earlier messages', async () => {
+            const h = startReplaced(async () => true);
+            await h.started();
+            await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            await h.turn('m4', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+            expect(h.metadata()).toMatchObject({ agySessionId: 'agy-conv-new', conversationHistoryDiverged: true, capabilities: {} });
+            expect(h.metadata().capabilities).not.toHaveProperty('conversationHistory');
+            expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
+            expect(h.metadata()).not.toHaveProperty('conversationHistoryIndexes');
+            await h.stop();
         });
-        const backend = new FakeAgyBackend();
-        backend.supportsFork = true;
-        backend.resumeError = new Error('not found');
-        const { run } = launch(session, [backend], { brainDir });
-        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
-        await vi.waitFor(() => expect(metadata).toHaveProperty('capabilities.conversationHistory.forkCurrent', true));
-        expect(metadata).not.toHaveProperty('conversationHistoryPoints');
-        expect(metadata).not.toHaveProperty('conversationHistoryIndexes');
-        queue.close();
-        await run;
+
+        it('reports ready only after the hub has the new conversation id', async () => {
+            let stored!: (ok: boolean) => void;
+            const h = startReplaced(() => new Promise<boolean>((resolve) => { stored = resolve; }));
+            await vi.waitFor(() => expect(h.metadata()).toHaveProperty('agySessionId', 'agy-conv-new'));
+            await vi.waitFor(() => expect(stored).toBeTypeOf('function'));
+            // The wait must not hold back the first message.
+            await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            expect(h.client.emitSessionReady).not.toHaveBeenCalled();
+            stored(true);
+            await h.started();
+            await h.stop();
+        });
+
+        it('does not report ready while the hub has not confirmed the new id', async () => {
+            const h = startReplaced(async () => false);
+            await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            expect(h.client.emitSessionReady).not.toHaveBeenCalled();
+            await h.stop();
+        });
+    });
+
+    it('keeps forks off when an earlier launch lost the conversation', async () => {
+        const h = startHistorySession({ resume: 'replacement', metadata: { conversationHistoryDiverged: true } });
+        await h.started();
+        await h.turn('m1', 'replacement', [PROMPT(4), REPLY(5)]);
+        expect(h.metadata()).toMatchObject({ conversationHistoryDiverged: true });
+        expect(h.metadata().capabilities).not.toHaveProperty('conversationHistory');
+        expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
+        await h.stop();
     });
 
     it('offers no fork when agy does not advertise it', async () => {

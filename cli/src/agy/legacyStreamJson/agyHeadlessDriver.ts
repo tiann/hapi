@@ -15,6 +15,7 @@ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle
 import { readAgyConversationTitle } from './agySessionTitle';
 import { isHistoricalAgyError } from './agyHistoricalError';
 import { applyAgySessionTitleFallback } from '../agySessionTitle';
+import { withAgyConversationReplaced } from '../agyConversationHistory';
 import { resolveAgyTurnModels } from './agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
 import { sendAgyTranscriptEntry } from './agyTranscript';
@@ -575,8 +576,10 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
             // handled this explicitly).
             const adoptStreamConversationId = (id: string): void => {
                 if (!id || id === this.conversationId) return;
+                const replaced = this.conversationId !== null;
                 this.conversationId = id;
                 this.session.onSessionFound(id);
+                if (replaced) this.session.client.updateMetadata(withAgyConversationReplaced);
                 // emitSessionReady signals transport/session readiness (hub
                 // row resolvable); the user-facing 'ready' chat event is
                 // sent AFTER the turn completes (see runMainLoop) — sending
