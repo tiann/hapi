@@ -9,8 +9,7 @@ import { readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { configuration } from '@/configuration'
-import { classifyRunnerOwnership, type RunnerOwnerRecord } from '@/runner/runnerOwnership'
-import { getProcessStartMarker } from '@/utils/process';
+import { classifyRunnerOwnership, getOwnRunnerRecord, type RunnerOwnerRecord } from '@/runner/runnerOwnership'
 
 interface Settings {
   // This ID is used as the actual database ID on the server
@@ -36,8 +35,8 @@ const defaultSettings: Settings = {}
 export interface RunnerLocallyPersistedState {
   sharedCodexRuntime?: boolean;
   pid: number;
-  /** See RunnerOwnerRecord: tells this runner apart from a later process with the same PID. */
-  processStartMarker?: string;
+  /** See RunnerOwnerRecord. */
+  processGeneration?: string;
   httpPort: number;
   startTime: string;
   startedWithCliVersion: string;
@@ -208,7 +207,7 @@ function parseRunnerLock(raw: string): RunnerOwnerRecord | null {
     }
     return {
       pid: record.pid,
-      processStartMarker: typeof record.processStartMarker === 'string' ? record.processStartMarker : undefined,
+      processGeneration: typeof record.processGeneration === 'string' ? record.processGeneration : undefined,
     };
   } catch {
     return null;
@@ -250,19 +249,19 @@ async function createRunnerLock(content: string, staleLock: string | null): Prom
 /**
  * Acquire an exclusive lock file for the runner.
  * The lock file proves the runner is running and prevents multiple instances.
- * Returns the file handle to hold for the runner's lifetime, or null if locked.
+ * Returns the file handle to hold for the runner's lifetime, or null if another
+ * runner holds or may hold the lock. Throws if the lock could not be checked or
+ * changed, e.g. while the guard of a crashed process has not expired yet.
  */
 export async function acquireRunnerLock(
   maxAttempts: number = 5,
   delayIncrementMs: number = 200
 ): Promise<FileHandle | null> {
-  const ownRecord: RunnerOwnerRecord = {
-    pid: process.pid,
-    processStartMarker: getProcessStartMarker(process.pid) ?? undefined,
-  };
-  const content = JSON.stringify(ownRecord);
+  const content = JSON.stringify(getOwnRunnerRecord());
+  let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    lastError = undefined;
     try {
       // Classify outside the guard: process probes can outlast its lease.
       const existingLock = readRunnerLock();
@@ -271,14 +270,15 @@ export async function acquireRunnerLock(
         const fileHandle = await createRunnerLock(content, existingLock);
         if (fileHandle) return fileHandle;
       }
-    } catch {
-      // The lock or its guard is unavailable. Retry, and never assume ownership.
+    } catch (error) {
+      lastError = error;
     }
 
     if (attempt < maxAttempts) {
       await new Promise(resolve => setTimeout(resolve, attempt * delayIncrementMs));
     }
   }
+  if (lastError) throw lastError;
   return null;
 }
 

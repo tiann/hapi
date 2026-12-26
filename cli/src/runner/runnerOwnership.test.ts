@@ -1,90 +1,68 @@
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-    configuration: { happyHomeDir: '' },
     identity: vi.fn<(pid: number) => 'runner' | 'foreign' | 'unknown' | 'dead'>(),
     startMarker: vi.fn<(pid: number) => string | null>(),
-    home: vi.fn<(pid: number) => string | null>(),
+    bootId: vi.fn<() => string | null>(),
+    pidStat: vi.fn<(pid: number) => { state: string; starttime: string } | undefined>(),
 }))
 
-vi.mock('@/configuration', () => ({ configuration: mocks.configuration }))
 vi.mock('@/utils/process', () => ({
     getHapiRunnerProcessIdentity: mocks.identity,
     getProcessStartMarker: mocks.startMarker,
-    getProcessHapiHome: mocks.home,
+    getSystemBootId: mocks.bootId,
+    readLinuxPidStat: mocks.pidStat,
 }))
 
-import { classifyRunnerOwnership } from './runnerOwnership'
+import { classifyRunnerOwnership, getOwnRunnerRecord } from './runnerOwnership'
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
 const PID = 424242
 
-function setPlatform(platform: NodeJS.Platform): void {
-    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform })
-}
-
-describe('classifyRunnerOwnership', () => {
-    let root: string
-
+describe.each([
+    ['linux', 'boot:100'],
+    ['darwin', 'marker'],
+    ['win32', 'marker'],
+] as const)('runner ownership on %s', (platform, generation) => {
     beforeEach(() => {
-        root = mkdtempSync(join(tmpdir(), 'hapi-runner-ownership-'))
-        mocks.configuration.happyHomeDir = root
+        Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform })
         mocks.identity.mockReset().mockReturnValue('runner')
-        mocks.startMarker.mockReset().mockReturnValue('current')
-        mocks.home.mockReset().mockReturnValue(null)
+        mocks.startMarker.mockReset().mockReturnValue('marker')
+        mocks.bootId.mockReset().mockReturnValue('boot')
+        mocks.pidStat.mockReset().mockReturnValue({ state: 'S', starttime: '100' })
     })
 
     afterEach(() => {
         Object.defineProperty(process, 'platform', originalPlatform)
-        rmSync(root, { recursive: true, force: true })
+    })
+
+    it('records its own generation', () => {
+        expect(getOwnRunnerRecord()).toEqual({ pid: process.pid, processGeneration: generation })
     })
 
     it('treats a leftover record of our own PID as stale', () => {
-        expect(classifyRunnerOwnership({ pid: process.pid })).toBe('stale')
+        expect(classifyRunnerOwnership({ pid: process.pid, processGeneration: generation })).toBe('stale')
     })
 
-    it.each(['linux', 'darwin', 'win32'] as const)('maps process identity on %s', (platform) => {
-        setPlatform(platform)
-        for (const [identity, expected] of [['dead', 'stale'], ['foreign', 'stale'], ['unknown', 'unknown']] as const) {
-            mocks.identity.mockReturnValue(identity)
-            expect(classifyRunnerOwnership({ pid: PID, processStartMarker: 'current' })).toBe(expected)
-        }
+    it.each([
+        ['runner', 'owner'],
+        ['unknown', 'unknown'],
+        ['dead', 'stale'],
+        ['foreign', 'stale'],
+    ] as const)('maps a matching generation with %s identity to %s', (identity, expected) => {
+        mocks.identity.mockReturnValue(identity)
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe(expected)
     })
 
-    describe('on Linux', () => {
-        beforeEach(() => setPlatform('linux'))
-
-        it('compares the live HAPI_HOME', () => {
-            mocks.home.mockReturnValue(root)
-            expect(classifyRunnerOwnership({ pid: PID })).toBe('owner')
-            mocks.home.mockReturnValue(join(root, 'other-home'))
-            expect(classifyRunnerOwnership({ pid: PID })).toBe('stale')
-            mocks.home.mockReturnValue(null)
-            expect(classifyRunnerOwnership({ pid: PID })).toBe('unknown')
-        })
-
-        it('recognizes the same home through a symlink', () => {
-            const link = join(root, 'link')
-            symlinkSync(root, link, 'junction')
-            mocks.home.mockReturnValue(link)
-            expect(classifyRunnerOwnership({ pid: PID })).toBe('owner')
-        })
-
-        it('keeps ownership when a clock adjustment changes the start marker', () => {
-            mocks.home.mockReturnValue(root)
-            expect(classifyRunnerOwnership({ pid: PID, processStartMarker: 'before-adjustment' })).toBe('owner')
-        })
+    it.each(['runner', 'unknown'] as const)('treats another generation with %s identity as stale', (identity) => {
+        mocks.identity.mockReturnValue(identity)
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: 'previous' })).toBe('stale')
     })
 
-    it.each(['darwin', 'win32'] as const)('compares the process generation on %s', (platform) => {
-        setPlatform(platform)
-        expect(classifyRunnerOwnership({ pid: PID, processStartMarker: 'current' })).toBe('owner')
-        expect(classifyRunnerOwnership({ pid: PID, processStartMarker: 'previous' })).toBe('stale')
+    it('does not guess when either generation is missing', () => {
         expect(classifyRunnerOwnership({ pid: PID })).toBe('unknown')
         mocks.startMarker.mockReturnValue(null)
-        expect(classifyRunnerOwnership({ pid: PID, processStartMarker: 'current' })).toBe('unknown')
+        mocks.pidStat.mockReturnValue(undefined)
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe('unknown')
     })
 })

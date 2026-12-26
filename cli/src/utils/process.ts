@@ -1,7 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
-import { readFileSync, readlinkSync } from 'node:fs';
-import { posix } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { monotonicTimeMs } from '@/utils/time';
 import { stopWindowsProcessTree, type WindowsStopReport } from './windowsProcessStop';
 import { windowsSystemTool } from './windowsSystemTools';
@@ -112,6 +111,22 @@ export function getProcessThreadGroupId(pid: number): number | null {
     return Number.isSafeInteger(tgid) && tgid > 0 ? tgid : null;
   } catch {
     return null;
+  }
+}
+
+/** Linux /proc/<pid>/stat starttime (field 22) + state (field 3). */
+export function readLinuxPidStat(pid: number): { state: string; starttime: string } | undefined {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = raw.lastIndexOf(')');
+    if (closeParen < 0) return undefined;
+    const rest = raw.slice(closeParen + 2).split(' ');
+    const state = rest[0];
+    const starttime = rest[19];
+    if (!state || !starttime) return undefined;
+    return { state, starttime };
+  } catch {
+    return undefined;
   }
 }
 
@@ -245,53 +260,6 @@ function getPosixProcessCommandLine(pid: number): string | null {
   if (result.error || result.status !== 0) return null;
   const commandLine = result.stdout?.toString() ?? '';
   return commandLine.trim() ? commandLine : null;
-}
-
-/**
- * Resolves the HAPI_HOME a POSIX process was started with. Mirrors
- * resolveHapiHomeDir(): explicit HAPI_HOME wins (with leading ~ expanded using
- * the process's HOME), otherwise HOME/.hapi. Relative paths resolve against
- * the process cwd. Null means the environment could not be read or resolved.
- */
-export function resolveProcessHapiHome(
-  env: NodeJS.ProcessEnv,
-  cwd: string | null
-): string | null {
-  const targetHome = env.HOME;
-  const rawHapiHome = env.HAPI_HOME;
-  if (rawHapiHome) {
-    if (/^~(?=[\\/]|$)/.test(rawHapiHome)) {
-      if (!targetHome || !posix.isAbsolute(targetHome)) return null;
-      return posix.resolve(rawHapiHome.replace(/^~/, targetHome));
-    }
-    if (posix.isAbsolute(rawHapiHome)) return posix.resolve(rawHapiHome);
-    return cwd ? posix.resolve(cwd, rawHapiHome) : null;
-  }
-  if (!targetHome || !posix.isAbsolute(targetHome)) return null;
-  return posix.resolve(posix.join(targetHome, '.hapi'));
-}
-
-/** Linux-only /proc lookup; other platforms return null so callers fail closed. */
-export function getProcessHapiHome(pid: number): string | null {
-  if (process.platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) return null;
-  try {
-    const raw = readFileSync(`/proc/${pid}/environ`, 'utf8');
-    const env: NodeJS.ProcessEnv = {};
-    for (const entry of raw.split('\0')) {
-      const separator = entry.indexOf('=');
-      if (separator <= 0) continue;
-      env[entry.slice(0, separator)] = entry.slice(separator + 1);
-    }
-    let cwd: string | null = null;
-    try {
-      cwd = readlinkSync(`/proc/${pid}/cwd`, 'utf8');
-    } catch {
-      // A relative HAPI_HOME without a readable cwd cannot be resolved.
-    }
-    return resolveProcessHapiHome(env, cwd);
-  } catch {
-    return null;
-  }
 }
 
 function killProcessWindows(pid: number, force: boolean, deadlineMs?: number): boolean {

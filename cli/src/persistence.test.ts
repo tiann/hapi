@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { dir, classifyRunnerOwnershipMock } = vi.hoisted(() => {
@@ -26,9 +26,12 @@ vi.mock('@/configuration', () => ({
     },
 }))
 
-vi.mock('@/utils/process', () => ({ getProcessStartMarker: () => 'own-start-marker' }))
-vi.mock('@/runner/runnerOwnership', () => ({ classifyRunnerOwnership: classifyRunnerOwnershipMock }))
+vi.mock('@/runner/runnerOwnership', () => ({
+    classifyRunnerOwnership: classifyRunnerOwnershipMock,
+    getOwnRunnerRecord: () => ({ pid: process.pid, processGeneration: 'own-generation' }),
+}))
 
+import { setSettingsLockMaxAttemptsForTests } from '@hapi/protocol/settingsFileLock'
 import { acquireRunnerLock, clearRunnerState, releaseRunnerLock, updateSettings } from './persistence'
 
 describe('updateSettings', () => {
@@ -56,7 +59,7 @@ describe('updateSettings', () => {
 describe('runner lock', () => {
     const lockFile = join(dir, 'runner.state.json.lock')
     const stateFile = join(dir, 'runner.state.json')
-    const ownLock = { pid: process.pid, processStartMarker: 'own-start-marker' }
+    const ownLock = { pid: process.pid, processGeneration: 'own-generation' }
     const readLock = () => JSON.parse(readFileSync(lockFile, 'utf8')) as unknown
 
     beforeEach(() => {
@@ -76,8 +79,8 @@ describe('runner lock', () => {
     })
 
     it.each([
-        ['PID-only', '424242', { pid: 424242, processStartMarker: undefined }],
-        ['JSON', '{"pid":424242,"processStartMarker":"old"}', { pid: 424242, processStartMarker: 'old' }],
+        ['PID-only', '424242', { pid: 424242, processGeneration: undefined }],
+        ['JSON', '{"pid":424242,"processGeneration":"old"}', { pid: 424242, processGeneration: 'old' }],
     ])('replaces a stale %s lock', async (_format, content, record) => {
         writeFileSync(lockFile, content)
 
@@ -116,6 +119,21 @@ describe('runner lock', () => {
         expect(classifyRunnerOwnershipMock).toHaveBeenCalledTimes(5)
         expect(acquired).toHaveLength(1)
         await acquired[0].close()
+    })
+
+    it('reports an abandoned guard as a failure unless a live runner holds the lock', async () => {
+        const guard = `${lockFile}.hapi.lock`
+        mkdirSync(guard)
+        setSettingsLockMaxAttemptsForTests(0)
+        try {
+            await expect(acquireRunnerLock(2, 0)).rejects.toMatchObject({ code: 'ELOCKED' })
+
+            writeFileSync(lockFile, '515151')
+            await expect(acquireRunnerLock(2, 0)).resolves.toBeNull()
+        } finally {
+            setSettingsLockMaxAttemptsForTests(undefined)
+            rmSync(guard, { recursive: true })
+        }
     })
 
     it('does not release a lock that another runner has acquired', async () => {

@@ -146,8 +146,8 @@ export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolea
     return false;
   }
 
-  // Verify the PID is still this HAPI_HOME's runner. It may have been reused by
-  // an unrelated process or by the runner of another HAPI_HOME.
+  // Verify the PID is still the runner that wrote this state. It may have been
+  // reused by an unrelated process or by the runner of another HAPI_HOME.
   const ownership = classifyRunnerOwnership(state);
   if (ownership === 'owner') {
     return true;
