@@ -210,16 +210,12 @@ async function enrichCursorModelsWithCliSkus(
     }
 
     const candidates: CursorModelSummary[] = [];
-    const shared = readSharedCursorModelsCache();
-    if (shared?.cliModelSkus?.length) {
-        candidates.push(...shared.cliModelSkus);
-    }
 
     // A family the live probe discovers below that the ACP snapshot's own
     // `wires` does not have yet (Cursor added it after capture) is still
     // positive evidence from the same resolved executable, not a stale
-    // source -- unlike shared.cliModelSkus above, which could be left over
-    // from an earlier capture.
+    // source -- unlike the shared disk cache below, which can belong to a
+    // DIFFERENT Cursor profile sharing this cache file.
     //
     // A cycle that skips the probe below (ACP active) or whose probe fails
     // has no fresh evidence of its own, but a family an EARLIER cycle
@@ -236,6 +232,14 @@ async function enrichCursorModelsWithCliSkus(
         && executableIdentitiesMatch(sharedEnvelope.cursorExecutable, expectedIdentity.cursorExecutable)
         && (sharedEnvelope.cursorProfile ?? null) === (expectedIdentity.cursorProfile ?? null)
     );
+    // Gated by the SAME identity check as liveDiscoveredBases below -- a
+    // different profile'''s cliModelSkus describe ITS confirmed variants, not
+    // necessarily this response'''s. Without this, a variant only valid for
+    // the other install could ride in under a family base this response
+    // legitimately shares with it (same base, different capability set).
+    if (sharedEnvelopeMatchesThisResponse && sharedEnvelope?.response.cliModelSkus?.length) {
+        candidates.push(...sharedEnvelope.response.cliModelSkus);
+    }
     let liveDiscoveredBases: string[] = sharedEnvelopeMatchesThisResponse
         ? [...(sharedEnvelope?.liveDiscoveredFamilyBases ?? [])]
         : [];
@@ -287,11 +291,28 @@ const CACHE_TTL_MS = 60_000;
 /** Beyond this, a cached catalog is too old to reject a model id against. */
 const CACHED_CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PROBE_TIMEOUT_MS = 30_000;
-const cache: CacheEntry = {
-    expiresAt: 0,
-    response: { success: true, availableModels: [], currentModelId: null }
-};
-let inflight: Promise<ListCursorModelsResponse> | null = null;
+// Keyed by Cursor profile, same reason as inflightByProfile below: once two
+// different profiles' cold-discovery cycles can genuinely run concurrently
+// in this process, a single shared in-memory entry lets one profile's catalog
+// silently overwrite and be read back as another profile's -- a cross-profile
+// leak through the warm cache, not just the disk envelope the rest of this
+// file already guards.
+const cacheByProfile = new Map<string, CacheEntry>();
+
+function getCacheEntry(profile: string): CacheEntry {
+    let entry = cacheByProfile.get(profile);
+    if (!entry) {
+        entry = { expiresAt: 0, response: { success: true, availableModels: [], currentModelId: null } };
+        cacheByProfile.set(profile, entry);
+    }
+    return entry;
+}
+
+// Keyed by resolved Cursor profile so a concurrent cold-discovery request for
+// a DIFFERENT profile cannot join another profile's in-flight cycle. Entries
+// are removed on settle (see the `finally` in listCursorModels), so this
+// cannot grow unbounded.
+const inflightByProfile = new Map<string, Promise<ListCursorModelsResponse>>();
 
 export function parseCursorModelsOutput(output: string): {
     availableModels: CursorModelSummary[];
@@ -476,6 +497,11 @@ async function applyInMemoryCache(
             cursorExecutable: capture?.cursorExecutable ?? getResolvedCursorExecutableIdentity(),
             cursorProfile: capture?.cursorProfile ?? getCursorCatalogProfileDir()
         };
+    // Same profile this call's own identity resolution above already settled
+    // on -- reused rather than re-resolved, so the cache entry this write
+    // lands in always agrees with the identity gate that just ran.
+    const profile = expectedIdentity?.cursorProfile ?? getCursorCatalogProfileDir();
+    const cache = getCacheEntry(profile);
     const { response: enriched, liveDiscoveredBases } = await enrichCursorModelsWithCliSkus(response, expectedIdentity);
     if ((enriched.availableModels?.length ?? 0) > 0) {
         if (persist === 'enrichment' && sourceEnvelope) {
@@ -509,7 +535,7 @@ async function applyInMemoryCache(
                     expectedAvailableModelIds: catalogAvailableModelIds(current.response),
                     extraFamilyBases: sourceMatchesReplacementIdentity ? liveDiscoveredBases : []
                 });
-                rememberInMemoryCacheEnvelope();
+                rememberInMemoryCacheEnvelope(profile);
                 return merged;
             }
         }
@@ -529,12 +555,13 @@ async function applyInMemoryCache(
                 }
                 : (capture ? { capture, extraFamilyBases: liveDiscoveredBases } : { extraFamilyBases: liveDiscoveredBases })
         );
-        rememberInMemoryCacheEnvelope();
+        rememberInMemoryCacheEnvelope(profile);
     }
     return enriched;
 }
 
-function rememberInMemoryCacheEnvelope(): void {
+function rememberInMemoryCacheEnvelope(profile: string): void {
+    const cache = getCacheEntry(profile);
     const envelope = readSharedCursorModelsCacheEnvelope();
     cache.capturedAt = envelope?.capturedAt;
     cache.revision = envelope?.revision;
@@ -543,6 +570,7 @@ function rememberInMemoryCacheEnvelope(): void {
 function inMemoryCacheMatchesEnvelope(
     envelope: NonNullable<ReturnType<typeof readSharedCursorModelsCacheEnvelope>>
 ): boolean {
+    const cache = getCacheEntry(envelope.cursorProfile ?? getCursorCatalogProfileDir());
     if (typeof cache.revision === 'number' && cache.revision !== (envelope.revision ?? 0)) {
         return false;
     }
@@ -605,10 +633,26 @@ function isEnvelopeTrusted(
         && current.ino === recorded.ino;
 }
 
+// DUPLICATE: mirrors cursorExecutableIdentityEqual in
+// cli/src/modules/common/cursorModelsSharedCache.ts. Two copies, not one
+// shared function -- keep both in sync if either changes; not deduplicated
+// now to avoid import churn while Code review is engaged on this PR for the
+// first time. Dedup tracked as its own issue (tiann/hapi#3116).
 function executableIdentitiesMatch(
     left: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined,
     right: { path: string; realPath: string; mtimeMs: number; size: number; ino: number } | null | undefined
 ): boolean {
+    if (!left && !right) {
+        // Neither side's executable identity could be fingerprinted -- a
+        // legitimate, supported state for some launcher wrapper shapes, not
+        // an error. Every caller of this function also separately requires
+        // the resolved Cursor profile directory (an independent, realpath'd
+        // absolute filesystem path, not a label two installs could share) to
+        // match before trusting the result, so treating "both unverifiable"
+        // as equal here cannot by itself cross-match two genuinely different
+        // unverifiable installs.
+        return true;
+    }
     return Boolean(
         left
         && right
@@ -668,6 +712,7 @@ async function listCursorModelsWhileAcpActive(): Promise<ListCursorModelsRespons
     if (sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
+    const cache = getCacheEntry(getCursorCatalogProfileDir({ cwd: getInvokedCwd() }));
     if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
         const shared = readSharedCursorModelsCache();
         const cachedSkus = mergeCliModelSkus(
@@ -683,6 +728,15 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     if (isAgentAcpTransportActive()) {
         return listCursorModelsWhileAcpActive();
     }
+
+    const invokedCwd = getInvokedCwd();
+    // Resolved once, up front: every in-memory cache read/write below (and the
+    // inflight dedup further down) must agree on the same profile a concurrent
+    // request for a DIFFERENT profile would resolve differently, or this
+    // process-wide warm cache would hand one profile's catalog back to
+    // another's request.
+    const requestedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
+    const cache = getCacheEntry(requestedProfile);
 
     const acp = getCursorAcpModelsSnapshot();
     if (acp && acp.availableModels.length > 0 && snapshotCanPublishLive(acp)) {
@@ -738,13 +792,14 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
 
-    if (inflight) {
-        return inflight;
+    const existingInflight = inflightByProfile.get(requestedProfile);
+    if (existingInflight) {
+        return existingInflight;
     }
 
-    inflight = (async () => {
+    const thisInflight: Promise<ListCursorModelsResponse> = (async () => {
         try {
-            captureCursorCatalogOriginIdentity({ cwd: getInvokedCwd() });
+            captureCursorCatalogOriginIdentity({ cwd: invokedCwd });
             // Hold the producing capture before any await. A local-to-remote
             // handoff can recapture the process-wide origin while the probe
             // is still finishing.
@@ -787,11 +842,12 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
                 error: getErrorMessage(error, 'Failed to discover Cursor models')
             };
         } finally {
-            inflight = null;
+            inflightByProfile.delete(requestedProfile);
         }
     })();
+    inflightByProfile.set(requestedProfile, thisInflight);
 
-    return inflight;
+    return thisInflight;
 }
 
 function catalogAvailableModelIds(response: ListCursorModelsResponse): string {
@@ -816,10 +872,7 @@ export function seedCursorModelsCache(
 }
 
 export function _resetCursorModelsCacheForTests(): void {
-    cache.expiresAt = 0;
-    cache.response = { success: true, availableModels: [], currentModelId: null };
-    cache.capturedAt = undefined;
-    cache.revision = undefined;
-    inflight = null;
+    cacheByProfile.clear();
+    inflightByProfile.clear();
     _resetSharedCursorModelsCacheForTests();
 }

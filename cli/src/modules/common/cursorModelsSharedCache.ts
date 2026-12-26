@@ -43,10 +43,27 @@ function filterCliSkusToAvailableFamilies(
     });
 }
 
+// DUPLICATE: mirrors executableIdentitiesMatch in cli/src/modules/common/cursorModels.ts.
+// Two copies, not one shared function -- keep both in sync if either changes;
+// not deduplicated now to avoid import churn while Code review is engaged on
+// this PR for the first time. Dedup tracked as its own issue (tiann/hapi#3116).
 export function cursorExecutableIdentityEqual(
     a: CursorExecutableIdentity | null | undefined,
     b: CursorExecutableIdentity | null | undefined
 ): boolean {
+    if (!a && !b) {
+        // Neither side's executable identity could be fingerprinted -- a
+        // legitimate, supported state for some launcher wrapper shapes (see
+        // isCaptureTrusted/isEnvelopeTrusted's own "unknown provenance"
+        // handling), not an error. Every caller of this function also
+        // separately requires the resolved Cursor profile directory (an
+        // independent, realpath'd absolute filesystem path -- see
+        // getCursorCatalogProfileDir -- not a label two installs could
+        // share) to match before trusting the result, so treating "both
+        // unverifiable" as equal here cannot by itself cross-match two
+        // genuinely different unverifiable installs.
+        return true;
+    }
     return Boolean(
         a && b
         && a.path === b.path
@@ -198,12 +215,16 @@ export type SharedCursorModelsCacheEnvelope = {
 };
 
 /**
- * Executable identity of the Cursor binary that produced the in-flight catalog.
- * Captured when an ACP backend or model probe starts so a later republish cannot
- * stamp a newer on-disk binary onto a catalog from the old process.
+ * Executable identity of the Cursor binary that produced the in-flight
+ * catalog, keyed by Cursor profile rather than a single shared slot: two
+ * different profiles' capture cycles can now run concurrently in this
+ * process (see inflightByProfile in cursorModels.ts), and a single global
+ * here would let one profile's identity get stamped onto a write that
+ * actually belongs to a different profile -- the exact cross-profile
+ * contamination the rest of this file guards against, reached through this
+ * fallback instead of the disk envelope.
  */
-let catalogOriginExecutable: CursorExecutableIdentity | null | undefined;
-let catalogCapturedAt: number | undefined;
+const catalogOriginByProfile = new Map<string, { cursorExecutable: CursorExecutableIdentity | null; capturedAt: number }>();
 
 function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
@@ -741,28 +762,33 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
 export function captureCursorCatalogOriginIdentity(
     options: { replace?: boolean; cwd?: string } = {}
 ): CursorExecutableIdentity | null {
-    if (options.replace !== false || catalogOriginExecutable === undefined) {
-        catalogOriginExecutable = getResolvedCursorExecutableIdentity(
+    const profile = getCursorCatalogProfileDir(options.cwd ? { cwd: options.cwd } : {});
+    const existing = catalogOriginByProfile.get(profile);
+    if (options.replace !== false || !existing) {
+        const cursorExecutable = getResolvedCursorExecutableIdentity(
             options.cwd ? { cwd: options.cwd } : {}
         );
-        catalogCapturedAt = Date.now();
-        catalogOriginProfile = getCursorCatalogProfileDir();
+        catalogOriginByProfile.set(profile, { cursorExecutable, capturedAt: Date.now() });
+        return cursorExecutable;
     }
-    return catalogOriginExecutable;
+    return existing.cursorExecutable;
 }
 
-let catalogOriginProfile: string | null | undefined;
-
 function liveCatalogCapture(): CursorCatalogCapture {
-    if (catalogOriginExecutable === undefined || catalogCapturedAt === undefined) {
-        catalogOriginExecutable = getResolvedCursorExecutableIdentity();
-        catalogCapturedAt = Date.now();
-        catalogOriginProfile = getCursorCatalogProfileDir();
+    // No cwd override, same convention as every other ambient (no explicit
+    // cwd) caller in this file -- cwd only changes this when
+    // CURSOR_CONFIG_DIR/HAPI_CURSOR_MCP_CONFIG_DIR is relative, since an
+    // absolute env value makes path.resolve ignore cwd entirely.
+    const profile = getCursorCatalogProfileDir();
+    let origin = catalogOriginByProfile.get(profile);
+    if (!origin) {
+        origin = { cursorExecutable: getResolvedCursorExecutableIdentity(), capturedAt: Date.now() };
+        catalogOriginByProfile.set(profile, origin);
     }
     return {
-        capturedAt: catalogCapturedAt,
-        cursorExecutable: catalogOriginExecutable,
-        cursorProfile: catalogOriginProfile ?? getCursorCatalogProfileDir()
+        capturedAt: origin.capturedAt,
+        cursorExecutable: origin.cursorExecutable,
+        cursorProfile: profile
     };
 }
 
@@ -898,6 +924,41 @@ export function writeSharedCursorModelsCache(
             if (!snapshotMatchesExpected(existing, options)) {
                 return;
             }
+            // preserveCapture's contract is "add rows under whatever install is
+            // ALREADY on disk" -- safe only when the caller's own identity-gated
+            // response was built against that SAME on-disk snapshot, which is
+            // what expectedRevision/expectedCapturedAt/expectedAvailableModelIds
+            // verify above. A caller that read no envelope at all (first write
+            // for its own profile) supplies none of those, so the check above
+            // passes vacuously -- if a DIFFERENT profile's write lands in the
+            // gap between that read and this write acquiring the lock (now
+            // reachable: concurrent cold-discovery cycles for different
+            // profiles can both be in flight, see inflightByProfile), `existing`
+            // is non-null and belongs to that other install, and preserveCapture
+            // would merge this response's rows under ITS identity. Reject rather
+            // than trust an unverified `existing` -- there is nothing here for
+            // this caller to safely inherit.
+            if (
+                options.preserveCapture
+                && existing
+                && options.expectedRevision === undefined
+                && options.expectedCapturedAt === undefined
+                && options.expectedAvailableModelIds === undefined
+            ) {
+                // Silent on purpose (best-effort cache, no logger wired into this
+                // file) but named here so a future "SKU variants keep disappearing"
+                // investigation finds this exact branch rather than re-deriving the
+                // whole chain: this is NOT "enrichment never ran" -- it ran, and is
+                // skipping ONE disk write because it could not prove `existing`
+                // still belongs to the install it enriched. The next cycle for the
+                // SAME profile will have a real envelope to expect against and
+                // will not hit this branch again. If this fires often, something
+                // upstream is calling with preserveCapture and never reading its
+                // own envelope first -- grep callers of writeSharedCursorModelsCache
+                // for a `preserveCapture: true` that omits all three `expected*`
+                // options.
+                return;
+            }
             const live = options.capture ?? liveCatalogCapture();
             const writtenExecutable = options.preserveCapture
                 ? (existing?.cursorExecutable ?? null)
@@ -913,15 +974,23 @@ export function writeSharedCursorModelsCache(
             // valid evidence; nothing in this write proved them wrong, it
             // just didn't re-check. A different install gets none of that
             // carried over.
-            const inheritedFamilyBases = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, existing)
+            const existingIdentityMatches = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, existing);
+            const inheritedFamilyBases = existingIdentityMatches
                 ? (existing?.liveDiscoveredFamilyBases ?? [])
                 : [];
             const persistedFamilyBases = unionFamilyBases(inheritedFamilyBases, options.extraFamilyBases);
             // Enrichment writes the whole response. Two processes can share a
             // revision, add different SKUs, and the later write would drop the
-            // earlier additions unless the lock unions them first.
+            // earlier additions unless the lock unions them first -- so this
+            // merges in whatever `existing` already confirmed for the SAME
+            // install (same gate as inheritedFamilyBases above) before
+            // filtering, rather than only ever filtering this write's own
+            // `response.cliModelSkus`.
+            const inheritedCliSkus = existingIdentityMatches
+                ? (existing?.response.cliModelSkus ?? [])
+                : [];
             const liveSkus = filterCliSkusToAvailableFamilies(
-                response.cliModelSkus ?? [],
+                mergeCliModelSkuLists(inheritedCliSkus, response.cliModelSkus ?? []),
                 response.availableModels,
                 persistedFamilyBases
             );
@@ -988,19 +1057,17 @@ export function writeSharedCursorModelsCache(
 }
 
 export function _resetCursorCatalogCaptureForTests(): void {
-    catalogOriginExecutable = undefined;
-    catalogCapturedAt = undefined;
-    catalogOriginProfile = undefined;
+    catalogOriginByProfile.clear();
 }
 
 export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): void {
-    catalogCapturedAt = capturedAt;
+    const profile = getCursorCatalogProfileDir();
+    const existing = catalogOriginByProfile.get(profile);
+    catalogOriginByProfile.set(profile, { cursorExecutable: existing?.cursorExecutable ?? null, capturedAt });
 }
 
 export function _resetSharedCursorModelsCacheForTests(): void {
-    catalogOriginExecutable = undefined;
-    catalogCapturedAt = undefined;
-    catalogOriginProfile = undefined;
+    catalogOriginByProfile.clear();
     onSharedCacheReadForTests = null;
     onBeforeSharedCacheRenameForTests = null;
     const path = getSharedCachePath();
