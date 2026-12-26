@@ -15,6 +15,7 @@ export const queryKeys = {
     usageQuotas: ['usage-quotas'] as const,
     machineAgentQuotas: (machineId: string) => ['machine-agent-quotas', machineId] as const,
     machineCodexModels: (machineId: string) => ['machine-codex-models', machineId] as const,
+    machineIsolatedCodexModels: (machineId: string) => ['machine-codex-models', machineId, 'isolated'] as const,
     machineAgentAvailability: (machineId: string) => ['machine-agent-availability', machineId] as const,
     sessionCodexModels: (sessionId: string) => ['session-codex-models', sessionId] as const,
     gitStatus: (sessionId: string) => ['git-status', sessionId] as const,

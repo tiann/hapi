@@ -14,9 +14,9 @@ import {
 import { getAgentAvailability } from '@/agent/agentAvailability'
 import { getAgentLaunchCommand, resolveExecutable } from '@/agent/agentLaunchCommand'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
-import { resolveCodexCommand, resolveSelectedCodexCommand } from '@/codex/utils/codexExecutable'
 import { logger } from '@/ui/logger'
 import { killProcessByChildProcess } from '@/utils/process'
+import { resolveAiSearchCodex } from './codexModelCatalog'
 import { createAiSearchWorkspace, PI_AI_SEARCH_ISOLATION_ARGS, resolvePiExecutablePath } from './piIsolation'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
@@ -201,15 +201,9 @@ export async function buildAiSearchInvocation(
         }
 
         if (agent === 'codex') {
-            // The same override the availability check and sessions honor.
-            const selected = env.HAPI_CODEX_APP_SERVER_BIN?.trim()
-            const codex = selected ? resolveSelectedCodexCommand(selected) : resolveCodexCommand(env)
-            const command = resolveExecutable(codex.command, { pathValue: env.PATH, pathExt: env.PATHEXT })
-            if (!command) {
-                throw new Error('Codex CLI executable not found')
-            }
+            const codex = resolveAiSearchCodex(env)
             return {
-                command: resolvePath(command),
+                command: codex.command,
                 cwd,
                 args: [
                     ...codex.args,

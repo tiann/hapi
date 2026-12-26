@@ -89,7 +89,7 @@ describe('AiSearchModelSettings', () => {
         const props = { api: api as unknown as ApiClient, agents, models: {} }
         renderPicker({ ...props, configuredAgent: 'codex' })
         expect(await screen.findByRole('option', { name: 'GPT Fast' })).toHaveValue('gpt-fast')
-        expect(api.getMachineCodexModels).toHaveBeenCalledWith('m2')
+        expect(api.getMachineCodexModels).toHaveBeenCalledWith('m2', { isolated: true })
         expect(api.getMachineAgyModels).not.toHaveBeenCalled()
 
         renderPicker({ ...props, configuredAgent: 'agy' })

@@ -1568,9 +1568,10 @@ export class ApiClient {
         )
     }
 
-    async getMachineCodexModels(machineId: string): Promise<CodexModelsResponse> {
+    /** `isolated` lists only the models AI search can use (none from the user's config). */
+    async getMachineCodexModels(machineId: string, options: { isolated?: boolean } = {}): Promise<CodexModelsResponse> {
         return await this.request<CodexModelsResponse>(
-            `/api/machines/${encodeURIComponent(machineId)}/codex-models`
+            `/api/machines/${encodeURIComponent(machineId)}/codex-models${options.isolated ? '?isolated=1' : ''}`
         )
     }
 

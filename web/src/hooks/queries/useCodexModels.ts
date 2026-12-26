@@ -10,23 +10,30 @@ export function useCodexModels(args: {
     machineId?: string | null
     preferSession?: boolean
     enabled?: boolean
+    /** List only the models AI search can use (machine lists only). */
+    isolated?: boolean
 }): {
     models: CodexModelSummary[]
     isLoading: boolean
     error: string | null
 } {
     const { api, sessionId, machineId } = args
+    const isolated = args.isolated === true
     const enabled = Boolean(args.enabled && api && (sessionId || machineId))
     const preferSession = Boolean(enabled && args.preferSession && sessionId)
 
     const machineQuery = useQuery({
-        queryKey: queryKeys.machineCodexModels(machineId ?? 'unknown'),
+        queryKey: isolated
+            ? queryKeys.machineIsolatedCodexModels(machineId ?? 'unknown')
+            : queryKeys.machineCodexModels(machineId ?? 'unknown'),
         queryFn: async () => {
             if (!api) {
                 throw new Error('API unavailable')
             }
             if (machineId) {
-                return await api.getMachineCodexModels(machineId)
+                return isolated
+                    ? await api.getMachineCodexModels(machineId, { isolated })
+                    : await api.getMachineCodexModels(machineId)
             }
             throw new Error('Codex models target unavailable')
         },

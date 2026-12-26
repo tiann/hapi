@@ -8099,8 +8099,11 @@ export class SyncEngine {
         ) as RpcListClaudeModelsResponse
     }
 
-    async listCodexModelsForMachine(machineId: string): Promise<RpcListCodexModelsResponse> {
-        return await this.rpcGateway.listCodexModelsForMachine(machineId)
+    async listCodexModelsForMachine(
+        machineId: string,
+        options: { isolated?: boolean } = {}
+    ): Promise<RpcListCodexModelsResponse> {
+        return await this.rpcGateway.listCodexModelsForMachine(machineId, options)
     }
 
     async listOpencodeModelVariantsForMachine(machineId: string, cwd?: string | null): Promise<RpcListOpencodeModelVariantsResponse> {

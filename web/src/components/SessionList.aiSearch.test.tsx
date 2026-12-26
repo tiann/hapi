@@ -288,6 +288,23 @@ describe('SessionList AI search', () => {
         expect(screen.queryByRole('link', { name: 'Change model' })).not.toBeInTheDocument()
     })
 
+    it('warns that agy hooks see the history too, for agy only', async () => {
+        const { getAiSearchAgents } = setup([newest])
+        const ranker = (agent: 'agy' | 'codex') => ({
+            configuredAgent: 'auto' as const, resolvedAgent: agent, resolvedModel: null,
+            agents: [{ agent, available: true, machineId: 'm1' }]
+        })
+        getAiSearchAgents.mockResolvedValue(ranker('agy'))
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('agy hooks'))
+        cleanup()
+
+        setup([newest]).getAiSearchAgents.mockResolvedValue(ranker('codex'))
+        enterAiQuery()
+        await waitFor(() => expect(screen.getByTestId('ai-search-disclosure')).toHaveTextContent('codex'))
+        expect(screen.getByTestId('ai-search-disclosure')).not.toHaveTextContent('hooks')
+    })
+
     it('says the chosen machine is offline and sends nothing', async () => {
         const { getAiSearchAgents } = setup([newest])
         getAiSearchAgents.mockResolvedValue({

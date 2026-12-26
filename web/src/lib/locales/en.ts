@@ -140,6 +140,7 @@ export default {
   'sessions.search.ai.hintBody': 'Use keywords or describe what you remember. Results link to matching messages.',
   'sessions.search.ai.tooLong': 'Your description is too long ({count} characters). Shorten it to {max} or fewer to search.',
   'sessions.search.ai.disclosure': 'Submitting sends candidate titles, summaries, and message snippets to {target}.',
+  'sessions.search.ai.agyHooks': 'Any agy hooks set up on that machine will see it too.',
   'sessions.search.ai.disclosureUnknown': 'Checking which ranker will receive the history...',
   'sessions.search.ai.disclosureFailed': 'Could not check which ranker will receive the history. Press Enter to try again.',
   'sessions.search.ai.rankerChanged': 'The ranker changed, so nothing was sent. Check the recipient below, then press Enter again.',

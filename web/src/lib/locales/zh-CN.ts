@@ -140,6 +140,7 @@ export default {
   'sessions.search.ai.hintBody': '你可以输入关键词，也可以直接描述记得的内容。结果会链接到匹配的消息。',
   'sessions.search.ai.tooLong': '描述太长（{count} 个字符），请缩短到 {max} 个字符以内再搜索。',
   'sessions.search.ai.disclosure': '提交后，候选会话的标题、摘要和消息片段会发送给 {target}。',
+  'sessions.search.ai.agyHooks': '那台机器上如果配置了 agy hooks，它们也会看到这些内容。',
   'sessions.search.ai.disclosureUnknown': '正在确认由哪个排序模型接收历史内容...',
   'sessions.search.ai.disclosureFailed': '无法确认由哪个排序模型接收历史内容，按回车重试。',
   'sessions.search.ai.rankerChanged': '排序模型已变更，本次没有发送任何内容。请确认下方的接收方后再按回车。',

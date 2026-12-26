@@ -174,9 +174,11 @@ itself. That is not always the same as having no tools:
 - `claude` and `pi` run without tools.
 - `codex` runs in a read-only sandbox with its shell, web search, and other
   acting features off. It ignores `config.toml`, so custom model providers set
-  there are not used.
+  there are not used. Settings lists the models that ship with that Codex
+  version; your account may not have access to all of them.
 - `agy` runs as an agent that declares no tools. It has no switch to turn off
-  your `hooks.json`, so your own hooks still run and can see the prompt. It
+  your `hooks.json`, so your own hooks still run and can see the prompt; the
+  search box says so before you submit. It
   saves every conversation, so HAPI deletes the one a search creates.
 
 A `codex` or `agy` version that does not accept these settings fails the search

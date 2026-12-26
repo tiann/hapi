@@ -6,6 +6,7 @@ import {
     type ListCodexModelsRequest,
     type ListCodexModelsResponse
 } from '../codexModels';
+import { listAiSearchCodexModels } from '../../aiSessionSearch/codexModelCatalog';
 import { getErrorMessage, rpcError } from '../rpcResponses';
 
 export function registerCodexModelHandlers(rpcHandlerManager: RpcHandlerManager): void {
@@ -13,7 +14,9 @@ export function registerCodexModelHandlers(rpcHandlerManager: RpcHandlerManager)
         logger.debug('List Codex models request');
 
         try {
-            const models = await listCodexModels(data?.includeHidden === true);
+            const models = data?.isolated === true
+                ? await listAiSearchCodexModels()
+                : await listCodexModels(data?.includeHidden === true);
             return { success: true, models };
         } catch (error) {
             logger.debug('Failed to list Codex models:', error);

@@ -47,7 +47,8 @@ export function AiSearchModelSettings(props: {
     const codexModels = useCodexModels({
         api: props.api,
         machineId,
-        enabled: Boolean(activeAgent === 'codex' && machineId)
+        enabled: Boolean(activeAgent === 'codex' && machineId),
+        isolated: true
     })
     const agyModels = useAgyModels({
         api: props.api,

@@ -681,6 +681,10 @@ describe('machines routes', () => {
             listPiModelsForMachine: async (_machineId: string, options?: { isolated?: boolean }) => {
                 requested.push(options?.isolated)
                 return { success: true, availableModels: [] }
+            },
+            listCodexModelsForMachine: async (_machineId: string, options?: { isolated?: boolean }) => {
+                requested.push(options?.isolated)
+                return { success: true, models: [] }
             }
         } as Partial<SyncEngine>
         const app = new Hono<WebAppEnv>()
@@ -693,6 +697,9 @@ describe('machines routes', () => {
         await app.request('/api/machines/machine-1/pi-models')
         await app.request('/api/machines/machine-1/pi-models?isolated=1')
         expect(requested).toEqual([false, true])
+        await app.request('/api/machines/machine-1/codex-models')
+        await app.request('/api/machines/machine-1/codex-models?isolated=1')
+        expect(requested).toEqual([false, true, false, true])
     })
 
     it('returns Claude models for an online machine', async () => {

@@ -5971,6 +5971,7 @@ export function SessionList(props: {
                     ) : null}
                     <p data-testid="ai-search-disclosure" className="text-[var(--app-hint)]">
                         {aiSearchDisclosure}
+                        {aiSearchDiscovery?.resolvedAgent === 'agy' ? ` ${t('sessions.search.ai.agyHooks')}` : null}
                         {props.isHubOwner && aiSearchDiscovery ? (
                             <>
                                 {' '}
