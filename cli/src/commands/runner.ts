@@ -4,11 +4,12 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import { startRunner } from '@/runner/run'
 import {
-    checkIfRunnerRunningAndCleanupStaleState,
+    checkIfRunnerRunning,
     listRunnerSessions,
     stopRunner,
     stopRunnerSession
 } from '@/runner/controlClient'
+import { readRunnerState } from '@/persistence'
 import { getLatestRunnerLog } from '@/ui/logger'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
 import { runDoctorCommand } from '@/ui/doctor'
@@ -72,7 +73,7 @@ function extractWorkspaceRootArgs(args: string[]): string[] | undefined {
 
 async function waitForRunnerToStop(maxAttempts = 50): Promise<boolean> {
     for (let i = 0; i < maxAttempts; i++) {
-        if (!(await checkIfRunnerRunningAndCleanupStaleState())) {
+        if (!(await checkIfRunnerRunning())) {
             return true
         }
         await new Promise(resolve => setTimeout(resolve, 100))
@@ -128,7 +129,7 @@ export const runnerCommand: CommandDefinition = {
         }
 
         if (runnerSubcommand === 'start') {
-            if (await checkIfRunnerRunningAndCleanupStaleState()) {
+            if (await checkIfRunnerRunning()) {
                 console.log('Existing runner detected, stopping it before starting a new one...')
                 await stopRunner()
 
@@ -144,6 +145,7 @@ export const runnerCommand: CommandDefinition = {
                     childArgs.push('--workspace-root', workspaceRoot)
                 }
             }
+            const previousStartTime = (await readRunnerState())?.startTime
             const child = spawnHappyCLI(childArgs, {
                 detached: true,
                 stdio: 'ignore',
@@ -153,7 +155,14 @@ export const runnerCommand: CommandDefinition = {
 
             let started = false
             for (let i = 0; i < 50; i++) {
-                if (await checkIfRunnerRunningAndCleanupStaleState()) {
+                // Ownership cannot be verified where the boot ID is hidden, but a
+                // new state written by our own child still proves that it started.
+                const state = await readRunnerState()
+                const childRegistered = state !== null
+                    && state.pid === child.pid
+                    && state.startTime !== previousStartTime
+                    && child.exitCode === null
+                if (childRegistered || await checkIfRunnerRunning()) {
                     started = true
                     break
                 }

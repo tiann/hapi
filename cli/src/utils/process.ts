@@ -17,7 +17,7 @@ export type ProcessLiveness = 'alive' | 'exited' | 'unknown';
  * signal-0 fallback threw: that fallback is unreliable on win32, so its
  * failure is not proof that the process exited.
  */
-export function probeProcessLiveness(pid: number): ProcessLiveness {
+export function probeProcessLiveness(pid: number, timeoutMs = SPAWN_SYNC_TIMEOUT_MS): ProcessLiveness {
   if (!Number.isFinite(pid) || pid <= 0) {
     return 'exited';
   }
@@ -29,7 +29,7 @@ export function probeProcessLiveness(pid: number): ProcessLiveness {
       const result = spawn.sync(
         windowsSystemTool('tasklist'),
         ['/FI', `PID eq ${pid}`, '/NH'],
-        { stdio: 'pipe', windowsHide: true, encoding: 'utf8', timeout: SPAWN_SYNC_TIMEOUT_MS }
+        { stdio: 'pipe', windowsHide: true, encoding: 'utf8', timeout: timeoutMs }
       );
       if (!result.error && result.status === 0) {
         const out = (result.stdout?.toString() ?? '').trim();
@@ -114,8 +114,24 @@ export function getProcessThreadGroupId(pid: number): number | null {
   }
 }
 
+/** Linux /proc/<pid>/stat starttime (field 22) + state (field 3). */
+export function readLinuxPidStat(pid: number): { state: string; starttime: string } | undefined {
+  try {
+    const raw = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = raw.lastIndexOf(')');
+    if (closeParen < 0) return undefined;
+    const rest = raw.slice(closeParen + 2).split(' ');
+    const state = rest[0];
+    const starttime = rest[19];
+    if (!state || !starttime) return undefined;
+    return { state, starttime };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Stable marker for one OS PID generation; null means the platform probe failed. */
-export function getProcessStartMarker(pid: number): string | null {
+export function getProcessStartMarker(pid: number, timeoutMs = SPAWN_SYNC_TIMEOUT_MS): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (isWindows()) {
     // CIM already answers whether this PID has a readable generation. A
@@ -125,7 +141,7 @@ export function getProcessStartMarker(pid: number): string | null {
     const powershell = spawn.sync(windowsSystemTool('powershell'), [
       '-NoProfile', '-NonInteractive', '-Command',
       windowsProcessMarkerCimCommand(pid),
-    ], { stdio: 'pipe', windowsHide: true, timeout: SPAWN_SYNC_TIMEOUT_MS });
+    ], { stdio: 'pipe', windowsHide: true, timeout: timeoutMs });
     if (!powershell.error && powershell.status === 0) {
       const marker = powershell.stdout?.toString().trim();
       if (marker) return marker;
@@ -136,7 +152,7 @@ export function getProcessStartMarker(pid: number): string | null {
   const result = spawn.sync('ps', ['-p', String(pid), '-o', 'lstart='], {
     stdio: 'pipe',
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-    timeout: SPAWN_SYNC_TIMEOUT_MS,
+    timeout: timeoutMs,
   });
   if (result.error || result.status !== 0) return null;
   return result.stdout?.toString().trim() || null;
@@ -176,7 +192,8 @@ export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | n
 
 // ponytail: ps -p is cheap and avoids PID-reuse false positives after OS upgrades/reboots
 function isRunnerCommand(commandLine: string): boolean {
-  return /(?:^|\s)runner(?:\s|$)/.test(commandLine) && /(?:^|\s)start-sync(?:\s|$)/.test(commandLine);
+  // Windows reports the raw command line, including quotes around arguments.
+  return /(?:^|\s)"?runner"?(?:\s|$)/.test(commandLine) && /(?:^|\s)"?start-sync"?(?:\s|$)/.test(commandLine);
 }
 
 function getWindowsProcessCommandLine(pid: number): string | null {
@@ -217,27 +234,29 @@ function readWmicCommandLine(stdout: string): string | null {
 }
 
 /**
- * `unknown` means the process is alive but its command line could not be read.
+ * `unknown` means the process may be alive but could not be identified.
  * Callers must not signal or clean up on that answer: the pid may belong to an
  * unrelated process that reused it, and it may equally be a healthy runner.
  */
 export type RunnerProcessIdentity = 'runner' | 'foreign' | 'unknown' | 'dead';
 
 export function getHapiRunnerProcessIdentity(pid: number): RunnerProcessIdentity {
-  if (!isProcessAlive(pid)) {
+  // An inconclusive liveness probe is not proof of exit.
+  if (probeProcessLiveness(pid) === 'exited') {
     return 'dead';
   }
   const commandLine = isWindows()
     ? getWindowsProcessCommandLine(pid)
     : getPosixProcessCommandLine(pid);
   if (commandLine === null) {
-    return isProcessAlive(pid) ? 'unknown' : 'dead';
+    return probeProcessLiveness(pid) === 'exited' ? 'dead' : 'unknown';
   }
   return isRunnerCommand(commandLine) ? 'runner' : 'foreign';
 }
 
 function getPosixProcessCommandLine(pid: number): string | null {
-  const result = spawn.sync('ps', ['-p', String(pid), '-o', 'command='], {
+  // -ww: an exported COLUMNS would otherwise truncate the runner arguments.
+  const result = spawn.sync('ps', ['-ww', '-p', String(pid), '-o', 'command='], {
     stdio: 'pipe',
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   });

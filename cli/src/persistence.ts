@@ -9,7 +9,7 @@ import { readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { configuration } from '@/configuration'
-import { isProcessAlive } from '@/utils/process';
+import { classifyRunnerOwnership, getOwnRunnerRecord, type RunnerOwnerRecord } from '@/runner/runnerOwnership'
 
 interface Settings {
   // This ID is used as the actual database ID on the server
@@ -35,6 +35,8 @@ const defaultSettings: Settings = {}
 export interface RunnerLocallyPersistedState {
   sharedCodexRuntime?: boolean;
   pid: number;
+  /** See RunnerOwnerRecord. */
+  processGeneration?: string;
   httpPort: number;
   startTime: string;
   startedWithCliVersion: string;
@@ -185,67 +187,103 @@ export function writeRunnerState(state: RunnerLocallyPersistedState): void {
 }
 
 /**
- * Clean up runner state file and lock file
+ * Clean up runner state file. The lock is left alone: a new runner may already
+ * hold it without having written its state yet.
  */
 export async function clearRunnerState(): Promise<void> {
   if (existsSync(configuration.runnerStateFile)) {
     await unlink(configuration.runnerStateFile);
   }
-  // Also clean up lock file if it exists (for stale cleanup)
-  if (existsSync(configuration.runnerLockFile)) {
-    try {
-      await unlink(configuration.runnerLockFile);
-    } catch {
-      // Lock file might be held by running runner, ignore error
+}
+
+/** Returns null for a lock without an owner, e.g. one truncated by a power loss. */
+function parseRunnerLock(raw: string): RunnerOwnerRecord | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    // Runners before the JSON format wrote only their PID.
+    const record = typeof parsed === 'number' ? { pid: parsed } : parsed as Partial<RunnerOwnerRecord> | null;
+    if (!record || typeof record.pid !== 'number' || !Number.isSafeInteger(record.pid) || record.pid <= 0) {
+      return null;
     }
+    return {
+      pid: record.pid,
+      processGeneration: typeof record.processGeneration === 'string' ? record.processGeneration : undefined,
+    };
+  } catch {
+    return null;
   }
+}
+
+function readRunnerLock(): string | null {
+  try {
+    return readFileSync(configuration.runnerLockFile, 'utf-8');
+  } catch (error: any) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/**
+ * Create the lock, replacing `staleLock` if it is still the file's content.
+ * Every lock creation and removal runs under the same cross-process guard, so
+ * the content cannot change between the comparison and the replacement.
+ */
+async function createRunnerLock(content: string, staleLock: string | null): Promise<FileHandle | null> {
+  return withSettingsFileLock(configuration.runnerLockFile, async () => {
+    const currentLock = readRunnerLock();
+    if (currentLock !== staleLock) return null;
+    if (currentLock !== null) unlinkSync(configuration.runnerLockFile);
+
+    const fileHandle = await open(configuration.runnerLockFile, 'wx');
+    try {
+      await fileHandle.writeFile(content);
+      return fileHandle;
+    } catch (error) {
+      await fileHandle.close().catch(() => {});
+      unlinkSync(configuration.runnerLockFile);
+      throw error;
+    }
+  });
 }
 
 /**
  * Acquire an exclusive lock file for the runner.
  * The lock file proves the runner is running and prevents multiple instances.
- * Returns the file handle to hold for the runner's lifetime, or null if locked.
+ * Returns the file handle to hold for the runner's lifetime, or null if another
+ * runner holds or may hold the lock. Throws if the lock could not be checked or
+ * changed, e.g. while the guard of a crashed process has not expired yet.
  */
 export async function acquireRunnerLock(
   maxAttempts: number = 5,
   delayIncrementMs: number = 200
 ): Promise<FileHandle | null> {
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      // 'wx' ensures we only create if it doesn't exist (atomic lock acquisition)
-      const fileHandle = await open(configuration.runnerLockFile, 'wx');
-      // Write PID to lock file for debugging
-      await fileHandle.writeFile(String(process.pid));
-      return fileHandle;
-    } catch (error: any) {
-      if (error.code === 'EEXIST') {
-        // Lock file exists, check if process is still running
-        try {
-          const lockPid = readFileSync(configuration.runnerLockFile, 'utf-8').trim();
-          if (lockPid && !isNaN(Number(lockPid))) {
-            if (!isProcessAlive(Number(lockPid))) {
-              // Process doesn't exist, remove stale lock
-              unlinkSync(configuration.runnerLockFile);
-              continue; // Retry acquisition
-            }
-          }
-        } catch {
-          // Can't read lock file, might be corrupted
-        }
-      }
+  const content = JSON.stringify(getOwnRunnerRecord());
+  let lastError: unknown;
 
-      if (attempt === maxAttempts) {
-        return null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    lastError = undefined;
+    try {
+      // Classify outside the guard: process probes can outlast its lease.
+      const existingLock = readRunnerLock();
+      const existingOwner = existingLock === null ? null : parseRunnerLock(existingLock);
+      if (existingOwner === null || classifyRunnerOwnership(existingOwner) === 'stale') {
+        const fileHandle = await createRunnerLock(content, existingLock);
+        if (fileHandle) return fileHandle;
       }
-      const delayMs = attempt * delayIncrementMs;
-      await new Promise(resolve => setTimeout(resolve, delayMs));
+    } catch (error) {
+      lastError = error;
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise(resolve => setTimeout(resolve, attempt * delayIncrementMs));
     }
   }
+  if (lastError) throw lastError;
   return null;
 }
 
 /**
- * Release runner lock by closing handle and deleting lock file
+ * Release runner lock by closing handle and deleting the lock file if it is still ours
  */
 export async function releaseRunnerLock(lockHandle: FileHandle): Promise<void> {
   try {
@@ -253,8 +291,11 @@ export async function releaseRunnerLock(lockHandle: FileHandle): Promise<void> {
   } catch { }
 
   try {
-    if (existsSync(configuration.runnerLockFile)) {
-      unlinkSync(configuration.runnerLockFile);
-    }
+    await withSettingsFileLock(configuration.runnerLockFile, async () => {
+      const currentLock = readRunnerLock();
+      if (currentLock !== null && parseRunnerLock(currentLock)?.pid === process.pid) {
+        unlinkSync(configuration.runnerLockFile);
+      }
+    });
   } catch { }
 }

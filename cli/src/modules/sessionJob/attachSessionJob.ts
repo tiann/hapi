@@ -4,9 +4,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import type { AttachedJobUpsert } from '@hapi/protocol'
-import { getProcessStartMarker, probeProcessLiveness } from '@/utils/process'
+import { getProcessStartMarker, probeProcessLiveness, readLinuxPidStat } from '@/utils/process'
 import {
     SessionJobError,
     clearSessionJob,
@@ -54,22 +53,6 @@ export type AttachSessionJobOptions = SessionJobClientOptions & {
     readStarttimeImpl?: (pid: number) => string | undefined
     /** Called after hub set succeeds (detach / observability). */
     onRegistered?: (info: { jobKey: string; runId: string; sessionId: string }) => void
-}
-
-/** Linux /proc/<pid>/stat starttime (field 22) + state (field 3). */
-export function readLinuxPidStat(pid: number): { state: string; starttime: string } | undefined {
-    try {
-        const raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
-        const closeParen = raw.lastIndexOf(')')
-        if (closeParen < 0) return undefined
-        const rest = raw.slice(closeParen + 2).split(' ')
-        const state = rest[0]
-        const starttime = rest[19]
-        if (!state || !starttime) return undefined
-        return { state, starttime }
-    } catch {
-        return undefined
-    }
 }
 
 /** Prefer Linux /proc starttime; otherwise shared cross-platform start marker. */

@@ -12,6 +12,7 @@ import { readLaunches } from './launchLog'
 import assert from 'node:assert/strict'
 import { fakeHub, type ScriptStep } from './fakeHub'
 import { normalize } from './normalize'
+import type { RunnerOwnerRecord } from '../runner/runnerOwnership'
 import pkg from '../../package.json'
 
 const parity = dirname(fileURLToPath(import.meta.url))
@@ -55,9 +56,10 @@ export async function run(name: string, binary?: string) {
     const runner = spawn(bun, [join(parity, 'fakes/runner.ts'), 'runner', 'start-sync'], { env, cwd, stdio: ['pipe', 'pipe', 'inherit'] })
     const runnerClosed = waitForClose(runner)
     let port = 0
+    let owner: RunnerOwnerRecord | undefined
     createInterface({ input: runner.stdout }).on('line', line => {
         const data = JSON.parse(line)
-        if (data.port) { port = data.port; changed() }
+        if (data.port) { port = data.port; owner = data.owner; changed() }
         else hub.record('POST /session-started', [data.webhook], false, 0)
     })
     let child: ReturnType<typeof spawn> | undefined
@@ -108,7 +110,7 @@ export async function run(name: string, binary?: string) {
     try {
         await wait('runner', () => port > 0)
         writeFileSync(join(home, 'runner.state.json'), JSON.stringify({
-            pid: runner.pid, httpPort: port, startedWithCliVersion: pkg.version, startedWithApiUrl: apiUrl,
+            ...owner, httpPort: port, startedWithCliVersion: pkg.version, startedWithApiUrl: apiUrl,
             startedWithMachineId: machineId, startedWithCliApiTokenHash: createHash('sha256').update(token).digest('hex')
         }))
         child = spawn(binary ?? bun, [...(binary ? [] : [join(cli, 'src/bootstrap.ts')]), ...scenario.argv],

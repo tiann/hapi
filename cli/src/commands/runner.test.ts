@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
-    checkIfRunnerRunningAndCleanupStaleStateMock,
+    checkIfRunnerRunningMock,
+    readRunnerStateMock,
     listRunnerSessionsMock,
     stopRunnerMock,
     stopRunnerSessionMock,
@@ -13,11 +14,12 @@ const {
     existsSyncMock,
     statSyncMock
 } = vi.hoisted(() => ({
-    checkIfRunnerRunningAndCleanupStaleStateMock: vi.fn(),
+    checkIfRunnerRunningMock: vi.fn(),
+    readRunnerStateMock: vi.fn(async (): Promise<{ pid: number; startTime: string } | null> => null),
     listRunnerSessionsMock: vi.fn(async () => []),
     stopRunnerMock: vi.fn(async () => {}),
     stopRunnerSessionMock: vi.fn(async (_sessionId: string): Promise<'stopped' | 'already_gone' | 'still_alive'> => 'stopped'),
-    spawnHappyCLIMock: vi.fn(() => ({ unref: vi.fn() })),
+    spawnHappyCLIMock: vi.fn((): { unref: () => void; pid?: number; exitCode?: number | null } => ({ unref: vi.fn() })),
     startRunnerMock: vi.fn(async () => {}),
     getLatestRunnerLogMock: vi.fn(async () => null),
     runDoctorCommandMock: vi.fn(async () => {}),
@@ -36,11 +38,13 @@ vi.mock('node:fs', async () => {
 })
 
 vi.mock('@/runner/controlClient', () => ({
-    checkIfRunnerRunningAndCleanupStaleState: checkIfRunnerRunningAndCleanupStaleStateMock,
+    checkIfRunnerRunning: checkIfRunnerRunningMock,
     listRunnerSessions: listRunnerSessionsMock,
     stopRunner: stopRunnerMock,
     stopRunnerSession: stopRunnerSessionMock
 }))
+
+vi.mock('@/persistence', () => ({ readRunnerState: readRunnerStateMock }))
 
 vi.mock('@/utils/spawnHappyCLI', () => ({
     spawnHappyCLI: spawnHappyCLIMock
@@ -83,7 +87,7 @@ describe('runnerCommand start', () => {
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
             throw new Error(`process.exit:${code ?? 'undefined'}`)
         }) as never)
-        checkIfRunnerRunningAndCleanupStaleStateMock
+        checkIfRunnerRunningMock
             .mockResolvedValueOnce(true)
             .mockResolvedValueOnce(false)
             .mockResolvedValueOnce(true)
@@ -111,7 +115,7 @@ describe('runnerCommand start', () => {
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
             throw new Error(`process.exit:${code ?? 'undefined'}`)
         }) as never)
-        checkIfRunnerRunningAndCleanupStaleStateMock
+        checkIfRunnerRunningMock
             .mockResolvedValueOnce(false)
             .mockResolvedValueOnce(true)
 
@@ -124,6 +128,37 @@ describe('runnerCommand start', () => {
         } finally {
             consoleLogSpy.mockRestore()
             exitSpy.mockRestore()
+        }
+    })
+})
+
+describe('runnerCommand start without verifiable ownership', () => {
+    it.each([
+        ['succeeds once its own child has registered', 4321, 'new', null, 'process.exit:0'],
+        ['fails when the state belongs to another process', 9999, 'new', null, 'process.exit:1'],
+        ['fails when an old state has the same PID as its child', 4321, 'old', null, 'process.exit:1'],
+        ['fails when its child has exited', 4321, 'new', 1, 'process.exit:1'],
+    ] as const)('%s', async (_name, registeredPid, startTime, exitCode, expected) => {
+        vi.useFakeTimers()
+        vi.spyOn(console, 'log').mockImplementation(() => {})
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+        checkIfRunnerRunningMock.mockReset().mockResolvedValue(false)
+        spawnHappyCLIMock.mockReturnValueOnce({ unref: vi.fn(), pid: 4321, exitCode })
+        readRunnerStateMock
+            .mockResolvedValueOnce({ pid: 4321, startTime: 'old' })
+            .mockResolvedValue({ pid: registeredPid, startTime })
+
+        try {
+            const result = expect(runnerCommand.run(createContext(['start']))).rejects.toThrow(expected)
+            await vi.runAllTimersAsync()
+            await result
+        } finally {
+            readRunnerStateMock.mockResolvedValue(null)
+            vi.useRealTimers()
+            vi.restoreAllMocks()
         }
     })
 })

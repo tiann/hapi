@@ -1,27 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { readRunnerStateMock, isProcessAliveMock, identityMock, killProcessMock } = vi.hoisted(() => ({
+const { readRunnerStateMock, isProcessAliveMock, ownershipMock, killProcessMock, clearRunnerStateMock, recordStaleMock } = vi.hoisted(() => ({
+    clearRunnerStateMock: vi.fn(),
+    recordStaleMock: vi.fn(() => false),
     readRunnerStateMock: vi.fn(),
     isProcessAliveMock: vi.fn(),
-    identityMock: vi.fn(),
+    ownershipMock: vi.fn(),
     killProcessMock: vi.fn(),
 }))
 
 vi.mock('@/persistence', () => ({
     readRunnerState: readRunnerStateMock,
     readSettings: vi.fn(),
-    clearRunnerState: vi.fn(),
+    clearRunnerState: clearRunnerStateMock,
 }))
 
 vi.mock('@/utils/process', () => ({
     isProcessAlive: isProcessAliveMock,
-    getHapiRunnerProcessIdentity: identityMock,
     killProcess: killProcessMock,
+}))
+
+vi.mock('./runnerOwnership', () => ({
+    classifyRunnerOwnership: ownershipMock,
+    isRunnerRecordStale: recordStaleMock,
 }))
 
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 
-import { stopRunner, stopRunnerSession } from './controlClient'
+import { checkIfRunnerRunning, listRunnerSessions, stopRunner, stopRunnerSession } from './controlClient'
 
 describe('runner control client stop-session contract', () => {
     beforeEach(() => {
@@ -56,7 +62,40 @@ describe('runner control client stop-session contract', () => {
     })
 })
 
-describe('stopRunner identity gate', () => {
+describe('runner control client ownership', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals()
+        vi.clearAllMocks()
+    })
+
+    it.each([
+        [false, ['session']],
+        [true, []],
+    ])('does not use the saved port of a stale record (stale: %s)', async (stale, sessions) => {
+        readRunnerStateMock.mockResolvedValue({ pid: 42, httpPort: 3210 })
+        recordStaleMock.mockReturnValueOnce(stale)
+        vi.stubGlobal('fetch', vi.fn(async () => Response.json({ children: ['session'] })))
+
+        await expect(listRunnerSessions()).resolves.toEqual(sessions)
+        expect(globalThis.fetch).toHaveBeenCalledTimes(sessions.length)
+    })
+})
+
+describe('checkIfRunnerRunning', () => {
+    it.each([
+        ['owner', true],
+        ['unknown', false],
+        ['stale', false],
+    ] as const)('handles %s ownership without deleting the state', async (ownership, running) => {
+        readRunnerStateMock.mockResolvedValue({ pid: 42, httpPort: 3210 })
+        ownershipMock.mockReturnValue(ownership)
+
+        await expect(checkIfRunnerRunning()).resolves.toBe(running)
+        expect(clearRunnerStateMock).not.toHaveBeenCalled()
+    })
+})
+
+describe('stopRunner ownership gate', () => {
     beforeEach(() => {
         readRunnerStateMock.mockResolvedValue({ pid: 42, httpPort: 3210 })
         isProcessAliveMock.mockReturnValue(true)
@@ -72,8 +111,8 @@ describe('stopRunner identity gate', () => {
         vi.clearAllMocks()
     })
 
-    it('stops a confirmed runner', async () => {
-        identityMock.mockReturnValue('runner')
+    it('stops the runner that owns this HAPI_HOME', async () => {
+        ownershipMock.mockReturnValue('owner')
 
         await stopRunner()
 
@@ -81,10 +120,10 @@ describe('stopRunner identity gate', () => {
         expect(killProcessMock).toHaveBeenCalledWith(42, true)
     })
 
-    it.each(['foreign', 'unknown', 'dead'] as const)(
-        'sends neither the http stop nor a signal when the identity is %s',
-        async (identity) => {
-            identityMock.mockReturnValue(identity)
+    it.each(['stale', 'unknown'] as const)(
+        'sends neither the http stop nor a signal when ownership is %s',
+        async (ownership) => {
+            ownershipMock.mockReturnValue(ownership)
 
             await stopRunner()
 
