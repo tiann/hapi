@@ -152,6 +152,64 @@ before.
 | `HAPI_TITLE_SUGGESTION_RATE_LIMIT` | `5` | Suggestions per session per window. |
 | `HAPI_TITLE_SUGGESTION_RATE_WINDOW_MS` | `600000` | Rate-limit window. |
 
+### AI session search
+
+AI search in the web session list makes one model call to rank sessions. It
+runs only when you submit a search, and agents cannot start one. Searches are
+not rate limited: each uses the quota of the ranker you chose.
+
+The hub owner chooses the ranker in **Settings → General**, and requests cannot
+override it: the hub provider below, or the `claude`, `pi`, `codex`, or `agy`
+CLI on a connected runner. **Auto** uses the hub provider when one is
+configured, then the first available CLI in that order.
+
+The owner can also choose which machine's CLI ranks. **Auto** takes the most
+recently active machine that has the CLI. A chosen machine is never replaced by
+another: AI search is unavailable while it is offline. The choice applies to the
+owner's namespace; other namespaces use their own machines.
+
+CLIs run so that the model cannot run commands, change files, or go online by
+itself. That is not always the same as having no tools:
+
+- `claude` and `pi` run without tools.
+- `codex` runs in a read-only sandbox with its shell, web search, and other
+  acting features off. It ignores `config.toml`, so custom model providers set
+  there are not used. Settings lists the models that ship with that Codex
+  version; your account may not have access to all of them.
+- `agy` runs as an agent that declares no tools. It has no switch to turn off
+  your `hooks.json`, so your own hooks still run and can see the prompt; the
+  search box says so before you submit. It
+  saves every conversation, so HAPI tries to delete the one a search creates.
+  If that fails or takes over 10 seconds, the conversation stays on that
+  machine, including the history excerpts it was sent.
+
+A `codex` or `agy` version that does not accept these settings fails the search
+instead of running with more access.
+
+The ranker sees a shortlist, not your whole history: sessions whose details or
+messages contain words from the query come first, then recent ones. An older
+session that shares no words with the query may be missed.
+
+Each search sends the titles, summaries, and message snippets of candidate
+sessions to that ranker. If the `HAPI_AI_SEARCH_PROVIDER_*` base URL, API key,
+and model are all unset, the hub provider is your `HAPI_TITLE_PROVIDER_*`
+connection. If only some are set, or the URL is invalid, the hub provider and
+**Auto** refuse to search instead of using another ranker. AI search is also
+refused while `settings.json` cannot be read. The web app names the recipient,
+including the runner machine or provider host, before you submit. Provider
+redirects are not followed, so set the base URL to the final address.
+
+The `pi` ranker runs without extensions, so its model list in Settings leaves
+out models that Pi extensions add.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HAPI_AI_SEARCH_PROVIDER_BASE_URL` | title provider | OpenAI-compatible Chat Completions base URL. |
+| `HAPI_AI_SEARCH_PROVIDER_API_KEY` | title provider | API key for that provider. |
+| `HAPI_AI_SEARCH_PROVIDER_MODEL` | title provider | Model id. |
+| `HAPI_AI_SEARCH_PROVIDER_TIMEOUT_MS` | `45000` | Request timeout, at most `240000`. |
+| `HAPI_AI_SEARCH_PROVIDER_REASONING_EFFORT` | unset | Sent as `reasoning_effort` (for example `low`) for reasoning models. |
+
 ### Translating input to English
 
 When a translation provider is configured, the hub can translate each prompt

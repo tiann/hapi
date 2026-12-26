@@ -1,3 +1,4 @@
+import type { AiSearchExpectedRanker } from '@hapi/protocol'
 import { HubClock } from '@/lib/hubClock'
 import type { AttachedJob } from '@hapi/protocol'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
@@ -48,6 +49,8 @@ import type {
     SessionTitleSuggestionResponse,
     ScratchlistSessionIdsResponse,
     SessionsResponse,
+    AiSearchAgentsResponse,
+    AiSessionSearchResponse,
     SessionContentSearchResponse
 } from '@/types/api'
 import type {
@@ -639,6 +642,38 @@ export class ApiClient {
         return await this.request<SessionContentSearchResponse>(
             `/api/sessions/content-search?${params.toString()}`,
             { signal }
+        )
+    }
+
+    /** `rankerOnly` skips probing runners that the next search would not use. */
+    async getAiSearchAgents(options: { rankerOnly?: boolean } = {}): Promise<AiSearchAgentsResponse> {
+        return await this.request<AiSearchAgentsResponse>(
+            `/api/sessions/ai-search/agents${options.rankerOnly ? '?rankerOnly=1' : ''}`
+        )
+    }
+
+    async aiSearchSessions(
+        query: string,
+        options: {
+            limit?: number
+            sessionIds?: readonly string[]
+            expectedRanker: AiSearchExpectedRanker
+            signal?: AbortSignal
+        }
+    ): Promise<AiSessionSearchResponse> {
+        // Always one request: each one is a model call.
+        return await this.request<AiSessionSearchResponse>(
+            '/api/sessions/ai-search',
+            {
+                method: 'POST',
+                signal: options.signal,
+                body: JSON.stringify({
+                    query: query.trim(),
+                    ...(options.limit !== undefined ? { limit: options.limit } : {}),
+                    ...(options.sessionIds !== undefined ? { sessionIds: [...new Set(options.sessionIds)] } : {}),
+                    expectedRanker: options.expectedRanker
+                })
+            }
         )
     }
 
@@ -1526,15 +1561,17 @@ export class ApiClient {
         )
     }
 
-    async getMachinePiModels(machineId: string): Promise<PiModelsResponse> {
+    /** `isolated` lists only the models AI search can use (no extension models). */
+    async getMachinePiModels(machineId: string, options: { isolated?: boolean } = {}): Promise<PiModelsResponse> {
         return await this.request<PiModelsResponse>(
-            `/api/machines/${encodeURIComponent(machineId)}/pi-models`
+            `/api/machines/${encodeURIComponent(machineId)}/pi-models${options.isolated ? '?isolated=1' : ''}`
         )
     }
 
-    async getMachineCodexModels(machineId: string): Promise<CodexModelsResponse> {
+    /** `isolated` lists only the models AI search can use (none from the user's config). */
+    async getMachineCodexModels(machineId: string, options: { isolated?: boolean } = {}): Promise<CodexModelsResponse> {
         return await this.request<CodexModelsResponse>(
-            `/api/machines/${encodeURIComponent(machineId)}/codex-models`
+            `/api/machines/${encodeURIComponent(machineId)}/codex-models${options.isolated ? '?isolated=1' : ''}`
         )
     }
 

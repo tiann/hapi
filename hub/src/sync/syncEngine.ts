@@ -1650,6 +1650,10 @@ export class SyncEngine {
         return this.store.messages.searchContent(query, namespace, limit, sessionIds)
     }
 
+    hasSessionMessage(sessionId: string, messageId: string): boolean {
+        return this.store.messages.getMessageById(sessionId, messageId) !== null
+    }
+
     searchSessionContentMatches(
         query: string,
         namespace: string,
@@ -7879,6 +7883,16 @@ export class SyncEngine {
         return await this.rpcGateway.getAgentAvailability(machineId)
     }
 
+    async runAiSearchPrompt(
+        namespace: string,
+        machineId: string,
+        request: Parameters<RpcGateway['runAiSearchPrompt']>[2],
+        timeoutMs?: number,
+        signal?: AbortSignal
+    ): ReturnType<RpcGateway['runAiSearchPrompt']> {
+        return await this.rpcGateway.runAiSearchPrompt(namespace, machineId, request, timeoutMs, signal)
+    }
+
     async getUsageQuerySettings(machineId: string, agent: UsageQueryAgent): Promise<UsageQuerySettingsResponse> {
         return await this.rpcGateway.getUsageQuerySettings(machineId, agent)
     }
@@ -8058,10 +8072,13 @@ export class SyncEngine {
         ) as RpcListAgyModelsResponse
     }
 
-    async listPiModelsForMachine(machineId: string): Promise<RpcListPiModelsResponse> {
+    async listPiModelsForMachine(
+        machineId: string,
+        options: { isolated?: boolean } = {}
+    ): Promise<RpcListPiModelsResponse> {
         return await this.modelListCache.get(
-            `${machineId}|pi-models`,
-            () => this.rpcGateway.listPiModelsForMachine(machineId),
+            `${machineId}|pi-models${options.isolated ? '|isolated' : ''}`,
+            () => this.rpcGateway.listPiModelsForMachine(machineId, options),
             SyncEngine.modelListCacheable
         ) as RpcListPiModelsResponse
     }
@@ -8082,8 +8099,11 @@ export class SyncEngine {
         ) as RpcListClaudeModelsResponse
     }
 
-    async listCodexModelsForMachine(machineId: string): Promise<RpcListCodexModelsResponse> {
-        return await this.rpcGateway.listCodexModelsForMachine(machineId)
+    async listCodexModelsForMachine(
+        machineId: string,
+        options: { isolated?: boolean } = {}
+    ): Promise<RpcListCodexModelsResponse> {
+        return await this.rpcGateway.listCodexModelsForMachine(machineId, options)
     }
 
     async listOpencodeModelVariantsForMachine(machineId: string, cwd?: string | null): Promise<RpcListOpencodeModelVariantsResponse> {

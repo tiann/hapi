@@ -396,6 +396,36 @@ describe('RpcGateway permission RPC error surfacing (tiann/hapi#1735)', () => {
     })
 })
 
+describe('RpcGateway AI search target', () => {
+    it('sends history only to the selected machine in the same namespace', async () => {
+        const sent: string[] = []
+        const target = (namespace: string, machineId: string) => {
+            const socket = {
+                id: 'socket-1',
+                data: { namespace },
+                handshake: { auth: { machineId } },
+                timeout: () => ({
+                    async emitWithAck(_event: string, payload: { params: string }) {
+                        sent.push(payload.params)
+                        return JSON.stringify({ ok: true, text: '{}' })
+                    }
+                })
+            } as unknown as Socket
+            const registry = new RpcRegistry()
+            registry.register(socket, `machine-1:${RPC_METHODS.RunAiSearchPrompt}`)
+            const io = { of: () => ({ sockets: new Map([['socket-1', socket]]) }) } as unknown as Server
+            return new RpcGateway(io, registry)
+                .runAiSearchPrompt('alice', 'machine-1', { agent: 'claude', prompt: 'history' })
+        }
+
+        await expect(target('mallory', 'machine-1')).rejects.toBeInstanceOf(RpcTargetMissingError)
+        await expect(target('alice', 'machine-2')).rejects.toBeInstanceOf(RpcTargetMissingError)
+        expect(sent).toEqual([])
+        await expect(target('alice', 'machine-1')).resolves.toMatchObject({ ok: true })
+        expect(sent).toHaveLength(1)
+    })
+})
+
 describe('RpcGateway preview boundary error surfacing', () => {
     it('surfaces a resolved CLI error envelope as a rejected preview', async () => {
         // RpcHandlerManager serializes a thrown handler error as a RESOLVED

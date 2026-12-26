@@ -68,6 +68,21 @@ describe('SyncEngine model-list cache', () => {
         return harness
     }
 
+    it('keeps the isolated Pi catalog apart from the normal one', async () => {
+        const { engine } = makeEngine()
+        const requests: unknown[] = []
+        const gateway = (engine as unknown as { rpcGateway: { machineRpc: unknown } }).rpcGateway
+        gateway.machineRpc = async (_machineId: string, _method: string, params: unknown) => {
+            requests.push(params)
+            return { success: true, availableModels: [] }
+        }
+
+        await engine.listPiModelsForMachine('machine-1')
+        await engine.listPiModelsForMachine('machine-1', { isolated: true })
+        await engine.listPiModelsForMachine('machine-1', { isolated: true })
+        expect(requests).toEqual([{}, { isolated: true }])
+    })
+
     it('serves repeated machine model-list fetches with a single RPC', async () => {
         const { engine, rpcCalls } = makeEngine()
 

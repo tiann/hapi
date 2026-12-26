@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AiSearchAgentSettingSchema, AiSearchModelsSchema } from './aiSessionSearch'
 import { ForkBoundarySchema } from './forkBoundary'
 import {
     AttachmentMetadataSchema,
@@ -106,6 +107,12 @@ export const HubSettingsResponseSchema = z.object({
     followUpDefault: MessageDeliveryModeSchema.optional(),
     /** Agent title naming vs renaming policy (default allow_rename). */
     agentTitlePolicy: AgentTitlePolicySchema,
+    /** Preferred agent CLI for AI history session search ('auto' picks first available). */
+    aiSearchAgent: AiSearchAgentSettingSchema.optional(),
+    /** Optional per-agent model overrides for AI history session search. */
+    aiSearchModels: AiSearchModelsSchema.optional(),
+    /** Machine whose CLIs rank AI history session search; null picks any online one. */
+    aiSearchMachineId: z.string().nullable().optional(),
     peerSpawnDefaults: ResolvedPeerSpawnDefaultsSchema
 })
 
@@ -119,6 +126,9 @@ export const UpdateHubSettingsRequestSchema = z
         translateInputByDefault: z.boolean().optional(),
         followUpDefault: MessageDeliveryModeSchema.optional(),
         agentTitlePolicy: AgentTitlePolicySchema.optional(),
+        aiSearchAgent: AiSearchAgentSettingSchema.optional(),
+        aiSearchModels: AiSearchModelsSchema.optional(),
+        aiSearchMachineId: z.string().trim().min(1).max(256).nullable().optional(),
         peerSpawnDefaults: PeerSpawnDefaultsSchema.optional()
     })
     .refine(
@@ -129,6 +139,9 @@ export const UpdateHubSettingsRequestSchema = z
             || data.translateInputByDefault !== undefined
             || data.followUpDefault !== undefined
             || data.agentTitlePolicy !== undefined
+            || data.aiSearchAgent !== undefined
+            || data.aiSearchModels !== undefined
+            || data.aiSearchMachineId !== undefined
             || data.peerSpawnDefaults !== undefined,
         { message: 'At least one hub setting field is required' }
     )

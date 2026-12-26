@@ -672,6 +672,36 @@ describe('machines routes', () => {
         })
     })
 
+    it('asks for the isolated Pi catalog only when requested', async () => {
+        const machine = createMachine()
+        const requested: unknown[] = []
+        const engine = {
+            getMachine: () => machine,
+            getMachineByNamespace: () => machine,
+            listPiModelsForMachine: async (_machineId: string, options?: { isolated?: boolean }) => {
+                requested.push(options?.isolated)
+                return { success: true, availableModels: [] }
+            },
+            listCodexModelsForMachine: async (_machineId: string, options?: { isolated?: boolean }) => {
+                requested.push(options?.isolated)
+                return { success: true, models: [] }
+            }
+        } as Partial<SyncEngine>
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createMachinesRoutes(() => engine as SyncEngine))
+
+        await app.request('/api/machines/machine-1/pi-models')
+        await app.request('/api/machines/machine-1/pi-models?isolated=1')
+        expect(requested).toEqual([false, true])
+        await app.request('/api/machines/machine-1/codex-models')
+        await app.request('/api/machines/machine-1/codex-models?isolated=1')
+        expect(requested).toEqual([false, true, false, true])
+    })
+
     it('returns Claude models for an online machine', async () => {
         const machine = createMachine()
         const engine = {

@@ -1,21 +1,34 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
 import { SessionListSearch } from './SessionList'
 
+// Hosted under a subpath, so a link that ignores the base path shows up.
+const rootRoute = createRootRoute()
+const router = createRouter({
+    routeTree: rootRoute.addChildren([
+        createRoute({ getParentRoute: () => rootRoute, path: '/settings/general' })
+    ]),
+    history: createMemoryHistory({ initialEntries: ['/hapi/'] }),
+    basepath: '/hapi'
+})
+
 function renderSearch(overrides: Partial<Parameters<typeof SessionListSearch>[0]> = {}) {
     return render(
-        <I18nProvider>
-            <SessionListSearch
-                value=""
-                onChange={vi.fn()}
-                expanded={true}
-                onExpandedChange={vi.fn()}
-                searchMode="metadata"
-                onSearchModeChange={vi.fn()}
-                {...overrides}
-            />
-        </I18nProvider>
+        <RouterContextProvider router={router as never}>
+            <I18nProvider>
+                <SessionListSearch
+                    value=""
+                    onChange={vi.fn()}
+                    expanded={true}
+                    onExpandedChange={vi.fn()}
+                    searchMode="metadata"
+                    onSearchModeChange={vi.fn()}
+                    {...overrides}
+                />
+            </I18nProvider>
+        </RouterContextProvider>
     )
 }
 
@@ -31,12 +44,53 @@ describe('SessionListSearch content scope', () => {
         expect(onSearchModeChange).toHaveBeenCalledWith('content')
     })
 
-    it('flips back to metadata scope from content scope', () => {
+    it('cycles from content scope to ai scope and back to metadata', () => {
         const onSearchModeChange = vi.fn()
-        renderSearch({ searchMode: 'content', onSearchModeChange })
+        const { rerender } = renderSearch({ searchMode: 'content', onSearchModeChange })
 
         fireEvent.click(screen.getByTestId('session-list-search-scope'))
-        expect(onSearchModeChange).toHaveBeenCalledWith('metadata')
+        expect(onSearchModeChange).toHaveBeenCalledWith('ai')
+
+        rerender(
+            <I18nProvider>
+                <SessionListSearch
+                    value="fix timeout"
+                    onChange={vi.fn()}
+                    expanded={true}
+                    onExpandedChange={vi.fn()}
+                    searchMode="ai"
+                    onSearchModeChange={onSearchModeChange}
+                />
+            </I18nProvider>
+        )
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        expect(onSearchModeChange).toHaveBeenLastCalledWith('metadata')
+    })
+
+    it('submits AI search on Enter and via the inline submit button', () => {
+        const onSubmitAiSearch = vi.fn()
+        renderSearch({
+            searchMode: 'ai',
+            value: 'fix agy timeout',
+            onSubmitAiSearch
+        })
+
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter' })
+        expect(onSubmitAiSearch).toHaveBeenCalledTimes(1)
+
+        fireEvent.click(screen.getByTestId('session-list-ai-search-submit'))
+        expect(onSubmitAiSearch).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+        ['isComposing', { isComposing: true }],
+        ['keyCode 229', { keyCode: 229 }]
+    ])('does not submit AI search while an IME is composing (%s)', (_label, init) => {
+        const onSubmitAiSearch = vi.fn()
+        renderSearch({ searchMode: 'ai', value: '超时', onSubmitAiSearch })
+
+        fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Enter', ...init })
+        expect(onSubmitAiSearch).not.toHaveBeenCalled()
     })
 
     it('names the real scopes instead of Default/Content chrome labels', () => {
@@ -53,7 +107,13 @@ describe('SessionListSearch content scope', () => {
         renderSearch({ searchMode: 'content' })
         const contentScope = screen.getAllByTestId('session-list-search-scope')[1]!
         expect(contentScope.getAttribute('title')).toBe(
-            'Searching message text inside sessions. Switch to Session details'
+            'Searching message text inside sessions. Switch to AI search'
+        )
+
+        renderSearch({ searchMode: 'ai' })
+        const aiScope = screen.getAllByTestId('session-list-search-scope')[2]!
+        expect(aiScope.getAttribute('title')).toBe(
+            'Single-turn AI search across session details and message index (press Enter). Switch to Session details'
         )
     })
 
@@ -93,6 +153,7 @@ describe('SessionListSearch content scope', () => {
 describe('SessionListSearch content-scope FUE', () => {
     afterEach(() => {
         window.localStorage.removeItem('hapi.fue.v1.session-list-search-scope')
+        window.localStorage.removeItem('hapi.fue.v1.session-list-ai-search')
     })
 
     it('shows a pulsing FUE dot on the scope toggle until acknowledged', () => {
@@ -120,6 +181,29 @@ describe('SessionListSearch content-scope FUE', () => {
 
         expect(window.localStorage.getItem('hapi.fue.v1.session-list-search-scope')).toBe('1')
         expect(screen.queryByRole('dialog', { name: 'New: search message text' })).not.toBeInTheDocument()
+    })
+
+    it('shows the AI session search FUE callout when entering ai mode for the first time', () => {
+        window.localStorage.setItem('hapi.fue.v1.session-list-search-scope', '1')
+        const onSearchModeChange = vi.fn()
+        renderSearch({ searchMode: 'content', onSearchModeChange, canConfigureAiSearch: true })
+
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+
+        expect(onSearchModeChange).toHaveBeenCalledWith('ai')
+        expect(screen.getByRole('dialog', { name: 'New: AI session search' })).toBeInTheDocument()
+        expect(screen.getByRole('link', { name: 'Change model' })).toHaveAttribute('href', '/hapi/settings/general#ai-search')
+        fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
+        expect(window.localStorage.getItem('hapi.fue.v1.session-list-ai-search')).toBe('1')
+    })
+
+    it('offers no model settings in the AI callout to someone who cannot change them', () => {
+        window.localStorage.setItem('hapi.fue.v1.session-list-search-scope', '1')
+        renderSearch({ searchMode: 'content' })
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+
+        expect(screen.getByRole('dialog', { name: 'New: AI session search' })).toBeInTheDocument()
+        expect(screen.queryByRole('link')).not.toBeInTheDocument()
     })
 
     it('does not collapse the search bar when focus moves into the portaled callout', () => {

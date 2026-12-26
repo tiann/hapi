@@ -1,3 +1,4 @@
+export * from './aiSessionSearch'
 export * from './peerSpawnDefaults'
 export * from './backgroundWork'
 export * from './scratchlistAttachments'
