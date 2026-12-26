@@ -1,3 +1,4 @@
+import type { RoundSegment } from '@hapi/protocol/schemas';
 import type { AgentFlavor } from '@hapi/protocol';
 import type { BackgroundWorkRef } from '@hapi/protocol/backgroundWork';
 import type { InlineMediaSource } from '@/modules/common/inlineMediaSource';
@@ -60,6 +61,8 @@ export type AgentRoundSummary = {
     /** Assistant output + reasoning and provider-active time, excluding tools/compaction. */
     generationMs?: number;
     generationOutputTokens?: number;
+    /** Set only for a round split by a steer. */
+    segments?: RoundSegment[];
 };
 
 export type AgentMessage =

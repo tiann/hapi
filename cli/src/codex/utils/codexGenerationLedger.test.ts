@@ -161,4 +161,52 @@ describe('CodexGenerationLedger', () => {
         ledger.noteTokenUsage(10);
         expect(ledger.settle('t1', 5_000, true)).toEqual({ generationMs: 2_000, generationOutputTokens: 10 });
     });
+
+    it('returns a steered round as segments when the pair is not measurable', () => {
+        const ledger = new CodexGenerationLedger();
+        ledger.startTurn('t1', 0);
+        ledger.noteTokenUsage(500);             // first snapshot arrives mid-round: no baseline
+        ledger.noteSteer('t1', 'steer', 2_000);
+        ledger.noteTokenUsage(550);
+        expect(ledger.settle('t1', 3_000, true)).toEqual({
+            segments: [
+                { duration_ms: 2_000 },
+                { steer_local_id: 'steer', duration_ms: 1_000, output_tokens: 50, generation_ms: 1_000, generation_output_tokens: 50 }
+            ]
+        });
+        // A shrinking total is not a measurable round either.
+        const shrinking = new CodexGenerationLedger();
+        shrinking.noteTokenUsage(500);
+        shrinking.startTurn('t2', 0);
+        shrinking.noteSteer('t2', 'steer', 2_000);
+        shrinking.noteTokenUsage(400);
+        expect(shrinking.settle('t2', 3_000, true)).toEqual({
+            segments: [
+                { duration_ms: 2_000 },
+                { steer_local_id: 'steer', duration_ms: 1_000 }
+            ]
+        });
+    });
+
+    it('splits the round at a steer, with tools and tokens on their own side', () => {
+        const ledger = new CodexGenerationLedger();
+        ledger.noteTokenUsage(100);
+        ledger.startTurn('turn', 1_000);
+        ledger.beginTool('cmd', 3_000);
+        ledger.noteTokenUsage(140);
+        ledger.endTool('cmd', 6_000);
+        ledger.noteSteer('turn', 'steer', 6_500);
+        ledger.noteSteer('turn', 'steer', 6_600);
+        ledger.noteTokenUsage(200);
+        expect(ledger.settle('turn', 9_500, true)).toEqual({
+            generationMs: 5_500, generationOutputTokens: 100,
+            segments: [
+                { duration_ms: 5_500, output_tokens: 40, generation_ms: 2_500, generation_output_tokens: 40 },
+                { steer_local_id: 'steer', duration_ms: 3_000, output_tokens: 60, generation_ms: 3_000, generation_output_tokens: 60 }
+            ]
+        });
+        ledger.startTurn('next', 10_000);
+        ledger.noteTokenUsage(210);
+        expect(ledger.settle('next', 11_000, true)).toEqual({ generationMs: 1_000, generationOutputTokens: 10 });
+    });
 });

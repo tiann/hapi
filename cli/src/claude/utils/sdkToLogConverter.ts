@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { execSync } from 'node:child_process'
+import { join } from 'node:path'
 import { recordClaudeRateLimitEvent, resolveClaudeSessionAccountKey } from '@/agent/agentQuotas'
 import type {
     SDKMessage,
@@ -17,6 +18,8 @@ import type { RawJSONLines } from '@/claude/types'
 import { isClaudeModelPreset } from '@hapi/protocol'
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
 import { logger } from '@/lib'
+import { ClaudeRoundSegments } from './claudeRoundSegments'
+import { getProjectPath } from './path'
 
 /**
  * SDK message types this converter knows how to turn into a transcript line.
@@ -131,6 +134,7 @@ export class SDKToLogConverter {
     // Cumulative cost/duration_api_ms survive --resume, so emit only
     // deltas against a known baseline and omit fields when none is available.
     private previousCumulative: CumulativeUsageBaseline | null = null
+    private readonly roundSegments = new ClaudeRoundSegments()
     // Native session id that owns previousCumulative; null until learned.
     private usageSessionId: string | null = null
 
@@ -343,10 +347,21 @@ export class SDKToLogConverter {
         } as RawJSONLines
     }
 
+    /** A process that ended mid-round leaves it without a result. */
+    discardOpenRound(): void {
+        this.roundSegments.reset()
+    }
+
+    /** Marks where Claude picked a steered message up in the running round. */
+    noteSteer(localId: string): void {
+        this.roundSegments.noteSteer(localId, Date.now())
+    }
+
     /**
      * Convert SDK message to log format
      */
     convert(sdkMessage: SDKMessage): RawJSONLines | null {
+        this.roundSegments.observe(sdkMessage, Date.now())
         if (sdkMessage.type === 'rate_limit_event') {
             return this.convertRateLimitEvent(sdkMessage)
         }
@@ -571,6 +586,11 @@ export class SDKToLogConverter {
                 const perRound = resultMsg.hapi_skip_usage === true
                     ? { totalCostUsd: undefined, durationApiMs: undefined }
                     : this.consumeCumulativeDeltas(resultMsg)
+                const segments = this.roundSegments.settle({
+                    endedAt: Date.now(),
+                    durationMs: resultMsg.duration_ms,
+                    outputTokens: resultMsg.is_error ? null : resultMsg.usage?.output_tokens ?? null
+                }, join(getProjectPath(this.context.cwd), `${resultMsg.session_id}.jsonl`))
                 logMessage = {
                     ...baseFields,
                     type: 'system',
@@ -581,7 +601,8 @@ export class SDKToLogConverter {
                         ...(perRound.totalCostUsd !== undefined ? { total_cost_usd: perRound.totalCostUsd } : {}),
                         num_turns: resultMsg.num_turns,
                         duration_ms: resultMsg.duration_ms,
-                        ...claudeGenerationFields(resultMsg, perRound.durationApiMs)
+                        ...claudeGenerationFields(resultMsg, perRound.durationApiMs),
+                        ...(segments ? { segments } : {})
                     }
                 }
                 break

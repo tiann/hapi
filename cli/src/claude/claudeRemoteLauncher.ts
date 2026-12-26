@@ -263,6 +263,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         // Agent output preceding the pickup is already in the
                         // outgoing queue; send it first so the steered row is
                         // stamped after it, not above it.
+                        sdkToLogConverter.noteSteer(localId);
                         await messageQueue.flush();
                         session.queue.commitReservation(taken);
                         messageBuffer.addMessage(taken.item.message, 'user');
@@ -827,6 +828,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onMessage,
                         onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
                         onSpawn: (fresh) => {
+                            sdkToLogConverter.discardOpenRound();
                             if (fresh) sdkToLogConverter.startFreshProcessBaseline();
                         },
                         onContextUsage: (usage) => sdkToLogConverter.applyContextUsage(usage.model, usage.maxTokens),

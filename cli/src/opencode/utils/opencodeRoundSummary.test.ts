@@ -164,4 +164,35 @@ describe('fetchOpencodeRoundSummary', () => {
         await expect(fetchOpencodeRoundSummary({ ...options([]), fetchImpl: vi.fn(async () => new Response('provider secret', { status: 500 })) })).resolves.toBeNull();
         await expect(fetchOpencodeRoundSummary({ ...options([]), fetchImpl: vi.fn(async () => new Response('{', { status: 200 })) })).resolves.toBeNull();
     });
+
+    it('splits a v2 round at its steers using the native step times', async () => {
+        const step = (id: string, created: number, streamed: number, completed: number, output: number) => ({
+            id, type: 'assistant', model: { providerID: 'p', id: 'm' }, cost: 0,
+            tokens: { input: 10, output, reasoning: 1, cache: { read: 5, write: 0 } }, time: { created, streamed, completed }
+        });
+        const data = [
+            { id: 'prompt', type: 'user', text: 'original prompt', time: { created: 1_000 } },
+            step('a1', 1_100, 2_100, 5_000, 19),
+            { id: 'native-steer', type: 'user', text: 'also this', time: { created: 5_100 } },
+            step('a2', 5_200, 7_200, 8_000, 39)
+        ];
+        const run = (rows: unknown[], steers = new Map([['native-steer', 'steer']])) => fetchOpencodeRoundSummary({
+            ...options([]), api: { version: 'v2', password: 'x' }, steerLocalIds: steers,
+            fetchImpl: vi.fn(async () => new Response(JSON.stringify({ data: rows }), { status: 200 }))
+        });
+        const segments = [
+            { duration_ms: 4_100, input_tokens: 15, output_tokens: 20, generation_ms: 1_000, generation_output_tokens: 20 },
+            { steer_local_id: 'steer', duration_ms: 2_900, input_tokens: 15, output_tokens: 40, generation_ms: 2_000, generation_output_tokens: 40 }
+        ];
+        expect((await run(data))?.summary?.segments).toEqual(segments);
+        expect((await run([...data].reverse()))?.summary?.segments).toEqual(segments);
+        expect((await run(data, new Map()))?.summary).not.toHaveProperty('segments');
+        const untimed = data.map((row) => row.id === 'native-steer' ? { ...row, time: undefined } : row);
+        expect((await run(untimed))?.summary).not.toHaveProperty('segments');
+        const unstreamed = { ...step('a3', 8_100, 0, 9_000, 9), time: { created: 8_100, completed: 9_000 } };
+        expect((await run([...data, unstreamed]))?.summary?.segments).toEqual([
+            segments[0],
+            { steer_local_id: 'steer', duration_ms: 3_900, input_tokens: 30, output_tokens: 50 }
+        ]);
+    });
 });
