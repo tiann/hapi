@@ -67,13 +67,13 @@ describe('agy quota reads', () => {
         expect(calls).toEqual([['usage', '--json'], ['-p', '/credits', '--output-format', 'json']])
     })
 
-    it('answers within 17s when agy is slower, then serves the finished read', async () => {
+    it.each([false, true])('answers within 17s when agy is slower, then serves the finished read (refresh: %s)', async (refresh) => {
         const calls = mockAgy({ usage: 20_000, credits: 5_000 })
         expect(await agyAccount()).toMatchObject({ status: 'error', note: expect.stringContaining('refresh again') })
 
         // The read finishes in the background and replaces the cached answer.
         await vi.advanceTimersByTimeAsync(8_000)
-        const finished = await agyAccount()
+        const finished = await agyAccount(refresh)
         expect(finished).toMatchObject({ status: 'ok', creditsLabel: '10 G1 credits' })
         expect(finished?.note).toBeUndefined()
         expect(calls).toHaveLength(2)
@@ -87,6 +87,17 @@ describe('agy quota reads', () => {
         expect((await agyAccount())?.status).toBe('ok')
         mockAgy({})
         await vi.advanceTimersByTimeAsync(15 * 60_000)
+        expect((await agyAccount())?.status).toBe('error')
+    })
+
+    it('does not keep an old reading in the response cache past 15 minutes', async () => {
+        mockAgy({ usage: 1_000, credits: 1_000 })
+        await agyAccount()
+        mockAgy({})
+        await vi.advanceTimersByTimeAsync(857_000)
+        // 14 min 50 s old when the slow refresh gives up, 15 min 5 s at the next poll.
+        expect((await agyAccount(true))?.status).toBe('ok')
+        await vi.advanceTimersByTimeAsync(15_000)
         expect((await agyAccount())?.status).toBe('error')
     })
 })

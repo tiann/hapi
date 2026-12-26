@@ -206,7 +206,8 @@ let inflightPromise: Promise<AgentQuotasResponse> | null = null
 const liveClaudeBuckets = new Map<string, LiveClaudeBucketRecord>()
 let liveAgyTierLabel: string | null = null
 // The latest finished read, good or failed, reused by ordinary polls until it expires.
-let agyRecentRead: { account: AgentQuotaAccount; expiresAt: number } | null = null
+// `late` marks one that a request gave up waiting for and nobody has seen yet.
+let agyRecentRead: { account: AgentQuotaAccount; expiresAt: number; late?: boolean } | null = null
 // The latest successful reading, shown when a newer read outlasts the request.
 let agyLastReading: AgentQuotaAccount | null = null
 let agyReadInflight: Promise<AgentQuotaAccount> | null = null
@@ -865,8 +866,14 @@ export async function probeAgyQuota(
     }
 
     const refresh = options?.refresh === true
-    if (!refresh && agyRecentRead && agyRecentRead.expiresAt > Date.now()) {
-        return agyRecentRead.account
+    if (agyRecentRead && agyRecentRead.expiresAt > Date.now()) {
+        // A late reading is what the user was told to refresh for: hand it over
+        // instead of making them wait for another slow read.
+        const awaited = agyRecentRead.late && agyRecentRead.account.status === 'ok'
+        if (!refresh || awaited) {
+            agyRecentRead.late = false
+            return agyRecentRead.account
+        }
     }
 
     const command = getAgentLaunchCommand('agy', env)
@@ -888,6 +895,7 @@ export async function probeAgyQuota(
     // Drop the response this request is about to cache once the read finishes.
     void read.then(() => {
         cachedResponse = null
+        if (agyRecentRead) agyRecentRead.late = true
     })
     const now = Date.now()
     if (agyLastReading && now - agyLastReading.updatedAt < AGY_LAST_READING_MAX_AGE_MS) {
@@ -1311,6 +1319,7 @@ export async function getAgentQuotasResponse(options?: {
             probeClaudeQuota(env),
             probeCursorQuota(env, probeTimeoutMs)
         ])
+        const agyReadAt = accounts[1].updatedAt
         const fetchedAt = Date.now()
         const response: AgentQuotasResponse = {
             accounts,
@@ -1318,7 +1327,8 @@ export async function getAgentQuotasResponse(options?: {
         }
         cachedResponse = {
             startedAt,
-            expiresAt: fetchedAt + CACHE_TTL_MS,
+            // An earlier Antigravity reading must not outlive its own age limit here.
+            expiresAt: Math.min(fetchedAt + CACHE_TTL_MS, agyReadAt + AGY_LAST_READING_MAX_AGE_MS),
             response
         }
         return response
