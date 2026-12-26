@@ -16,11 +16,10 @@ import { existsSync, statSync } from 'node:fs'
 import { posix, resolve as resolvePath, win32 } from 'node:path'
 import axios, { type AxiosInstance } from 'axios'
 import { RunnerStateSchema } from '@hapi/protocol/schemas'
-import { isObject, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
+import { isObject, resolveHapiYoloPermissionMode, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
     getLaunchablePermissionModesForFlavor,
-    getPermissionModesForFlavor,
     type AgentFlavor,
     type PermissionMode
 } from '@hapi/protocol/modes'
@@ -618,15 +617,22 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }, hubDefaults)
 
     // Validate explicit permission against the resolved agent's launch catalog
-    // (hub default when agent is omitted) — session-only modes (agy auto) are
-    // not launchable here either.
+    // (hub default when agent is omitted) — not a Claude preview before settings
+    // load. Session-only modes (agy auto) are not launchable here either. `yolo`
+    // names the auto-approve intent; `resolved` already holds the agent's own
+    // mode for it.
+    const supportedModes = getLaunchablePermissionModesForFlavor(resolved.agent)
+    const isYoloAlias = options.permissionMode === 'yolo'
+        && resolveHapiYoloPermissionMode(resolved.agent) !== null
     if (
         options.permissionMode
-        && !getLaunchablePermissionModesForFlavor(resolved.agent).includes(options.permissionMode)
+        && !isYoloAlias
+        && !supportedModes.includes(options.permissionMode)
     ) {
         throw new SpawnPeerError(
             'bad_args',
-            `permission mode ${options.permissionMode} is not supported by ${resolved.agent}`
+            `permission mode ${options.permissionMode} is not supported by ${resolved.agent} `
+            + (supportedModes.length > 0 ? `(supported: ${supportedModes.join(', ')})` : '(omit the permission mode)')
         )
     }
 
@@ -637,7 +643,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
     }
     // Pi/DSH have empty launch-permission catalogs — omit permissionMode so the
     // machine route does not 400 invalid_permission_mode on inherited default.
-    if (getPermissionModesForFlavor(resolved.agent).length > 0) {
+    if (supportedModes.length > 0) {
         spawnBody.permissionMode = resolved.permissionMode
     }
     if (options.worktreeName) {

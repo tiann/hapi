@@ -5,7 +5,11 @@ import { sessionIsUnread } from '@/lib/sessionAttention'
 import {
     chooseBlockedJumpTarget,
     collectOffscreenBlockers,
+    computeEffectiveViewportTop,
+    computeOpenSessionTickRatio,
     deduplicateSessionsByAgentId,
+    isSessionRowFullyVisible,
+    isSessionRowInsideCollapsedPanel,
     expandSelectedSessionCollapseOverrides,
     groupSessionsByDirectory,
     filterActiveSessionsOnly,
@@ -31,6 +35,7 @@ import {
     prepareSidebarSessions,
     sessionMatchesQuery,
     sessionMatchesSearchMode,
+    shouldShowOpenSessionTick,
     shouldShowPinnedDivider,
     shouldShowSessionInSidebar
 } from './SessionList'
@@ -1703,5 +1708,195 @@ describe('chooseBlockedJumpTarget (#1717 jump follows its own arrow)', () => {
             visited,
             fallbackOrder: ['only-one']
         })).toBe('only-one')
+    })
+})
+
+describe('computeOpenSessionTickRatio', () => {
+    it('maps the centered scroll offset into the thumb travel range, then projects onto the thumb center', () => {
+        expect(computeOpenSessionTickRatio({
+            scrollHeight: 1000,
+            clientHeight: 400,
+            contentOffsetTop: 200,
+            targetHeight: 40,
+        })).toBeCloseTo(0.22)
+    })
+
+    it("projects onto the thumb's physical center travel, not the full rail", () => {
+        // A 400px viewport in 800px of content gives a proportionally-sized
+        // 200px thumb. A row centered at content offset 560 requires
+        // scrollTop 360 (560 - clientHeight/2), which is 90% of the 400px
+        // scroll range — but the thumb's CENTER only travels across
+        // (clientHeight - thumbHeight) = 200px, inset by half its own height
+        // from each end. Placing the mark at 90% of the full rail (360px)
+        // would put it well past where the thumb's center can ever reach
+        // (280px, i.e. 70% of the rail).
+        expect(computeOpenSessionTickRatio({
+            scrollHeight: 800,
+            clientHeight: 400,
+            contentOffsetTop: 540,
+            targetHeight: 40,
+        })).toBeCloseTo(0.7)
+    })
+
+    it('insets from the rail edges by half the thumb height, even at the scroll extremes', () => {
+        // The thumb's center never reaches the literal rail edges: at
+        // scrollTop 0 its center sits at `thumbHeight / 2`, and symmetrically
+        // at the bottom. Scroll-ratio clamping still happens underneath this
+        // (both of these call with out-of-range contentOffsetTop), but the
+        // observable rail position is the inset center, not 0%/100%.
+        expect(computeOpenSessionTickRatio({
+            scrollHeight: 1000,
+            clientHeight: 400,
+            contentOffsetTop: -10,
+            targetHeight: 20,
+        })).toBeCloseTo(0.2)
+        expect(computeOpenSessionTickRatio({
+            scrollHeight: 1000,
+            clientHeight: 400,
+            contentOffsetTop: 990,
+            targetHeight: 40,
+        })).toBeCloseTo(0.8)
+    })
+
+    it('hides when the list does not overflow (no scrollbar)', () => {
+        expect(computeOpenSessionTickRatio({
+            scrollHeight: 300,
+            clientHeight: 400,
+            contentOffsetTop: 40,
+            targetHeight: 40,
+        })).toBeNull()
+    })
+
+    it('hides when the row has no laid-out height', () => {
+        expect(computeOpenSessionTickRatio({
+            scrollHeight: 1000,
+            clientHeight: 400,
+            contentOffsetTop: 200,
+            targetHeight: 0,
+        })).toBeNull()
+    })
+})
+
+describe('isSessionRowInsideCollapsedPanel', () => {
+    it('finds a collapsed ancestor even when a closer panel is open', () => {
+        // Nested groups: an inner member-session panel can stay open while
+        // its outer project panel closes. `closest()` on `.collapsible-panel`
+        // alone would stop at the nearer, open panel and miss the outer one.
+        document.body.innerHTML = `
+            <div class="collapsible-panel">
+                <div class="collapsible-panel" data-open="">
+                    <div id="row"></div>
+                </div>
+            </div>
+        `
+        const row = document.getElementById('row')!
+        expect(isSessionRowInsideCollapsedPanel(row)).toBe(true)
+    })
+
+    it('returns false when every ancestor panel is open', () => {
+        document.body.innerHTML = `
+            <div class="collapsible-panel" data-open="">
+                <div class="collapsible-panel" data-open="">
+                    <div id="row"></div>
+                </div>
+            </div>
+        `
+        const row = document.getElementById('row')!
+        expect(isSessionRowInsideCollapsedPanel(row)).toBe(false)
+    })
+
+    it('returns false when there is no panel ancestor at all', () => {
+        document.body.innerHTML = '<div id="row"></div>'
+        const row = document.getElementById('row')!
+        expect(isSessionRowInsideCollapsedPanel(row)).toBe(false)
+    })
+})
+
+describe('shouldShowOpenSessionTick', () => {
+    it('shows only when the open session row is present, not collapsed away, and off screen', () => {
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: 's-1',
+            rowFound: true,
+            insideCollapsedPanel: false,
+            rowFullyVisible: false,
+            tickRatio: 0.4,
+        })).toBe(true)
+    })
+
+    it('hides when nothing is open, the row is missing, collapsed, visible, or the ratio is null', () => {
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: null,
+            rowFound: true,
+            insideCollapsedPanel: false,
+            rowFullyVisible: false,
+            tickRatio: 0.4,
+        })).toBe(false)
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: 's-1',
+            rowFound: false,
+            insideCollapsedPanel: false,
+            rowFullyVisible: false,
+            tickRatio: 0.4,
+        })).toBe(false)
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: 's-1',
+            rowFound: true,
+            insideCollapsedPanel: true,
+            rowFullyVisible: false,
+            tickRatio: 0.4,
+        })).toBe(false)
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: 's-1',
+            rowFound: true,
+            insideCollapsedPanel: false,
+            rowFullyVisible: false,
+            tickRatio: null,
+        })).toBe(false)
+        // The row's own highlight already marks it while visible — the mark
+        // hides rather than risk sitting beside a different row (#2639).
+        expect(shouldShowOpenSessionTick({
+            selectedSessionId: 's-1',
+            rowFound: true,
+            insideCollapsedPanel: false,
+            rowFullyVisible: true,
+            tickRatio: 0.4,
+        })).toBe(false)
+    })
+})
+
+describe('isSessionRowFullyVisible', () => {
+    it('is true only when the row sits entirely within the container viewport', () => {
+        const container = { top: 0, bottom: 400 }
+        expect(isSessionRowFullyVisible(container, { top: 50, bottom: 90 })).toBe(true)
+        expect(isSessionRowFullyVisible(container, { top: 0, bottom: 400 })).toBe(true)
+    })
+
+    it('is false when the row extends above, below, or entirely outside the viewport', () => {
+        const container = { top: 0, bottom: 400 }
+        expect(isSessionRowFullyVisible(container, { top: -10, bottom: 30 })).toBe(false)
+        expect(isSessionRowFullyVisible(container, { top: 380, bottom: 420 })).toBe(false)
+        expect(isSessionRowFullyVisible(container, { top: 500, bottom: 540 })).toBe(false)
+    })
+})
+
+describe('computeEffectiveViewportTop', () => {
+    it('extends past a sticky header currently pinned at the container top', () => {
+        // Header is pinned exactly at the container's top edge and extends
+        // 40px down — anything above 40px is covered, not visible.
+        expect(computeEffectiveViewportTop(0, [{ top: 0, bottom: 40 }])).toBe(40)
+    })
+
+    it('ignores a sticky header that is not currently pinned (still in normal flow, scrolled past)', () => {
+        // The header's natural position is below the container top, so it
+        // isn't stuck there yet and covers nothing.
+        expect(computeEffectiveViewportTop(0, [{ top: 120, bottom: 160 }])).toBe(0)
+    })
+
+    it('takes the lowest covered point across multiple pinned headers', () => {
+        expect(computeEffectiveViewportTop(0, [{ top: 0, bottom: 40 }, { top: -5, bottom: 75 }])).toBe(75)
+    })
+
+    it('is a no-op with no sticky headers', () => {
+        expect(computeEffectiveViewportTop(10, [])).toBe(10)
     })
 })
