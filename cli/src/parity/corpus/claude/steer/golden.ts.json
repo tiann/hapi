@@ -914,12 +914,21 @@
               "content": {
                 "data": {
                   "cwd": "<tmp>/project",
-                  "durationMs": 1,
+                  "durationMs": 60000,
                   "isSidechain": false,
                   "parentUuid": "<uuid:5>",
                   "resultSummary": {
-                    "duration_ms": 1,
+                    "duration_ms": 60000,
                     "num_turns": 1,
+                    "segments": [
+                      {
+                        "duration_ms": "<ms>"
+                      },
+                      {
+                        "duration_ms": "<ms>",
+                        "steer_local_id": "local-2"
+                      }
+                    ],
                     "total_cost_usd": 0
                   },
                   "sessionId": "<uuid:4>",
@@ -1593,9 +1602,18 @@
     {
       "content": {
         "summary": {
-          "durationMs": 1,
+          "durationMs": 60000,
           "modelUsage": {},
-          "numTurns": 1
+          "numTurns": 1,
+          "segments": [
+            {
+              "duration_ms": "<ms>"
+            },
+            {
+              "duration_ms": "<ms>",
+              "steer_local_id": "local-2"
+            }
+          ]
         },
         "type": "turn-summary"
       },
