@@ -2212,6 +2212,77 @@ describe('listCursorModels', () => {
         expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
     })
 
+    test('does not reuse the in-memory catalog once the selector changes while the executable stays unverifiable', async () => {
+        // Mirrors the disk-envelope check right above it -- the IN-MEMORY
+        // fast path used to trust cache.response with no check at all once
+        // the executable was unverifiable, so a change of HAPI_CURSOR_PATH
+        // mid-TTL (two different opaque installs sharing a profile) would
+        // keep serving the FIRST install's cached catalog.
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-selector-switch-'))
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const first = await listCursorModels()
+        expect(first.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+
+        const previousCursorPath = process.env.HAPI_CURSOR_PATH
+        try {
+            // A second, also-unverifiable, also-opaque wrapper at a
+            // DIFFERENT location -- the executable fingerprint cannot
+            // discriminate (both null), so the selector is the one ambient
+            // signal left that the install changed.
+            process.env.HAPI_CURSOR_PATH = join(binDir, 'a-different-wrapper')
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            })
+
+            const second = await listCursorModels()
+
+            // Still well within the 60s in-memory TTL, so the only thing
+            // that changed between calls is the selector.
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(2)
+            expect(second.currentModelId).toBe('gpt-5.6[fast=true]')
+        } finally {
+            if (previousCursorPath === undefined) delete process.env.HAPI_CURSOR_PATH
+            else process.env.HAPI_CURSOR_PATH = previousCursorPath
+        }
+    })
+
     test('does not reuse a different profile\'s fresh disk envelope when the executable identity is unverifiable', async () => {
         // getResolvedCursorExecutableIdentity() is ambient (ignores cwd), so
         // it resolves to the SAME null value for every concurrent profile's

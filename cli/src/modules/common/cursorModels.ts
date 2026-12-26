@@ -868,6 +868,38 @@ function executableIdentitiesMatch(
     );
 }
 
+/**
+ * Whether a disk envelope's profile+selector+resolvedPath still match the
+ * caller's own identity right now. Used specifically where the executable
+ * fingerprint itself is unverifiable (no `executableIdentitiesMatch` operand
+ * to compare): profile alone is not sufficient, because an operator can
+ * explicitly point HAPI_CURSOR_PATH at a different install while BOTH remain
+ * unverifiable and share a profile -- the selector and resolved launcher path
+ * have to match too (same reason executableIdentitiesMatch/
+ * cursorExecutableIdentityEqual require it for their own "both null" case).
+ *
+ * Pulled out of four call sites that carried this exact check independently
+ * (tiann/hapi#1753 code review) to remove the drift risk of four
+ * separately-maintained copies -- this session already caught one real
+ * instance of that failure mode elsewhere (a Windows/Unix identity-
+ * fingerprint pair where one copy had silently drifted from the other).
+ * This only reduces how many places could drift the comparison itself; it
+ * does not reduce the number of call sites that must remember to call a
+ * check at all before trusting an envelope. That remaining read-side
+ * chokepoint gap is tracked separately as tiann/hapi#3131.
+ */
+function sharedEnvelopeMatchesProfile(
+    envelope: ReturnType<typeof readSharedCursorModelsCacheEnvelope>,
+    requestedProfile: string
+): boolean {
+    return Boolean(
+        envelope
+        && (envelope.cursorProfile ?? null) === requestedProfile
+        && (envelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
+        && resolvedPathsCompatible(envelope.resolvedPath, currentResolvedCursorPath())
+    );
+}
+
 function snapshotResponse(acp: CursorModelsSnapshot): ListCursorModelsResponse {
     return {
         success: true,
@@ -927,19 +959,14 @@ async function listCursorModelsWhileAcpActive(invokedCwd: string): Promise<ListC
     // it as this session's own enrichment source, or merging its SKUs
     // below, would leak a foreign profile's catalog into this response.
     const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
-    const sharedEnvelopeMatchesProfile = Boolean(
-        sharedEnvelope
-        && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
-        && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
-        && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
-    );
-    if (sharedEnvelopeMatchesProfile && sharedEnvelope) {
+    const envelopeMatchesProfile = sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile);
+    if (envelopeMatchesProfile && sharedEnvelope) {
         return applyInMemoryCache(sharedEnvelope.response, 'enrichment', sharedEnvelope);
     }
     if (cache.expiresAt > Date.now() && (cache.response.availableModels?.length ?? 0) > 0) {
         const cachedSkus = mergeCliModelSkus(
             cache.response.cliModelSkus ?? [],
-            sharedEnvelopeMatchesProfile ? (sharedEnvelope?.response.cliModelSkus ?? []) : []
+            envelopeMatchesProfile ? (sharedEnvelope?.response.cliModelSkus ?? []) : []
         );
         return attachCliSkusToResponse(cache.response, cachedSkus, cache.liveDiscoveredFamilyBases ?? []);
     }
@@ -983,25 +1010,31 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
         !currentIdentity
         && cache.expiresAt > Date.now()
         && (cache.response.availableModels?.length ?? 0) > 0
+        // cache.response was populated under whatever identity was ambient
+        // at THAT time, not necessarily the one ambient now -- with the
+        // executable unverifiable on both occasions, neither capture can be
+        // fingerprinted, so (same shape as the disk-envelope check right
+        // below) profile+selector+resolvedPath are the only evidence left
+        // that the install has not changed since. sharedEnvelope is the one
+        // durable record of what identity this profile's catalog was last
+        // confirmed under; without this, two different opaque installs
+        // sharing a profile could swap and this fast path would keep
+        // serving the first one's now-stale in-memory catalog.
+        && sharedEnvelope
+        && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
     ) {
         return cache.response;
     }
     if (
         !currentIdentity
-        && sharedEnvelope
         // An unverifiable executable identity is process-wide ambient state
         // (getResolvedCursorExecutableIdentity takes no cwd), so it is null
-        // for EVERY concurrent profile's request alike -- without a profile
-        // check here, any one of them would blindly trust whatever disk
-        // envelope happens to exist, including a different profile's.
-        // Profile alone is also not sufficient: an operator can explicitly
-        // point HAPI_CURSOR_PATH at a different install while BOTH remain
-        // unverifiable and share a profile, so the selector has to match
-        // too (same reason executableIdentitiesMatch/cursorExecutableIdentityEqual
-        // require it for the "both null" case).
-        && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
-        && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
-        && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
+        // for EVERY concurrent profile's request alike -- without the
+        // profile/selector/resolvedPath check below, any one of them would
+        // blindly trust whatever disk envelope happens to exist, including a
+        // different profile's or a different install sharing this profile.
+        && sharedEnvelope
+        && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)
         && (envelopeAgeMs(sharedEnvelope) ?? Number.POSITIVE_INFINITY) <= CACHE_TTL_MS
         && (sharedEnvelope.response.availableModels?.length ?? 0) > 0
     ) {
@@ -1077,13 +1110,7 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             // no executable identity to check (the probe above found nothing usable), so
             // profile + selector are the only evidence left that it is not serving a
             // foreign install's catalog.
-            const sharedEnvelopeMatchesRequestedProfile = Boolean(
-                sharedEnvelope
-                && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
-                && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
-                && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
-            );
-            if (sharedEnvelopeMatchesRequestedProfile && sharedEnvelope) {
+            if (sharedEnvelope && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)) {
                 return sharedEnvelope.response;
             }
             if (acpResponse.success) {
@@ -1094,12 +1121,7 @@ export async function listCursorModels(options: { cwd?: string } = {}): Promise<
             }
             return probeResponse ?? acpResponse;
         } catch (error) {
-            if (
-                sharedEnvelope
-                && (sharedEnvelope.cursorProfile ?? null) === requestedProfile
-                && (sharedEnvelope.cursorSelector ?? null) === (currentCursorSelector() ?? null)
-                && resolvedPathsCompatible(sharedEnvelope.resolvedPath, currentResolvedCursorPath())
-            ) {
+            if (sharedEnvelope && sharedEnvelopeMatchesProfile(sharedEnvelope, requestedProfile)) {
                 return sharedEnvelope.response;
             }
             return {
