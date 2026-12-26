@@ -34,6 +34,9 @@ enum class PermissionMode(
     Yolo("yolo", "Yolo", PermissionModeTone.Danger),
     RequestReview("request-review", "Request Review", PermissionModeTone.Neutral),
     AlwaysProceed("always-proceed", "Always Proceed", PermissionModeTone.Danger),
+    DclAcceptEdits("accept-edits", "Accept Edits", PermissionModeTone.Warning),
+    DontAsk("dont-ask", "Don't Ask", PermissionModeTone.Info),
+    Bypass("bypass", "Bypass", PermissionModeTone.Danger),
     ;
 
     companion object {
@@ -61,6 +64,12 @@ object PermissionModes {
     val CODEX = listOf(
         PermissionMode.Default, PermissionMode.ReadOnly,
         PermissionMode.AutoReview, PermissionMode.Yolo,
+    )
+
+    val DCL_LEGACY = listOf(PermissionMode.Default, PermissionMode.ReadOnly, PermissionMode.Yolo)
+    val DCL_NATIVE = listOf(
+        PermissionMode.Ask, PermissionMode.DclAcceptEdits, PermissionMode.Plan,
+        PermissionMode.Auto, PermissionMode.DontAsk, PermissionMode.Bypass,
     )
 
     /** `GEMINI_PERMISSION_MODES` (kimi/copilot share the same list). */
@@ -91,6 +100,7 @@ object PermissionModes {
      */
     fun forFlavor(flavor: String?): List<PermissionMode> = when (flavor) {
         "codex" -> CODEX
+        "dcl" -> DCL_LEGACY + DCL_NATIVE
         "gemini" -> GEMINI
         "kimi" -> GEMINI
         "copilot" -> GEMINI

@@ -35,6 +35,7 @@ import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.catalog.CatalogOption
 import app.hapi.protocol.catalog.CursorModelCatalog
 import app.hapi.protocol.catalog.CursorModelGroup
+import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModeTone
@@ -120,7 +121,7 @@ internal fun SessionConfigSheetContent(
             SectionTitle(stringResource(R.string.chat_config_permission_mode))
             config.permissionModes.forEach { mode ->
                 OptionRow(
-                    label = mode.label,
+                    label = config.permissionLabels[mode.wireId] ?: mode.label,
                     selected = mode.wireId == (config.permissionMode ?: "default"),
                     tone = mode.tone,
                     onClick = { onSetPermissionMode(mode) },
@@ -166,7 +167,7 @@ internal fun SessionConfigSheetContent(
 
         val effortOptions = config.effortOptions
         if (effortOptions != null) {
-            val reasoningFlavor = config.flavor == "codex" || config.flavor == "opencode"
+            val reasoningFlavor = Flavors.usesModelReasoningEffort(config.flavor)
             SectionTitle(
                 stringResource(
                     if (reasoningFlavor) R.string.chat_config_reasoning_effort else R.string.chat_config_effort,
@@ -212,9 +213,9 @@ internal fun SessionConfigSheetContent(
 private fun normalizedCurrentModel(config: SessionConfigUi): String? =
     if (config.flavor == "claude") ModelCatalog.normalizeClaudeModel(config.model) else config.model
 
-private fun normalizedCurrentEffort(config: SessionConfigUi): String? = when (config.flavor) {
-    "claude" -> ModelCatalog.normalizeClaudeEffort(config.effort)
-    "codex", "opencode" -> SessionConfigSections.normalizeCodexReasoningEffort(config.effort)
+private fun normalizedCurrentEffort(config: SessionConfigUi): String? = when {
+    config.flavor == "claude" -> ModelCatalog.normalizeClaudeEffort(config.effort)
+    Flavors.usesModelReasoningEffort(config.flavor) -> SessionConfigSections.normalizeCodexReasoningEffort(config.effort)
     else -> config.effort
 }
 

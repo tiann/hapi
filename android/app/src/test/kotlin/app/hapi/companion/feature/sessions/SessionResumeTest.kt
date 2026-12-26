@@ -295,6 +295,7 @@ class SessionResumeTest {
     private fun flavorMetadata(flavor: String, id: String?): SessionMetadata = when (flavor) {
         "claude" -> metadata(flavor = flavor, claudeSessionId = id)
         "codex" -> metadata(flavor = flavor, codexSessionId = id)
+        "dcl" -> metadata(flavor = flavor, codexSessionId = "stale").copy(dclSessionId = id)
         "gemini" -> metadata(flavor = flavor, geminiSessionId = id)
         "opencode" -> metadata(flavor = flavor, opencodeSessionId = id)
         "grok" -> metadata(flavor = flavor, grokSessionId = id)
@@ -318,7 +319,7 @@ class SessionResumeTest {
     @Test
     fun `canResume matrix - flavor by resume-id presence by cursor onDisk verdict`() {
         val flavors = listOf(
-            "claude", "codex", "cursor", "agy", "gemini", "opencode", "grok",
+            "claude", "codex", "dcl", "cursor", "agy", "gemini", "opencode", "grok",
             "kimi", "copilot", "pi", "dsh",
         )
         for (onDisk in listOf(true, false, null)) {

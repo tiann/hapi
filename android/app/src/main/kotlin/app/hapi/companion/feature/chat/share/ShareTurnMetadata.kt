@@ -105,7 +105,7 @@ object ShareTurnMetadata {
         modelReasoningEffort: String?,
         effort: String?,
     ): String? = when (flavor) {
-        "codex", "opencode" -> modelReasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
+        "codex", "dcl", "opencode" -> modelReasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
         "pi" -> effort?.trim()?.takeIf { it.isNotEmpty() }
         else -> null
     }

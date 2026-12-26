@@ -40,6 +40,8 @@ interface NewSessionGateway {
     /** `GET /api/machines/:id/codex-models` (RPC-wrapped; 503 `rpc_target_missing` = hide picker). */
     suspend fun codexModels(machineId: String): CodexModelsResponse
 
+    suspend fun dclModels(machineId: String): CodexModelsResponse
+
     // Flavor model catalogs for the per-agent pickers (web ref:
     // `web/src/components/NewSession/index.tsx`). All RPC-wrapped.
 
@@ -87,6 +89,9 @@ class ApiNewSessionGateway(private val api: HapiApi) : NewSessionGateway {
 
     override suspend fun codexModels(machineId: String): CodexModelsResponse =
         api.getMachineCodexModels(machineId)
+
+    override suspend fun dclModels(machineId: String): CodexModelsResponse =
+        api.getMachineDclModels(machineId)
 
     override suspend fun agyModels(machineId: String, refresh: Boolean): AgyModelsResponse =
         api.getMachineAgyModels(machineId, refresh)
