@@ -7,7 +7,7 @@ import { releaseStdinForChild } from '@/utils/stdinLifecycle';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { CodexAppServerClient } from '../codexAppServerClient';
 import { findRuntime, runtimeAlive, type CodexRuntimeRecord } from './registry';
-import { initializeSharedClient, sharedLaunchConfig, SharedLaunchSchema, type SharedLaunchOptions } from './launch';
+import { initializeSharedClient, remoteResumeLaunch, sharedLaunchConfig, SharedLaunchSchema, type SharedLaunchOptions } from './launch';
 import { runSharedRuntime, type RuntimeReady } from './runtime';
 
 export async function runtimeControl(runtime: CodexRuntimeRecord, method: string, sessionId: string): Promise<unknown> {
@@ -29,15 +29,11 @@ export async function attachSharedSession(runtime: CodexRuntimeRecord, sessionId
     const { threadId } = z.object({ threadId: z.string() }).parse(await runtimeControl(runtime, 'hapi/attach', sessionId));
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Native Codex attachment needs a terminal: ${sessionId}`);
     signal?.throwIfAborted();
-    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: runtime.codexHome };
-    const authEnv = 'HAPI_CODEX_REMOTE_TOKEN';
-    if (runtime.token) env[authEnv] = runtime.token;
+    const terminal = remoteResumeLaunch(runtime, threadId, args);
     // The resume picker can leave Bun reading the TTY after Ink unmounts.
     releaseStdinForChild();
-    // The same executable that owns this runtime; never resolve PATH again at attach.
-    const child = spawn(runtime.command, [...runtime.args, '--remote', runtime.endpoint,
-        ...(runtime.token ? ['--remote-auth-token-env', authEnv] : []), 'resume', threadId, ...args],
-        { stdio: 'inherit', env, cwd: session.metadata?.path ?? process.cwd(), windowsHide: false });
+    const child = spawn(terminal.command, terminal.args,
+        { stdio: 'inherit', env: terminal.env, cwd: session.metadata?.path ?? process.cwd(), windowsHide: false });
     let cleanup: Promise<unknown> | undefined;
     const stop = () => { cleanup ??= killProcessByChildProcess(child); };
     try {
