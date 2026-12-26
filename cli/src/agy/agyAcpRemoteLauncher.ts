@@ -1828,7 +1828,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private recordHistoryPoint(localId: string | undefined, sentAfter: { acpSessionId: string; stepIndex: number }): void {
         if (!localId || !this.backend?.supportsSessionFork()) return;
         const steps = readAgyTranscriptStepsAfter(this.brainDir, sentAfter.acpSessionId, sentAfter.stepIndex);
-        const stepBeforePrompt = agyStepBeforePrompt(steps, sentAfter.stepIndex);
+        const stepBeforePrompt = agyStepBeforePrompt(steps);
         if (stepBeforePrompt === null) return;
         this.session.client.updateMetadata((metadata) => withAgyHistoryPoint(metadata, localId, stepBeforePrompt));
     }

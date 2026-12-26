@@ -4068,10 +4068,11 @@ describe('agy conversation history', () => {
         if (opts.resumeError) backend.resumeError = opts.resumeError;
         if (opts.flushMetadata) client.flushMetadata.mockImplementation(opts.flushMetadata);
         const { run } = launch(session, [backend], { brainDir });
-        const turn = async (localId: string, conversationId: string, rows: Row[]) => {
+        const turn = async (localId: string, conversationId: string, rows: Row[], failure?: Error) => {
             const done = sessionEvents(client).filter((event) => (event as { type?: string }).type === 'ready').length;
             backend.promptScripts.push(async (onUpdate) => {
                 writeTranscript(conversationId, rows);
+                if (failure) throw failure;
                 onUpdate({ type: 'text', text: 'answer' });
                 onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
             });
@@ -4116,6 +4117,22 @@ describe('agy conversation history', () => {
         });
         await h.turn('m3', 'child', [PROMPT(5), REPLY(7)]);
         expect(h.metadata().conversationHistoryIndexes).toEqual({ m2: 2, m3: 4 });
+        await h.stop();
+    });
+
+    it('records no point for a message agy never wrote to its transcript', async () => {
+        const h = startHistorySession();
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2)], new Error('prompt rejected'));
+        expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
+        await h.stop();
+    });
+
+    it('records a message whose turn failed after agy wrote it', async () => {
+        const h = startHistorySession();
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3)], new Error('turn failed'));
+        expect(h.metadata().conversationHistoryIndexes).toEqual({ m2: 2 });
         await h.stop();
     });
 

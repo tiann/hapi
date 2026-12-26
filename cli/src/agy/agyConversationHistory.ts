@@ -3,17 +3,14 @@ import { toConversationHistoryCapabilities } from '@hapi/protocol/conversationHi
 import type { AgyTranscriptStep } from './agyReactiveWakeup';
 
 /**
- * Last step before a prompt's own turn, from the transcript rows after
- * `afterStepIndex`. `session/fork` at this step keeps every earlier turn and
- * drops the prompt. Null when no turn precedes the prompt.
- *
- * The prompt's row is authoritative: a forked conversation's transcript omits
- * the inherited steps, so `afterStepIndex` alone misses them.
+ * Last step before a prompt's own turn, from the transcript rows written since
+ * it was sent. `session/fork` at this step keeps every earlier turn and drops
+ * the prompt. Null when no turn precedes the prompt, or when agy never wrote
+ * the prompt down (a rejected or early-stopped request).
  */
-export function agyStepBeforePrompt(steps: AgyTranscriptStep[], afterStepIndex: number): number | null {
+export function agyStepBeforePrompt(steps: AgyTranscriptStep[]): number | null {
     const prompt = steps.find((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT');
-    const before = prompt ? prompt.step_index - 1 : afterStepIndex;
-    return before >= 0 ? before : null;
+    return prompt && prompt.step_index > 0 ? prompt.step_index - 1 : null;
 }
 
 /** agy addresses a step by this id in `agent_message_chunk` updates and in fork points. */
