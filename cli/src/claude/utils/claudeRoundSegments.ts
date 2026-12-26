@@ -81,6 +81,11 @@ export class ClaudeRoundSegments {
                 const window = block.type === 'tool_result' && block.tool_use_id ? this.toolWindows.get(block.tool_use_id) : undefined
                 if (window) window.end ??= at
             }
+        } else if (message.type === 'tool_result') {
+            // A result can also arrive as a top-level message of its own.
+            const toolUseId = (message as { tool_use_id?: unknown }).tool_use_id
+            const window = typeof toolUseId === 'string' ? this.toolWindows.get(toolUseId) : undefined
+            if (window) window.end ??= at
         }
     }
 

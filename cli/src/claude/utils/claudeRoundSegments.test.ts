@@ -45,6 +45,19 @@ describe('ClaudeRoundSegments', () => {
         ])
     })
 
+    it('closes the tool window on a standalone tool_result message too', () => {
+        writeTranscript({ m1: 400, m2: 300 })
+        const round = new ClaudeRoundSegments()
+        round.observe(assistant('m1', [toolUse('t1')]), 5_000)
+        round.observe({ type: 'tool_result', tool_use_id: 't1', content: 'ok' } as unknown as SDKMessage, 11_000)
+        round.noteSteer('steer', 11_000)
+        round.observe(assistant('m2'), 15_000)
+        expect(round.settle({ endedAt: 15_000, durationMs: 14_000, outputTokens: 700 }, transcript)).toEqual([
+            { duration_ms: 10_000, input_tokens: 102, output_tokens: 400, generation_ms: 4_000, generation_output_tokens: 400 },
+            { steer_local_id: 'steer', duration_ms: 4_000, input_tokens: 102, output_tokens: 300, generation_ms: 4_000, generation_output_tokens: 300 }
+        ])
+    })
+
     it('takes the last segment from the round total while its row is not written yet', () => {
         writeTranscript({ m1: 400 })
         const segments = steeredRound().settle({ endedAt: 15_000, durationMs: 14_000, outputTokens: 700 }, transcript)
