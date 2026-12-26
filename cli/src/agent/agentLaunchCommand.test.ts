@@ -5,8 +5,21 @@ import {
     cursorSpawnEnv,
     executableCandidates,
     filterEnv,
+    getCursorResolveCwd,
+    HAPI_CURSOR_RESOLVE_CWD_ENV,
     pathEnvKey,
 } from './agentLaunchCommand'
+
+describe('getCursorResolveCwd', () => {
+    it('preserves a pinned runner directory that ends in a space, verbatim', () => {
+        // A POSIX directory name is allowed to legitimately end in a space.
+        // Trimming the pinned value here would resolve relative PATH
+        // entries against a DIFFERENT base than the one the runner actually
+        // recorded via pinCursorResolveCwdToProcess.
+        const result = getCursorResolveCwd({ [HAPI_CURSOR_RESOLVE_CWD_ENV]: '/trusted/runner dir ' })
+        expect(result).toBe('/trusted/runner dir ')
+    })
+})
 
 describe('absolutizePathEntries', () => {
     it('rewrites relative and empty posix entries against the trusted cwd, leaving absolute ones alone', () => {
@@ -83,17 +96,34 @@ describe('filterEnv', () => {
 })
 
 describe('drive-relative win32 PATH entry consistency', () => {
-    it('qualifies a drive-relative entry naming a DIFFERENT drive than the trusted cwd the same way for binary resolution and the child PATH rewrite', () => {
+    it('skips a drive-relative entry naming a DIFFERENT drive than the trusted cwd the same way for binary resolution and the child PATH rewrite', () => {
         // Regression for a Node quirk: win32.resolve(base, other) falls
         // through to the ambient process cwd, not `base`, when `other`
-        // names a drive different from `base`'s. Before this fix,
-        // executableCandidates (binary resolution) hit that quirk while
-        // absolutizePathEntries (the child's helper PATH) stripped the
-        // drive and rebased against trustedCwd -- two different answers
-        // for the same entry, so a managed shim could resolve to one copy
-        // while its own helper lookup found another.
+        // names a drive different from `base`'s. An earlier fix made both
+        // sites agree by dropping the drive letter and rebasing against
+        // trustedCwd -- but that fabricates a path nobody configured
+        // (C:\trusted\bin for a D:bin entry), which can exist on disk and
+        // take precedence over a later, genuinely-configured PATH entry.
+        // Neither site can verify D:'s own current directory, so both now
+        // skip the entry instead of guessing at one.
         const trustedCwd = 'C:\\trusted'
         const driveRelativeEntry = 'D:bin'
+
+        const viaExecutableCandidates = executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: driveRelativeEntry,
+            pathExt: '.CMD',
+            cwd: trustedCwd,
+        })
+        const viaAbsolutizePathEntries = absolutizePathEntries(driveRelativeEntry, trustedCwd, 'win32')
+
+        expect(viaExecutableCandidates).toEqual([])
+        expect(viaAbsolutizePathEntries).toBe('')
+    })
+
+    it('qualifies a drive-relative entry naming the SAME drive as the trusted cwd, since that drive\'s current directory is verified', () => {
+        const trustedCwd = 'C:\\trusted'
+        const driveRelativeEntry = 'C:bin'
 
         const viaExecutableCandidates = executableCandidates('agent', {
             platform: 'win32',
@@ -107,18 +137,20 @@ describe('drive-relative win32 PATH entry consistency', () => {
         expect(viaAbsolutizePathEntries).toBe('C:\\trusted\\bin')
     })
 
-    it('qualifies a drive-relative command-with-path-separator the same way as a drive-relative PATH entry', () => {
+    it('skips a drive-relative command-with-path-separator naming a different drive, the same way as a drive-relative PATH entry', () => {
         // executableCandidates has two qualification sites: the PATH-entry
         // branch above, and this one -- a relative `command` that already
         // contains a path separator (e.g. `D:bin\agent.exe`) is resolved
         // directly instead of searched for on PATH. Same drive-mismatch
-        // quirk, same shared rule.
+        // quirk, same shared rule -- there is no "search PATH instead"
+        // fallback that makes sense for a command naming a specific,
+        // unresolvable location, so this returns no candidates at all.
         const trustedCwd = 'C:\\trusted'
         const result = executableCandidates('D:bin\\agent.exe', {
             platform: 'win32',
             cwd: trustedCwd,
         })
-        expect(result).toEqual(['C:\\trusted\\bin\\agent.exe'])
+        expect(result).toEqual([])
     })
 })
 

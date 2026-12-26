@@ -74,7 +74,11 @@ export const HAPI_CURSOR_RESOLVE_CWD_ENV = 'HAPI_CURSOR_RESOLVE_CWD'
 export function getCursorResolveCwd(
     env: LaunchEnvironment = process.env,
 ): string {
-    const fromEnv = env[HAPI_CURSOR_RESOLVE_CWD_ENV]?.trim()
+    // Not `.trim()` -- pinCursorResolveCwdToProcess records process.cwd()
+    // verbatim, and a POSIX directory name is allowed to legitimately end in
+    // a space. Trimming here would resolve relative PATH entries against a
+    // DIFFERENT base than the one the runner actually pinned.
+    const fromEnv = env[HAPI_CURSOR_RESOLVE_CWD_ENV]
     if (fromEnv && isAbsoluteLaunchPath(fromEnv)) {
         return fromEnv
     }
@@ -124,6 +128,11 @@ function isWin32DriveRelative(entry: string): boolean {
     return /^[A-Za-z]:(?![\\/])/.test(entry)
 }
 
+function win32DriveLetter(path: string): string | null {
+    const match = /^([A-Za-z]):/.exec(path)
+    return match ? match[1].toUpperCase() : null
+}
+
 /**
  * Windows PATH entries may be individually quoted to protect a directory
  * with spaces (`"C:\Program Files\Cursor"`). Shared by {@link executableCandidates}
@@ -148,16 +157,31 @@ function unquoteWin32PathEntry(entry: string): string {
  * file exists to close, just reached through a mismatched drive letter. If
  * the binary and its helpers each qualified that entry their own way, a
  * managed shim could resolve to one copy while its helper lookup finds
- * another. Drop the drive letter — we cannot verify any drive but
- * `baseCwd`'s — and resolve what's left against `baseCwd` instead of
- * trusting it.
+ * another.
+ *
+ * A drive-relative entry naming `baseCwd`'s OWN drive resolves against
+ * `baseCwd` — that drive's current directory is exactly what `baseCwd` is.
+ * A drive-relative entry naming a DIFFERENT drive is unresolvable: we have
+ * no verified current directory for it. Earlier, this dropped the drive
+ * letter and resolved against `baseCwd` regardless — a readable but
+ * fabricated path nobody configured, which can still exist on disk and take
+ * precedence over a later, genuinely-configured PATH entry. Returning `null`
+ * so the caller drops the entry instead of guessing is the safer failure
+ * mode for a security-relevant PATH qualification.
  */
-function qualifyWin32PathDirectory(entry: string, baseCwd: string): string {
+function qualifyWin32PathDirectory(entry: string, baseCwd: string): string | null {
     if (isAbsoluteLaunchPath(entry, 'win32')) {
         return entry
     }
-    const target = isWin32DriveRelative(entry) ? entry.slice(2) : entry
-    return win32.resolve(baseCwd, target)
+    if (isWin32DriveRelative(entry)) {
+        const entryDrive = win32DriveLetter(entry)
+        const baseDrive = win32DriveLetter(baseCwd)
+        if (!entryDrive || !baseDrive || entryDrive !== baseDrive) {
+            return null
+        }
+        return win32.resolve(baseCwd, entry.slice(2))
+    }
+    return win32.resolve(baseCwd, entry)
 }
 
 export function executableCandidates(
@@ -181,6 +205,13 @@ export function executableCandidates(
     const commandIsAbsolute = isWindows
         ? isAbsoluteLaunchPath(command, 'win32')
         : pathApi.isAbsolute(command)
+    if (isWindows && hasPathSeparator && !commandIsAbsolute && qualifyWin32PathDirectory(command, cwd) === null) {
+        // A drive-relative command (`D:bin\agent.exe`) naming a drive we
+        // cannot establish a current directory for -- there is no "search
+        // PATH instead" fallback that makes sense here, the caller named a
+        // specific, unresolvable location.
+        return []
+    }
     const commandPath = commandIsAbsolute
         ? command
         : hasPathSeparator
@@ -205,6 +236,9 @@ export function executableCandidates(
         .filter(Boolean)
         .flatMap((directory) => {
             const qualified = isWindows ? qualifyWin32PathDirectory(unquoteWin32PathEntry(directory), cwd) : directory
+            if (qualified === null) {
+                return []
+            }
             return extensions.map((extension) => pathApi.join(qualified, command + extension))
         })
 }
@@ -257,19 +291,26 @@ export function absolutizePathEntries(
     const pathDelimiter = isWin32 ? ';' : ':'
     return pathValue
         .split(pathDelimiter)
-        .map((rawEntry) => {
-            if (!rawEntry) return trustedCwd
+        .flatMap((rawEntry) => {
+            if (!rawEntry) return [trustedCwd]
             const entry = isWin32 ? unquoteWin32PathEntry(rawEntry) : rawEntry
             const quoted = entry !== rawEntry
-            if (!entry) return trustedCwd
+            if (!entry) return [trustedCwd]
             const resolved = isWin32
                 ? qualifyWin32PathDirectory(entry, trustedCwd)
                 : (pathApi.isAbsolute(entry) ? entry : pathApi.resolve(trustedCwd, entry))
+            if (resolved === null) {
+                // Drive-relative entry naming a drive we cannot establish a
+                // current directory for -- drop it rather than rebase it
+                // against trustedCwd, which would fabricate a directory
+                // nobody configured.
+                return []
+            }
             if (resolved === entry) {
-                return rawEntry
+                return [rawEntry]
             }
             // POSIX PATH lookup treats quotes as part of the directory name.
-            return isWin32 && (quoted || resolved.includes(' ')) ? `"${resolved}"` : resolved
+            return [isWin32 && (quoted || resolved.includes(' ')) ? `"${resolved}"` : resolved]
         })
         .join(pathDelimiter)
 }
