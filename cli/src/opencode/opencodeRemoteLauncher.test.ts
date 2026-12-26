@@ -595,7 +595,7 @@ function createSessionStub(
     const queue = new MessageQueue2<OpencodeMode>((mode) => JSON.stringify(mode));
     items.forEach(({ message, mode, localId }, index) => {
         if (index === 0 && items.length > 1) {
-            queue.pushIsolateAndClear(message, mode, localId);
+            queue.pushIsolated(message, mode, localId);
         } else {
             queue.push(message, mode, localId);
         }
