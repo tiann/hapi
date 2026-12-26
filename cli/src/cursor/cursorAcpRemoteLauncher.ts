@@ -3050,7 +3050,12 @@ function syncCursorModelsFromAcp(
     const envelopeMatchesThisCapture = Boolean(
         capture
         && sharedEnvelope
-        && cursorExecutableIdentityEqual(sharedEnvelope.cursorExecutable, capture.cursorExecutable)
+        && cursorExecutableIdentityEqual(
+            sharedEnvelope.cursorExecutable,
+            capture.cursorExecutable,
+            sharedEnvelope.cursorSelector,
+            capture.cursorSelector
+        )
         && (sharedEnvelope.cursorProfile ?? null) === (capture.cursorProfile ?? null)
     );
     const liveDiscoveredFamilyBases = envelopeMatchesThisCapture

@@ -913,8 +913,12 @@ describe('listCursorModels', () => {
             kill: vi.fn()
         }));
 
-        await listCursorModels();
+        const result = await listCursorModels();
 
+        // The interloper's own disk envelope is untouched, not adopted --
+        // a mismatched-identity replacement is not ours to merge into or
+        // overwrite. It must still read back as the OTHER profile's own
+        // write, exactly as that profile wrote it.
         expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
             'composer-2.5[fast=false]'
         ])
@@ -924,6 +928,12 @@ describe('listCursorModels', () => {
         // grok-5 would come back on the very next write or enrichment cycle
         // even though it was correctly excluded from this one's response.
         expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases ?? []).not.toContain('grok-5')
+        // And THIS caller still gets back its own correct enrichment --
+        // the interloper replacing the disk mid-probe must not make this
+        // call return (or cache in-memory) the OTHER profile's catalog
+        // instead of its own.
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.5[fast=false]'])
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).toContain('grok-5')
     });
 
     test('does not let SKU enrichment restore currentModelId from the same capture', async () => {
@@ -1129,6 +1139,52 @@ describe('listCursorModels', () => {
         expect(result.cliModelSkus?.some((row) => row.modelId === 'composer-2.5-fast')).toBe(true);
     });
 
+    test('stamps the ACP-live capture with the same cwd-aware profile used for cache lookup, not an ambient re-derivation', async () => {
+        // catalogCaptureFromAcpSnapshot used to re-derive the profile string
+        // ambiently (no cwd), while listCursorModelsWhileAcpActive's own
+        // cache lookup and disk-envelope checks use an explicit cwd. The two
+        // only diverge when CURSOR_CONFIG_DIR is relative, but when they do,
+        // this stamped the live write under a DIFFERENT profile than the one
+        // the SAME cycle's cache entry and envelope checks use.
+        const customCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-relative-cwd-'));
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD;
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        try {
+            process.env.HAPI_INVOKED_CWD = customCwd;
+            process.env.CURSOR_CONFIG_DIR = '.relative-cursor-profile';
+            const cwdAwareProfile = getCursorCatalogProfileDir({ cwd: customCwd });
+            const ambientProfile = getCursorCatalogProfileDir();
+            // Sanity: confirm the scenario actually diverges, or this test
+            // would pass regardless of which profile gets stamped.
+            expect(cwdAwareProfile).not.toBe(ambientProfile);
+
+            // catalogCaptureFromAcpSnapshot returns undefined outright
+            // unless cursorExecutable is truthy, so a real resolvable
+            // identity is needed here to reach the code path under test
+            // (a null one would fall through to applyInMemoryCache's own
+            // ambient fallback regardless of this fix).
+            const ownIdentity = getResolvedCursorExecutableIdentity();
+            expect(ownIdentity).not.toBeNull();
+            vi.mocked(isAgentAcpTransportActive).mockReturnValue(true);
+            setCursorAcpModelsSnapshot({
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]',
+                capturedAt: Date.now(),
+                cursorExecutable: ownIdentity
+            });
+
+            await listCursorModels();
+
+            expect(readSharedCursorModelsCacheEnvelope()?.cursorProfile).toBe(cwdAwareProfile);
+        } finally {
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd;
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            rmSync(customCwd, { recursive: true, force: true });
+        }
+    });
+
     test('passes the resolved Cursor profile into the CLI list-models probe', async () => {
         const custom = mkdtempSync(join(tmpdir(), 'hapi-cursor-list-profile-'));
         const previousNative = process.env.CURSOR_CONFIG_DIR;
@@ -1168,6 +1224,57 @@ describe('listCursorModels', () => {
             if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
             else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias;
             rmSync(custom, { recursive: true, force: true });
+        }
+    });
+
+    test('pins the CLI list-models probe to the profile this cycle resolved, even if ambient CURSOR_CONFIG_DIR changes mid-cycle', async () => {
+        // runCursorModelProbe used to resolve CURSOR_CONFIG_DIR ambiently at
+        // the moment it spawns, not pinned to the profile this specific
+        // enrichment call believes it's enriching. Concurrent cold-discovery
+        // cycles for different profiles can now genuinely overlap
+        // (inflightByProfile), so something else mutating ambient state
+        // during this cycle's own earlier await (the ACP probe) must not
+        // leak into the CLI probe's own spawn env.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-pin-profile-a-'));
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-pin-profile-b-'));
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA;
+            const resolvedProfileA = getCursorCatalogProfileDir();
+
+            acpProbeMock.runCursorAcpModelProbe.mockImplementation(async () => {
+                // Simulates a concurrent different-profile request mutating
+                // ambient state while THIS cycle's own ACP probe is in flight.
+                process.env.CURSOR_CONFIG_DIR = profileB;
+                return { success: false, error: 'no wires' };
+            });
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }));
+
+            await listCursorModels();
+
+            expect(spawnMock).toHaveBeenCalled();
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined;
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe(resolvedProfileA);
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            rmSync(profileA, { recursive: true, force: true });
+            rmSync(profileB, { recursive: true, force: true });
         }
     });
 

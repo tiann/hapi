@@ -416,24 +416,48 @@ describe('cursorModelsSharedCache', () => {
         expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual([]);
     });
 
-    test('cursorExecutableIdentityEqual treats two unverifiable identities as equal, but not an unverifiable one against a known one', () => {
+    test('cursorExecutableIdentityEqual treats two unverifiable identities as equal only when their selector also matches', () => {
         const binary = join(testHapiHome, 'cursor-agent-equal');
         writeFileSync(binary, Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(4096, 1)]));
         const identity = cursorExecutableIdentityFromResolvedPath(binary)!;
 
-        // Both unverifiable (null) -- a legitimate, supported state for some
-        // launcher wrapper shapes, not an error -- counts as equal here.
-        // Every caller also separately requires the profile string to match,
-        // so this alone is never sufficient to cross two installs.
-        expect(cursorExecutableIdentityEqual(null, null)).toBe(true);
-        expect(cursorExecutableIdentityEqual(undefined, undefined)).toBe(true);
-        // Asymmetric -- one side verified, one not -- is NOT equal. A real
-        // identity change (or an identity that just became verifiable)
-        // must not silently match an unverifiable one.
-        expect(cursorExecutableIdentityEqual(identity, null)).toBe(false);
-        expect(cursorExecutableIdentityEqual(null, identity)).toBe(false);
-        // Both verified and identical -- still equal, unchanged behavior.
-        expect(cursorExecutableIdentityEqual(identity, identity)).toBe(true);
+        // Both unverifiable (null), same selector (both unset) -- a
+        // legitimate, supported state for some launcher wrapper shapes, not
+        // an error -- counts as equal here. Every caller also separately
+        // requires the profile string to match, so this alone is never
+        // sufficient to cross two installs.
+        expect(cursorExecutableIdentityEqual(null, null, null, null)).toBe(true);
+        expect(cursorExecutableIdentityEqual(undefined, undefined, undefined, undefined)).toBe(true);
+        // Legacy-absent (undefined, e.g. an on-disk envelope written before
+        // this field existed) vs unset (null, e.g. a runtime with no
+        // HAPI_CURSOR_PATH configured) -- these MUST compare equal, or
+        // every existing cache entry would mismatch its own identity the
+        // first time this field is read after being added, dropping
+        // retention for every unfingerprintable launcher on every machine
+        // (reintroducing #3107 via a schema addition, not a logic bug).
+        expect(cursorExecutableIdentityEqual(null, null, null, undefined)).toBe(true);
+        expect(cursorExecutableIdentityEqual(null, null, undefined, null)).toBe(true);
+        // Both unverifiable, SAME explicitly selected override -- still equal.
+        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', '/opt/cursor/agent')).toBe(true);
+        // Both unverifiable, DIFFERENT selected override -- an operator
+        // explicitly pointed at a different install. Must not match even
+        // though neither side can be fingerprinted (this is the concrete
+        // case a silent in-place upgrade, tiann/hapi#3118, is NOT: there
+        // the override itself never changes).
+        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', '/opt/cursor-canary/agent')).toBe(false);
+        // Both unverifiable, one side has no override set and the other
+        // does -- a real configuration change, must not match.
+        expect(cursorExecutableIdentityEqual(null, null, null, '/opt/cursor/agent')).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, null, '/opt/cursor/agent', null)).toBe(false);
+        // Asymmetric -- one side verified, one not -- is NOT equal
+        // regardless of selector. A real identity change (or an identity
+        // that just became verifiable) must not silently match an
+        // unverifiable one.
+        expect(cursorExecutableIdentityEqual(identity, null, null, null)).toBe(false);
+        expect(cursorExecutableIdentityEqual(null, identity, null, null)).toBe(false);
+        // Both verified and identical -- still equal, unchanged behavior
+        // (selector is irrelevant once identity itself is verified).
+        expect(cursorExecutableIdentityEqual(identity, identity, null, null)).toBe(true);
     });
 
     test('inherits persisted live-discovered bases across a write with an unverifiable executable identity, same profile', () => {
@@ -457,6 +481,78 @@ describe('cursorModelsSharedCache', () => {
             currentModelId: 'gpt-5.5[fast=false]',
             cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
         }, { capture: { capturedAt: Date.now() + 1000, cursorExecutable: null, cursorProfile: '/home/x/.cursor' } });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+    });
+
+    test('does not inherit persisted live-discovered bases across two unverifiable identities with different HAPI_CURSOR_PATH selectors, same profile', () => {
+        // Same profile and both sides unverifiable is not sufficient alone --
+        // an operator explicitly pointing HAPI_CURSOR_PATH at a different
+        // install is a real identity change this PR's own loosening would
+        // otherwise paper over. The selector has to match too.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/home/x/.cursor', cursorSelector: '/opt/cursor/agent' },
+            extraFamilyBases: ['grok-5']
+        });
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            capture: { capturedAt: Date.now() + 1000, cursorExecutable: null, cursorProfile: '/home/x/.cursor', cursorSelector: '/opt/cursor-canary/agent' }
+        });
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5');
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual([]);
+    });
+
+    test('inherits persisted live-discovered bases from a legacy envelope with no cursorSelector key, when no override is configured', () => {
+        // A cache file written before this field existed has no
+        // `cursorSelector` key in its raw JSON at all -- parses to
+        // `undefined`. That must compare EQUAL to a runtime with no
+        // HAPI_CURSOR_PATH set (also normalized to null), or every existing
+        // on-disk cache would mismatch its own identity on first read after
+        // this field was added, dropping retention for every
+        // unfingerprintable launcher on every machine -- reintroducing
+        // #3107 via a schema addition, not a logic bug. (Unset-vs-set must
+        // still compare different -- see the sibling test above; this one
+        // is specifically legacy-absent vs unset, which must compare same.)
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
+        writeFileSync(join(testHapiHome, 'cache', 'cursor-models.json'), JSON.stringify({
+            version: 2,
+            capturedAt: Date.now(),
+            cursorExecutable: null,
+            cursorProfile: '/home/x/.cursor',
+            liveDiscoveredFamilyBases: ['grok-5'],
+            response: {
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[fast=false]',
+                cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+            }
+            // cursorSelector key intentionally absent -- this is the point.
+        }));
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorSelector).toBeNull();
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            // capture also omits cursorSelector -- simulating a runtime
+            // where getCursorPathOverride() resolves 'unset'.
+            capture: { capturedAt: Date.now() + 1000, cursorExecutable: null, cursorProfile: '/home/x/.cursor' }
+        });
 
         expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
         expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5']);
