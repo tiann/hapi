@@ -8,7 +8,7 @@ import {
     cursorModelBaseId,
     cursorModelBaseMatches
 } from '@hapi/protocol';
-import { isAbsoluteLaunchPath, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
+import { getCursorPathOverride, isAbsoluteLaunchPath, resolveCursorLaunchCommand } from '@/agent/agentLaunchCommand';
 import { resolveHapiHomeDir } from '@/configuration';
 import { isBunCompiled, projectPath } from '@/projectPath';
 
@@ -43,13 +43,29 @@ function filterCliSkusToAvailableFamilies(
     });
 }
 
+/**
+ * Weak discriminator for the case `cursorExecutableIdentityEqual` cannot
+ * verify: an operator-selected `HAPI_CURSOR_PATH` override is a concrete,
+ * cheap signal that two captures target different installs, even when
+ * neither side's executable can be fingerprinted. Unlike a silent in-place
+ * upgrade (see the KNOWN GAP below -- genuinely nothing distinguishes that
+ * case, since the wrapper itself does not change), an explicit override is
+ * right there at identity-resolution time; this only stops discarding it.
+ */
+export function currentCursorSelector(): string | null {
+    const override = getCursorPathOverride();
+    return override.kind === 'unset' ? null : override.path;
+}
+
 // DUPLICATE: mirrors executableIdentitiesMatch in cli/src/modules/common/cursorModels.ts.
 // Two copies, not one shared function -- keep both in sync if either changes;
 // not deduplicated now to avoid import churn while Code review is engaged on
 // this PR for the first time. Dedup tracked as its own issue (tiann/hapi#3116).
 export function cursorExecutableIdentityEqual(
     a: CursorExecutableIdentity | null | undefined,
-    b: CursorExecutableIdentity | null | undefined
+    b: CursorExecutableIdentity | null | undefined,
+    selectorA: string | null | undefined,
+    selectorB: string | null | undefined
 ): boolean {
     if (!a && !b) {
         // Neither side's executable identity could be fingerprinted -- a
@@ -57,20 +73,24 @@ export function cursorExecutableIdentityEqual(
         // isCaptureTrusted/isEnvelopeTrusted's own "unknown provenance"
         // handling), not an error. Every caller of this function also
         // separately requires the resolved Cursor profile directory to
-        // match before trusting the result -- but that is NOT a reliable
-        // discriminator between two different unverifiable installs sharing
-        // one profile: resolveCursorIdentityTarget marks a launcher opaque
-        // specifically when it is a stable wrapper that can dispatch to a
-        // separately-updated payload (an in-place Cursor upgrade is the
-        // sharp case -- same wrapper, same profile, different binary). This
-        // loosening accepts that known gap in exchange for not permanently
-        // losing retention for every unfingerprintable launcher.
-        // KNOWN GAP (tiann/hapi#3118, declined on #1753): after an in-place
-        // upgrade of an unfingerprintable launcher, a stale
-        // liveDiscoveredFamilyBases entry may be served until the next full
-        // probe; a model the new version dropped can reach preflight and
-        // fail at the Cursor handshake instead of being rejected early.
-        return true;
+        // match before trusting the result -- but profile alone is NOT a
+        // reliable discriminator between two different unverifiable
+        // installs sharing one profile, so this also requires the selected
+        // launcher override to match (see currentCursorSelector above).
+        // That closes the case where an operator explicitly points
+        // HAPI_CURSOR_PATH at a different install. It does NOT close a
+        // SILENT in-place upgrade with no override change at all:
+        // resolveCursorIdentityTarget marks a launcher opaque specifically
+        // when it is a stable wrapper that can dispatch to a
+        // separately-updated payload, so the wrapper (and the override
+        // pointing at it) does not change across exactly that upgrade.
+        // KNOWN GAP (tiann/hapi#3118, declined on #1753): after a SILENT
+        // in-place upgrade of an unfingerprintable launcher (no operator
+        // override change), a stale liveDiscoveredFamilyBases entry may be
+        // served until the next full probe; a model the new version
+        // dropped can reach preflight and fail at the Cursor handshake
+        // instead of being rejected early.
+        return (selectorA ?? null) === (selectorB ?? null);
     }
     return Boolean(
         a && b
@@ -92,12 +112,13 @@ export function cursorExecutableIdentityEqual(
 function cursorCaptureIdentityMatchesExisting(
     executable: CursorExecutableIdentity | null | undefined,
     profile: string | null | undefined,
+    selector: string | null | undefined,
     existing: SharedCacheEnvelope | null
 ): boolean {
     if (!existing) {
         return false;
     }
-    return cursorExecutableIdentityEqual(executable, existing.cursorExecutable)
+    return cursorExecutableIdentityEqual(executable, existing.cursorExecutable, selector, existing.cursorSelector)
         && (profile ?? null) === (existing.cursorProfile ?? null);
 }
 
@@ -163,6 +184,12 @@ type SharedCacheEnvelope = {
     cursorExecutable?: CursorExecutableIdentity | null;
     cursorProfile?: string | null;
     /**
+     * Operator-selected HAPI_CURSOR_PATH override (or null when unset) at
+     * capture time -- see currentCursorSelector. A weak discriminator used
+     * only when cursorExecutable cannot be fingerprinted on both sides.
+     */
+    cursorSelector?: string | null;
+    /**
      * Family bases ever confirmed by a live --list-models probe for this
      * executable+profile, accumulated across writes rather than recomputed
      * fresh each time. Every path that rewrites this envelope (enrichment,
@@ -189,6 +216,7 @@ export type CursorCatalogCapture = {
     capturedAt: number;
     cursorExecutable: CursorExecutableIdentity | null;
     cursorProfile: string | null;
+    cursorSelector?: string | null;
 };
 
 export type WriteSharedCursorModelsCacheOptions = {
@@ -218,6 +246,7 @@ export type SharedCursorModelsCacheEnvelope = {
     revision?: number;
     cursorExecutable: CursorExecutableIdentity | null;
     cursorProfile: string | null;
+    cursorSelector?: string | null;
     liveDiscoveredFamilyBases: readonly string[];
     response: CursorModelsResponse;
 };
@@ -232,7 +261,7 @@ export type SharedCursorModelsCacheEnvelope = {
  * contamination the rest of this file guards against, reached through this
  * fallback instead of the disk envelope.
  */
-const catalogOriginByProfile = new Map<string, { cursorExecutable: CursorExecutableIdentity | null; capturedAt: number }>();
+const catalogOriginByProfile = new Map<string, { cursorExecutable: CursorExecutableIdentity | null; cursorSelector: string | null; capturedAt: number }>();
 
 function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
     const path = getSharedCachePath();
@@ -255,6 +284,7 @@ function readSharedCacheEnvelope(): SharedCacheEnvelope | null {
             revision: typeof parsed.revision === 'number' ? parsed.revision : undefined,
             cursorExecutable: parsed.cursorExecutable ?? null,
             cursorProfile: typeof parsed.cursorProfile === 'string' ? parsed.cursorProfile : null,
+            cursorSelector: typeof parsed.cursorSelector === 'string' ? parsed.cursorSelector : null,
             liveDiscoveredFamilyBases: Array.isArray(parsed.liveDiscoveredFamilyBases)
                 ? parsed.liveDiscoveredFamilyBases.filter((base): base is string => typeof base === 'string')
                 : undefined,
@@ -761,6 +791,7 @@ export function readSharedCursorModelsCacheEnvelope(): SharedCursorModelsCacheEn
         revision: envelope.revision,
         cursorExecutable: envelope.cursorExecutable ?? null,
         cursorProfile: envelope.cursorProfile ?? null,
+        cursorSelector: envelope.cursorSelector ?? null,
         liveDiscoveredFamilyBases: envelope.liveDiscoveredFamilyBases ?? [],
         response: envelope.response
     };
@@ -776,7 +807,7 @@ export function captureCursorCatalogOriginIdentity(
         const cursorExecutable = getResolvedCursorExecutableIdentity(
             options.cwd ? { cwd: options.cwd } : {}
         );
-        catalogOriginByProfile.set(profile, { cursorExecutable, capturedAt: Date.now() });
+        catalogOriginByProfile.set(profile, { cursorExecutable, cursorSelector: currentCursorSelector(), capturedAt: Date.now() });
         return cursorExecutable;
     }
     return existing.cursorExecutable;
@@ -790,13 +821,14 @@ function liveCatalogCapture(): CursorCatalogCapture {
     const profile = getCursorCatalogProfileDir();
     let origin = catalogOriginByProfile.get(profile);
     if (!origin) {
-        origin = { cursorExecutable: getResolvedCursorExecutableIdentity(), capturedAt: Date.now() };
+        origin = { cursorExecutable: getResolvedCursorExecutableIdentity(), cursorSelector: currentCursorSelector(), capturedAt: Date.now() };
         catalogOriginByProfile.set(profile, origin);
     }
     return {
         capturedAt: origin.capturedAt,
         cursorExecutable: origin.cursorExecutable,
-        cursorProfile: profile
+        cursorProfile: profile,
+        cursorSelector: origin.cursorSelector
     };
 }
 
@@ -982,7 +1014,10 @@ export function writeSharedCursorModelsCache(
             // valid evidence; nothing in this write proved them wrong, it
             // just didn't re-check. A different install gets none of that
             // carried over.
-            const existingIdentityMatches = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, existing);
+            const writtenSelector = options.preserveCapture
+                ? (existing?.cursorSelector ?? null)
+                : (live.cursorSelector ?? null);
+            const existingIdentityMatches = cursorCaptureIdentityMatchesExisting(writtenExecutable, writtenProfile, writtenSelector, existing);
             const inheritedFamilyBases = existingIdentityMatches
                 ? (existing?.liveDiscoveredFamilyBases ?? [])
                 : [];
@@ -1038,6 +1073,7 @@ export function writeSharedCursorModelsCache(
                 revision,
                 cursorExecutable: writtenExecutable,
                 cursorProfile: writtenProfile,
+                cursorSelector: writtenSelector,
                 liveDiscoveredFamilyBases: persistedFamilyBases,
                 response: responseToWrite
             };
@@ -1071,7 +1107,11 @@ export function _resetCursorCatalogCaptureForTests(): void {
 export function _setCursorCatalogCaptureCapturedAtForTests(capturedAt: number): void {
     const profile = getCursorCatalogProfileDir();
     const existing = catalogOriginByProfile.get(profile);
-    catalogOriginByProfile.set(profile, { cursorExecutable: existing?.cursorExecutable ?? null, capturedAt });
+    catalogOriginByProfile.set(profile, {
+        cursorExecutable: existing?.cursorExecutable ?? null,
+        cursorSelector: existing?.cursorSelector ?? null,
+        capturedAt
+    });
 }
 
 export function _resetSharedCursorModelsCacheForTests(): void {
