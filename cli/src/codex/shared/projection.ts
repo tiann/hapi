@@ -217,7 +217,17 @@ export class SharedCodexProjection {
                 const completed = turn.status === 'completed';
                 const duration = this.roundDuration.finish(turnId, receivedAt, completed);
                 const generation = this.generation.settle(turnId, receivedAt, completed);
-                if (duration) this.send({ ...duration, ...(generation ?? {}) }, `duration:${turnId}`);
+                if (duration) {
+                    // Only measured fields ride along: a steered turn without a
+                    // token baseline carries segments without the whole-turn pair.
+                    const { generationMs, generationOutputTokens, segments } = generation ?? {};
+                    this.send({
+                        ...duration,
+                        ...(generationMs !== undefined && generationOutputTokens !== undefined
+                            ? { generationMs, generationOutputTokens } : {}),
+                        ...(segments ? { segments } : {})
+                    }, `duration:${turnId}`);
+                }
             }
         }
     }

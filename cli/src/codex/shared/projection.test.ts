@@ -538,6 +538,31 @@ describe('shared history projection', () => {
         expect(duration).not.toHaveProperty('segments');
     });
 
+    it('emits a steered turn as segments without the pair when no usage baseline exists', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const message = (id: string) => ({ item: { id: `native-${id}`, type: 'userMessage', clientId: id, content: [{ type: 'text', text: id }] } });
+        // A resumed thread: the first snapshot lands mid-turn, so no baseline.
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', message('prompt'), 1_100);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 500 } } }, 3_000);
+        await notify('item/started', message('steer'), 4_000);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 550 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration).toMatchObject({ turn_id: 'turn', durationMs: 5_000 });
+        expect(duration).not.toHaveProperty('generationMs');
+        expect(duration).not.toHaveProperty('generationOutputTokens');
+        expect(duration.segments).toEqual([
+            { duration_ms: 3_000 },
+            { steer_local_id: 'steer', duration_ms: 2_000, output_tokens: 50, generation_ms: 2_000, generation_output_tokens: 50 }
+        ]);
+    });
+
     it('omits the generation pair without a pre-turn usage baseline', async () => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;

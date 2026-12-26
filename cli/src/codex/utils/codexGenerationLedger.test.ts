@@ -162,6 +162,32 @@ describe('CodexGenerationLedger', () => {
         expect(ledger.settle('t1', 5_000, true)).toEqual({ generationMs: 2_000, generationOutputTokens: 10 });
     });
 
+    it('returns a steered round as segments when the pair is not measurable', () => {
+        const ledger = new CodexGenerationLedger();
+        ledger.startTurn('t1', 0);
+        ledger.noteTokenUsage(500);             // first snapshot arrives mid-round: no baseline
+        ledger.noteSteer('t1', 'steer', 2_000);
+        ledger.noteTokenUsage(550);
+        expect(ledger.settle('t1', 3_000, true)).toEqual({
+            segments: [
+                { duration_ms: 2_000 },
+                { steer_local_id: 'steer', duration_ms: 1_000, output_tokens: 50, generation_ms: 1_000, generation_output_tokens: 50 }
+            ]
+        });
+        // A shrinking total is not a measurable round either.
+        const shrinking = new CodexGenerationLedger();
+        shrinking.noteTokenUsage(500);
+        shrinking.startTurn('t2', 0);
+        shrinking.noteSteer('t2', 'steer', 2_000);
+        shrinking.noteTokenUsage(400);
+        expect(shrinking.settle('t2', 3_000, true)).toEqual({
+            segments: [
+                { duration_ms: 2_000 },
+                { steer_local_id: 'steer', duration_ms: 1_000 }
+            ]
+        });
+    });
+
     it('splits the round at a steer, with tools and tokens on their own side', () => {
         const ledger = new CodexGenerationLedger();
         ledger.noteTokenUsage(100);

@@ -114,9 +114,11 @@ export class CodexGenerationLedger {
      * The round's generation pair, or null when nothing measurable happened:
      * no matching round, no pre-turn usage baseline, no token delta, or no
      * time left once tools and waits are removed. Failed turns reset without
-     * a pair. A completion for another turn is ignored entirely.
+     * a pair. A completion for another turn is ignored entirely. A steered
+     * round keeps its segments whenever the pair is missing — a segment only
+     * reports tokens both of its bounds saw.
      */
-    settle(turnId: string | null | undefined, completedAt: number, completed: boolean): { generationMs: number; generationOutputTokens: number; segments?: RoundSegment[] } | null {
+    settle(turnId: string | null | undefined, completedAt: number, completed: boolean): { generationMs?: number; generationOutputTokens?: number; segments?: RoundSegment[] } | null {
         if (!turnId || this.roundTurnId !== turnId) return null;
         const roundStart = this.roundStart;
         const baseline = this.outputBaseline;
@@ -128,20 +130,22 @@ export class CodexGenerationLedger {
         this.toolWindows.clear();
         this.userWaitWindows.length = 0;
         this.steers.length = 0;
-        if (!completed || roundStart === null || baseline === null || this.outputTotal === null) return null;
-        const generationOutputTokens = this.outputTotal - baseline;
-        const generationMs = generationTimeMs(roundStart, completedAt, windows);
-        if (!(generationOutputTokens > 0) || generationMs === null || generationMs <= 0) return null;
+        if (!completed || roundStart === null) return null;
         const segments = steers.length > 0
             ? this.segments({ at: roundStart, outputTotal: baseline }, steers, { at: completedAt, outputTotal: this.outputTotal }, windows)
             : null;
+        if (baseline === null || this.outputTotal === null) return segments ? { segments } : null;
+        const generationOutputTokens = this.outputTotal - baseline;
+        if (!(generationOutputTokens > 0)) return segments ? { segments } : null;
+        const generationMs = generationTimeMs(roundStart, completedAt, windows);
+        if (generationMs === null || generationMs <= 0) return segments ? { segments } : null;
         return { generationMs, generationOutputTokens, ...(segments ? { segments } : {}) };
     }
 
     private segments(
-        start: { at: number; outputTotal: number },
+        start: { at: number; outputTotal: number | null },
         steers: Array<{ localId: string; at: number; outputTotal: number | null }>,
-        end: { at: number; outputTotal: number },
+        end: { at: number; outputTotal: number | null },
         windows: GenerationIdleWindow[]
     ): RoundSegment[] {
         const bounds: Array<{ localId?: string; at: number; outputTotal: number | null }> = [start, ...steers, end];
