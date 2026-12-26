@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { readRunnerStateMock, isProcessAliveMock, ownershipMock, killProcessMock, clearRunnerStateMock } = vi.hoisted(() => ({
+const { readRunnerStateMock, isProcessAliveMock, ownershipMock, killProcessMock, clearRunnerStateMock, recordStaleMock } = vi.hoisted(() => ({
     clearRunnerStateMock: vi.fn(),
+    recordStaleMock: vi.fn(() => false),
     readRunnerStateMock: vi.fn(),
     isProcessAliveMock: vi.fn(),
     ownershipMock: vi.fn(),
@@ -19,7 +20,10 @@ vi.mock('@/utils/process', () => ({
     killProcess: killProcessMock,
 }))
 
-vi.mock('./runnerOwnership', () => ({ classifyRunnerOwnership: ownershipMock }))
+vi.mock('./runnerOwnership', () => ({
+    classifyRunnerOwnership: ownershipMock,
+    isRunnerRecordStale: recordStaleMock,
+}))
 
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 
@@ -65,12 +69,11 @@ describe('runner control client ownership', () => {
     })
 
     it.each([
-        ['owner', ['session']],
-        ['unknown', ['session']],
-        ['stale', []],
-    ] as const)('uses the saved port of a record with %s ownership only if it is not stale', async (ownership, sessions) => {
+        [false, ['session']],
+        [true, []],
+    ])('does not use the saved port of a stale record (stale: %s)', async (stale, sessions) => {
         readRunnerStateMock.mockResolvedValue({ pid: 42, httpPort: 3210 })
-        ownershipMock.mockReturnValue(ownership)
+        recordStaleMock.mockReturnValueOnce(stale)
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ children: ['session'] })))
 
         await expect(listRunnerSessions()).resolves.toEqual(sessions)

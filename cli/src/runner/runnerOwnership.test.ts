@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
     identity: vi.fn<(pid: number) => 'runner' | 'foreign' | 'unknown' | 'dead'>(),
-    startMarker: vi.fn<(pid: number) => string | null>(),
+    startMarker: vi.fn<(pid: number, timeoutMs?: number) => string | null>(),
     bootId: vi.fn<() => string | null>(),
+    isProcessAlive: vi.fn<(pid: number) => boolean>(),
     pidStat: vi.fn<(pid: number) => { state: string; starttime: string } | undefined>(),
 }))
 
@@ -12,9 +13,10 @@ vi.mock('@/utils/process', () => ({
     getProcessStartMarker: mocks.startMarker,
     getSystemBootId: mocks.bootId,
     readLinuxPidStat: mocks.pidStat,
+    isProcessAlive: mocks.isProcessAlive,
 }))
 
-import { classifyRunnerOwnership } from './runnerOwnership'
+import { classifyRunnerOwnership, isRunnerRecordStale } from './runnerOwnership'
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
 const PID = 424242
@@ -79,6 +81,53 @@ describe.each([
         mocks.pidStat.mockReturnValue(undefined)
         expect(classifyRunnerOwnership({ pid: PID, processGeneration: generation })).toBe(expected)
     })
+})
+
+describe('isRunnerRecordStale', () => {
+    beforeEach(() => {
+        Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'win32' })
+        mocks.identity.mockReset()
+        mocks.startMarker.mockReset().mockReturnValue('marker')
+        mocks.isProcessAlive.mockReset().mockReturnValue(true)
+    })
+
+    afterEach(() => {
+        Object.defineProperty(process, 'platform', originalPlatform)
+    })
+
+    it('decides by generation', () => {
+        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(false)
+        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'previous' })).toBe(true)
+        expect(mocks.isProcessAlive).not.toHaveBeenCalled()
+    })
+
+    it('makes one short query and falls back to liveness when it fails', () => {
+        mocks.startMarker.mockReturnValue(null)
+        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(false)
+        expect(mocks.startMarker.mock.calls).toEqual([[PID, 3_000]])
+        expect(mocks.identity).not.toHaveBeenCalled()
+
+        mocks.isProcessAlive.mockReturnValue(false)
+        expect(isRunnerRecordStale({ pid: PID, processGeneration: 'marker' })).toBe(true)
+    })
+})
+
+it.each([
+    [null, 'boot:100', '100', 'unknown'],
+    ['boot', ':100', '100', 'unknown'],
+    [null, ':100', '100', 'owner'],
+    [null, 'boot:100', '200', 'stale'],
+    ['boot', 'other-boot:100', '100', 'stale'],
+] as const)('compares Linux generations with boot ID %s against %s at tick %s', (bootId, recorded, starttime, expected) => {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'linux' })
+    try {
+        mocks.bootId.mockReturnValue(bootId)
+        mocks.pidStat.mockReturnValue({ state: 'S', starttime })
+        mocks.identity.mockReturnValue('runner')
+        expect(classifyRunnerOwnership({ pid: PID, processGeneration: recorded })).toBe(expected)
+    } finally {
+        Object.defineProperty(process, 'platform', originalPlatform)
+    }
 })
 
 it('does not treat a Linux zombie as the owner', () => {

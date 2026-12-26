@@ -167,6 +167,14 @@ describe('getHapiRunnerProcessIdentity on Windows', () => {
         expect(getHapiRunnerProcessIdentity(9124)).toBe('runner')
     })
 
+    it('recognizes a runner whose arguments are quoted', () => {
+        spawnSyncMock.mockImplementation((cmd: string) => cmd === windowsSystemTool('powershell')
+            ? completed('"C:\\Program Files\\hapi.exe" "runner" "start-sync"')
+            : unavailable(cmd))
+
+        expect(getHapiRunnerProcessIdentity(9124)).toBe('runner')
+    })
+
     it('falls back to WMIC when PowerShell is unavailable', () => {
         spawnSyncMock.mockImplementation((cmd: string) => {
             if (cmd === windowsSystemTool('tasklist')) return unavailable(cmd)

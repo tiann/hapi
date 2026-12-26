@@ -13,7 +13,7 @@ import { isBunCompiled, projectPath } from '@/projectPath';
 import { isProcessAlive, killProcess } from '@/utils/process';
 import { configuration } from '@/configuration';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders, isRunnerStateCompatibleWithIdentity } from './runnerIdentity';
-import { classifyRunnerOwnership } from './runnerOwnership';
+import { classifyRunnerOwnership, isRunnerRecordStale } from './runnerOwnership';
 
 export function getInstalledCliMtimeMs(): number | undefined {
   if (isBunCompiled()) {
@@ -48,7 +48,7 @@ async function runnerPost(path: string, body?: any): Promise<{ error?: string } 
 
   // The saved port may now belong to another HAPI_HOME's runner. Unknown
   // ownership is allowed so sessions can still reach a runner of an older version.
-  if (classifyRunnerOwnership(state) === 'stale') {
+  if (isRunnerRecordStale(state)) {
     const errorMessage = 'Runner is not running, file is stale';
     logger.debug(`[CONTROL CLIENT] ${errorMessage}`);
     return {

@@ -131,7 +131,7 @@ export function readLinuxPidStat(pid: number): { state: string; starttime: strin
 }
 
 /** Stable marker for one OS PID generation; null means the platform probe failed. */
-export function getProcessStartMarker(pid: number): string | null {
+export function getProcessStartMarker(pid: number, timeoutMs = SPAWN_SYNC_TIMEOUT_MS): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (isWindows()) {
     // CIM already answers whether this PID has a readable generation. A
@@ -141,7 +141,7 @@ export function getProcessStartMarker(pid: number): string | null {
     const powershell = spawn.sync(windowsSystemTool('powershell'), [
       '-NoProfile', '-NonInteractive', '-Command',
       windowsProcessMarkerCimCommand(pid),
-    ], { stdio: 'pipe', windowsHide: true, timeout: SPAWN_SYNC_TIMEOUT_MS });
+    ], { stdio: 'pipe', windowsHide: true, timeout: timeoutMs });
     if (!powershell.error && powershell.status === 0) {
       const marker = powershell.stdout?.toString().trim();
       if (marker) return marker;
@@ -152,7 +152,7 @@ export function getProcessStartMarker(pid: number): string | null {
   const result = spawn.sync('ps', ['-p', String(pid), '-o', 'lstart='], {
     stdio: 'pipe',
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-    timeout: SPAWN_SYNC_TIMEOUT_MS,
+    timeout: timeoutMs,
   });
   if (result.error || result.status !== 0) return null;
   return result.stdout?.toString().trim() || null;
@@ -192,7 +192,8 @@ export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | n
 
 // ponytail: ps -p is cheap and avoids PID-reuse false positives after OS upgrades/reboots
 function isRunnerCommand(commandLine: string): boolean {
-  return /(?:^|\s)runner(?:\s|$)/.test(commandLine) && /(?:^|\s)start-sync(?:\s|$)/.test(commandLine);
+  // Windows reports the raw command line, including quotes around arguments.
+  return /(?:^|\s)"?runner"?(?:\s|$)/.test(commandLine) && /(?:^|\s)"?start-sync"?(?:\s|$)/.test(commandLine);
 }
 
 function getWindowsProcessCommandLine(pid: number): string | null {
