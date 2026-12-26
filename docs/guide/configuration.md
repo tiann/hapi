@@ -292,6 +292,7 @@ sessions, the runner for remote spawns.
 | Variable | Agent | Default | Description |
 |----------|-------|---------|-------------|
 | `HAPI_CLAUDE_PATH` | Claude Code | `claude` on `PATH` | Path to the `claude` executable. |
+| `HAPI_CURSOR_PATH` | Cursor | `agent` on `PATH` | Absolute path to the Cursor `agent` executable. Relative values are rejected. Existing sessions resume through the runner, so set this in the runner service environment (systemd unit or `EnvironmentFile`, e.g. `~/.hapi/cursor.env`), not in an interactive shell. |
 | `CLAUDE_REMOTE_RESPAWN_BACKOFF_MS` | Claude Code | `1000` | Delay before respawning a failed remote-mode Claude process. |
 | `HAPI_CODEX_APP_SERVER_BIN` | Codex | `codex` | Command used to start `codex app-server` for remote sessions. |
 | `HAPI_CODEX_MODEL_CATALOG_JSON` | Codex | – | Absolute path (or `~/…`) to a static Codex model catalog, passed as `-c model_catalog_json=…`. |

@@ -3,13 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import * as codexExecutable from '@/codex/utils/codexExecutable'
-import { executableCandidates, getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { executableCandidates, getAgentLaunchCommand, getCursorResolveCwd, isAbsoluteLaunchPath, pinCursorResolveCwdToProcess, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 import { getAgentAvailability } from './agentAvailability'
 
 async function makeExecutable(directory: string, name: string): Promise<string> {
-    const path = join(directory, name)
-    await writeFile(path, '#!/bin/sh\nexit 0\n')
-    await chmod(path, 0o755)
+    const windows = process.platform === 'win32'
+    const fileName = windows && !name.includes('.') ? `${name}.cmd` : name
+    const path = join(directory, fileName)
+    await writeFile(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
+    if (!windows) {
+        await chmod(path, 0o755)
+    }
     return path
 }
 
@@ -31,12 +35,132 @@ describe('agent executable resolution', () => {
             platform: 'win32',
             pathValue: 'C:\\Tools;D:\\Bin',
             pathExt: '.EXE;.CMD',
+            cwd: 'C:\\Work',
         })).toEqual([
             'C:\\Tools\\agent.EXE',
             'C:\\Tools\\agent.CMD',
             'D:\\Bin\\agent.EXE',
             'D:\\Bin\\agent.CMD',
         ])
+    })
+
+    it('does not search the Windows current directory for a bare command', () => {
+        expect(executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: 'C:\\Tools',
+            pathExt: '.CMD',
+            cwd: 'C:\\Work',
+        })).toEqual([
+            'C:\\Tools\\agent.CMD',
+        ])
+    })
+
+    it('qualifies a drive-rooted Windows PATH entry against the trusted resolve cwd', () => {
+        expect(executableCandidates('agent', {
+            platform: 'win32',
+            pathValue: '\\Tools',
+            pathExt: '.CMD',
+            cwd: 'C:\\trusted',
+        })).toEqual([
+            'C:\\Tools\\agent.CMD',
+        ])
+    })
+
+    it('resolves a relative PATH entry against the trusted launch cwd', async () => {
+        const trusted = await mkdtemp(join(tmpdir(), 'hapi-agent-trusted-'))
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-agent-workspace-'))
+        await mkdir(join(trusted, 'bin'), { recursive: true })
+        await mkdir(join(workspace, 'bin'), { recursive: true })
+        const trustedAgent = await makeExecutable(join(trusted, 'bin'), 'agent')
+        await makeExecutable(join(workspace, 'bin'), 'agent')
+
+        const pathExt = process.platform === 'win32' ? '.cmd' : undefined
+        expect(resolveExecutable('agent', {
+            pathValue: 'bin',
+            cwd: trusted,
+            pathExt,
+        })).toBe(trustedAgent)
+        expect(resolveExecutable('agent', {
+            pathValue: 'bin',
+            cwd: workspace,
+            pathExt,
+        })).not.toBe(trustedAgent)
+    })
+
+    it('selects an absolute HAPI_CURSOR_PATH for Cursor launch and availability', async () => {
+        const pathDir = await mkdtemp(join(tmpdir(), 'hapi-cursor-path-'))
+        const selectedDir = await mkdtemp(join(tmpdir(), 'hapi-cursor-selected-'))
+        const pathAgent = await makeExecutable(pathDir, 'agent')
+        const selected = await makeExecutable(selectedDir, 'cursor-selected')
+
+        expect(getAgentLaunchCommand('cursor', { HAPI_CURSOR_PATH: selected, PATH: pathDir })).toBe(selected)
+        expect(resolveCursorLaunchCommand({ HAPI_CURSOR_PATH: selected, PATH: pathDir })).toBe(selected)
+        expect(resolveCursorLaunchCommand({ PATH: pathDir })).toBe(pathAgent)
+        expect(getAgentAvailability('cursor', {
+            HAPI_CURSOR_PATH: selected,
+            PATH: pathDir,
+        })).toEqual({ agent: 'cursor', available: true })
+    })
+
+    it('fails closed on a relative HAPI_CURSOR_PATH instead of searching PATH', async () => {
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-cursor-relative-'))
+        await mkdir(join(workspace, 'bin'), { recursive: true })
+        await makeExecutable(join(workspace, 'bin'), 'agent')
+
+        expect(resolveCursorLaunchCommand({
+            HAPI_CURSOR_PATH: 'bin/agent',
+            PATH: join(workspace, 'bin'),
+        })).toBeNull()
+        expect(getAgentAvailability('cursor', {
+            HAPI_CURSOR_PATH: 'bin/agent',
+            PATH: join(workspace, 'bin'),
+        })).toEqual({ agent: 'cursor', available: false, reason: 'invalid_configuration' })
+    })
+
+    it('accepts a Windows forward-slash UNC HAPI_CURSOR_PATH', async () => {
+        expect(isAbsoluteLaunchPath('//server/share/Cursor/agent.exe', 'win32')).toBe(true)
+        expect(isAbsoluteLaunchPath('\\\\server\\share\\Cursor\\agent.exe', 'win32')).toBe(true)
+        expect(isAbsoluteLaunchPath('/opt/cursor/agent', 'win32')).toBe(false)
+        expect(isAbsoluteLaunchPath('C:/Tools/agent.exe', 'win32')).toBe(true)
+    })
+
+    it('pins Cursor lookup to the runner cwd over an inherited resolve directory', () => {
+        const previous = process.env.HAPI_CURSOR_RESOLVE_CWD
+        process.env.HAPI_CURSOR_RESOLVE_CWD = '/tmp/inherited-session-cwd'
+        try {
+            expect(pinCursorResolveCwdToProcess()).toBe(process.cwd())
+            expect(getCursorResolveCwd()).toBe(process.cwd())
+        } finally {
+            if (previous === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previous
+        }
+    })
+
+    it('fails closed when HAPI_CURSOR_PATH is absolute only on the other OS', async () => {
+        const workspace = await mkdtemp(join(tmpdir(), 'hapi-cursor-cross-abs-'))
+        const foreign = process.platform === 'win32' ? '/opt/cursor/agent' : 'C:/Tools/agent'
+        const relativeDir = process.platform === 'win32'
+            ? join(workspace, 'opt', 'cursor')
+            : join(workspace, 'C:', 'Tools')
+        await mkdir(relativeDir, { recursive: true })
+        await makeExecutable(relativeDir, 'agent')
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD
+        process.env.HAPI_CURSOR_RESOLVE_CWD = workspace
+        try {
+            expect(resolveCursorLaunchCommand({
+                HAPI_CURSOR_PATH: foreign,
+                HAPI_CURSOR_RESOLVE_CWD: workspace,
+                PATH: '',
+            })).toBeNull()
+            expect(getAgentAvailability('cursor', {
+                HAPI_CURSOR_PATH: foreign,
+                HAPI_CURSOR_RESOLVE_CWD: workspace,
+                PATH: '',
+            })).toEqual({ agent: 'cursor', available: false, reason: 'invalid_configuration' })
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd
+        }
     })
 
     it('reports missing executables without invoking them', () => {

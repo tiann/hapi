@@ -1,8 +1,8 @@
-import { afterAll, afterEach, describe, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { setCursorAcpModelsSnapshot } from '@/cursor/utils/cursorAcpModelsBridge'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 // Isolate the on-disk cursor-models cache to this file's own HAPI_HOME so
 // parallel vitest workers don't race on the shared $HAPI_HOME/cache path
@@ -23,10 +23,9 @@ const { spawnMock } = vi.hoisted(() => ({
     spawnMock: vi.fn()
 }));
 
-vi.mock('node:child_process', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:child_process')>();
-    return { ...actual, spawn: spawnMock };
-});
+vi.mock('cross-spawn', () => ({
+    default: spawnMock
+}));
 
 vi.mock('@/agent/backends/acp/agentCliGuard', () => ({
     isAgentAcpTransportActive: vi.fn(() => false),
@@ -51,25 +50,89 @@ vi.mock('./cursorAcpModelProbe', () => ({
 
 import { isAgentAcpTransportActive } from '@/agent/backends/acp/agentCliGuard';
 import {
+    captureCursorCatalogOriginIdentity,
+    getCursorCatalogProfileDir,
+    getResolvedCursorExecutableIdentity,
     readSharedCursorModelsCache,
+    readSharedCursorModelsCacheEnvelope,
+    snapshotLiveCatalogCapture,
     writeSharedCursorModelsCache,
-    _resetSharedCursorModelsCacheForTests
+    _resetSharedCursorModelsCacheForTests,
+    _setCursorCatalogCaptureCapturedAtForTests,
+    _setOnBeforeSharedCursorModelsCacheRenameForTests,
+    _setOnSharedCursorModelsCacheReadForTests
 } from './cursorModelsSharedCache';
 import {
+    _clearInMemoryCursorModelsCacheForTests,
     _resetCursorModelsCacheForTests,
     buildCursorModelsSeedPayload,
     listCursorModels,
     parseCursorModelsOutput,
     seedCursorModelsCache
 } from './cursorModels';
+import { _resetAgentCliSpawnLeaseForTests } from '@hapi/protocol/agentCliSpawnLease';
+
+function cursorAgentIdentityPath(agentPath: string): string {
+    if (process.platform !== 'win32') {
+        return join(agentPath, '..', 'index.js')
+    }
+    return join(agentPath, '..', 'versions', '2026.01.01-aaaaaaa', 'index.js')
+}
+
+function installFakeCursorAgent(): { path: string; restore: () => void } {
+    const binDir = mkdtempSync(join(tmpdir(), 'hapi-fake-cursor-agent-models-'))
+    const windows = process.platform === 'win32'
+    const pathExtCmd = windows
+        ? ((process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+            .split(';')
+            .map((entry) => entry.trim())
+            .find((entry) => entry.toLowerCase() === '.cmd') ?? '.cmd')
+        : ''
+    const path = join(binDir, windows ? `agent${pathExtCmd}` : 'agent')
+    writeFileSync(path, windows ? '@echo off\r\npowershell -File "%~dp0cursor-agent.ps1" %*\r\n' : '#!/bin/sh\nSCRIPT_DIR="$(dirname "$0")"\nNODE_BIN="$SCRIPT_DIR/node"\nexec "$NODE_BIN" "$SCRIPT_DIR/index.js" "$@"\n')
+    if (!windows) {
+        chmodSync(path, 0o755)
+        writeFileSync(join(binDir, 'node'), 'node')
+        writeFileSync(join(binDir, 'index.js'), 'v1')
+    } else {
+        writeFileSync(join(binDir, 'cursor-agent.ps1'), [
+            '$scriptPath = Split-Path -parent $MyInvocation.MyCommand.Definition',
+            'if (Test-Path "$scriptPath\\node.exe") {',
+            '    & "$scriptPath\\node.exe" "$scriptPath\\index.js" $args',
+            '    exit $LASTEXITCODE',
+            '}',
+            '$versionDir = Get-ChildItem -Path "$scriptPath\\versions" -Directory',
+            '$nodePath = "$scriptPath\\versions\\$versionName\\node.exe"',
+            '& "$nodePath" "$scriptPath\\versions\\$versionName\\index.js" $args',
+            ''
+        ].join('\n'))
+        const payloadDir = join(binDir, 'versions', '2026.01.01-aaaaaaa')
+        mkdirSync(payloadDir, { recursive: true })
+        writeFileSync(join(payloadDir, 'node.exe'), 'node')
+        writeFileSync(join(payloadDir, 'index.js'), 'v1')
+    }
+    const previousPath = process.env.PATH
+    process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+    return {
+        path,
+        restore: () => {
+            if (previousPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousPath
+            rmSync(binDir, { recursive: true, force: true })
+        }
+    }
+}
 
 afterEach(() => {
     _resetCursorModelsCacheForTests()
     _resetSharedCursorModelsCacheForTests()
+    _resetAgentCliSpawnLeaseForTests(testHapiHome)
     setCursorAcpModelsSnapshot(null)
     vi.mocked(isAgentAcpTransportActive).mockReturnValue(false)
     spawnMock.mockReset()
     acpProbeMock.runCursorAcpModelProbe.mockReset()
+    _setOnSharedCursorModelsCacheReadForTests(null)
+    _setOnBeforeSharedCursorModelsCacheRenameForTests(null)
 })
 
 describe('buildCursorModelsSeedPayload', () => {
@@ -96,6 +159,66 @@ describe('buildCursorModelsSeedPayload', () => {
             'gpt-5.5-medium',
             'gpt-5.5-high'
         ])
+    })
+
+    test('drops SKUs whose family is absent from the new ACP snapshot and not in persisted live-discovery bases', () => {
+        // This drop is only correct for a genuinely retired family. A family
+        // the live probe discovered earlier is NOT dropped the same way --
+        // see 'keeps a live-discovered family across a reseed' below
+        // (tiann/hapi#3107) -- because it is passed as extraFamilyBases here.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                { modelId: 'retired-family[fast=false]', name: 'retired-family' }
+            ],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' },
+                { modelId: 'retired-family', name: 'Retired Family' }
+            ]
+        })
+
+        const seeded = buildCursorModelsSeedPayload(
+            {
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            },
+            readSharedCursorModelsCache()
+        )
+
+        expect(seeded.cliModelSkus?.map((row) => row.modelId)).toEqual(['composer-2.5'])
+    })
+
+    test('keeps a live-discovered family across a reseed that does not mention it (tiann/hapi#3107)', () => {
+        // Cycle 1: a live probe confirmed grok-5 and it got persisted,
+        // tracked in the envelope's own liveDiscoveredFamilyBases -- this
+        // mirrors what writeSharedCursorModelsCache does during normal
+        // enrichment, exercised directly here to isolate the seed path.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { extraFamilyBases: ['grok-5'] })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        // Cycle 2: a fresh ACP session reseeds. Its own snapshot has never
+        // heard of grok-5 -- the same shape as a genuinely retired family --
+        // but the persisted liveDiscoveredFamilyBases distinguishes it.
+        const sharedEnvelope = readSharedCursorModelsCacheEnvelope()
+        const seeded = buildCursorModelsSeedPayload(
+            {
+                availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+                currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+            },
+            sharedEnvelope?.response ?? null,
+            sharedEnvelope?.liveDiscoveredFamilyBases ?? []
+        )
+        expect(seeded.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+
+        seedCursorModelsCache(seeded, undefined, sharedEnvelope?.liveDiscoveredFamilyBases ?? [])
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
     })
 })
 
@@ -135,6 +258,19 @@ composer-2.5 - Composer 2.5
 })
 
 describe('listCursorModels', () => {
+    let fakeAgent: { path: string; restore: () => void } | null = null
+
+    beforeEach(() => {
+        // CI has no Cursor install. The probe now refuses to spawn a bare
+        // `agent`, so list-models tests need a resolvable binary on PATH.
+        fakeAgent = installFakeCursorAgent()
+    })
+
+    afterEach(() => {
+        fakeAgent?.restore()
+        fakeAgent = null
+    })
+
     test('does not spawn agent --list-models while ACP transport is active', async () => {
         vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
         writeSharedCursorModelsCache({
@@ -346,6 +482,42 @@ describe('listCursorModels', () => {
         expect(spawnMock).not.toHaveBeenCalled()
     })
 
+    test('rewrites a relative PATH entry against the trusted resolve cwd before spawning the --list-models probe', async () => {
+        const runnerRoot = mkdtempSync(join(tmpdir(), 'hapi-list-models-trusted-'))
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD
+        const previousPath = process.env.PATH
+        try {
+            process.env.HAPI_CURSOR_RESOLVE_CWD = runnerRoot
+            process.env.PATH = `relative-bin${delimiter}${previousPath ?? ''}`
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: false,
+                error: 'no wires'
+            })
+
+            spawnMock.mockImplementation(() => ({
+                stdout: { on: vi.fn() },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0)
+                    }
+                }),
+                kill: vi.fn()
+            }))
+
+            await listCursorModels()
+
+            const options = spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> }
+            expect(options?.env?.PATH?.split(delimiter)[0]).toBe(join(runnerRoot, 'relative-bin'))
+        } finally {
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd
+            if (previousPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousPath
+            rmSync(runnerRoot, { recursive: true, force: true })
+        }
+    })
+
     test('unions shared partial cliModelSkus with probe results when lock is inactive', async () => {
         writeSharedCursorModelsCache({
             success: true,
@@ -383,6 +555,620 @@ describe('listCursorModels', () => {
             'gpt-5.5-high'
         ]);
         expect(spawnMock).toHaveBeenCalled();
+        // Enrichment discovered while idle must survive onto disk. Otherwise a
+        // later request under the ACP lease reads the partial shared catalog,
+        // skips the probe, and the picker loses the newly found variants.
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toEqual([
+            'gpt-5.5-medium',
+            'gpt-5.5-high-fast',
+            'gpt-5.5-high'
+        ]);
+    });
+
+    test('keeps a family the live probe discovers that the ACP snapshot does not have yet', async () => {
+        // Cursor added grok-5 after this catalog was captured -- the ACP
+        // snapshot's own wires only know about gpt-5.5. A live probe (same
+        // resolved executable, idle enrichment, never the spawn path)
+        // confirms grok-5 is available right now; that must not be dropped
+        // just because the stale ACP wires never heard of it.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: []
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        // The in-memory response alone is not the claim: a later picker
+        // request (or a resumed process) reads the persisted on-disk
+        // envelope. If the write path drops the family right back out, only
+        // this one in-memory response would ever have shown it.
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+    });
+
+    test('drops a variant-shaped SKU for a newly discovered family when the catalog is not parameterized', async () => {
+        // Bare-only, non-parameterized catalogs keep base rows only -- that
+        // rule applies to a live-discovered family's variant SKUs exactly
+        // the same way it already applies to the ACP snapshot's own
+        // families (response.parameterized is not set here). The bare
+        // "grok-5" row is still kept unconditionally; only the "-high"
+        // variant, which the ACP apply path cannot express, is dropped.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: []
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\ngrok-5-high - Grok 5 High\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        expect(result.cliModelSkus?.map((row) => row.modelId)).not.toContain('grok-5-high');
+    });
+
+    test('keeps a variant-only discovered family on a parameterized catalog', async () => {
+        // The probe's only row for grok-5 here is the "-high" variant --
+        // there is no bare "grok-5" line at all. liveDiscoveredBases must be
+        // computed with the CLI-slug base id (which strips "-high"), not the
+        // ACP wire base id (which only strips "[...]" and would leave this
+        // slug untouched); otherwise the live-discovered base never matches
+        // its own SKU and a parameterized catalog's variant is dropped even
+        // though the apply path can express it.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [],
+            parameterized: true
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5-high - Grok 5 High\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5-high');
+    });
+
+    test('keeps idle-discovered SKUs after the ACP lease becomes active', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [
+                { modelId: 'gpt-5.5-medium', name: 'GPT-5.5 1M' }
+            ]
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from(
+                            'gpt-5.5-high-fast - GPT-5.5 High Fast\n'
+                            + 'gpt-5.5-high - GPT-5.5 High\n'
+                        ));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true);
+
+        const locked = await listCursorModels();
+        expect(locked.cliModelSkus?.map((row) => row.modelId)).toEqual([
+            'gpt-5.5-medium',
+            'gpt-5.5-high-fast',
+            'gpt-5.5-high'
+        ]);
+        expect(spawnMock).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not erase a previously confirmed live-discovered family on an ACP-active catalog read', async () => {
+        // grok-5 has no ACP wire at all -- it was confirmed only by an
+        // earlier live probe, under the same executable this read will
+        // re-resolve. ACP being active means THIS read skips the probe
+        // (isAgentAcpTransportActive is true throughout this test), so it
+        // supplies no fresh family bases of its own.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, { extraFamilyBases: ['grok-5'] })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        await listCursorModels()
+
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+    });
+
+    test('does not erase a previously confirmed live-discovered family when the executable identity is unverifiable on both sides', async () => {
+        // No fake Cursor agent on PATH for this test -- getResolvedCursorExecutableIdentity()
+        // returns null, a legitimate "cannot fingerprint this launcher"
+        // state, not an error. Before the fix, the identity-match gate
+        // always returned false whenever either side's executable was
+        // null, so liveDiscoveredFamilyBases got dropped on every read for
+        // this whole launcher class, reopening #3107 for it specifically.
+        fakeAgent?.restore()
+        fakeAgent = null
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        const profile = getCursorCatalogProfileDir()
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: profile },
+            extraFamilyBases: ['grok-5']
+        })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5')
+    });
+
+    test('does not let SKU enrichment overwrite a newer catalog published during the probe', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' }
+            ]
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [
+                                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                            ],
+                            currentModelId: 'gpt-5.6[fast=false]'
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]',
+            'gpt-5.6[fast=false]'
+        ]);
+    });
+
+    test('does not let SKU enrichment overwrite a catalog published between cache reads', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' }
+            ]
+        })
+        let published = false
+        _setOnSharedCursorModelsCacheReadForTests(() => {
+            if (published) {
+                return
+            }
+            published = true
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                    { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                ],
+                currentModelId: 'gpt-5.6[fast=false]'
+            })
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]',
+            'gpt-5.6[fast=false]'
+        ]);
+    });
+
+    test('does not attach a family discovered under one Cursor profile to a catalog replaced by another profile', async () => {
+        // First write uses the real resolved identity/profile so it passes
+        // isEnvelopeTrusted naturally and listCursorModels takes the
+        // enrichment-of-trusted-envelope path below.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        })
+        const ownIdentity = getResolvedCursorExecutableIdentity()
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        // Same executable, DIFFERENT profile replaces the
+                        // catalog mid-probe -- simulates another HAPI
+                        // process with its own CURSOR_CONFIG_DIR sharing
+                        // this cache file.
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                            currentModelId: 'composer-2.5[fast=false]'
+                        }, {
+                            capture: {
+                                capturedAt: Date.now() + 60_000,
+                                cursorExecutable: ownIdentity,
+                                cursorProfile: '/some/other/profile/.cursor'
+                            }
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels();
+
+        // The interloper's own disk envelope is untouched, not adopted --
+        // a mismatched-identity replacement is not ours to merge into or
+        // overwrite. It must still read back as the OTHER profile's own
+        // write, exactly as that profile wrote it.
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+        // The identity gate must also apply to what gets PERSISTED as
+        // provenance, not just the immediate in-memory response -- otherwise
+        // grok-5 would come back on the very next write or enrichment cycle
+        // even though it was correctly excluded from this one's response.
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases ?? []).not.toContain('grok-5')
+        // And THIS caller still gets back its own correct enrichment --
+        // the interloper replacing the disk mid-probe must not make this
+        // call return (or cache in-memory) the OTHER profile's catalog
+        // instead of its own.
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.5[fast=false]'])
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).toContain('grok-5')
+    });
+
+    test('keeps a family the replacement catalog already confirmed, even when this cycle\'s own probe does not rediscover it', async () => {
+        // The replacement (`current`) is confirmed the SAME identity as
+        // `sourceEnvelope` (unlike the profile-mismatch test above), so its
+        // own already-persisted liveDiscoveredFamilyBases are valid evidence
+        // too. Critically, grok-5 must be confirmed ONLY by the replacement
+        // write mid-probe, NOT already present on the FIRST write -- if it
+        // were already on sourceEnvelope's own liveDiscoveredFamilyBases,
+        // enrichCursorModelsWithCliSkus would already seed liveDiscoveredBases
+        // with it from its OWN pre-probe disk read, making this
+        // indistinguishable from the merge-on-replace fix actually working.
+        // A suffixed id (not a bare 'grok-5') is also required: a bare id
+        // trivially satisfies attachCliSkusToResponse's `modelId === base`
+        // shortcut regardless of liveDiscoveredBases.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        })
+        const ownIdentity = getResolvedCursorExecutableIdentity()
+        const ownProfile = getCursorCatalogProfileDir()
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        // SAME identity, a newer catalog replaces the disk
+                        // mid-probe -- THIS write is what confirms grok-5-high,
+                        // via its own extraFamilyBases, not inherited from
+                        // the first write above (which had none).
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                            currentModelId: 'composer-2.5[fast=false]',
+                            parameterized: true,
+                            cliModelSkus: [{ modelId: 'grok-5-high', name: 'Grok 5 High' }]
+                        }, {
+                            capture: {
+                                capturedAt: Date.now() + 60_000,
+                                cursorExecutable: ownIdentity,
+                                cursorProfile: ownProfile
+                            },
+                            extraFamilyBases: ['grok-5']
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).toContain('grok-5-high')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).toContain('grok-5-high')
+    });
+
+    test('does not let SKU enrichment restore currentModelId from the same capture', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [
+                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+            ],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [
+                { modelId: 'composer-2.5', name: 'Composer 2.5' }
+            ]
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => {
+                        writeSharedCursorModelsCache({
+                            success: true,
+                            availableModels: [
+                                { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                                { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                            ],
+                            currentModelId: 'gpt-5.6[fast=false]'
+                        })
+                        handler(0)
+                    }, 20)
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]');
+    });
+
+    test('persists a family discovered by a warm picker request instead of returning it in memory only', async () => {
+        // First call establishes a warm in-memory cache that matches a
+        // trusted disk envelope exactly (same identity, same model ids) --
+        // the condition the warm-read branch requires. The second call
+        // reuses that warm state but the CLI probe now reports a brand-new
+        // family; grok-5 is bare (no variant suffix) so the parameterized
+        // gate does not apply.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        });
+        spawnMock.mockImplementationOnce(() => ({
+            stdout: { on: vi.fn() },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        await listCursorModels();
+
+        spawnMock.mockImplementationOnce(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('grok-5 - Grok 5\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }));
+
+        const warmResult = await listCursorModels();
+
+        expect(warmResult.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+        // The in-memory response alone was always correct even before the
+        // fix -- the bug was that this warm-read branch returned it without
+        // ever persisting it, so a later read (or a resumed process) would
+        // never see it. Only a disk check proves that's closed.
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId)).toContain('grok-5');
+    });
+
+    test('does not widen a fresh ACP probe response with a family live-discovered under a different profile', async () => {
+        // Disk currently holds a DIFFERENT profile's envelope (another HAPI
+        // process, a different CURSOR_CONFIG_DIR sharing this cache file)
+        // with grok-5 confirmed under ITS OWN identity. The real environment
+        // identity here is this describe block's installFakeCursorAgent
+        // fixture, which does not match, so this read is untrusted
+        // (isEnvelopeTrusted fails on the profile string) and listCursorModels
+        // falls through to a fresh ACP probe -- the enrichment seed read
+        // must not treat the foreign envelope's liveDiscoveredFamilyBases as
+        // if it belonged to THIS probe's own executable+profile.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cliModelSkus: [{ modelId: 'grok-5', name: 'Grok 5' }]
+        }, {
+            capture: {
+                capturedAt: Date.now(),
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: '/some/other/profile/.cursor'
+            },
+            extraFamilyBases: ['grok-5']
+        })
+        expect(readSharedCursorModelsCacheEnvelope()?.liveDiscoveredFamilyBases).toEqual(['grok-5'])
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('grok-5')
+    });
+
+    test('does not import a cached SKU variant from a different Cursor profile even when the family base is legitimately shared', async () => {
+        // Unlike grok-5 above (no wire at all), gpt-5.5 IS a legitimate wire
+        // base for THIS profile too -- both profiles' Cursor installs happen
+        // to offer the same family. The foreign profile's own confirmed
+        // variant (gpt-5.5-high) is NOT necessarily something THIS profile's
+        // Cursor install actually supports; sharing a family base is not the
+        // same as sharing every variant under it. gpt-5.5-high must share
+        // cursorCliSkuBaseId's base ('gpt-5.5') with the wire below, or the
+        // ordinary wire-base filter -- not the identity gate under test --
+        // would be what excludes it, same as grok-5 above. Before the fix,
+        // `shared.cliModelSkus` was read with no identity check at all, so
+        // this foreign variant would ride in under the shared base name.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            cliModelSkus: [{ modelId: 'gpt-5.5-high', name: 'GPT-5.5 High' }]
+        }, {
+            capture: {
+                capturedAt: Date.now(),
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: '/some/other/profile/.cursor'
+            }
+        })
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[context=272k,reasoning=medium,fast=false]',
+            parameterized: true
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
+        expect(readSharedCursorModelsCache()?.cliModelSkus?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.5-high')
     });
 
     test('prefers ACP wire probe over CLI slug probe when cache is empty', async () => {
@@ -415,6 +1201,293 @@ describe('listCursorModels', () => {
             { modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }
         ]);
         expect(result.cliModelSkus?.some((row) => row.modelId === 'composer-2.5-fast')).toBe(true);
+    });
+
+    test('stamps the ACP-live capture with the same cwd-aware profile used for cache lookup, not an ambient re-derivation', async () => {
+        // catalogCaptureFromAcpSnapshot used to re-derive the profile string
+        // ambiently (no cwd), while listCursorModelsWhileAcpActive's own
+        // cache lookup and disk-envelope checks use an explicit cwd. The two
+        // only diverge when CURSOR_CONFIG_DIR is relative, but when they do,
+        // this stamped the live write under a DIFFERENT profile than the one
+        // the SAME cycle's cache entry and envelope checks use.
+        const customCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-relative-cwd-'));
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD;
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        try {
+            process.env.HAPI_INVOKED_CWD = customCwd;
+            process.env.CURSOR_CONFIG_DIR = '.relative-cursor-profile';
+            const cwdAwareProfile = getCursorCatalogProfileDir({ cwd: customCwd });
+            const ambientProfile = getCursorCatalogProfileDir();
+            // Sanity: confirm the scenario actually diverges, or this test
+            // would pass regardless of which profile gets stamped.
+            expect(cwdAwareProfile).not.toBe(ambientProfile);
+
+            // catalogCaptureFromAcpSnapshot returns undefined outright
+            // unless cursorExecutable is truthy, so a real resolvable
+            // identity is needed here to reach the code path under test
+            // (a null one would fall through to applyInMemoryCache's own
+            // ambient fallback regardless of this fix).
+            const ownIdentity = getResolvedCursorExecutableIdentity();
+            expect(ownIdentity).not.toBeNull();
+            vi.mocked(isAgentAcpTransportActive).mockReturnValue(true);
+            setCursorAcpModelsSnapshot({
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]',
+                capturedAt: Date.now(),
+                cursorExecutable: ownIdentity
+            });
+
+            await listCursorModels();
+
+            expect(readSharedCursorModelsCacheEnvelope()?.cursorProfile).toBe(cwdAwareProfile);
+        } finally {
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd;
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            rmSync(customCwd, { recursive: true, force: true });
+        }
+    });
+
+    test('passes the resolved Cursor profile into the CLI list-models probe', async () => {
+        const custom = mkdtempSync(join(tmpdir(), 'hapi-cursor-list-profile-'));
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousAlias = process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        try {
+            delete process.env.CURSOR_CONFIG_DIR;
+            process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: false,
+                error: 'no wires'
+            });
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }));
+
+            await listCursorModels();
+
+            expect(spawnMock).toHaveBeenCalled();
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined;
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe(custom);
+        } finally {
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+            else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias;
+            rmSync(custom, { recursive: true, force: true });
+        }
+    });
+
+    test('pins the CLI list-models probe to the profile this cycle resolved, even if ambient CURSOR_CONFIG_DIR changes mid-cycle', async () => {
+        // runCursorModelProbe used to resolve CURSOR_CONFIG_DIR ambiently at
+        // the moment it spawns, not pinned to the profile this specific
+        // enrichment call believes it's enriching. Concurrent cold-discovery
+        // cycles for different profiles can now genuinely overlap
+        // (inflightByProfile), so something else mutating ambient state
+        // during this cycle's own earlier await (the ACP probe) must not
+        // leak into the CLI probe's own spawn env.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-pin-profile-a-'));
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-pin-profile-b-'));
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA;
+            const resolvedProfileA = getCursorCatalogProfileDir();
+
+            acpProbeMock.runCursorAcpModelProbe.mockImplementation(async () => {
+                // Simulates a concurrent different-profile request mutating
+                // ambient state while THIS cycle's own ACP probe is in flight.
+                process.env.CURSOR_CONFIG_DIR = profileB;
+                return { success: false, error: 'no wires' };
+            });
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }));
+
+            await listCursorModels();
+
+            expect(spawnMock).toHaveBeenCalled();
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined;
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe(resolvedProfileA);
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            rmSync(profileA, { recursive: true, force: true });
+            rmSync(profileB, { recursive: true, force: true });
+        }
+    });
+
+    test('spawns the CLI list-models probe under this cycle\'s invokedCwd-aware profile, not the ambient one snapshotLiveCatalogCapture resolves', async () => {
+        // snapshotLiveCatalogCapture (used to hold the producing capture
+        // across the ACP probe's await) resolves its own cursorProfile
+        // ambiently -- no cwd -- while requestedProfile up top is
+        // invokedCwd-aware. The two only diverge when CURSOR_CONFIG_DIR is
+        // relative and this process's invoked cwd differs from its own
+        // process.cwd() (a spawned runner child): exactly the case profile
+        // pinning exists for. The CLI probe must still spawn under
+        // requestedProfile, not whatever capture.cursorProfile carries.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD;
+        const previousCwd = process.cwd();
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-probe-ambient-'));
+        const invokedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-probe-invoked-'));
+        try {
+            mkdirSync(join(runnerCwd, 'cursor-home'), { recursive: true });
+            mkdirSync(join(invokedCwd, 'cursor-home'), { recursive: true });
+            process.chdir(runnerCwd);
+            process.env.HAPI_INVOKED_CWD = invokedCwd;
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            const resolvedInvokedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
+
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' });
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }));
+
+            await listCursorModels();
+
+            expect(spawnMock).toHaveBeenCalled();
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined;
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe(resolvedInvokedProfile);
+        } finally {
+            process.chdir(previousCwd);
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd;
+            rmSync(runnerCwd, { recursive: true, force: true });
+            rmSync(invokedCwd, { recursive: true, force: true });
+        }
+    });
+
+    test('spawns the SKU-enrichment probe under this cycle\'s invokedCwd-aware profile when the ACP probe returns a wire catalog', async () => {
+        // Distinct code path from the sibling test above: when the ACP probe
+        // DOES return a wire catalog (the common case), listCursorModels
+        // takes a different branch straight to applyInMemoryCache, which
+        // builds its own expectedIdentity from the SAME capture and reaches
+        // the CLI probe via enrichCursorModelsWithCliSkus's internal
+        // runCursorModelProbe call -- a second, separate spawn site that
+        // pinning this cycle's own profile override (the sibling test's fix)
+        // does not touch at all, since it lives entirely inside
+        // snapshotLiveCatalogCapture/liveCatalogCapture's own resolution.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR;
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD;
+        const previousCwd = process.cwd();
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-enrich-ambient-'));
+        const invokedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-enrich-invoked-'));
+        try {
+            mkdirSync(join(runnerCwd, 'cursor-home'), { recursive: true });
+            mkdirSync(join(invokedCwd, 'cursor-home'), { recursive: true });
+            process.chdir(runnerCwd);
+            process.env.HAPI_INVOKED_CWD = invokedCwd;
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            const resolvedInvokedProfile = getCursorCatalogProfileDir({ cwd: invokedCwd });
+
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            });
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }));
+
+            await listCursorModels();
+
+            expect(spawnMock).toHaveBeenCalled();
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined;
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe(resolvedInvokedProfile);
+        } finally {
+            process.chdir(previousCwd);
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir;
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd;
+            rmSync(runnerCwd, { recursive: true, force: true });
+            rmSync(invokedCwd, { recursive: true, force: true });
+        }
+    });
+
+    test('rejects the CLI list-models probe when the resolved Cursor executable changes between capture and spawn', async () => {
+        // expectedIdentity is captured once per cycle, before the ACP
+        // probe's own await -- ambient PATH/HAPI_CURSOR_PATH is process-wide
+        // state a concurrent request (or an operator swapping installs) can
+        // genuinely change in that gap. The probe must reject rather than
+        // attribute a DIFFERENT executable's --list-models output to this
+        // cycle's identity.
+        const secondAgent = installFakeCursorAgent();
+        try {
+            acpProbeMock.runCursorAcpModelProbe.mockImplementation(async () => {
+                // Simulates the executable changing while this cycle's own
+                // ACP probe is in flight (e.g. a concurrent different-profile
+                // cycle resolving a different install on shared ambient PATH).
+                secondAgent.restore();
+                return { success: false, error: 'no wires' };
+            });
+
+            const result = await listCursorModels();
+
+            expect(spawnMock).not.toHaveBeenCalled();
+            expect(result).toEqual({
+                success: false,
+                error: expect.stringContaining('Cursor executable identity changed before the CLI probe could run')
+            });
+        } finally {
+            // Idempotent: the mock already restored PATH on the success path;
+            // this only matters if the test fails before the mock runs.
+            secondAgent.restore();
+        }
     });
 
     test('does not cache CLI slug probe when ACP probe returns no wires', async () => {
@@ -484,6 +1557,99 @@ describe('listCursorModels', () => {
         expect(result.error).toContain('ACP transport is active')
     })
 
+    test('does not adopt a different profile\'s surviving snapshot as this seed\'s own enrichment source', async () => {
+        // seedCursorModelsCache's own enrichment read used to trust whatever
+        // envelope happened to be on disk with no identity check at all --
+        // a different profile's real, non-empty catalog would get treated
+        // as "this seed's surviving snapshot" (the "an older session's live
+        // write is skipped" case below) purely because it was sitting on
+        // disk when this seed call happened to run, triggering a probe and
+        // a rewrite attributed to the FOREIGN profile's own identity.
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.5[fast=false]', name: 'gpt-5.5' }],
+            currentModelId: 'gpt-5.5[fast=false]'
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        })
+
+        seedCursorModelsCache(
+            { success: true, availableModels: [], currentModelId: null },
+            { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/this/seed/own/.cursor' }
+        )
+        await new Promise((resolve) => setTimeout(resolve, 30))
+
+        expect(spawnMock).not.toHaveBeenCalled()
+    })
+
+    test('spawns the seed\'s own SKU-enrichment probe under its own capture profile when its own write does not survive', async () => {
+        // seedCursorModelsCache's own write is best-effort: an unusable
+        // response (here, a malformed cliModelSkus entry) makes
+        // writeSharedCursorModelsCache skip the write silently, leaving
+        // nothing on disk for this seed to read back -- sourceEnvelope ends
+        // up null even though capture (this call's own correctly-resolved
+        // identity) is still available. applyInMemoryCache's enrichment
+        // branch used to fall straight to expectedIdentity = null whenever
+        // sourceEnvelope was null, dropping capture and falling through to
+        // ambient profile resolution for its OWN SKU-enrichment probe -- the
+        // same symptom as the live-path bug this round's other fix closes.
+        const fake = installFakeCursorAgent()
+        try {
+            spawnMock.mockImplementation(() => ({
+                stdout: {
+                    on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                        if (event === 'data') {
+                            handler(Buffer.from('composer-2.5 - Composer 2.5\n'));
+                        }
+                    })
+                },
+                stderr: { on: vi.fn() },
+                on: vi.fn((event: string, handler: (code: number) => void) => {
+                    if (event === 'exit') {
+                        setTimeout(() => handler(0), 0);
+                    }
+                }),
+                kill: vi.fn()
+            }))
+
+            const seedCapture = {
+                capturedAt: Date.now(),
+                cursorExecutable: getResolvedCursorExecutableIdentity(),
+                cursorProfile: '/distinct/seed/own/.cursor',
+                cursorSelector: null
+            }
+            expect(readSharedCursorModelsCache()).toBeNull()
+
+            seedCursorModelsCache(
+                {
+                    success: true,
+                    availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                    currentModelId: 'composer-2.5[fast=false]',
+                    // Empty modelId fails hasUsableModelId -> isUsableModelsResponse
+                    // is false for the WHOLE response -> writeSharedCursorModelsCache
+                    // skips the write, but wires.length is still > 0 from
+                    // availableModels above, so enrichment still probes.
+                    cliModelSkus: [{ modelId: '', name: 'unusable' }]
+                },
+                seedCapture
+            )
+
+            // Confirms the write genuinely did not survive -- sourceEnvelope
+            // is null for the reason this test claims, not some other path.
+            // Checked synchronously, before enrichment's own (later, valid)
+            // write can land and mask the seed's own failed write.
+            expect(readSharedCursorModelsCache()).toBeNull()
+
+            await new Promise((resolve) => setTimeout(resolve, 30))
+
+            expect(spawnMock).toHaveBeenCalled()
+            const spawnEnv = spawnMock.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv | undefined
+            expect(spawnEnv?.CURSOR_CONFIG_DIR).toBe('/distinct/seed/own/.cursor')
+        } finally {
+            fake.restore()
+        }
+    })
+
     test('prefers live ACP snapshot over cache while ACP transport is active', async () => {
         vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
         seedCursorModelsCache({
@@ -499,5 +1665,917 @@ describe('listCursorModels', () => {
         const result = await listCursorModels()
 
         expect(result.currentModelId).toBe('composer-2.5-fast')
+    })
+
+    test('does not let an older seed republish overwrite a newer catalog', async () => {
+        const fake = installFakeCursorAgent()
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }))
+        try {
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                    { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                ],
+                currentModelId: 'gpt-5.6[fast=false]'
+            })
+            _setCursorCatalogCaptureCapturedAtForTests(Date.now() - 60_000)
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            })
+            await vi.waitFor(() => {
+                expect(spawnMock).toHaveBeenCalled()
+            })
+            await new Promise((resolve) => setTimeout(resolve, 30))
+
+            expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+                'composer-2.5[fast=false]',
+                'gpt-5.6[fast=false]'
+            ])
+        } finally {
+            fake.restore()
+        }
+    })
+
+    test('does not let an older seed restore the previous current model', async () => {
+        const fake = installFakeCursorAgent()
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'));
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0);
+                }
+            }),
+            kill: vi.fn()
+        }))
+        try {
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                    { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                ],
+                currentModelId: 'gpt-5.6[fast=false]'
+            })
+            _setCursorCatalogCaptureCapturedAtForTests(Date.now() - 60_000)
+            seedCursorModelsCache({
+                success: true,
+                availableModels: [
+                    { modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' },
+                    { modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }
+                ],
+                currentModelId: 'composer-2.5[fast=false]'
+            })
+            await vi.waitFor(() => {
+                expect(spawnMock).toHaveBeenCalled()
+            })
+            await new Promise((resolve) => setTimeout(resolve, 30))
+
+            expect(readSharedCursorModelsCache()?.currentModelId).toBe('gpt-5.6[fast=false]')
+        } finally {
+            fake.restore()
+        }
+    })
+
+    test('does not stamp a replacement capture onto a leftover ACP snapshot', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        const original = readSharedCursorModelsCacheEnvelope()?.cursorExecutable
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cursorExecutable: original,
+            capturedAt: Date.now()
+        })
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        captureCursorCatalogOriginIdentity()
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: false,
+            error: 'replacement still initializing'
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: { on: vi.fn() },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(1), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(original)
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+    })
+
+    test('does not restamp a leftover snapshot while ACP is still marked active', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        const original = readSharedCursorModelsCacheEnvelope()?.cursorExecutable
+        setCursorAcpModelsSnapshot({
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]',
+            cursorExecutable: original,
+            capturedAt: Date.now()
+        })
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        captureCursorCatalogOriginIdentity()
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+
+        await listCursorModels()
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(original)
+        expect(readSharedCursorModelsCache()?.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+    })
+
+    test('does not enrich from a different profile\'s envelope while ACP transport is active', async () => {
+        // With no ACP snapshot set, listCursorModelsWhileAcpActive falls
+        // through to "session child writes the on-disk cache; prefer it
+        // over this process's in-memory entry" -- that fallback used to
+        // trust whatever envelope was on disk with no profile check at all.
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=true]'
+        }, {
+            capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+        })
+
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-acp-active-profile-a-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA
+
+            const result = await listCursorModels()
+
+            expect(result.currentModelId).not.toBe('gpt-5.6[fast=true]')
+            expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+        }
+    })
+
+    test('does not enrich from a same-profile envelope confirmed under a different HAPI_CURSOR_PATH selector while ACP transport is active', async () => {
+        // Same profile is also not sufficient here: an operator can
+        // explicitly point HAPI_CURSOR_PATH at a different install while
+        // sharing one profile.
+        vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-acp-active-selector-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA
+            const ownProfile = getCursorCatalogProfileDir()
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            }, {
+                capture: {
+                    capturedAt: Date.now(),
+                    cursorExecutable: null,
+                    cursorProfile: ownProfile,
+                    cursorSelector: '/opt/cursor-canary/agent'
+                }
+            })
+
+            const result = await listCursorModels()
+
+            expect(result.currentModelId).not.toBe('gpt-5.6[fast=true]')
+            expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+        }
+    })
+
+    test('serves a newer trusted disk catalog instead of stale in-memory rows', async () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'retired-family[fast=false]', name: 'retired-family' }],
+            currentModelId: 'retired-family[fast=false]'
+        })
+        await listCursorModels()
+
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+    })
+
+    test('serves a self-written envelope warm on the next request, via invokedCwd not ambient process.cwd()', async () => {
+        // Goes through the REAL write path (a genuine cold-discovery cycle),
+        // not a hand-stamped envelope -- snapshotLiveCatalogCapture used to
+        // resolve its own cursorProfile ambiently even when this cycle
+        // already had an invokedCwd-aware one, so a self-written envelope
+        // could never satisfy isEnvelopeTrusted's own invokedCwd-aware check
+        // whenever this process's invoked cwd differs from its own
+        // process.cwd() (a spawned runner child): the write stamped one
+        // profile, the trust check compared against another, permanently
+        // forcing cold re-discovery on every single request instead of ever
+        // serving the already-confirmed warm catalog.
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD
+        const previousCwd = process.cwd()
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-trust-ambient-'))
+        const invokedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-trust-invoked-'))
+        try {
+            mkdirSync(join(runnerCwd, 'cursor-home'), { recursive: true })
+            mkdirSync(join(invokedCwd, 'cursor-home'), { recursive: true })
+            process.chdir(runnerCwd)
+            process.env.HAPI_INVOKED_CWD = invokedCwd
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home'
+
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            })
+
+            const first = await listCursorModels()
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+            expect(first.availableModels?.map((row) => row.modelId)).toEqual([
+                'composer-2.5[fast=false]'
+            ])
+
+            // Simulates a fresh process picking up the same on-disk cache
+            // file: only the disk envelope + isEnvelopeTrusted can serve
+            // this request now, not a same-process warm in-memory hit.
+            _clearInMemoryCursorModelsCacheForTests()
+
+            const second = await listCursorModels()
+
+            // A trusted envelope is served directly; an untrusted one forces
+            // cold discovery, which always starts with another ACP probe.
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+            expect(second.availableModels?.map((row) => row.modelId)).toEqual([
+                'composer-2.5[fast=false]'
+            ])
+            expect(second.currentModelId).toBe('composer-2.5[fast=false]')
+        } finally {
+            process.chdir(previousCwd)
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd
+            rmSync(runnerCwd, { recursive: true, force: true })
+            rmSync(invokedCwd, { recursive: true, force: true })
+        }
+    })
+
+    test('reprobes when the shared catalog is readable but untrusted', async () => {
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true })
+        writeFileSync(join(testHapiHome, 'cache', 'cursor-models.json'), JSON.stringify({
+            version: 2,
+            capturedAt: Date.now(),
+            response: {
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            }
+        }))
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'gpt-5.6[fast=false]', name: 'gpt-5.6' }],
+            currentModelId: 'gpt-5.6[fast=false]'
+        })
+
+        const result = await listCursorModels()
+
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalled()
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual(['gpt-5.6[fast=false]'])
+    })
+
+    test('keeps an untrusted wire catalog when discovery only returns CLI slugs', async () => {
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true })
+        writeFileSync(join(testHapiHome, 'cache', 'cursor-models.json'), JSON.stringify({
+            version: 2,
+            capturedAt: Date.now(),
+            // This profile's OWN prior disk cache -- must match for the
+            // untrusted-fallback reads (no probe evidence of their own) to
+            // still serve it, now that those are profile-gated.
+            cursorProfile: getCursorCatalogProfileDir(),
+            response: {
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=false]'
+            }
+        }))
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: false,
+            error: 'no acp'
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5 - Composer 2.5 (current)\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(result.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toBeNull()
+    })
+
+    test('reuses a fresh catalog for the picker when the launcher payload is unverifiable', async () => {
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-'))
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+
+        const first = await listCursorModels()
+        expect(first.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+
+        const second = await listCursorModels()
+        expect(second.availableModels?.map((row) => row.modelId)).toEqual(['composer-2.5[fast=false]'])
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+    })
+
+    test('does not reuse a different profile\'s fresh disk envelope when the executable identity is unverifiable', async () => {
+        // getResolvedCursorExecutableIdentity() is ambient (ignores cwd), so
+        // it resolves to the SAME null value for every concurrent profile's
+        // request when the launcher cannot be fingerprinted -- the disk-
+        // envelope reuse branch this exercises had no profile check of its
+        // own, unlike the in-memory cache branch right above it (already
+        // profile-keyed via cacheByProfile). Without one, this profile's
+        // request would trust a DIFFERENT profile's fresh envelope just
+        // because the executable identity check could not discriminate.
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-cross-profile-'))
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-a-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            // A different profile's fresh envelope, written directly (no
+            // probe needed) -- simulates another HAPI process / CURSOR_CONFIG_DIR
+            // sharing this cache file.
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            }, {
+                capture: { capturedAt: Date.now(), cursorExecutable: null, cursorProfile: '/some/other/profile/.cursor' }
+            })
+
+            process.env.CURSOR_CONFIG_DIR = profileA
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [],
+                currentModelId: null
+            })
+
+            const result = await listCursorModels()
+
+            expect(result.currentModelId).not.toBe('gpt-5.6[fast=true]')
+            expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+        }
+    })
+
+    test('does not reuse a disk envelope confirmed under a different HAPI_CURSOR_PATH selector when the executable identity is unverifiable', async () => {
+        // Same profile is also not sufficient for the unverifiable-identity
+        // fast path: an operator can explicitly point HAPI_CURSOR_PATH at a
+        // different (also unfingerprintable) install while sharing one
+        // profile -- the selector has to match too, or this profile's
+        // request would trust a disk envelope confirmed under the OTHER
+        // selected executable.
+        fakeAgent?.restore()
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-unverifiable-selector-'))
+        const windows = process.platform === 'win32'
+        let agentPath: string
+        if (windows) {
+            const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+                .split(';')
+                .map((entry) => entry.trim())
+                .find((entry) => entry.toLowerCase() === '.cmd')
+            agentPath = join(binDir, `agent${match ?? '.cmd'}`)
+            writeFileSync(agentPath, '@echo off\r\nexit /b 0\r\n')
+        } else {
+            const shim = join(binDir, 'agent.cmd')
+            writeFileSync(shim, '@echo off\r\nexit /b 0\r\n')
+            chmodSync(shim, 0o755)
+            agentPath = join(binDir, 'agent')
+            symlinkSync(shim, agentPath)
+        }
+        const previousPath = process.env.PATH
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`
+        fakeAgent = {
+            path: agentPath,
+            restore: () => {
+                if (previousPath === undefined) delete process.env.PATH
+                else process.env.PATH = previousPath
+                rmSync(binDir, { recursive: true, force: true })
+            }
+        }
+        expect(getResolvedCursorExecutableIdentity()).toBeNull()
+
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-selector-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            process.env.CURSOR_CONFIG_DIR = profileA
+            const ownProfile = getCursorCatalogProfileDir()
+            // Confirmed under a DIFFERENT selected override, same profile,
+            // both unverifiable.
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            }, {
+                capture: {
+                    capturedAt: Date.now(),
+                    cursorExecutable: null,
+                    cursorProfile: ownProfile,
+                    cursorSelector: '/opt/cursor-canary/agent'
+                }
+            })
+
+            // No HAPI_CURSOR_PATH configured for THIS read -- currentCursorSelector() is null.
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [],
+                currentModelId: null
+            })
+
+            const result = await listCursorModels()
+
+            expect(result.currentModelId).not.toBe('gpt-5.6[fast=true]')
+            expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+        }
+    })
+
+    test('does not serve a disk envelope confirmed under a different HAPI_CURSOR_PATH selector as the CLI-probe success fallback', async () => {
+        // The test above exercises the catch-block selector check (the
+        // executable is unverifiable there, so runCursorModelProbe rejects
+        // before it can even spawn). This one needs a RESOLVABLE executable
+        // so the CLI probe actually succeeds and reaches the separate
+        // "success fallback" selector check a few lines earlier in the same
+        // function -- a distinct site with its own gap.
+        const ownProfile = getCursorCatalogProfileDir()
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'sentinel-canary-model', name: 'Sentinel Canary' }],
+            currentModelId: 'sentinel-canary-model'
+        }, {
+            capture: {
+                capturedAt: Date.now(),
+                cursorExecutable: null,
+                cursorProfile: ownProfile,
+                cursorSelector: '/opt/cursor-canary/agent'
+            }
+        })
+
+        // No HAPI_CURSOR_PATH configured for THIS read -- currentCursorSelector() is null.
+        acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({ success: false, error: 'no wires' })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5 - Composer 2.5\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    setTimeout(() => handler(0), 0)
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const result = await listCursorModels()
+
+        expect(result).toEqual({ success: true, availableModels: [], currentModelId: null })
+        expect(result.availableModels?.map((row) => row.modelId) ?? []).not.toContain('sentinel-canary-model')
+    })
+
+    test('keeps probe rows bound to the executable captured before overlapping discovery', async () => {
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        let releaseProbe: ((value: {
+            success: true;
+            availableModels: Array<{ modelId: string; name: string }>;
+            currentModelId: string;
+        }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+            releaseProbe = resolve
+        }))
+
+        let releaseListModels: (() => void) | undefined
+        const listModelsHeld = new Promise<void>((resolve) => {
+            releaseListModels = resolve
+        })
+        spawnMock.mockImplementation(() => ({
+            stdout: {
+                on: vi.fn((event: string, handler: (chunk: Buffer) => void) => {
+                    if (event === 'data') {
+                        handler(Buffer.from('composer-2.5-fast - Composer 2.5 Fast\n'))
+                    }
+                })
+            },
+            stderr: { on: vi.fn() },
+            on: vi.fn((event: string, handler: (code: number) => void) => {
+                if (event === 'exit') {
+                    void listModelsHeld.then(() => handler(0))
+                }
+            }),
+            kill: vi.fn()
+        }))
+
+        const first = listCursorModels()
+        await vi.waitFor(() => {
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        })
+        releaseProbe?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        await vi.waitFor(() => {
+            expect(spawnMock).toHaveBeenCalled()
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        const second = listCursorModels()
+        // Publication is still in flight. A second picker request must join it
+        // instead of recapturing the upgraded executable for the first rows.
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        releaseListModels?.()
+        await Promise.all([first, second])
+
+        const envelope = readSharedCursorModelsCacheEnvelope()
+        expect(envelope?.response.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(envelope?.cursorExecutable).toEqual(origin)
+        expect(envelope?.cursorExecutable).not.toEqual(upgraded)
+    })
+
+    test('keeps picker probe rows bound to the executable that produced them after a handoff recapture', async () => {
+        const origin = getResolvedCursorExecutableIdentity()
+        expect(origin).not.toBeNull()
+
+        let releaseProbe: ((value: {
+            success: true;
+            availableModels: Array<{ modelId: string; name: string }>;
+            currentModelId: string;
+        }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+            releaseProbe = resolve
+        }))
+
+        const listing = listCursorModels()
+        await vi.waitFor(() => {
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+        })
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-upgraded' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        // Local-to-remote handoff recaptures the process-wide origin while the
+        // picker probe is still in flight.
+        captureCursorCatalogOriginIdentity()
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        releaseProbe?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        await listing
+
+        const envelope = readSharedCursorModelsCacheEnvelope()
+        expect(envelope?.response.availableModels?.map((row) => row.modelId)).toEqual([
+            'composer-2.5[fast=false]'
+        ])
+        expect(envelope?.cursorExecutable).toEqual(origin)
+        expect(envelope?.cursorExecutable).not.toEqual(upgraded)
+    })
+
+    test('does not restamp seeded ACP rows after a later recapture', () => {
+        writeSharedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        })
+        const origin = readSharedCursorModelsCacheEnvelope()?.cursorExecutable
+        expect(origin).toBeTruthy()
+        captureCursorCatalogOriginIdentity()
+        const capture = snapshotLiveCatalogCapture()
+
+        writeFileSync(
+            cursorAgentIdentityPath(fakeAgent!.path),
+            process.platform === 'win32' ? 'v2-seed' : '#!/bin/sh\nexit 0\n# upgraded\n'
+        )
+        if (process.platform !== 'win32') {
+            chmodSync(fakeAgent!.path, 0o755)
+        }
+        captureCursorCatalogOriginIdentity()
+        const upgraded = getResolvedCursorExecutableIdentity()
+        expect(upgraded).not.toEqual(origin)
+
+        seedCursorModelsCache({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=false]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=false]'
+        }, capture)
+
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).toEqual(origin)
+        expect(readSharedCursorModelsCacheEnvelope()?.cursorExecutable).not.toEqual(upgraded)
+    })
+
+    test('still dedupes concurrent requests for the SAME Cursor profile to one probe', async () => {
+        // Positive control for the next test: without this, a change that
+        // disabled in-flight dedup entirely would still pass "different
+        // profiles don't share a result" trivially.
+        let release: ((value: { success: true; availableModels: Array<{ modelId: string; name: string }>; currentModelId: string }) => void) | undefined
+        acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+            release = resolve
+        }))
+
+        const first = listCursorModels()
+        const second = listCursorModels()
+
+        expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(1)
+
+        release?.({
+            success: true,
+            availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+            currentModelId: 'composer-2.5[fast=true]'
+        })
+        const [firstResult, secondResult] = await Promise.all([first, second])
+        expect(firstResult.currentModelId).toBe('composer-2.5[fast=true]')
+        expect(secondResult.currentModelId).toBe('composer-2.5[fast=true]')
+    })
+
+    test('does not let a concurrent request for a different Cursor profile join this one\'s in-flight discovery', async () => {
+        // The module-level in-flight promise used to be a single shared
+        // slot with no profile check at all: ANY concurrent caller joined
+        // whichever cycle was already running, regardless of its own
+        // invoking cwd / CURSOR_CONFIG_DIR. listCursorModels is the picker
+        // RPC's entry point, reachable by any session concurrently, so two
+        // different profiles racing with no warm cache yet is ordinary, not
+        // an edge case.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-a-'))
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-profile-b-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            const releases: Array<(value: { success: true; availableModels: Array<{ modelId: string; name: string }>; currentModelId: string }) => void> = []
+            acpProbeMock.runCursorAcpModelProbe.mockImplementation(() => new Promise((resolve) => {
+                releases.push(resolve)
+            }))
+
+            process.env.CURSOR_CONFIG_DIR = profileA
+            const forProfileA = listCursorModels()
+
+            process.env.CURSOR_CONFIG_DIR = profileB
+            const forProfileB = listCursorModels()
+
+            // Two separate cycles, not one shared in-flight promise.
+            expect(acpProbeMock.runCursorAcpModelProbe).toHaveBeenCalledTimes(2)
+
+            releases[0]?.({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]'
+            })
+            releases[1]?.({
+                success: true,
+                availableModels: [{ modelId: 'gpt-5.6[fast=true]', name: 'gpt-5.6' }],
+                currentModelId: 'gpt-5.6[fast=true]'
+            })
+            const [resultA, resultB] = await Promise.all([forProfileA, forProfileB])
+            expect(resultA.currentModelId).toBe('composer-2.5[fast=true]')
+            expect(resultB.currentModelId).toBe('gpt-5.6[fast=true]')
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+            rmSync(profileB, { recursive: true, force: true })
+        }
+    })
+
+    test('does not leak one profile\'s warm in-memory catalog into a concurrent different-profile request', async () => {
+        // The in-memory `cache` used by the ACP-active fallback branch (no
+        // ACP snapshot, no disk envelope) used to be a single global object,
+        // same class of bug as inflightByProfile above but for the warm READ
+        // path instead of the cold-discovery dedup. A profile with no catalog
+        // of its own would otherwise read back whatever profile's response
+        // happened to be sitting in that shared slot.
+        const profileA = mkdtempSync(join(tmpdir(), 'hapi-cursor-cache-profile-a-'))
+        const profileB = mkdtempSync(join(tmpdir(), 'hapi-cursor-cache-profile-b-'))
+        const previousConfigDir = process.env.CURSOR_CONFIG_DIR
+        try {
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]'
+            })
+
+            process.env.CURSOR_CONFIG_DIR = profileA
+            const resultA = await listCursorModels()
+            expect(resultA.currentModelId).toBe('composer-2.5[fast=true]')
+
+            // Disk envelope gone (a fresh machine, or simply never written
+            // for profile B) -- but profile A's in-memory entry is still
+            // warm from the call above. isAgentAcpTransportActive simulates
+            // the ACP-active branch, which falls through to the bare
+            // in-memory cache when neither an ACP snapshot nor a disk
+            // envelope is available.
+            _resetSharedCursorModelsCacheForTests()
+            vi.mocked(isAgentAcpTransportActive).mockReturnValue(true)
+            process.env.CURSOR_CONFIG_DIR = profileB
+
+            const resultB = await listCursorModels()
+            expect(resultB.availableModels ?? []).toEqual([])
+            expect(resultB.currentModelId ?? null).toBeNull()
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR
+            else process.env.CURSOR_CONFIG_DIR = previousConfigDir
+            rmSync(profileA, { recursive: true, force: true })
+            rmSync(profileB, { recursive: true, force: true })
+        }
+    })
+})
+
+describe('listCursorModels without a Cursor install', () => {
+    test('refuses to spawn a bare agent command when resolution fails', async () => {
+        const previousPath = process.env.PATH
+        try {
+            process.env.PATH = (previousPath ?? '')
+                .split(delimiter)
+                .filter((dir) => dir.length > 0
+                    && !existsSync(join(dir, 'agent'))
+                    && !existsSync(join(dir, 'agent.cmd'))
+                    && !existsSync(join(dir, 'agent.exe')))
+                .join(delimiter)
+            acpProbeMock.runCursorAcpModelProbe.mockResolvedValue({
+                success: false,
+                error: 'no wires'
+            })
+
+            const result = await listCursorModels()
+
+            expect(spawnMock).not.toHaveBeenCalled()
+            expect(result.success).toBe(false)
+            expect(result.error).toContain('Cursor CLI executable could not be resolved')
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH
+            else process.env.PATH = previousPath
+        }
     })
 })

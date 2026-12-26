@@ -2,17 +2,15 @@ import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { cursorSpawnModelId } from '@hapi/protocol';
 import { AcpSdkBackend } from '@/agent/backends/acp';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
-
-function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-    const result: Record<string, string> = {};
-    for (const [key, value] of Object.entries(env)) {
-        if (value !== undefined) {
-            result[key] = value;
-        }
-    }
-    return result;
-}
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorPathOverride,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
+import { getCursorCatalogProfileDir } from '@/modules/common/cursorModelsSharedCache';
 
 export type CursorAcpBackendOptions = {
     cwd: string;
@@ -74,12 +72,49 @@ export function resolveCursorNativeWorktreePath(repoPath: string, worktreeName: 
     return join(homedir(), '.cursor', 'worktrees', basename(repoPath), name);
 }
 
+/**
+ * Native Cursor `--worktree` reads the process cwd as the repository.
+ * Keep the session workspace as spawn cwd on every platform; helper lookup
+ * is closed separately (PATH rewrite on Unix, cwd search disable on Windows).
+ */
+export function cursorAcpSpawnCwd(
+    _command: string,
+    workspace: string,
+    _platform: NodeJS.Platform = process.platform,
+): string {
+    return workspace;
+}
+
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
+    // Resolve before the child cwd becomes the workspace. A missing binary
+    // must fail here: a sentinel path can still be spawned if that file exists.
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        const override = getCursorPathOverride();
+        throw new Error(override.kind === 'relative'
+            ? 'HAPI_CURSOR_PATH must be an absolute path'
+            : 'Cursor Agent CLI could not be resolved');
+    }
+    const trustedCwd = getCursorResolveCwd();
+    const env = absolutizeEnvPath(filterEnv(process.env), trustedCwd);
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('cursor'),
+        command,
         args: buildCursorAcpArgs(opts),
-        env: filterEnv(process.env),
+        env: cursorSpawnEnv(command, {
+            ...env,
+            // Cursor reads CURSOR_CONFIG_DIR, not the HAPI alias. Every call
+            // site does captureCursorCatalogOriginIdentity({ cwd: opts.cwd })
+            // (session.path) immediately before constructing this backend --
+            // that resolves profile via getCursorCatalogProfileDir({ cwd })
+            // directly, so the backend must match it exactly here, not this
+            // process's own getInvokedCwd() (a DIFFERENT session's basis
+            // when opts.cwd belongs to a remote session). Using
+            // getInvokedCwd() would connect under one profile while the
+            // launcher's own origin capture believes it is a different one.
+            CURSOR_CONFIG_DIR: getCursorCatalogProfileDir({ cwd: opts.cwd }),
+        }),
         flavor: 'cursor',
+        spawnCwd: cursorAcpSpawnCwd(command, opts.cwd),
     });
 }
 

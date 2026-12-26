@@ -9,7 +9,7 @@ import {
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { resolveDshAcpCommand } from '@/dsh/utils/dshBackend'
-import { getAgentLaunchCommand, resolveExecutable } from './agentLaunchCommand'
+import { getAgentLaunchCommand, getCursorPathOverride, resolveCursorLaunchCommand, resolveExecutable } from './agentLaunchCommand'
 
 type LaunchEnvironment = Record<string, string | undefined>
 type LaunchContext = 'runner' | 'terminal'
@@ -35,6 +35,14 @@ function resolveLaunchSpec(agent: AgentFlavor, env: LaunchEnvironment, context: 
     if (agent === 'dsh') {
         return resolveDshAcpCommand(env)
     }
+    if (agent === 'cursor') {
+        const override = getCursorPathOverride(env)
+        if (override.kind === 'relative') {
+            throw new Error('HAPI_CURSOR_PATH must be an absolute path')
+        }
+        const resolved = resolveCursorLaunchCommand(env)
+        return { command: resolved ?? getAgentLaunchCommand(agent, env), args: [] }
+    }
     return { command: getAgentLaunchCommand(agent, env), args: [] }
 }
 
@@ -53,6 +61,7 @@ function hasResolvableCommand(spec: AgentLaunchSpec, env: LaunchEnvironment): bo
     const executable = resolveExecutable(spec.command, {
         pathValue: env.PATH,
         pathExt: env.PATHEXT,
+        env,
     })
     if (!executable) return false
 
@@ -99,7 +108,10 @@ export function getAgentAvailability(
     return {
         agent,
         available: false,
-        reason: context === 'runner' && agent === 'codex' && Boolean(env.HAPI_CODEX_APP_SERVER_BIN)
+        reason: (
+            (context === 'runner' && agent === 'codex' && Boolean(env.HAPI_CODEX_APP_SERVER_BIN))
+            || (agent === 'cursor' && getCursorPathOverride(env).kind !== 'unset')
+        )
             ? 'invalid_configuration'
             : 'not_found',
     }

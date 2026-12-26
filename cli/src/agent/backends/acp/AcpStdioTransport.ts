@@ -1,4 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import spawn from 'cross-spawn';
+import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import { basename } from 'node:path';
 import {
     acquireAgentCliSpawnLease,
     releaseAgentCliSpawnLeaseFromAcpRegisterSync
@@ -65,13 +67,20 @@ export type AcpStderrError = {
     raw: string;
 };
 
+/** Cursor ACP may be launched as `agent` or as the resolved absolute binary. */
+export function isCursorAgentCliCommand(command: string): boolean {
+    const base = basename(command).toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/i, '');
+    return base === 'agent' || base === 'cursor-agent';
+}
+
 /** @internal Exported for regression tests. */
 export function buildAcpStdioSpawnOptions(env?: Record<string, string>, cwd?: string): SpawnOptions {
     return {
         env,
         cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
+        // cross-spawn quotes Windows .cmd paths; shell:true splits on spaces.
+        shell: false,
         windowsHide: process.platform === 'win32'
     };
 }
@@ -116,8 +125,10 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        flavor?: string;
     }): Promise<AcpStdioTransport> {
-        const shouldGuardAgentCli = options.command === 'agent';
+        const shouldGuardAgentCli = options.flavor === 'cursor'
+            || isCursorAgentCliCommand(options.command);
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {

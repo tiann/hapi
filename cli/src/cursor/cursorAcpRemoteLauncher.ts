@@ -39,7 +39,13 @@ import { CURSOR_AUTO_MODEL_ID, cursorSpawnModelId, isCursorAutoModelId } from '@
 import { CURSOR_PLAN_CONTINUE } from './utils/cursorPlanContinue';
 import { cursorPassThroughStatusMessage, isCursorSlashCommand, parseCursorSpecialCommand } from './cursorSpecialCommands';
 import { buildCursorModelsSeedPayload, seedCursorModelsCache } from '@/modules/common/cursorModels';
-import { readSharedCursorModelsCache } from '@/modules/common/cursorModelsSharedCache';
+import {
+    captureCursorCatalogOriginIdentity,
+    cursorExecutableIdentityEqual,
+    readSharedCursorModelsCacheEnvelope,
+    snapshotLiveCatalogCapture,
+    type CursorCatalogCapture
+} from '@/modules/common/cursorModelsSharedCache';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
 import type { AcpStderrError } from '@/agent/backends/acp/AcpStdioTransport';
 import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
@@ -106,6 +112,8 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly titleSync: ReturnType<typeof createAcpSessionTitleSync>;
     private readonly exhaustedRetrySteerWaitTimeoutMs: number;
     private backend: ReturnType<typeof createCursorAcpBackend> | null = null;
+    /** Identity captured for the backend that is about to produce catalog rows. */
+    private launchedCatalogCapture: CursorCatalogCapture | null = null;
     private shutdownRequested = false;
     private replacementBackend: AcpSdkBackend | null = null;
     private readonly backendDisconnects = new WeakMap<AcpSdkBackend, Promise<void>>();
@@ -319,6 +327,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(`[MODEL:${spawnModel}]`, 'system');
             }
 
+            // cwd: session.path keeps this in agreement with the
+            // capture line above -- covered directly by the
+            // 'launchedCatalogCapture is session.path-aware' spy test in
+            // cursorAcpRemoteLauncher.test.ts (this call site specifically).
+            captureCursorCatalogOriginIdentity({ cwd: session.path });
+            this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
             backend = createCursorAcpBackend({
                 cwd: session.path,
                 model: spawnModel,
@@ -434,6 +448,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
+                        // Mechanical mirror of the initial-connect site
+                        // above (same cwd argument on both calls); proven
+                        // there via a spy test, not re-asserted per call site.
+                        captureCursorCatalogOriginIdentity({ cwd: session.path });
+                        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -492,6 +511,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                         this.messageBuffer.addMessage(`[MODEL:${remapped}]`, 'system');
                         await this.disconnectBackend(backend);
                         if (this.shouldExit) return;
+                        // Mechanical mirror of the initial-connect site
+                        // above (same cwd argument on both calls); proven
+                        // there via a spy test, not re-asserted per call site.
+                        captureCursorCatalogOriginIdentity({ cwd: session.path });
+                        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
                         backend = createCursorAcpBackend({
                             cwd: session.path,
                             model: spawnModel,
@@ -553,7 +577,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
 
         session.client.emitSessionReady();
 
-        syncCursorModelsFromAcp(backend, acpSessionId);
+        syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
 
         const initialMetadata = backend.getSessionModelsMetadata(acpSessionId);
         this.currentBackendModel = initialMetadata?.currentModelId ?? session.model ?? null;
@@ -1465,6 +1489,12 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.backendDisconnects.set(backend, disconnect);
         }
         await disconnect;
+        // The previous backend's rows must not outlive it. A replacement
+        // recaptures executable identity before it connects; publishing the
+        // leftover snapshot then would stamp old models with the new binary.
+        if (backend === this.backend || this.backend === null) {
+            setCursorAcpModelsSnapshot(null);
+        }
     }
 
     protected async cleanup(): Promise<void> {
@@ -2391,7 +2421,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             const liveBackend = this.backend;
             const liveSessionId = this.acpSessionId;
             if (liveBackend && liveSessionId) {
-                syncCursorModelsFromAcp(liveBackend, liveSessionId);
+                syncCursorModelsFromAcp(liveBackend, liveSessionId, this.launchedCatalogCapture);
             }
             return CURSOR_AUTO_MODEL_ID;
         }
@@ -2425,7 +2455,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 previousSetModel(previousModel);
                 this.session.pushKeepAlive();
             }
-            syncCursorModelsFromAcp(backend, acpSessionId);
+            syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
 
             if (options.throwOnFailure) {
                 throw new Error(message);
@@ -2445,7 +2475,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
             this.pushModelStatusLine(sessionWire);
         }
         this.session.pushKeepAlive();
-        syncCursorModelsFromAcp(backend, acpSessionId);
+        syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
         return sessionWire;
     }
 
@@ -2548,6 +2578,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         resumeSessionId: string;
     }): Promise<void> {
         const session = this.session;
+        // Mechanical mirror of the initial-connect site in connectBackend
+        // (same cwd argument on both calls); proven there via a spy test,
+        // not re-asserted per call site.
+        captureCursorCatalogOriginIdentity({ cwd: session.path });
+        this.launchedCatalogCapture = snapshotLiveCatalogCapture({ cwd: session.path });
         const backend = createCursorAcpBackend({
             cwd: session.path,
             model: args.spawnModel,
@@ -2655,7 +2690,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         // backend was null during relaunch still take effect (slash if needed).
         const modeAfterLoad = session.getPermissionMode() as PermissionMode;
         await applyCursorAcpMode(backend, acpSessionId, modeAfterLoad);
-        syncCursorModelsFromAcp(backend, acpSessionId);
+        syncCursorModelsFromAcp(backend, acpSessionId, this.launchedCatalogCapture);
         this.applyDisplayMode(modeAfterLoad);
         this.maybeQueueAutoReviewSlash(modeAfterLoad);
     }
@@ -3009,16 +3044,51 @@ function formatAcpLoadError(error: unknown): Record<string, unknown> {
     return { message: String(error) };
 }
 
-function syncCursorModelsFromAcp(backend: AcpSdkBackend, acpSessionId: string): void {
+function syncCursorModelsFromAcp(
+    backend: AcpSdkBackend,
+    acpSessionId: string,
+    capture: CursorCatalogCapture | null
+): void {
     const snapshot = buildCursorModelsSnapshotFromAcp(backend, acpSessionId);
     if (!snapshot) {
         return;
     }
 
-    const payload = buildCursorModelsSeedPayload(snapshot, readSharedCursorModelsCache());
-    setCursorAcpModelsSnapshot(snapshot);
-    seedCursorModelsCache(payload);
+    const sharedEnvelope = readSharedCursorModelsCacheEnvelope();
+    // The shared cache can belong to a different Cursor install entirely (a
+    // profile switch, another HAPI process on this machine). Its persisted
+    // liveDiscoveredFamilyBases describe families confirmed for THAT
+    // install, not necessarily this session's -- only trust them when the
+    // envelope's own recorded identity matches this capture's.
+    const envelopeMatchesThisCapture = Boolean(
+        capture
+        && sharedEnvelope
+        && cursorExecutableIdentityEqual(
+            sharedEnvelope.cursorExecutable,
+            capture.cursorExecutable,
+            sharedEnvelope.cursorSelector,
+            capture.cursorSelector
+        )
+        && (sharedEnvelope.cursorProfile ?? null) === (capture.cursorProfile ?? null)
+    );
+    const liveDiscoveredFamilyBases = envelopeMatchesThisCapture
+        ? (sharedEnvelope?.liveDiscoveredFamilyBases ?? [])
+        : [];
+    // Same gate as liveDiscoveredFamilyBases above -- a foreign profile's
+    // confirmed cliModelSkus are not necessarily this session's, and could
+    // otherwise ride in under a family base this snapshot legitimately
+    // shares with that foreign profile's own install.
+    const seedShared = envelopeMatchesThisCapture ? (sharedEnvelope?.response ?? null) : null;
+    const payload = buildCursorModelsSeedPayload(snapshot, seedShared, liveDiscoveredFamilyBases);
+    setCursorAcpModelsSnapshot({
+        ...snapshot,
+        cursorExecutable: capture?.cursorExecutable ?? null,
+        capturedAt: capture?.capturedAt ?? Date.now()
+    });
+    seedCursorModelsCache(payload, capture ?? undefined, liveDiscoveredFamilyBases);
 }
+
+export const _syncCursorModelsFromAcpForTests = syncCursorModelsFromAcp;
 
 export async function cursorAcpRemoteLauncher(
     session: CursorSession,

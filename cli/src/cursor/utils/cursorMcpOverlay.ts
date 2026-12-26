@@ -20,11 +20,18 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve as resolvePath } from 'node:path';
+import { extname, join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
 import { resolveHapiHomeDir } from '@/configuration';
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 import { HAPI_MCP_OVERLAY_HOME_ENV, readProcessStartTime } from './cursorOverlayOwner';
 
 export { HAPI_MCP_OVERLAY_HOME_ENV };
@@ -143,20 +150,43 @@ export type EnableCursorMcp = (cwd: string, id: string, cursorDir: string) => En
 const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
+export function cursorMcpEnableCwd(
+    command: string,
+    workspace: string,
+    platform: NodeJS.Platform = process.platform,
+    trustedCwd: string = getCursorResolveCwd(),
+): string {
+    const ext = extname(command).toLowerCase();
+    if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
+        return trustedCwd;
+    }
+    return workspace;
+}
+
 /**
  * Enable against the exact install path — do not re-resolve/trim
  * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
  * would miss the mcp.json just written).
  */
 function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
-    return spawnSync('agent', ['mcp', 'enable', id], {
-        cwd,
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        return {
+            status: 1,
+            stderr: 'Cursor executable could not be resolved for MCP enable',
+        };
+    }
+    const enableCwd = cursorMcpEnableCwd(command, cwd);
+    const trustedCwd = getCursorResolveCwd();
+    const env = cursorSpawnEnv(command, absolutizeEnvPath(filterEnv({
+        ...process.env,
+        CURSOR_CONFIG_DIR: cursorDir,
+    }), trustedCwd));
+    return spawn.sync(command, ['mcp', 'enable', id], {
+        cwd: enableCwd,
         encoding: 'utf-8',
         timeout: 30_000,
-        env: {
-            ...process.env,
-            CURSOR_CONFIG_DIR: cursorDir,
-        },
+        env,
     });
 }
 

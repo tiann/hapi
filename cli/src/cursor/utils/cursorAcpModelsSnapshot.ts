@@ -6,6 +6,8 @@ export type CursorModelsSnapshot = {
     currentModelId: string | null;
     /** ACP advertised the parameterized picker (bare bases + fast/thought_level options). */
     parameterized?: boolean;
+    cursorExecutable?: import('@/modules/common/cursorModelsSharedCache').CursorExecutableIdentity | null;
+    capturedAt?: number;
 };
 
 type CursorAcpModelSnapshotBackend = Pick<AcpSdkBackend, 'getSessionModelsMetadata' | 'getConfigOptionByCategory'>

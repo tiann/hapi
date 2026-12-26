@@ -1,21 +1,309 @@
 import { describe, expect, it } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir, homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { cursorSpawnEnv } from '@/agent/agentLaunchCommand';
 import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
+    cursorAcpSpawnCwd,
     CURSOR_ACP_REQUIRED_MESSAGE,
     resolveCursorNativeWorktreePath
 } from './cursorAcpBackend';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+
+function cursorAgentFixtureName(): string {
+    if (process.platform !== 'win32') {
+        return 'agent';
+    }
+    const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .map((entry) => entry.trim())
+        .find((entry) => entry.toLowerCase() === '.cmd');
+    return `agent${match ?? '.cmd'}`;
+}
+
+function withFakeCursorAgent<T>(run: (agentPath: string) => T): T {
+    const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-acp-agent-'));
+    const previousPath = process.env.PATH;
+    const previousOverride = process.env.HAPI_CURSOR_PATH;
+    const windows = process.platform === 'win32';
+    const agentPath = join(binDir, cursorAgentFixtureName());
+    try {
+        writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+        if (!windows) {
+            chmodSync(agentPath, 0o755);
+        }
+        delete process.env.HAPI_CURSOR_PATH;
+        process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+        return run(agentPath);
+    } finally {
+        if (previousPath === undefined) delete process.env.PATH;
+        else process.env.PATH = previousPath;
+        if (previousOverride === undefined) delete process.env.HAPI_CURSOR_PATH;
+        else process.env.HAPI_CURSOR_PATH = previousOverride;
+        rmSync(binDir, { recursive: true, force: true });
+    }
+}
 
 describe('createCursorAcpBackend', () => {
     it('uses agent acp command, not stream-json flags', () => {
-        const backend = createCursorAcpBackend({ cwd: '/tmp' });
-        const internal = backend as unknown as { transport: null; options?: unknown };
-        // Backend stores args on the transport after initialize; inspect via build helper.
-        expect(buildCursorAcpArgs({})).toEqual(['acp']);
-        expect(CURSOR_ACP_REQUIRED_MESSAGE).toContain('agent help acp');
-        expect(internal).toBeTruthy();
+        withFakeCursorAgent(() => {
+            const backend = createCursorAcpBackend({ cwd: '/tmp' });
+            const internal = backend as unknown as { transport: null; options?: unknown };
+            // Backend stores args on the transport after initialize; inspect via build helper.
+            expect(buildCursorAcpArgs({})).toEqual(['acp']);
+            expect(CURSOR_ACP_REQUIRED_MESSAGE).toContain('agent help acp');
+            expect(internal).toBeTruthy();
+        });
+    });
+
+    it('spawns Cursor in the session workspace cwd', () => {
+        withFakeCursorAgent(() => {
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { spawnCwd?: string } };
+            // Source-mode HAPI runs with bun --cwd at the CLI project root. Cursor
+            // still inherits the session workspace for project files; the binary
+            // itself is resolved from the trusted launch cwd.
+            expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+        });
+    });
+
+    it('keeps the session workspace cwd for Windows batch launchers so native worktrees see the repository', () => {
+        expect(cursorAcpSpawnCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32')).toBe('/tmp/session-workspace');
+        expect(cursorAcpSpawnCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux')).toBe('/tmp/session-workspace');
+    });
+
+    it('rewrites relative PATH entries against the trusted resolve cwd before spawning Cursor', () => {
+        const trusted = mkdtempSync(join(tmpdir(), 'hapi-cursor-path-trusted-'));
+        const previousPath = process.env.PATH;
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        const previousOverride = process.env.HAPI_CURSOR_PATH;
+        const windows = process.platform === 'win32';
+        const agentPath = join(trusted, 'bin', cursorAgentFixtureName());
+        try {
+            mkdirSync(join(trusted, 'bin'), { recursive: true });
+            writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(agentPath, 0o755);
+            }
+            delete process.env.HAPI_CURSOR_PATH;
+            process.env.HAPI_CURSOR_RESOLVE_CWD = trusted;
+            process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { env?: Record<string, string>; spawnCwd?: string } };
+            expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+            expect(internal.options?.env?.PATH?.split(delimiter)[0]).toBe(join(trusted, 'bin'));
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            if (previousOverride === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousOverride;
+            rmSync(trusted, { recursive: true, force: true });
+        }
+    });
+
+    it('disables Windows cwd executable lookup for batch launchers without leaving the workspace', () => {
+        const backendEnv = {
+            PATH: 'C:\\Windows\\System32',
+        };
+        expect(cursorSpawnEnv('/opt/cursor/agent.cmd', backendEnv, 'win32')).toEqual({
+            PATH: 'C:\\Windows\\System32',
+            NoDefaultCurrentDirectoryInExePath: '1',
+        });
+        expect(cursorSpawnEnv('/opt/cursor/agent', backendEnv, 'linux')).toEqual(backendEnv);
+    });
+
+    it('launches the PATH-resolved Cursor binary instead of a bare agent command', () => {
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi-cursor-abs-agent-'));
+        const previousPath = process.env.PATH;
+        const windows = process.platform === 'win32';
+        const agentPath = join(binDir, cursorAgentFixtureName());
+        try {
+            writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(agentPath, 0o755);
+            }
+            process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { command?: string; spawnCwd?: string } };
+            expect(internal.options?.command).toBe(agentPath);
+            expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(binDir, { recursive: true, force: true });
+        }
+    });
+
+    it('resolves a relative PATH Cursor binary from the trusted launch cwd, not the workspace', () => {
+        const trusted = mkdtempSync(join(tmpdir(), 'hapi-cursor-trusted-cwd-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-workspace-cwd-'));
+        const previousPath = process.env.PATH;
+        const previousResolveCwd = process.env.HAPI_CURSOR_RESOLVE_CWD;
+        const windows = process.platform === 'win32';
+        const trustedAgent = join(trusted, 'bin', cursorAgentFixtureName());
+        const workspaceAgent = join(workspace, 'bin', cursorAgentFixtureName());
+        try {
+            mkdirSync(join(trusted, 'bin'), { recursive: true });
+            mkdirSync(join(workspace, 'bin'), { recursive: true });
+            writeFileSync(trustedAgent, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            writeFileSync(workspaceAgent, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(trustedAgent, 0o755);
+                chmodSync(workspaceAgent, 0o755);
+            }
+            process.env.PATH = `bin${delimiter}${previousPath ?? ''}`;
+            process.env.HAPI_CURSOR_RESOLVE_CWD = trusted;
+            const backend = createCursorAcpBackend({ cwd: workspace });
+            const internal = backend as unknown as { options?: { command?: string; spawnCwd?: string } };
+            expect(internal.options?.command).toBe(trustedAgent);
+            expect(internal.options?.spawnCwd).toBe(workspace);
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD;
+            else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd;
+            rmSync(trusted, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    it('does not construct a backend when trusted Cursor resolution fails', () => {
+        const previousPath = process.env.PATH;
+        const previousOverride = process.env.HAPI_CURSOR_PATH;
+        try {
+            process.env.PATH = '';
+            delete process.env.HAPI_CURSOR_PATH;
+            expect(() => createCursorAcpBackend({ cwd: '/tmp/session-workspace' })).toThrow(
+                /Cursor Agent CLI could not be resolved|HAPI_CURSOR_PATH must be an absolute path/
+            );
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            if (previousOverride === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousOverride;
+        }
+    });
+
+    it('does not construct a backend for a relative HAPI_CURSOR_PATH', () => {
+        const previousOverride = process.env.HAPI_CURSOR_PATH;
+        try {
+            process.env.HAPI_CURSOR_PATH = 'bin/agent';
+            expect(() => createCursorAcpBackend({ cwd: '/tmp/session-workspace' })).toThrow(
+                'HAPI_CURSOR_PATH must be an absolute path'
+            );
+        } finally {
+            if (previousOverride === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousOverride;
+        }
+    });
+
+    it('exports the resolved Cursor profile to the ACP child when only the HAPI alias is set', () => {
+        const custom = mkdtempSync(join(tmpdir(), 'hapi-cursor-alias-profile-'));
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousAlias = process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+        try {
+            delete process.env.CURSOR_CONFIG_DIR;
+            process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
+            withFakeCursorAgent(() => {
+                const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+                const internal = backend as unknown as { options?: { env?: Record<string, string> } };
+                expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(custom);
+            });
+        } finally {
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            if (previousAlias === undefined) delete process.env.HAPI_CURSOR_MCP_CONFIG_DIR;
+            else process.env.HAPI_CURSOR_MCP_CONFIG_DIR = previousAlias;
+            rmSync(custom, { recursive: true, force: true });
+        }
+    });
+
+    it('exports an absolute Cursor profile relative to the session workspace, not the runner process cwd', () => {
+        // captureCursorCatalogOriginIdentity({ cwd: session.path }) stamps
+        // origin via getCursorCatalogProfileDir({ cwd: session.path })
+        // directly, immediately before every createCursorAcpBackend call --
+        // this backend must resolve a relative CURSOR_CONFIG_DIR the same
+        // way (against opts.cwd), or the launcher's captured origin and the
+        // ACP child it actually connects would disagree on profile whenever
+        // this process's own cwd differs from the session workspace.
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousCwd = process.cwd();
+        const runnerCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-runner-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-workspace-'));
+        try {
+            mkdirSync(join(runnerCwd, 'cursor-home'), { recursive: true });
+            mkdirSync(join(workspace, 'cursor-home'), { recursive: true });
+            process.chdir(runnerCwd);
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            withFakeCursorAgent(() => {
+                const backend = createCursorAcpBackend({ cwd: workspace });
+                const internal = backend as unknown as { options?: { env?: Record<string, string> } };
+                expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(join(workspace, 'cursor-home'));
+            });
+        } finally {
+            process.chdir(previousCwd);
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            rmSync(runnerCwd, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    it('ignores HAPI_INVOKED_CWD when resolving a relative Cursor profile, using the session workspace instead', () => {
+        // HAPI_INVOKED_CWD governs THIS process's own request handling
+        // (listCursorModels' requestedProfile); it has no bearing on a
+        // backend being spawned for session.path, which can be a different
+        // session's workspace entirely. If this ever got resolved via
+        // getInvokedCwd() instead of opts.cwd, the launcher's own
+        // captureCursorCatalogOriginIdentity({ cwd: session.path }) would
+        // disagree with the profile this backend actually connects under.
+        const previousNative = process.env.CURSOR_CONFIG_DIR;
+        const previousInvokedCwd = process.env.HAPI_INVOKED_CWD;
+        const invokedCwd = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-invoked-'));
+        const workspace = mkdtempSync(join(tmpdir(), 'hapi-cursor-rel-profile-workspace-'));
+        try {
+            mkdirSync(join(invokedCwd, 'cursor-home'), { recursive: true });
+            mkdirSync(join(workspace, 'cursor-home'), { recursive: true });
+            process.env.HAPI_INVOKED_CWD = invokedCwd;
+            process.env.CURSOR_CONFIG_DIR = 'cursor-home';
+            withFakeCursorAgent(() => {
+                const backend = createCursorAcpBackend({ cwd: workspace });
+                const internal = backend as unknown as { options?: { env?: Record<string, string> } };
+                expect(internal.options?.env?.CURSOR_CONFIG_DIR).toBe(join(workspace, 'cursor-home'));
+            });
+        } finally {
+            if (previousNative === undefined) delete process.env.CURSOR_CONFIG_DIR;
+            else process.env.CURSOR_CONFIG_DIR = previousNative;
+            if (previousInvokedCwd === undefined) delete process.env.HAPI_INVOKED_CWD;
+            else process.env.HAPI_INVOKED_CWD = previousInvokedCwd;
+            rmSync(invokedCwd, { recursive: true, force: true });
+            rmSync(workspace, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps a spaced Cursor install path as a single launch command', () => {
+        const binDir = mkdtempSync(join(tmpdir(), 'hapi cursor spaced bin-'));
+        const previousPath = process.env.PATH;
+        const windows = process.platform === 'win32';
+        const agentPath = join(binDir, cursorAgentFixtureName());
+        try {
+            writeFileSync(agentPath, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n');
+            if (!windows) {
+                chmodSync(agentPath, 0o755);
+            }
+            process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+            const backend = createCursorAcpBackend({ cwd: '/tmp/session-workspace' });
+            const internal = backend as unknown as { options?: { command?: string } };
+            expect(internal.options?.command).toBe(agentPath);
+            expect(internal.options?.command).toContain(' ');
+        } finally {
+            if (previousPath === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPath;
+            rmSync(binDir, { recursive: true, force: true });
+        }
     });
 
     it('passes --model before acp when a concrete model is requested', () => {

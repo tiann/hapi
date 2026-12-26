@@ -44,6 +44,60 @@ vi.mock('@/utils/process', () => ({
     killProcessByChildProcess: vi.fn(async () => undefined)
 }));
 
+const spawnMock = vi.hoisted(() => vi.fn(() => {
+        spawnState.spawnCallOrder.push('spawn');
+        spawnState.exitHandlers = [];
+        spawnState.closeHandlers = [];
+        spawnState.stdoutDataHandlers = [];
+        spawnState.stdinErrorHandlers = [];
+        const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+        const proc = {
+            get pid() {
+                return spawnState.pid;
+            },
+            get exitCode() {
+                return spawnState.exitCode;
+            },
+            stdout: {
+                setEncoding: vi.fn(),
+                on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                    if (event === 'data') {
+                        spawnState.stdoutDataHandlers.push(handler as (chunk: string) => void);
+                    }
+                    handlers.set(`stdout:${event}`, [...(handlers.get(`stdout:${event}`) ?? []), handler]);
+                })
+            },
+            stderr: {
+                setEncoding: vi.fn(),
+                on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                    handlers.set(`stderr:${event}`, [...(handlers.get(`stderr:${event}`) ?? []), handler]);
+                })
+            },
+            stdin: {
+                on: vi.fn((event: string, handler: (error: Error) => void) => {
+                    if (event === 'error') spawnState.stdinErrorHandlers.push(handler);
+                }),
+                end: (...args: unknown[]) => spawnState.stdinEnd(...args),
+                write: (chunk: string) => spawnState.stdinWrite(chunk)
+            },
+            on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+                if (event === 'exit') {
+                    spawnState.exitHandlers.push(handler as (code: number | null, signal: NodeJS.Signals | null) => void);
+                }
+                if (event === 'close') {
+                    spawnState.closeHandlers.push(handler as (code: number | null, signal: NodeJS.Signals | null) => void);
+                }
+                handlers.set(`proc:${event}`, [...(handlers.get(`proc:${event}`) ?? []), handler]);
+            }),
+            kill: (...args: unknown[]) => spawnState.kill(...args)
+        };
+        return proc;
+    }));
+
+vi.mock('cross-spawn', () => ({
+    default: spawnMock
+}));
+
 vi.mock('node:child_process', () => ({
     spawn: vi.fn(() => {
         spawnState.spawnCallOrder.push('spawn');
@@ -178,6 +232,29 @@ describe('AcpStdioTransport agent CLI guard', () => {
             expect(guard.recordChildPid).not.toHaveBeenCalled();
             expect(guard.unregister).not.toHaveBeenCalled();
         }
+    });
+
+    test('registers the ACP guard for a resolved Windows Cursor batch shim', async () => {
+        const transport = await AcpStdioTransport.create({
+            command: process.platform === 'win32'
+                ? 'C:\\Program Files\\cursor\\agent.bat'
+                : '/opt/cursor/agent.bat',
+            args: ['acp']
+        });
+        expect(guard.register).toHaveBeenCalledTimes(1);
+        await transport.close();
+        expect(guard.unregister).toHaveBeenCalledTimes(1);
+    });
+
+    test('registers the ACP guard for Cursor flavor even when the basename is unexpected', async () => {
+        const transport = await AcpStdioTransport.create({
+            command: '/opt/cursor/cursor-agent-bin',
+            args: ['acp'],
+            flavor: 'cursor'
+        });
+        expect(guard.register).toHaveBeenCalledTimes(1);
+        await transport.close();
+        expect(guard.unregister).toHaveBeenCalledTimes(1);
     });
 });
 

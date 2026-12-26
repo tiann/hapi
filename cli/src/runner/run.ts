@@ -50,6 +50,7 @@ import { readRuntimes, runtimeMayBeAlive, runtimeAuthHash } from '@/codex/shared
 import { readWindowsProcessTable } from '@/utils/windowsProcessStop';
 import { coalesceStopRequests } from './stopSessionRequests';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
+import { pinCursorResolveCwdToProcess } from '@/agent/agentLaunchCommand';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 import { agentUnavailableMessage, getAgentAvailability } from '@/agent/agentAvailability';
 import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
@@ -171,6 +172,7 @@ export function drainChildStdout(child: ChildProcess): void {
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
+  pinCursorResolveCwdToProcess();
   // We don't have cleanup function at the time of server construction
   // Control flow is:
   // 1. Create promise that will resolve when shutdown is requested
@@ -659,6 +661,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
+      const cursorResolveCwd = pinCursorResolveCwdToProcess();
       const availability = getAgentAvailability(agent);
       if (!availability.available) {
         const errorMessage = agentUnavailableMessage(availability);
@@ -855,6 +858,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             HAPI_WORKTREE_CREATED_AT: String(worktreeInfo.createdAt)
           };
         }
+
+        extraEnv = {
+          ...extraEnv,
+          // Keep relative PATH lookup on the runner cwd after the child enters the workspace.
+          HAPI_CURSOR_RESOLVE_CWD: cursorResolveCwd
+        };
 
         const args = buildCliArgs(agent, options, yolo);
 

@@ -1,6 +1,13 @@
 import { logger } from '@/ui/logger';
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard';
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import {
+    absolutizeEnvPath,
+    cursorSpawnEnv,
+    filterEnv,
+    getCursorPathOverride,
+    getCursorResolveCwd,
+    resolveCursorLaunchCommand,
+} from '@/agent/agentLaunchCommand';
 
 /**
  * Filter out 'resume' subcommand which is managed internally by hapi.
@@ -82,17 +89,32 @@ export async function cursorLocal(opts: {
         return;
     }
 
+    const command = resolveCursorLaunchCommand();
+    if (!command) {
+        const override = getCursorPathOverride();
+        throw new Error(override.kind === 'relative'
+            ? 'HAPI_CURSOR_PATH must be an absolute path'
+            : 'Cursor Agent CLI could not be resolved');
+    }
+
+    // Native `--worktree` reads the process cwd as the repository, so cwd
+    // stays the session workspace; helper lookup is closed separately
+    // (PATH rewrite + Windows cwd-search disable), same as the ACP backend.
+    const trustedCwd = getCursorResolveCwd();
+    const env = absolutizeEnvPath(filterEnv(process.env), trustedCwd);
+
     await spawnWithTerminalGuard({
-        command: getAgentLaunchCommand('cursor'),
+        command,
         args,
         cwd: opts.path,
-        env: process.env,
+        env: cursorSpawnEnv(command, env),
         signal: opts.abort,
         logLabel: 'CursorLocal',
         spawnName: 'agent',
         installHint: 'Cursor Agent CLI (curl https://cursor.com/install -fsS | bash)',
         includeCause: true,
         logExit: true,
-        shell: process.platform === 'win32'
+        // cross-spawn quotes Windows .cmd paths; shell:true splits on spaces.
+        shell: false
     });
 }

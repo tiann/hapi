@@ -9,6 +9,7 @@ import {
     realpathSync,
     readdirSync,
     rmSync,
+    chmodSync,
     statSync,
     symlinkSync,
     unlinkSync,
@@ -744,6 +745,41 @@ describe('installCursorMcpOverlay', () => {
 
         expect(() => withMcpJsonLock(lockPath, () => {})).toThrow(/Stale Cursor MCP overlay lock/);
         expect(readLockOwner(lockPath)?.token).toBe('dead-owner');
+    });
+
+    it('enables MCP with the selected absolute Cursor executable when PATH has no agent', () => {
+        const cwd = makeProjectDir();
+        const selectedDir = join(tmpdir(), `hapi-cursor-mcp-bin-${randomUUID()}`);
+        mkdirSync(selectedDir, { recursive: true });
+        roots.push(selectedDir);
+        const windows = process.platform === 'win32';
+        const selected = join(selectedDir, windows ? 'cursor-agent.cmd' : 'cursor-agent');
+        const logPath = join(selectedDir, 'enable.log');
+        writeFileSync(
+            selected,
+            windows
+                ? `@echo off\r\necho %* > "${logPath}"\r\nexit /b 0\r\n`
+                : `#!/bin/sh\nprintf '%s\\n' "$0 $*" > "${logPath}"\nexit 0\n`
+        );
+        if (!windows) {
+            chmodSync(selected, 0o755);
+        }
+        const previousPath = process.env.HAPI_CURSOR_PATH;
+        const previousPathEnv = process.env.PATH;
+        process.env.HAPI_CURSOR_PATH = selected;
+        process.env.PATH = selectedDir;
+        try {
+            installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
+                serverId: 'hapi-selected-enable',
+                mcpConfigDir: join(cwd, '.cursor'),
+            });
+            expect(readFileSync(logPath, 'utf-8')).toContain('mcp enable hapi-selected-enable');
+        } finally {
+            if (previousPath === undefined) delete process.env.HAPI_CURSOR_PATH;
+            else process.env.HAPI_CURSOR_PATH = previousPath;
+            if (previousPathEnv === undefined) delete process.env.PATH;
+            else process.env.PATH = previousPathEnv;
+        }
     });
 
     it('rolls back mcp.json and throws when agent mcp enable fails', () => {

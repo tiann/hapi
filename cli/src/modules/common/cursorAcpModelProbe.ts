@@ -2,6 +2,8 @@ import { isCursorAcpCatalogModelId } from '@hapi/protocol';
 import { createCursorAcpBackend } from '@/cursor/utils/cursorAcpBackend';
 import { buildCursorModelsSnapshotFromAcp } from '@/cursor/utils/cursorAcpModelsSnapshot';
 import type { ListCursorModelsResponse } from './cursorModels';
+import { captureCursorCatalogOriginIdentity } from './cursorModelsSharedCache';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getErrorMessage } from './rpcResponses';
 
 function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
@@ -13,10 +15,12 @@ function hasAcpWireCatalog(response: ListCursorModelsResponse): boolean {
  * Zed-style wire catalog. Used for New Session when no on-disk ACP cache exists.
  */
 export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorModelsResponse> {
-    const resolvedCwd = cwd?.trim() || process.cwd();
-    const backend = createCursorAcpBackend({ cwd: resolvedCwd });
+    const resolvedCwd = cwd?.trim() || getInvokedCwd();
+    captureCursorCatalogOriginIdentity({ cwd: resolvedCwd });
+    let backend: ReturnType<typeof createCursorAcpBackend> | undefined;
 
     try {
+        backend = createCursorAcpBackend({ cwd: resolvedCwd });
         await backend.initialize();
         const sessionId = await backend.newSession({
             cwd: resolvedCwd,
@@ -43,7 +47,7 @@ export async function runCursorAcpModelProbe(cwd?: string): Promise<ListCursorMo
             error: getErrorMessage(error, 'Failed to discover Cursor models via ACP')
         };
     } finally {
-        await backend.disconnect().catch(() => undefined);
+        await backend?.disconnect().catch(() => undefined);
     }
 }
 

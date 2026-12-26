@@ -10,10 +10,9 @@ const { spawnMock } = vi.hoisted(() => ({
     spawnMock: vi.fn()
 }));
 
-vi.mock('node:child_process', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:child_process')>();
-    return { ...actual, spawn: spawnMock };
-});
+vi.mock('cross-spawn', () => ({
+    default: spawnMock
+}));
 
 const acpProbeMock = vi.hoisted(() => ({
     runCursorAcpModelProbe: vi.fn()
