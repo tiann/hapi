@@ -281,14 +281,6 @@ interface CacheEntry {
     response: ListCursorModelsResponse;
     capturedAt?: number;
     revision?: number;
-    /**
-     * Identity of the capture that produced `response`, tracked separately
-     * from `capturedAt`/`revision` above: those two sync to the disk envelope
-     * via rememberInMemoryCacheEnvelope and go stale (or stay unset) when a
-     * best-effort write fails, while this field always reflects what is
-     * actually sitting in `response` right now.
-     */
-    capture?: CursorCatalogCapture | null;
 }
 
 const CACHE_TTL_MS = 60_000;
@@ -510,9 +502,6 @@ async function applyInMemoryCache(
                 );
                 cache.expiresAt = Date.now() + CACHE_TTL_MS;
                 cache.response = merged;
-                cache.capture = typeof current.capturedAt === 'number'
-                    ? { capturedAt: current.capturedAt, cursorExecutable: current.cursorExecutable ?? null, cursorProfile: current.cursorProfile ?? null }
-                    : null;
                 writeSharedCursorModelsCache(merged, {
                     preserveCapture: true,
                     expectedCapturedAt: current.capturedAt,
@@ -526,11 +515,6 @@ async function applyInMemoryCache(
         }
         cache.expiresAt = Date.now() + CACHE_TTL_MS;
         cache.response = enriched;
-        cache.capture = persist === 'enrichment'
-            ? (sourceEnvelope && typeof sourceEnvelope.capturedAt === 'number'
-                ? { capturedAt: sourceEnvelope.capturedAt, cursorExecutable: sourceEnvelope.cursorExecutable ?? null, cursorProfile: sourceEnvelope.cursorProfile ?? null }
-                : null)
-            : (capture ?? null);
         writeSharedCursorModelsCache(
             enriched,
             persist === 'enrichment'
@@ -608,75 +592,6 @@ function isEnvelopeTrusted(
         return false;
     }
     if (!envelope.cursorProfile || envelope.cursorProfile !== getCursorCatalogProfileDir({ cwd: profileCwd })) {
-        return false;
-    }
-    const current = getResolvedCursorExecutableIdentity();
-    if (!current) {
-        return false;
-    }
-    return current.path === recorded.path
-        && current.realPath === recorded.realPath
-        && current.mtimeMs === recorded.mtimeMs
-        && current.size === recorded.size
-        && current.ino === recorded.ino;
-}
-
-/**
- * Mirrors isEnvelopeTrusted's age/identity/profile checks against the
- * capture that produced the in-memory cache rather than the disk envelope.
- * Runner discovery can succeed while the best-effort disk write that should
- * persist it fails; without this, getCachedCursorModelIds has no evidence at
- * all for that cycle and a model the runner already confirmed is available
- * still reaches the same late handshake failure preflight exists to avoid.
- */
-/**
- * `captureCapturedAt` -- the capture's OWN `capturedAt` (always a definite
- * number), not the legacy `cache.capturedAt` bookkeeping field. That field
- * only gets set when this process's envelope-sync has actually succeeded at
- * least once (rememberInMemoryCacheEnvelope re-reads disk after every write
- * attempt); a process whose very first disk sync never landed would have it
- * stay `undefined` forever, silently disabling this staleness check for
- * exactly the case it exists to catch.
- */
-function cacheSupersededByEnvelope(
-    envelope: ReturnType<typeof readSharedCursorModelsCacheEnvelope>,
-    captureCapturedAt: number
-): boolean {
-    if (!envelope) {
-        return false;
-    }
-    if (typeof envelope.revision === 'number' && typeof cache.revision === 'number') {
-        return envelope.revision > cache.revision;
-    }
-    if (typeof envelope.capturedAt === 'number') {
-        return envelope.capturedAt > captureCapturedAt;
-    }
-    return false;
-}
-
-function isCaptureTrusted(capture: CursorCatalogCapture, cwd?: string): boolean {
-    const ageMs = Math.max(0, Date.now() - capture.capturedAt);
-    if (ageMs > CACHED_CATALOG_MAX_AGE_MS) {
-        return false;
-    }
-    const recorded = capture.cursorExecutable;
-    if (
-        !recorded
-        || typeof recorded.path !== 'string'
-        || typeof recorded.realPath !== 'string'
-        || typeof recorded.mtimeMs !== 'number'
-        || typeof recorded.size !== 'number'
-        || typeof recorded.ino !== 'number'
-    ) {
-        return false;
-    }
-    const profileCwd = cwd ? getCursorSessionChildCwd(cwd) : process.cwd();
-    try {
-        realpathSync(profileCwd);
-    } catch {
-        return false;
-    }
-    if (!capture.cursorProfile || capture.cursorProfile !== getCursorCatalogProfileDir({ cwd: profileCwd })) {
         return false;
     }
     const current = getResolvedCursorExecutableIdentity();
@@ -879,65 +794,6 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     return inflight;
 }
 
-/**
- * Catalog ids from whatever is already cached (ACP snapshot, in-process cache,
- * on-disk shared cache). Never probes: the spawn preflight must not block on
- * `agent --list-models`, which can take 30s and contends with the ACP spawn
- * lease. Returns [] when nothing usable is cached, which callers must read as
- * "unknown catalog", not "no models".
- */
-export function getCachedCursorModelIds(cwd?: string): string[] {
-    const sources: (readonly CursorModelSummary[] | undefined)[] = [];
-    const acpSnapshot = getCursorAcpModelsSnapshot();
-    // Live ACP session snapshot — current by construction when it still matches
-    // the executable that produced it. A leftover snapshot from a replaced
-    // backend must not reject models the new binary supports.
-    if (acpSnapshot && snapshotMatchesCurrentExecutable(acpSnapshot)) {
-        sources.push(acpSnapshot.availableModels);
-    }
-
-    // Capture time dates both the in-memory entry and the file. Past the age
-    // bound, or when the resolved Cursor executable no longer matches the
-    // identity recorded at capture, both are dropped: a catalog that predates
-    // a Cursor upgrade would reject an id that is now valid.
-    const envelope = readSharedCursorModelsCacheEnvelope();
-    if (envelope && isEnvelopeTrusted(envelope, cwd)) {
-        // In-memory rows can belong to an earlier capture. Once a fresh disk
-        // catalog is trusted, only that snapshot may reject or allow a spawn.
-        sources.push(envelope.response.availableModels, envelope.response.cliModelSkus);
-    }
-    // Independent of the disk envelope's own trust, not an else: a trusted
-    // disk envelope can still be STALE relative to this process's own more
-    // recent discovery -- e.g. an enrichment write that confirmed a new
-    // family failed to persist, so the disk envelope (same identity, just
-    // older) still passes its own trust checks while never having seen the
-    // family this process already confirmed. This only ever adds ids, so a
-    // disk source that is also trusted is unaffected by unioning this in --
-    // UNLESS a disk write this process never saw has since superseded what
-    // cache last synced to (rememberInMemoryCacheEnvelope re-reads disk
-    // after every write attempt, success or failure, so cache.revision only
-    // tracks "the disk state as of this process's last write", not "the
-    // current disk state"). Without this check, a directly-written fresh
-    // catalog that dropped a retired family would not actually drop it: the
-    // stale in-memory rows would keep getting unioned back in forever.
-    if (
-        cache.capture
-        && isCaptureTrusted(cache.capture, cwd)
-        && !cacheSupersededByEnvelope(envelope, cache.capture.capturedAt)
-    ) {
-        sources.push(cache.response.availableModels, cache.response.cliModelSkus);
-    }
-
-    const ids = new Set<string>();
-    for (const source of sources) {
-        for (const entry of source ?? []) {
-            const modelId = typeof entry?.modelId === 'string' ? entry.modelId.trim() : '';
-            if (modelId) ids.add(modelId);
-        }
-    }
-    return [...ids];
-}
-
 function catalogAvailableModelIds(response: ListCursorModelsResponse): string {
     return (response.availableModels ?? []).map((row) => row.modelId).join('\0');
 }
@@ -964,7 +820,6 @@ export function _resetCursorModelsCacheForTests(): void {
     cache.response = { success: true, availableModels: [], currentModelId: null };
     cache.capturedAt = undefined;
     cache.revision = undefined;
-    cache.capture = undefined;
     inflight = null;
     _resetSharedCursorModelsCacheForTests();
 }
