@@ -69,8 +69,8 @@ export function cursorExecutableIdentityEqual(
     if (!a && !b) {
         // Neither side's executable identity could be fingerprinted -- a
         // legitimate, supported state for some launcher wrapper shapes (see
-        // isCaptureTrusted/isEnvelopeTrusted's own "unknown provenance"
-        // handling), not an error. Every caller of this function also
+        // isEnvelopeTrusted's own "unknown provenance" handling in
+        // cursorModels.ts), not an error. Every caller of this function also
         // separately requires the resolved Cursor profile directory to
         // match before trusting the result -- but profile alone is NOT a
         // reliable discriminator between two different unverifiable
@@ -206,6 +206,14 @@ type SharedCacheEnvelope = {
      * elsewhere), so a retired family merely keeps skipping the early,
      * friendly rejection -- it still fails normally at the Cursor handshake,
      * same as any id this cache has no opinion on.
+     *
+     * That acceptance holds ONLY for consumers that merely skip an early
+     * check. tiann/hapi#3125 (cursorStaleModelRemap.ts) is a DIFFERENT
+     * consumer: it reads cliModelSkus ungated (no executable/profile/
+     * selector check at all) and actively rewrites a requested model id to
+     * one found here -- this accumulation widens what that already-filed,
+     * pre-existing bug can silently substitute. Fixing #3125 removes the
+     * dependency; until then, this growth is not harmless in isolation.
      */
     liveDiscoveredFamilyBases?: string[];
     response: CursorModelsResponse;
@@ -910,7 +918,17 @@ function withSharedCursorModelsCacheLock(fn: () => void): void {
     }
     clearLegacyPidLockFile(lockPath);
 
-    const deadline = Date.now() + 2_000;
+    // Atomics.wait below is a genuine OS-level block -- it freezes this
+    // process's entire single-threaded event loop (every session, every RPC,
+    // not just this write) for however long it sleeps, not just this call's
+    // own async context. The critical section this budget bounds (read +
+    // writeFileSync + renameSync) is single-digit ms; 250ms already allows
+    // ~25 retries past the common case of a briefly-held lock from a
+    // concurrent writer, without exposing the process to a multi-second
+    // stall under real contention. A write that still can't acquire the
+    // lock in that window is dropped -- this cache is explicitly
+    // best-effort (see the preserveCapture vacuous-pass comment below).
+    const deadline = Date.now() + 250;
     while (Date.now() < deadline) {
         try {
             sharedCacheLockRelease = lockfile.lockSync(path, {

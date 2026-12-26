@@ -18,7 +18,7 @@ vi.mock('cross-spawn', () => ({
     sync: spawnSyncCross,
 }))
 
-import { cursorMcpEnableCwd, installCursorMcpOverlay } from './cursorMcpOverlay'
+import { installCursorMcpOverlay } from './cursorMcpOverlay'
 
 describe('default Cursor MCP enable spawn', () => {
     const roots: string[] = []
@@ -33,7 +33,7 @@ describe('default Cursor MCP enable spawn', () => {
         else process.env.HAPI_CURSOR_PATH = previousPath
     })
 
-    it('enables MCP through cross-spawn so a Windows batch shim can start', () => {
+    it('enables MCP through cross-spawn from the session cwd on every platform', () => {
         const cwd = join(tmpdir(), `hapi-cursor-mcp-spawn-${randomUUID()}`)
         mkdirSync(join(cwd, '.cursor'), { recursive: true })
         roots.push(cwd)
@@ -59,19 +59,20 @@ describe('default Cursor MCP enable spawn', () => {
             expect(spawnSyncCross).toHaveBeenCalledWith(
                 selected,
                 ['mcp', 'enable', 'hapi-cross-spawn-enable'],
+                // cwd stays at the session workspace on every platform --
+                // helper lookup is closed by cursorSpawnEnv
+                // (NoDefaultCurrentDirectoryInExePath on Windows) and
+                // absolutizeEnvPath's PATH rewrite, not by moving cwd. Same
+                // choice createCursorAcpBackend makes for the identical
+                // hazard class.
                 expect.objectContaining({
-                    cwd: process.platform === 'win32' ? trustedCwd : cwd,
+                    cwd,
                 })
             )
         } finally {
             if (previousResolveCwd === undefined) delete process.env.HAPI_CURSOR_RESOLVE_CWD
             else process.env.HAPI_CURSOR_RESOLVE_CWD = previousResolveCwd
         }
-    })
-
-    it('runs a Windows batch MCP enable from the trusted resolve directory', () => {
-        expect(cursorMcpEnableCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32', '/tmp/trusted-runner')).toBe('/tmp/trusted-runner')
-        expect(cursorMcpEnableCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux', '/tmp/trusted-runner')).toBe('/tmp/session-workspace')
     })
 
     it('rewrites a relative PATH entry against the trusted resolve cwd even for a non-batch command that keeps cwd at the workspace', () => {

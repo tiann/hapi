@@ -132,9 +132,10 @@ function attachCliSkusToResponse(
     // live --list-models probe (same resolved executable, run during idle
     // enrichment, never on the spawn path) can observe a family Cursor added
     // after the ACP snapshot was captured. Without this, that family's bare
-    // SKU is dropped by filterCliSkusForWireBases below and spawn preflight
-    // keeps rejecting it until the ACP catalog happens to refresh or expire,
-    // even though the probe just confirmed it is available right now.
+    // SKU is dropped by filterCliSkusForWireBases below and stays absent from
+    // the picker's own cliModelSkus list until the ACP catalog happens to
+    // refresh or expire, even though the probe just confirmed it is
+    // available right now.
     const applyableBases = (response.parameterized === true
         ? wires.map((entry) => cursorModelBaseId(entry.modelId))
         : wires
@@ -181,8 +182,10 @@ type EnrichedCliSkusResult = {
      * `response` to the shared cache must also pass this through to
      * {@link writeSharedCursorModelsCache}'s `extraFamilyBases`, or the
      * write-time family filter there strips the same family right back out
-     * -- the picker would show it for this call but spawn preflight (which
-     * reads only the persisted envelope) would still reject it.
+     * -- the picker would show it for THIS call (in-memory, right now), but
+     * a later read of the persisted envelope -- another process sharing this
+     * cache file, or this one after a restart -- would not, since the write
+     * never recorded the family as confirmed.
      */
     liveDiscoveredBases: string[];
 };
@@ -506,8 +509,10 @@ async function runCursorModelProbe(
 /**
  * Live sources (ACP snapshot or probe) stamp a new capture. Shared-cache reads
  * may persist SKU enrichment, but they must keep the original capture time and
- * executable identity — otherwise a leftover snapshot looks current again and
- * the spawn preflight can reject models added since that capture.
+ * executable identity — otherwise a leftover snapshot looks current again, and
+ * the picker is served that stale snapshot's availableModels/currentModelId
+ * (missing a model Cursor added since, or still offering one it retired)
+ * instead of whatever `current` on disk actually replaced it with.
  */
 function catalogSnapshotWasReplaced(
     source: { capturedAt?: number; revision?: number; response: ListCursorModelsResponse },
@@ -695,8 +700,15 @@ function isEnvelopeTrusted(
         || typeof recorded.size !== 'number'
         || typeof recorded.ino !== 'number'
     ) {
-        // Unknown provenance cannot reject a model. The picker may still read
-        // the file; spawn preflight stays dormant until a live capture lands.
+        // An executable this process cannot fingerprint cannot be confirmed
+        // STILL the same install that wrote this envelope -- a silent
+        // in-place upgrade of an opaque launcher wrapper is exactly the kind
+        // of change this check cannot detect (see the KNOWN GAP on
+        // tiann/hapi#3118). Rather than extend 24h CACHED_CATALOG_MAX_AGE_MS
+        // trust to an identity we cannot verify, this falls back to the
+        // narrower profile+selector+CACHE_TTL_MS (60s) branch above this
+        // function's only caller -- less certainty earns less trust, not
+        // the same trust on a shorter clock by coincidence.
         return false;
     }
     // cwd is passed straight into getCursorCatalogProfileDir, no wrapper --
@@ -865,9 +877,11 @@ export async function listCursorModels(): Promise<ListCursorModelsResponse> {
     const envelopeTrusted = Boolean(sharedEnvelope && isEnvelopeTrusted(sharedEnvelope, invokedCwd));
     const currentIdentity = getResolvedCursorExecutableIdentity();
 
-    // Spawn rejection still requires a verified executable. The picker may
-    // reuse a just-discovered catalog when the launcher payload cannot be
-    // fingerprinted, otherwise every New Session request would re-probe.
+    // The picker may still reuse a just-discovered catalog when the
+    // launcher payload cannot be fingerprinted (an unverified executable
+    // only narrows the TRUST WINDOW below, via isEnvelopeTrusted -- see its
+    // own comment -- it does not force re-discovery on every request;
+    // otherwise every New Session request would re-probe).
     if (
         !currentIdentity
         && cache.expiresAt > Date.now()

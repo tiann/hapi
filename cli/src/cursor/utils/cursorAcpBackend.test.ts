@@ -8,7 +8,6 @@ import { cursorSpawnEnv } from '@/agent/agentLaunchCommand';
 import {
     buildCursorAcpArgs,
     createCursorAcpBackend,
-    cursorAcpSpawnCwd,
     CURSOR_ACP_REQUIRED_MESSAGE,
     cursorNativeWorktreeMetadata,
     resolveCursorNativeWorktreePath
@@ -69,11 +68,6 @@ describe('createCursorAcpBackend', () => {
             // itself is resolved from the trusted launch cwd.
             expect(internal.options?.spawnCwd).toBe('/tmp/session-workspace');
         });
-    });
-
-    it('keeps the session workspace cwd for Windows batch launchers so native worktrees see the repository', () => {
-        expect(cursorAcpSpawnCwd('/opt/cursor/agent.cmd', '/tmp/session-workspace', 'win32')).toBe('/tmp/session-workspace');
-        expect(cursorAcpSpawnCwd('/opt/cursor/agent', '/tmp/session-workspace', 'linux')).toBe('/tmp/session-workspace');
     });
 
     it('rewrites relative PATH entries against the trusted resolve cwd before spawning Cursor', () => {

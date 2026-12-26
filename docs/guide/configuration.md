@@ -316,3 +316,4 @@ them yourself.
 | `HAPI_SESSION_ID` | The current HAPI session id, for example for [`hapi job`](./session-jobs.md). |
 | `HAPI_API_URL` | Exported only when a non-default hub URL is configured. `CLI_API_TOKEN` from `settings.json` is not copied into agent environments. |
 | `HAPI_WORKTREE_BASE_PATH`, `HAPI_WORKTREE_BRANCH`, `HAPI_WORKTREE_NAME`, `HAPI_WORKTREE_PATH`, `HAPI_WORKTREE_CREATED_AT` | Set for sessions created as a worktree. |
+| `HAPI_CURSOR_RESOLVE_CWD` | Directory the runner pins for resolving the Cursor executable and relative `PATH` entries, so a session workspace cannot shadow them. |

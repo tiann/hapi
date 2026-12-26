@@ -241,4 +241,23 @@ describe('runner intentional-stop marker cleanup', () => {
             expect.objectContaining({ sid: 'sibling-b', pid: 6200 })
         ))
     })
+
+    it('wires HAPI_CURSOR_RESOLVE_CWD into the spawned session child\'s env', async () => {
+        // The entire trusted-cwd mechanism every Cursor spawn site relies on
+        // (getCursorResolveCwd, absolutizeEnvPath, cursorSpawnEnv) is only as
+        // real as this one wire: pinCursorResolveCwdToProcess() is called
+        // here, in spawnSessionOnce, but nothing short of actually spawning
+        // a session and inspecting its env proves the value reaches the
+        // child rather than silently staying local to the runner process.
+        const child = makeFakeChild(6400)
+        mocks.spawnHappyCLI.mockImplementation(() => child)
+        const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-cursor-resolve-cwd' })
+        await confirmSpawn(spawnPromise, 'sess-cursor-resolve-cwd', 6400)
+        await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-cursor-resolve-cwd' })
+
+        const spawnOptions = mocks.spawnHappyCLI.mock.calls.at(-1)?.[1] as { env?: Record<string, string> } | undefined
+        expect(spawnOptions?.env?.HAPI_CURSOR_RESOLVE_CWD).toBe(process.cwd())
+
+        child.emit('exit', 0, null)
+    })
 })

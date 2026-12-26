@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, test } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import lockfile from 'proper-lockfile';
 import {
     captureCursorCatalogOriginIdentity,
     cursorExecutableIdentityEqual,
@@ -1172,6 +1173,43 @@ describe('cursorModelsSharedCache', () => {
         });
 
         expect(readSharedCursorModelsCache()?.currentModelId).toBe('composer-2.5[fast=true]');
+    });
+
+    test('gives up acquiring a genuinely held lock well under a second, not the old multi-second budget', () => {
+        // The lock-acquire retry loop used to sleep via Atomics.wait, which
+        // blocks this process's ENTIRE event loop (every session, every RPC)
+        // for however long it waits -- not just this write's own call stack.
+        // A held (not stale) lock used to let the loop burn up to 2s of real
+        // wall-clock, frozen time before giving up. Externally holding the
+        // SAME lock file (fresh mtime, well inside the stale window) forces
+        // this write down the full retry-then-give-up path.
+        const path = join(testHapiHome, 'cache', 'cursor-models.json');
+        const lockPath = `${path}.lock`;
+        mkdirSync(join(testHapiHome, 'cache'), { recursive: true });
+        writeFileSync(path, '', { flag: 'a' });
+        const release = lockfile.lockSync(path, {
+            realpath: false,
+            lockfilePath: lockPath,
+            stale: 10_000,
+            update: 5_000,
+            retries: 0
+        });
+        try {
+            const start = Date.now();
+            writeSharedCursorModelsCache({
+                success: true,
+                availableModels: [{ modelId: 'composer-2.5[fast=true]', name: 'composer-2.5' }],
+                currentModelId: 'composer-2.5[fast=true]'
+            });
+            const elapsedMs = Date.now() - start;
+
+            expect(elapsedMs).toBeLessThan(1_000);
+            // Lock genuinely never acquired -- write was correctly dropped,
+            // not silently partially applied under the externally-held lock.
+            expect(readSharedCursorModelsCache()?.currentModelId).not.toBe('composer-2.5[fast=true]');
+        } finally {
+            release();
+        }
     });
 
     test('ignores pre-versioned cache files that carry synthesized wire ids', () => {

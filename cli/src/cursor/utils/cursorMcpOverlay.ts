@@ -20,7 +20,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { extname, join, resolve as resolvePath } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
@@ -150,23 +150,17 @@ export type EnableCursorMcp = (cwd: string, id: string, cursorDir: string) => En
 const LOCK_RETRY_INTERVAL_MS = 50;
 const MAX_LOCK_ATTEMPTS = 100;
 
-export function cursorMcpEnableCwd(
-    command: string,
-    workspace: string,
-    platform: NodeJS.Platform = process.platform,
-    trustedCwd: string = getCursorResolveCwd(),
-): string {
-    const ext = extname(command).toLowerCase();
-    if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
-        return trustedCwd;
-    }
-    return workspace;
-}
-
 /**
  * Enable against the exact install path — do not re-resolve/trim
  * {@link resolveCursorMcpConfigDir} (symlink targets with trailing whitespace
  * would miss the mcp.json just written).
+ *
+ * Keep cwd at the session workspace on every platform, same as
+ * createCursorAcpBackend -- helper lookup is closed separately, by
+ * cursorSpawnEnv's NoDefaultCurrentDirectoryInExePath (Windows) and
+ * absolutizeEnvPath's PATH rewrite (both platforms), not by moving where
+ * this process starts. A second, cwd-based mechanism for the same hazard
+ * class this one already closes is duplicated work, not defense in depth.
  */
 function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): EnableCursorMcpResult {
     const command = resolveCursorLaunchCommand();
@@ -176,14 +170,13 @@ function defaultEnableCursorMcp(cwd: string, id: string, cursorDir: string): Ena
             stderr: 'Cursor executable could not be resolved for MCP enable',
         };
     }
-    const enableCwd = cursorMcpEnableCwd(command, cwd);
     const trustedCwd = getCursorResolveCwd();
     const env = cursorSpawnEnv(command, absolutizeEnvPath(filterEnv({
         ...process.env,
         CURSOR_CONFIG_DIR: cursorDir,
     }), trustedCwd));
     return spawn.sync(command, ['mcp', 'enable', id], {
-        cwd: enableCwd,
+        cwd,
         encoding: 'utf-8',
         timeout: 30_000,
         env,

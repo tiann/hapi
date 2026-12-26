@@ -87,19 +87,6 @@ export function cursorNativeWorktreeMetadata(repoPath: string, worktree: boolean
     return { basePath: repoPath, branch: name, name, worktreePath: resolveCursorNativeWorktreePath(repoPath, name), cursorNative: true, createdAt: Date.now() };
 }
 
-/**
- * Native Cursor `--worktree` reads the process cwd as the repository.
- * Keep the session workspace as spawn cwd on every platform; helper lookup
- * is closed separately (PATH rewrite on Unix, cwd search disable on Windows).
- */
-export function cursorAcpSpawnCwd(
-    _command: string,
-    workspace: string,
-    _platform: NodeJS.Platform = process.platform,
-): string {
-    return workspace;
-}
-
 export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBackend {
     // Resolve before the child cwd becomes the workspace. A missing binary
     // must fail here: a sentinel path can still be spawned if that file exists.
@@ -130,7 +117,12 @@ export function createCursorAcpBackend(opts: CursorAcpBackendOptions): AcpSdkBac
         }),
         flavor: 'cursor',
         textChunkMode: 'delta',
-        spawnCwd: cursorAcpSpawnCwd(command, opts.cwd),
+        // Native Cursor `--worktree` reads the process cwd as the
+        // repository. Keep the session workspace as spawn cwd on every
+        // platform; helper lookup is closed separately above (PATH rewrite
+        // via absolutizeEnvPath, cwd search disable via cursorSpawnEnv's
+        // NoDefaultCurrentDirectoryInExePath on Windows), not by moving cwd.
+        spawnCwd: opts.cwd,
     });
 }
 

@@ -10,10 +10,25 @@ vi.mock('@/utils/spawnWithTerminalGuard', () => ({
 import { spawnWithTerminalGuard } from '@/utils/spawnWithTerminalGuard'
 import { cursorLocal } from './cursorLocal'
 
-async function makeExecutable(directory: string, name: string): Promise<string> {
+function cursorAgentFixtureName(base: string): string {
+    if (process.platform !== 'win32') {
+        return base
+    }
+    const match = (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .map((entry) => entry.trim())
+        .find((entry) => entry.toLowerCase() === '.cmd')
+    return `${base}${match ?? '.cmd'}`
+}
+
+async function makeExecutable(directory: string, base: string): Promise<string> {
+    const name = cursorAgentFixtureName(base)
     const path = join(directory, name)
-    await writeFile(path, '#!/bin/sh\nexit 0\n')
-    await chmod(path, 0o755)
+    const windows = process.platform === 'win32'
+    await writeFile(path, windows ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
+    if (!windows) {
+        await chmod(path, 0o755)
+    }
     return path
 }
 
