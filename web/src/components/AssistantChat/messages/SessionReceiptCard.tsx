@@ -43,7 +43,6 @@ export function SessionReceiptCard({ receipt }: { receipt: ParsedSessionReceipt 
                         : t(outcome.type === 'canceled' ? 'chat.receipt.canceled' : 'chat.receipt.noReply')}
                 </p>
             ))}
-            {receipt.unconfirmed ? <p className="mt-1 text-xs text-[var(--app-hint)]">{t('chat.receipt.unconfirmed')}</p> : null}
             <OtherSessionContentScope sessionId={receipt.childSessionId} workspacePath={workspacePath}>
                 {earlier.length > 0 ? (
                     <details className="mt-1.5 text-xs text-[var(--app-hint)]">

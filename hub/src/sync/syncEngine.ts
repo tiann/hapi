@@ -4515,7 +4515,8 @@ export class SyncEngine {
                     // actually preceded its arrival and read it as already
                     // answered (#1717 cold-review round 34).
                     receivedAt: message.receivedAt,
-                    agentDelivered: message.agentDelivered
+                    agentDelivered: message.agentDelivered,
+                    joinedTurn: message.joinedTurn
                 }))
             )
             this.sessionCache.rebuildTodosFromTranscript(childId)

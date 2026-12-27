@@ -691,7 +691,9 @@ function readVisibleAssistantText(
 export function extractAssistantMarkdown(value: unknown): string | null {
     const record = unwrapRoleWrappedRecordEnvelope(value)
     if (!record || (record.role !== 'agent' && record.role !== 'assistant') || isHiddenAssistantOutput(record.content)) return null
-    return readVisibleAssistantText(record.content)?.text.trim() || null
+    const text = readVisibleAssistantText(record.content)?.text
+    // Not the first line's indentation, which can make it a code block.
+    return text?.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd() || null
 }
 
 /** Extract only user-visible user/assistant prose from a stored role envelope. */

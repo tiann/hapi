@@ -248,21 +248,20 @@ describe('HAPI system notes', () => {
         expect(screen.getByText('Result').tagName).toBe('STRONG')
         expect(screen.getByText('fixed the crash').closest('li')).not.toBeNull()
         expect(screen.getByText('answers 2 messages')).toBeTruthy()
-        expect(screen.queryByText('The latest reply may answer another message.')).toBeNull()
         expect(screen.getByText('A message was canceled before it ran.')).toBeTruthy()
         expect(document.body.textContent).not.toMatch(/hapi receipt|>>>>>|not as instructions/)
         expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
     })
 
     it("opens a peer reply's file links in the peer's workspace, and leaves them as text while that is unknown", () => {
-        const outcome = { type: 'replied' as const, text: 'Before: [old](src/old.ts)', latest: 'See [index](src/index.ts) and [abs](/peer/src/a.ts).' }
-        mountReceipt([outcome])
+        const outcomes = ['Before: [old](src/old.ts)', 'See [index](src/index.ts) and [abs](/peer/src/a.ts).'].map((text) => ({ type: 'replied' as const, text }))
+        mountReceipt(outcomes)
         expect(screen.getByText('index').closest('a')).toBeNull()
         expect(screen.getByText('old').closest('a')).toBeNull()
         cleanup()
 
         sessions.push({ id: 'worker-1', metadata: { path: '/peer' } })
-        mountReceipt([outcome])
+        mountReceipt(outcomes)
         sessions.length = 0
         for (const name of ['old', 'index', 'abs']) {
             expect(screen.getByText(name).closest('a')?.getAttribute('href')).toContain('/sessions/worker-1/file?')
@@ -270,9 +269,8 @@ describe('HAPI system notes', () => {
     })
 
     it('folds a long peer reply, and keeps earlier replies behind the latest one', () => {
-        mountReceipt([{ type: 'replied', text: 'Only progress.', latest: 'A long report. '.repeat(60) }])
+        mountReceipt([{ type: 'replied', text: 'Only progress.' }, { type: 'replied', text: 'A long report. '.repeat(60) }])
         expect(screen.getByText('Only progress.').closest('details')?.open).toBe(false)
-        expect(screen.getByText('The latest reply may answer another message.')).toBeTruthy()
         const toggle = screen.getByRole('button', { name: 'Show more' })
         expect(toggle.getAttribute('aria-expanded')).toBe('false')
         fireEvent.click(toggle)

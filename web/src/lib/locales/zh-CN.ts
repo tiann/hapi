@@ -1019,7 +1019,6 @@ export default {
   'chat.receipt.noReply': '有一条消息没有收到回复。',
   'chat.receipt.canceled': '有一条消息在执行前被取消。',
   'chat.receipt.died': '会话未完成就结束了（{reason}）。',
-  'chat.receipt.unconfirmed': '最新的回复可能是针对另一条消息的。',
   'composer.attach': '添加文件',
   'composer.attachmentPicker.title': '添加附件',
   'composer.attachmentPicker.description': '选择附件来源。',

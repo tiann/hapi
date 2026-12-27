@@ -1060,7 +1060,6 @@ export default {
   'chat.receipt.noReply': 'Одне повідомлення залишилося без відповіді.',
   'chat.receipt.canceled': 'Одне повідомлення скасовано до запуску.',
   'chat.receipt.died': 'Сесія завершилася передчасно ({reason}).',
-  'chat.receipt.unconfirmed': 'Остання відповідь може стосуватися іншого повідомлення.',
   'composer.attach': 'Прикріпити файл',
   'composer.attachmentPicker.title': 'Додати вкладення',
   'composer.attachmentPicker.description': 'Виберіть джерело вкладення.',
