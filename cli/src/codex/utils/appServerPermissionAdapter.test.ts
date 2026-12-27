@@ -776,6 +776,7 @@ describe('registerAppServerPermissionHandlers', () => {
     });
 
     const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'run'] } };
+    const network = (action: string) => ({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action } } });
     const mcpParams = (persist?: unknown) => ({
         serverName: 'github', message: 'Allow tool?',
         _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'search', ...(persist ? { persist } : {}) }
@@ -790,8 +791,12 @@ describe('registerAppServerPermissionHandlers', () => {
             { kind: 'writeStdin', availableDecisions: ['accept', 'cancel'] },
             ['hapi:allow', 'hapi:abort'], 'hapi:abort', undefined, { decision: 'cancel' }],
         ['item/commandExecution/requestApproval',
-            { kind: 'command', networkApprovalContext: { host: 'example.com' }, availableDecisions: ['accept', 'acceptForSession', 'cancel'] },
-            ['hapi:allow', 'hapi:allow_rules', 'hapi:abort'], 'hapi:allow_rules', ['example.com'], { decision: 'acceptForSession' }],
+            { kind: 'command', networkApprovalContext: { host: 'example.com' }, availableDecisions: ['accept', 'acceptForSession', network('allow'), network('deny'), 'cancel'] },
+            ['hapi:allow', 'hapi:allow_rules', 'hapi:allow_rules:permanent', 'hapi:abort'],
+            'hapi:allow_rules:permanent', ['example.com'], { decision: network('allow') }],
+        ['item/commandExecution/requestApproval',
+            { kind: 'humanCommand', availableDecisions: ['accept', 'decline', 'cancel'] },
+            ['hapi:allow', 'hapi:deny', 'hapi:abort'], 'hapi:deny', undefined, { decision: 'decline' }],
         ['mcpServer/elicitation/request', mcpParams(), ['hapi:allow', 'hapi:abort'],
             'hapi:allow', undefined, { action: 'accept', content: null, _meta: null }],
         ['mcpServer/elicitation/request', mcpParams(['session', 'always']),

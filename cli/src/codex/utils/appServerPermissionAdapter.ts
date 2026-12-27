@@ -107,6 +107,19 @@ function commandChoices(params: Record<string, unknown>): PermissionChoice[] {
         });
     }
 
+    for (const decision of available ?? []) {
+        const network = asRecord(asRecord(asRecord(decision)?.applyNetworkPolicyAmendment)?.network_policy_amendment);
+        const allowedHost = network?.action === 'allow' ? asString(network.host) : undefined;
+        if (!allowedHost) continue;
+        choices.push({
+            option: hapiPermissionOption('allow_rules', { scope: 'permanent', rules: [allowedHost] }),
+            reply: { decision }
+        });
+    }
+
+    if (available?.includes('decline')) {
+        choices.push({ option: hapiPermissionOption('deny'), reply: { decision: 'decline' } });
+    }
     if (offers('cancel')) {
         choices.push({ option: hapiPermissionOption('abort'), reply: { decision: 'cancel' } });
     }
