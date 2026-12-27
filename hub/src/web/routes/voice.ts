@@ -393,6 +393,39 @@ async function findHapiAgent(apiKey: string, agentName: string = VOICE_AGENT_NAM
     }
 }
 
+// Kinds of account voice that do not need a paid plan over the API. Premade
+// voices come last because they expire on December 31, 2026.
+const FALLBACK_VOICE_CATEGORIES = ['generated', 'cloned', 'premade']
+
+/**
+ * Pick a voice the account already has, for when ElevenLabs rejects the default.
+ * The default is a Voice Library voice, and free plans cannot use those over the API.
+ */
+async function findFallbackVoiceId(apiKey: string): Promise<string | null> {
+    try {
+        const response = await fetch(`${ELEVENLABS_API_BASE}/voices`, {
+            headers: {
+                'xi-api-key': apiKey,
+                'Accept': 'application/json'
+            }
+        })
+        if (!response.ok) return null
+
+        const data = await response.json() as {
+            voices?: Array<{ voice_id: string; category?: string; is_owner?: boolean | null }>
+        }
+        for (const category of FALLBACK_VOICE_CATEGORIES) {
+            const voice = data.voices?.find(v => v.category === category
+                // A generated or cloned voice owned by someone else is a Voice Library copy.
+                && (category === 'premade' || v.is_owner !== false))
+            if (voice) return voice.voice_id
+        }
+        return null
+    } catch {
+        return null
+    }
+}
+
 /**
  * Create a new "Hapi Voice Assistant" agent
  */
@@ -424,6 +457,18 @@ async function createNamedHapiAgent(apiKey: string, agentName: string, voiceId?:
                 ? errorData.detail
                 : (errorData.detail as { message?: string })?.message || `API error: ${response.status}`
             console.error('[Voice] Failed to create agent:', errorMessage)
+
+            // Retry once with an account voice, but only when HAPI chose the voice
+            // and the failure is not a bad key, a rate limit or a server error.
+            const voiceMayBeRejected = response.status >= 400 && response.status < 500
+                && response.status !== 401 && response.status !== 429
+            if (!voiceId && voiceMayBeRejected) {
+                const fallbackVoiceId = await findFallbackVoiceId(apiKey)
+                if (fallbackVoiceId) {
+                    console.warn('[Voice] Retrying agent creation with an account voice', { fallbackVoiceId })
+                    return createNamedHapiAgent(apiKey, agentName, fallbackVoiceId)
+                }
+            }
             return null
         }
 

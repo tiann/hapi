@@ -577,6 +577,95 @@ describe('POST /api/voice/token', () => {
     })
 })
 
+describe('POST /api/voice/token default voice fallback', () => {
+    const JADE = 'g7LVvkPWALzPxOQbF6OE'
+    const accountVoices = [
+        { voice_id: 'library_pro', category: 'professional', is_owner: false },
+        { voice_id: 'library_generated', category: 'generated', is_owner: false },
+        { voice_id: 'premade_voice', category: 'premade', is_owner: false },
+        { voice_id: 'own_generated', category: 'generated', is_owner: true }
+    ]
+
+    async function runToken(opts: { status: number; voices?: unknown[]; voiceId?: string }) {
+        const prevKey = process.env.ELEVENLABS_API_KEY
+        const prevAgent = process.env.ELEVENLABS_AGENT_ID
+        // The agent cache is keyed by the first and last four characters of the key.
+        process.env.ELEVENLABS_API_KEY = `${Math.random().toString(36).slice(2, 6)}-fallback-${Math.random().toString(36).slice(2, 6)}`
+        delete process.env.ELEVENLABS_AGENT_ID
+
+        const createdWith: string[] = []
+        let voiceListCalls = 0
+        const originalFetch = global.fetch
+        // @ts-expect-error test override
+        global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input)
+            if (url.endsWith('/convai/agents')) return Response.json({ agents: [] })
+            if (url.endsWith('/voices')) {
+                voiceListCalls += 1
+                return Response.json({ voices: opts.voices ?? accountVoices })
+            }
+            if (url.endsWith('/convai/agents/create')) {
+                const id = JSON.parse(String(init?.body)).conversation_config.tts.voice_id as string
+                createdWith.push(id)
+                return id === JADE || id === opts.voiceId
+                    ? Response.json({ detail: { message: 'rejected' } }, { status: opts.status })
+                    : Response.json({ agent_id: `agent_${id}` })
+            }
+            if (url.includes('/convai/conversation/token?agent_id=')) return Response.json({ token: 'tok' })
+            return new Response('not found', { status: 404 })
+        }) as typeof fetch
+
+        try {
+            const res = await createApp().request('/api/voice/token', {
+                method: 'POST',
+                headers: { ...(await authHeaders()), 'content-type': 'application/json' },
+                body: JSON.stringify(opts.voiceId ? { voiceId: opts.voiceId } : {})
+            })
+            return { res, createdWith, voiceListCalls }
+        } finally {
+            global.fetch = originalFetch
+            if (prevKey === undefined) delete process.env.ELEVENLABS_API_KEY
+            else process.env.ELEVENLABS_API_KEY = prevKey
+            if (prevAgent === undefined) delete process.env.ELEVENLABS_AGENT_ID
+            else process.env.ELEVENLABS_AGENT_ID = prevAgent
+        }
+    }
+
+    it('uses a voice the account owns when the default is rejected', async () => {
+        const { res, createdWith } = await runToken({ status: 403 })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toMatchObject({ allowed: true, agentId: 'agent_own_generated' })
+        expect(createdWith).toEqual([JADE, 'own_generated'])
+    })
+
+    it('uses a premade voice when the account has nothing longer lasting', async () => {
+        const { res, createdWith } = await runToken({ status: 402, voices: accountVoices.slice(0, 3) })
+        expect(res.status).toBe(200)
+        expect(createdWith).toEqual([JADE, 'premade_voice'])
+    })
+
+    it('never tries Voice Library copies, and still reports the failure', async () => {
+        const { res, createdWith } = await runToken({ status: 403, voices: accountVoices.slice(0, 2) })
+        expect(res.status).toBe(500)
+        expect(createdWith).toEqual([JADE])
+    })
+
+    for (const status of [401, 429, 500]) {
+        it(`does not try another voice after HTTP ${status}`, async () => {
+            const { res, createdWith, voiceListCalls } = await runToken({ status })
+            expect(res.status).toBe(500)
+            expect(createdWith).toEqual([JADE])
+            expect(voiceListCalls).toBe(0)
+        })
+    }
+
+    it('tries the default, then an account voice, when a chosen voice is rejected', async () => {
+        const { res, createdWith } = await runToken({ status: 403, voiceId: 'chosen_library_voice' })
+        expect(res.status).toBe(200)
+        expect(createdWith).toEqual(['chosen_library_voice', JADE, 'own_generated'])
+    })
+})
+
 describe('POST /api/voice/token max conversation duration', () => {
     type Call = { url: string; method?: string; body: any }
 
