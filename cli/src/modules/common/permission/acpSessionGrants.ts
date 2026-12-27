@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { isObject } from '@hapi/protocol'
 import type { PermissionOption } from '@hapi/protocol/schemas'
 import type { PermissionRequest } from '@/agent/types'
@@ -52,7 +52,8 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
     if (request.kind === 'execute') {
         const command = text(input, ['command', 'CommandLine'])
         if (!command) return null
-        const cwd = text(input, ['cwd', 'workdir', 'Cwd'])
+        // OpenCode names the directory only when it is not the session's.
+        const cwd = resolve(workingDirectory, text(input, ['cwd', 'workdir', 'Cwd']) ?? '.')
         // agy asks separately to run a command outside its sandbox.
         const parts = ['execute', command, cwd, input.BypassSandbox === true]
         return { action: 'allow_same_request', key: JSON.stringify(parts) }

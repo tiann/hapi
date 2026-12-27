@@ -291,7 +291,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
             logger.debug('[Opencode] Permission response missing backend request', response.id);
         }
 
-        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId, this.sessionGrants) : null;
+        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId, this.getPermissionMode() === 'plan' ? undefined : this.sessionGrants) : null;
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied');
 
         if (decision === 'abort' && pendingRequest) {
@@ -308,7 +308,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         logger.debug(`[Opencode] Permission ${response.approved ? 'approved' : 'denied'} for ${pending.toolName}`);
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
             reason: response.reason
         };

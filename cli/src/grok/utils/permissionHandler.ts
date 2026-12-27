@@ -163,7 +163,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
     ): Promise<PermissionCompletion> {
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const chosen = request ? chosenAcpOption(request, response.optionId, this.sessionGrants) : null
+        const chosen = request ? chosenAcpOption(request, response.optionId, this.getPermissionMode() === 'plan' ? undefined : this.sessionGrants) : null
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied')
 
         if (decision === 'abort' && request) {
@@ -179,7 +179,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         pending.resolve()
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
             reason: response.reason
         }

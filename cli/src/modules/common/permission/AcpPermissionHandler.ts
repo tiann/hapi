@@ -146,7 +146,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         })
         const toolInput = sanitizePermissionToolInput(toolName, deriveToolInput(request))
         const mode = this.getPermissionMode()
-        const sessionGrants = mode === 'plan' ? undefined : this.options.sessionGrants
+        const sessionGrants = this.usableGrants()
         const autoDecision = isAcpChoiceRequest(request) || this.options.requiresUser?.(request)
             ? null
             : (
@@ -234,7 +234,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const chosen = request ? chosenAcpOption(request, response.optionId, this.options.sessionGrants, this.options.optionTraits?.lastingScope) : null
+        const chosen = request ? chosenAcpOption(request, response.optionId, this.usableGrants(), this.options.optionTraits?.lastingScope) : null
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied')
 
         if (decision === 'abort' && request) {
@@ -252,7 +252,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         pending.resolve()
 
         return {
-            status: response.approved ? 'approved' : 'denied',
+            status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
             reason: response.reason
         }
@@ -260,6 +260,10 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
 
     protected handleMissingPendingResponse(response: PermissionResponseMessage): void {
         logger.debug('[ACP] Permission response received for unknown request', response.id)
+    }
+
+    private usableGrants(): AcpSessionGrants | undefined {
+        return this.getPermissionMode() === 'plan' ? undefined : this.options.sessionGrants
     }
 
     private startUserWait(id: string): void {

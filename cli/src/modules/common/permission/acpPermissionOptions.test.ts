@@ -183,7 +183,7 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
 
     it('is not used in plan mode', async () => {
         let mode: 'default' | 'plan' = 'default'
-        const { ask, answer, state } = setup((session, backend) => name === 'grok'
+        const { ask, answer, state, respondToPermission } = setup((session, backend) => name === 'grok'
             ? new GrokPermissionHandler(session, backend, () => mode, editsOnlyGrants())
             : name === 'opencode'
                 ? new OpencodePermissionHandler(session, backend, () => mode, grants())
@@ -191,6 +191,14 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
                     ? new PermissionAdapter(session, backend, () => mode, undefined, undefined, editsOnlyGrants())
                     : new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: grants() }), 'default')
         const edit = { ...command, kind: 'edit', rawInput: undefined, paths: ['a.txt'] }
+        // The choice was offered before the switch to plan mode, so it no longer applies.
+        ask({ ...edit, id: 'late' })
+        mode = 'plan'
+        await answer({ id: 'late', approved: true, optionId: 'hapi:allow_edits' })
+        expect(state().completedRequests?.late).toMatchObject({ status: 'denied', decision: 'denied' })
+        expect(respondToPermission).toHaveBeenLastCalledWith('agent-session', expect.anything(), { outcome: 'selected', optionId: 'no' })
+
+        mode = 'default'
         ask(edit)
         await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_edits' })
         mode = 'plan'

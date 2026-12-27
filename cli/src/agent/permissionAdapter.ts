@@ -59,7 +59,7 @@ export class PermissionAdapter {
             async (message) => {
                 // The interceptor and the reply below both act on `decision`.
                 const pending = this.pendingRequests.get(message.id);
-                const chosen = pending ? chosenAcpOption(pending, message.optionId, this.sessionGrants) : null;
+                const chosen = pending ? chosenAcpOption(pending, message.optionId, this.usableGrants()) : null;
                 const response = chosen ? { ...message, decision: chosen.decision } : message;
                 if (this.interceptPermissionResponse) {
                     const handled = await this.interceptPermissionResponse(response);
@@ -70,6 +70,10 @@ export class PermissionAdapter {
                 await this.handlePermissionResponse(response, chosen?.outcome);
             }
         );
+    }
+
+    private usableGrants(): AcpSessionGrants | undefined {
+        return this.getPermissionMode?.() === 'plan' ? undefined : this.sessionGrants;
     }
 
     private handlePermissionRequest(request: PermissionRequest): void {
@@ -93,7 +97,7 @@ export class PermissionAdapter {
             return;
         }
 
-        const sessionGrants = mode === 'plan' ? undefined : this.sessionGrants;
+        const sessionGrants = this.usableGrants();
         if (sessionGrants?.covers(request)) {
             void this.autoApproveRequest(request, toolName, input, 'approved');
             return;
@@ -197,7 +201,7 @@ export class PermissionAdapter {
             const requestEntry = currentState.requests?.[response.id];
             const { [response.id]: _, ...remaining } = currentState.requests ?? {};
 
-            const status = response.approved ? 'approved' : 'denied';
+            const status = decision.startsWith('approved') ? 'approved' : 'denied';
 
             return {
                 ...currentState,

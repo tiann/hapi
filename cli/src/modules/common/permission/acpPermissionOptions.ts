@@ -53,20 +53,32 @@ export function isAcpChoiceRequest(request: PermissionRequest): boolean {
     )
 }
 
-/** What a reply's `optionId` selects; null when the reply names no option of this request. */
+/**
+ * What a reply's `optionId` selects; null when the reply names none. The hub
+ * accepts only options of the request, so one that is not found here is a session
+ * option that no longer applies, because the target or the mode changed since.
+ * That is a denial: the user did not choose a plain approval.
+ */
 export function chosenAcpOption(
     request: PermissionRequest,
     optionId: string | undefined,
     grants?: AcpSessionGrants,
     lastingScope?: AcpOptionTraits['lastingScope']
 ): ChosenAcpOption | null {
-    if (optionId === ABORT.id) return { decision: 'abort', outcome: { outcome: 'cancelled' } }
+    if (optionId === undefined) return null
     const once = request.options.find((option) => option.kind === 'allow_once')
     if (once && grants?.accept(request, optionId)) {
         return { decision: 'approved_for_session', outcome: { outcome: 'selected', optionId: once.optionId } }
     }
     const option = request.options.find((candidate) => candidate.optionId === optionId)
-    if (!option) return null
+    if (!option && optionId === ABORT.id) return { decision: 'abort', outcome: { outcome: 'cancelled' } }
+    if (!option) {
+        const reject = request.options.find((candidate) => candidate.kind === 'reject_once')
+        return {
+            decision: 'denied',
+            outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' }
+        }
+    }
     return {
         // Only the history shows this. Some agents keep a lasting approval longer than the session.
         decision: option.kind.startsWith('reject') ? 'denied'
