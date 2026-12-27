@@ -16,8 +16,8 @@ class World {
     readonly calls: string[] = []
     spawnError: string | null = null
     spawnBuild = NEW
-    /** How many times a stop is answered "still alive" first. */
-    exitDelay = 0
+    deferExit = false
+    supportsSuspend = true
     private readonly tick: () => void
 
     constructor() {
@@ -26,21 +26,20 @@ class World {
         const internals = this.engine as unknown as {
             inactivityTimer: ReturnType<typeof setInterval>
             expireInactive: () => void
-            stopRetryMs: number
+            restartExitTimeoutMs: number
             rpcGateway: Record<string, unknown>
         }
         clearInterval(internals.inactivityTimer)
-        internals.stopRetryMs = 0
+        internals.restartExitTimeoutMs = 1_000
         this.tick = () => internals.expireInactive()
         Object.assign(internals.rpcGateway, {
-            killSession: async (id: string) => {
-                this.calls.push(`stop:${id}`)
-                return {}
-            },
-            stopRunnerSession: async (_machine: string, id: string) => {
-                if (this.exitDelay-- > 0) return 'still_alive'
-                this.processes.delete(id)
-                return 'stopped'
+            canSuspendForRestart: () => this.supportsSuspend,
+            killSession: async () => { this.calls.push('archive'); throw new Error('unexpected archive') },
+            stopRunnerSession: async () => { this.calls.push('kill'); throw new Error('unexpected stop') },
+            suspendForRestart: async (id: string) => {
+                this.calls.push(`suspend:${id}`)
+                if (!this.deferExit) this.exit(id)
+                return true
             },
             spawnSession: async (machineId: string, ...args: unknown[]) => {
                 const id = args.find((arg) => typeof arg === 'string' && this.store.sessions.getSession(arg)) as string
@@ -71,10 +70,17 @@ class World {
         this.processes.set(id, build ?? 0)
         const row = this.store.sessions.getSession(id)!
         this.store.sessions.updateSessionMetadata(id, {
-            ...row.metadata as object, machineId, hostPid: 100 + this.calls.length * 100 + this.processes.size, lifecycleState: 'running', startedCliMtimeMs: build ?? undefined
+            ...row.metadata as object, machineId, hostStartMarker: `generation-${this.calls.length}`, hostPid: 100 + this.calls.length * 100 + this.processes.size, lifecycleState: 'running', startedCliMtimeMs: build ?? undefined
         }, row.metadataVersion, 'default', { touchUpdatedAt: false, allowUnarchive: true })
         ;(this.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(id)
         this.heartbeat(id)
+    }
+
+    exit(id: string): void {
+        const metadata = this.engine.getSession(id)!.metadata!
+        this.processes.delete(id)
+        this.engine.handleSessionChildExited({ sid: id, machineId: 'm1', namespace: 'default',
+            pid: metadata.hostPid!, processStartMarker: metadata.hostStartMarker, time: Date.now() })
     }
 
     heartbeat(id: string, thinking = false): void {
@@ -112,7 +118,7 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         await world.pass(55)
         expect(world.calls).toEqual([])
         await world.pass(200)
-        expect(world.calls).toEqual(['stop:a', 'start:a'])
+        expect(world.calls).toEqual(['suspend:a', 'start:a'])
         expect(world.processes.get('a')).toBe(NEW)
         expect(world.engine.getSession('a')).toMatchObject({ active: true, metadata: { lifecycleState: 'running', claudeSessionId: 'native-a' } })
     })
@@ -145,10 +151,22 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         // A second tap joins the restart that is under way.
         const results = await Promise.all([restart('thinking', true), restart('thinking', true)])
         expect(results[0]).toMatchObject({ type: 'success' })
-        expect(world.calls).toEqual(['stop:thinking', 'start:thinking'])
+        expect(world.calls).toEqual(['suspend:thinking', 'start:thinking'])
 
         world.session('terminal', { startedBy: 'terminal' })
         expect(await restart('terminal', true)).toMatchObject({ type: 'error', code: 'resume_unavailable' })
+    })
+
+    it('refuses even a forced restart while an attached job could be lost', async () => {
+        world.session('working')
+        world.engine.upsertSessionJob('working', 'batch', { label: 'worker', status: 'running' })
+        await world.pass(100)
+        for (const force of [false, true]) {
+            expect(await world.engine.restartSession(world.engine.getSession('working')!, force))
+                .toMatchObject({ type: 'error', message: expect.stringContaining('batch') })
+        }
+        expect(world.calls).toEqual([])
+        expect(world.store.sessionJobs.get('working', 'batch')?.status).toBe('running')
     })
 
     it('waits while the session is in use, and starts counting again afterwards', async () => {
@@ -166,16 +184,17 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         await world.pass(55)
         expect(world.calls).toEqual([])
         await world.pass(15)
-        expect(world.calls).toEqual(['stop:terminal', 'start:terminal'])
+        expect(world.calls).toEqual(['suspend:terminal', 'start:terminal'])
     })
 
-    it('leaves a session that fails to start archived, and touches no other one on that build', async () => {
+    it('leaves a session that fails to start unarchived, and touches no other one on that build', async () => {
         world.session('a')
         world.session('b')
         world.spawnError = 'no such binary'
         await world.pass(200)
-        expect(world.calls).toEqual(['stop:a', 'start:a'])
-        expect(world.engine.getSession('a')).toMatchObject({ active: false, metadata: { lifecycleState: 'archived' } })
+        expect(world.calls).toEqual(['suspend:a', 'start:a'])
+        expect(world.engine.getSession('a')?.active).toBe(false)
+        expect(world.engine.getSession('a')?.metadata?.lifecycleState).not.toBe('archived')
         expect(world.processes.get('b')).toBe(OLD)
 
         world.spawnError = null
@@ -184,36 +203,51 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         ;(world.engine.getMachine('m1')!.metadata as Record<string, unknown>).startedCliMtimeMs = NEW + 1
         ;(world.engine.getMachine('m1')!.metadata as Record<string, unknown>).installedCliMtimeMs = NEW + 1
         await world.pass(100)
-        expect(world.calls.slice(2)).toEqual(['stop:b', 'start:b'])
+        expect(world.calls.slice(2)).toEqual(['suspend:b', 'start:b'])
     })
 
-    it('starts nothing until the old process is confirmed gone', async () => {
-        world.session('a')
-        world.exitDelay = 2
-        await world.pass(200)
-        expect(world.calls).toEqual(['stop:a', 'stop:a', 'stop:a', 'start:a'])
-
-        world.session('b')
-        world.exitDelay = Infinity
-        await world.pass(300)
-        expect(world.calls).not.toContain('start:b')
-        expect(world.processes.get('b')).toBe(OLD)
+    it('does not fall back to archive when suspend is unavailable', async () => {
+        world.session('legacy')
+        world.supportsSuspend = false
+        await world.pass(100)
+        expect((await world.engine.restartSession(world.engine.getSession('legacy')!, true)).type).toBe('error')
+        expect(world.calls).toEqual([])
     })
 
-    it('makes a message sent while the old process is exiting wait for the restart', async () => {
+    it('does not retry or archive after a suspend timeout, even on late exit', async () => {
         world.session('a')
-        world.exitDelay = 1
-        ;(world.engine as unknown as { stopRetryMs: number }).stopRetryMs = 50
+        world.deferExit = true
+        const engine = world.engine as unknown as {
+            restartExitTimeoutMs: number
+            suspendAndReopen(session: unknown): Promise<{ type: string }>
+        }
+        engine.restartExitTimeoutMs = 10
+        const restart = engine.suspendAndReopen(world.engine.getSession('a'))
+        world.engine.handleSessionEnd({ sid: 'a', time: Date.now() })
+        const resume = world.engine.resumeSession('a', 'default')
+        expect((await restart).type).toBe('error')
+        expect((await resume).type).toBe('error')
+        world.exit('a')
+        expect(world.calls).toEqual(['suspend:a'])
+        expect(world.engine.getSession('a')?.metadata?.lifecycleState).not.toBe('archived')
+    })
+
+    it('holds messages through disconnect and waits for exit of exactly the suspended process', async () => {
+        world.session('a')
+        world.deferExit = true
         await world.pass(65)
-        expect(world.calls).toEqual(['stop:a'])
-        // The old process has left the hub, but its exit is not confirmed yet.
-        world.processes.delete('a')
+        expect(world.calls).toEqual(['suspend:a'])
         world.engine.handleSessionEnd({ sid: 'a', time: Date.now() })
         const resumed = world.engine.resumeSession('a', 'default')
-        await new Promise((resolve) => setTimeout(resolve, 100))
+        const pid = world.engine.getSession('a')!.metadata!.hostPid!
+        world.engine.handleSessionChildExited({ sid: 'a', namespace: 'default', machineId: 'm1',
+            pid, processStartMarker: 'stale', time: Date.now() })
+        await new Promise(resolve => setImmediate(resolve))
+        expect(world.calls).toEqual(['suspend:a'])
+        expect(world.engine.isSessionRestarting('a')).toBe(true)
+        world.exit('a')
         expect(await resumed).toMatchObject({ type: 'success' })
-        await world.pass(100)
-        expect(world.calls).toEqual(['stop:a', 'stop:a', 'start:a'])
+        expect(world.calls).toEqual(['suspend:a', 'start:a'])
         expect(world.processes.get('a')).toBe(NEW)
     })
 
@@ -225,14 +259,14 @@ describe("restarting sessions on their runner's build (tiann/hapi#2057)", () => 
         await world.pass(55)
         expect(world.calls).toEqual([])
         await world.pass(10)
-        expect(world.calls).toEqual(['stop:a', 'start:a'])
+        expect(world.calls).toEqual(['suspend:a', 'start:a'])
     })
 
     it('does not loop when a session comes back on another build', async () => {
         world.session('a')
         world.spawnBuild = NEW + 1
         await world.pass(300)
-        expect(world.calls).toEqual(['stop:a', 'start:a'])
+        expect(world.calls).toEqual(['suspend:a', 'start:a'])
     })
 
     it('can be turned off', async () => {

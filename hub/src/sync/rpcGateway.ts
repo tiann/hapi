@@ -277,6 +277,16 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
     }
 
+    canSuspendForRestart(sessionId: string, machineId: string): boolean {
+        return Boolean(this.rpcRegistry.getSocketIdForMethod(rpcKey('session', sessionId, `${sessionId}:${RPC_METHODS.SuspendForRestart}`))
+            && this.rpcRegistry.getSocketIdForMethod(rpcKey('machine', machineId, `${machineId}:${RPC_METHODS.SpawnHappySession}`)))
+    }
+
+    async suspendForRestart(sessionId: string, pid: number, marker: string): Promise<boolean> {
+        const result = await this.sessionRpc(sessionId, RPC_METHODS.SuspendForRestart, { pid, marker })
+        return Boolean(result && typeof result === 'object' && 'success' in result && result.success === true)
+    }
+
     async killSession(sessionId: string, options: {
         prepareOnly?: boolean; expectedMachineId?: string; expectedPid?: number; expectedProcessStartMarker?: string; preparationLease?: SessionStopPreparationLease
     } = {}): Promise<{ pid?: number; machineId?: string; processStartMarker?: string; preparationLease?: SessionStopPreparationLease }> {

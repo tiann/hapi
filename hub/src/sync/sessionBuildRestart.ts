@@ -7,8 +7,8 @@ const QUIET_MS = 60_000
 
 /**
  * Moves idle sessions onto their runner's build after an upgrade (tiann/hapi#2057),
- * by archiving and reopening them, one at a time per machine. A session that does
- * not come back stays archived, and the operator can reopen it.
+ * by suspending and reopening them, one at a time per machine. A session that
+ * fails to come back remains unarchived and available for a later retry.
  */
 export class SessionBuildRestarter {
     /** Session id → since when it could have been restarted on this runner build. */

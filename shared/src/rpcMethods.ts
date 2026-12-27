@@ -9,6 +9,7 @@ export const RPC_METHODS = {
     Switch: 'switch',
     SetSessionConfig: 'set-session-config',
     KillSession: 'killSession',
+    SuspendForRestart: 'suspend-for-restart',
     HandoffLocal: 'handoff-local',
     SpawnHappySession: 'spawn-happy-session',
     StopSession: 'stop-session',

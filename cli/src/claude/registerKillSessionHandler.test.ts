@@ -26,6 +26,19 @@ describe('registerKillSessionHandler (tiann/hapi#914)', () => {
         }
     }
 
+    it('suspends only the requested generation without invoking archive cleanup', async () => {
+        const registry = makeRegistry()
+        const lifecycle = { cleanupAndExit: vi.fn(), suspendAndExit: vi.fn(), setArchiveReason: vi.fn() }
+        registerKillSessionHandler(registry as never, lifecycle)
+        const suspend = registry.handlers.get(RPC_METHODS.SuspendForRestart)!
+        await expect(suspend({ pid: process.pid, marker: 'stale' })).rejects.toThrow('generation')
+        expect(lifecycle.suspendAndExit).not.toHaveBeenCalled()
+        await expect(suspend({ pid: process.pid, marker: 'generation' })).resolves.toEqual({ success: true })
+        expect(lifecycle.suspendAndExit).toHaveBeenCalledOnce()
+        expect(lifecycle.setArchiveReason).not.toHaveBeenCalled()
+        expect(lifecycle.cleanupAndExit).not.toHaveBeenCalled()
+    })
+
     it('stamps archiveReason=User terminated before triggering cleanupAndExit', async () => {
         const registry = makeRegistry()
         const lifecycle = {
