@@ -1817,7 +1817,25 @@ describe('SessionReceiptService: several messages answered by one turn', () => {
         endTurn(h, 9_911)
         await settle()
         expect(h.sent).toHaveLength(1)
-        expect(h.sent[0].text).not.toContain('Answer to someone else.')
+        // Its own answer sorts before the task and is not found; saying so is the honest outcome.
+        expect(h.sent[0].text).toContain('stopped without replying')
+        expect(quotes(h.sent[0].text)).toEqual([])
+    })
+
+    it('says so when the only reply came after another message and may belong to it', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'grok' })
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', [], 500)
+        childTakes(h, 'worker', 'from-someone-else', ['Answer to someone else.'], 600)
+        const receipt = h.service.register('worker', task(1))
+        endTurn(h, 610)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['Answer to someone else.'])
+        expect(h.sent[0].text).toContain('may answer that one instead')
+        expect(h.store.sessionReceipts.get(receipt.id)?.outcome).toEqual({ type: 'replied', text: 'Answer to someone else.', unconfirmed: true })
     })
 
     it('quotes replies in the order they were said when an earlier message also reports the latest one', async () => {

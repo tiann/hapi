@@ -308,9 +308,10 @@ function findSessionReceiptReply(
     if (reply !== null && reply.trim().length > 0) {
         if (!beforeUnclearPrompt) return { outcome: { type: 'replied', text: reply }, saidAt: [replyAt], replyId, sawLaterPrompt, closedReply }
         const before = beforeUnclearPrompt.text?.trim() ? beforeUnclearPrompt.text : null
-        const latest = before !== null && beforeUnclearPrompt.replyId !== replyId ? { latest: reply } : {}
+        const later = before === null ? { unconfirmed: true as const }
+            : beforeUnclearPrompt.replyId !== replyId ? { latest: reply } : {}
         const saidAt = before === null ? [replyAt] : [beforeUnclearPrompt.replyAt, replyAt]
-        return { outcome: { type: 'replied', text: before ?? reply, ...latest }, saidAt, replyId, sawLaterPrompt: true }
+        return { outcome: { type: 'replied', text: before ?? reply, ...later }, saidAt, replyId, sawLaterPrompt: true }
     }
     return {
         outcome: input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' },

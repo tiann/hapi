@@ -64,7 +64,12 @@ function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
         const parsed = JSON.parse(raw) as Record<string, unknown> | null
         if (!parsed || typeof parsed !== 'object') return null
         if (parsed.type === 'replied' && typeof parsed.text === 'string') {
-            return { type: 'replied', text: parsed.text, ...(typeof parsed.latest === 'string' ? { latest: parsed.latest } : {}) }
+            return {
+                type: 'replied',
+                text: parsed.text,
+                ...(typeof parsed.latest === 'string' ? { latest: parsed.latest } : {}),
+                ...(parsed.unconfirmed === true ? { unconfirmed: true } : {})
+            }
         }
         if (parsed.type === 'no-reply') return { type: 'no-reply' }
         if (parsed.type === 'canceled') return { type: 'canceled' }
