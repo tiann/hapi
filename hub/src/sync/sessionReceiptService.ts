@@ -89,7 +89,7 @@ export class SessionReceiptLimitError extends Error {
 }
 
 export type SessionReceiptDeps = {
-    store: Pick<Store, 'sessionReceipts' | 'messages'>
+    store: Pick<Store, 'sessionReceipts' | 'messages' | 'sessions'>
     /** The hub's cached idea of a session. For deciding anything, use what came through `observe`. */
     getSession: (sessionId: string) => ReceiptSessionView | null
     /** Resume the session if it is not active; false when that could not be done now. */
