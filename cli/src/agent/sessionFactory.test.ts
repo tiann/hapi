@@ -95,6 +95,7 @@ vi.mock('@/api/api', () => ({
 vi.mock('@/runner/controlClient', () => ({
     notifyRunnerSessionStarted: notifyRunnerSessionStartedMock,
     getInstalledCliMtimeMs: () => 1_700_000_000_000,
+    startedCliMtimeMs: 1_600_000_000_000,
 }))
 
 vi.mock('@/persistence', () => ({
@@ -189,6 +190,21 @@ describe('bootstrapExistingSession', () => {
         readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
         await expect(bootstrapExistingSession({ sessionId: session.id, flavor: 'codex', workingDirectory: '/tmp/project' }))
             .rejects.toThrow('pending archived fork')
+        expect(sessionSyncClientMock).not.toHaveBeenCalled()
+        expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
+    })
+
+    it('refuses to reopen a Grok chat whose command is missing before reporting it started', async () => {
+        const session = createSession()
+        session.metadata = { ...session.metadata!, flavor: 'grok', grokCommand: 'cursor-agent' }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+        vi.stubEnv('PATH', '')
+        try {
+            await expect(bootstrapExistingSession({ sessionId: session.id, flavor: 'grok', workingDirectory: '/tmp/project' }))
+                .rejects.toThrow('"cursor-agent" is not installed')
+        } finally { vi.unstubAllEnvs() }
         expect(sessionSyncClientMock).not.toHaveBeenCalled()
         expect(notifyRunnerSessionStartedMock).not.toHaveBeenCalled()
     })
@@ -431,6 +447,7 @@ describe('bootstrapExistingSession', () => {
         session.metadata = {
             ...existingMetadata,
             codexSessionId: 'codex-thread-1',
+            grokCommand: 'agent',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piResumeAttempt: {
@@ -477,6 +494,7 @@ describe('bootstrapExistingSession', () => {
         expect(result.metadata).toEqual(expect.objectContaining({
             acpManualTitle: true,
             codexSessionId: 'codex-thread-1',
+            grokCommand: 'agent',
             cursorSessionId: 'cursor-thread-1',
             cursorSessionProtocol: 'acp',
             piResumeAttempt: {
@@ -521,6 +539,38 @@ describe('bootstrapExistingSession', () => {
                 conversationHistoryEntryIds: { 'local-user-1': 'pi-entry-1' }
             })
         )
+    })
+
+    it('preserves the awaiting-transcript flag when reopening a fresh Claude session', async () => {
+        const session = createSession()
+        const existingMetadata = session.metadata
+        if (!existingMetadata) throw new Error('expected test session metadata')
+
+        session.metadata = {
+            ...existingMetadata,
+            flavor: 'claude',
+            claudeSessionId: 'c66b46bc-7647-491a-9cd4-06ba640b9910',
+            claudeAwaitingTranscript: true
+        }
+        const sessionClient = {
+            updateMetadata: vi.fn(),
+            flushMetadata: vi.fn(async () => true)
+        }
+        getSessionMock.mockResolvedValue(session)
+        getOrCreateMachineMock.mockResolvedValue({ id: 'machine-1' })
+        sessionSyncClientMock.mockReturnValue(sessionClient)
+        readSettingsMock.mockResolvedValue({ machineId: 'machine-1' })
+
+        const result = await bootstrapExistingSession({
+            sessionId: 'hapi-session-1',
+            flavor: 'claude',
+            workingDirectory: '/tmp/project'
+        })
+
+        expect(result.metadata.claudeAwaitingTranscript).toBe(true)
+        expect(result.metadata.claudeSessionId).toBe('c66b46bc-7647-491a-9cd4-06ba640b9910')
+        const updateHandler = sessionClient.updateMetadata.mock.calls[0][0]
+        expect(updateHandler(session.metadata).claudeAwaitingTranscript).toBe(true)
     })
 
     it.each([
@@ -740,6 +790,7 @@ describe('bootstrapExistingSession', () => {
         })
 
         expect(metadata.capabilities?.terminal).toBe(true)
+        expect(metadata.startedCliMtimeMs).toBe(1_600_000_000_000)
     })
 
     it('reports the start marker of its own process next to hostPid', () => {

@@ -179,14 +179,20 @@ export async function runCursor(opts: {
         }
 
         if (nextPermissionMode !== undefined) {
-            currentPermissionMode = nextPermissionMode;
-            applied.permissionMode = currentPermissionMode;
-
             const sessionInstance = sessionWrapperRef.current;
             if (sessionInstance) {
-                sessionInstance.setPermissionMode(currentPermissionMode);
-                sessionInstance.pushKeepAlive();
+                // Throws when Cursor refuses, so the hub keeps the previous mode.
+                // currentPermissionMode follows via onPermissionModeChanged.
+                try {
+                    await sessionInstance.applyPermissionMode(nextPermissionMode);
+                } finally {
+                    sessionInstance.pushKeepAlive();
+                }
+            } else {
+                currentPermissionMode = nextPermissionMode;
             }
+            // A newer change may have replaced this one while Cursor was answering.
+            applied.permissionMode = currentPermissionMode;
         }
 
         return {

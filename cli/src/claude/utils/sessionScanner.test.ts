@@ -258,6 +258,24 @@ describe('sessionScanner', () => {
     }
     expect(result.nextCursor).toBe(Buffer.byteLength(only))
   })
+  it('stamps the transcript id from the file path when a row omits sessionId', async () => {
+    const sessionId = 'c0ffee00-0000-4000-8000-000000000193'
+    await writeFile(join(projectDir, `${sessionId}.jsonl`), '')
+    scanner = await createSessionScanner({
+      sessionId,
+      workingDirectory: testDir,
+      onMessage: (msg) => collectedMessages.push(msg)
+    })
+    await appendFile(
+      join(projectDir, `${sessionId}.jsonl`),
+      JSON.stringify({ type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'hi' } }) + '\n'
+    )
+    await vi.waitFor(() => {
+      expect(collectedMessages).toHaveLength(1)
+      expect(collectedMessages[0]?.sessionId).toBe(sessionId)
+    }, { timeout: 10000 })
+  }, 15000)
+
   it('forwards Claude Code 2.x subagent transcripts tagged with the spawning tool_use id', async () => {
     const sessionId = 'c0ffee00-0000-4000-8000-000000000001'
     const subagentDir = join(projectDir, sessionId, 'subagents')
