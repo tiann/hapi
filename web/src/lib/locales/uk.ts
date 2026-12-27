@@ -1398,6 +1398,8 @@ export default {
   'settings.shortcuts.description.effortIncrease': 'Збільшити поточні зусилля на міркування у композитора.',
   'settings.shortcuts.action.dictation': 'Перемикання голосу або диктування',
   'settings.shortcuts.action.scratchlist': 'Перемкнути скретч-лист',
+  'settings.shortcuts.action.sessionSearch': 'Пошук сеансів',
+  'settings.shortcuts.action.nextUnreadSession': 'Перейти до наступного питання або сеансу',
   'settings.shortcuts.record': 'Натисніть комбінацію клавіш…',
   'settings.shortcuts.unassigned': 'Без призначення',
   'settings.shortcuts.clear': 'Очистити',

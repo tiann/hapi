@@ -49,7 +49,7 @@ function computeAnswersForQuestion(
     }
 
     const other = otherText.trim()
-    if (question.allowFreeText && otherSelected && other.length > 0) {
+    if (question.allowFreeText && (question.options.length === 0 || otherSelected) && other.length > 0) {
         answers.push(other)
     }
 
@@ -152,6 +152,7 @@ export function AskUserQuestionFooter(props: {
 
     const total = Math.max(1, questions.length)
     const clampedStep = Math.min(Math.max(step, 0), total - 1)
+    const textOnly = questions[clampedStep]?.options.length === 0
 
     const mode: AskUserQuestionChoiceMode = questions[clampedStep]?.multiSelect ? 'multi' : 'single'
 
@@ -308,6 +309,7 @@ export function AskUserQuestionFooter(props: {
 
     return (
         <div
+            data-question-request-id={permission?.id}
             className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3"
             onKeyDown={(e) => {
                 if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
@@ -394,7 +396,7 @@ export function AskUserQuestionFooter(props: {
                             )
                         })}
 
-                        {questions[clampedStep].allowFreeText ? (
+                        {questions[clampedStep].allowFreeText && !textOnly ? (
                             <AskUserQuestionOptionRow
                                 checked={otherSelectedByQuestion[clampedStep] ?? false}
                                 mode={mode}
@@ -405,7 +407,7 @@ export function AskUserQuestionFooter(props: {
                             />
                         ) : null}
 
-                        {questions[clampedStep].allowFreeText && (otherSelectedByQuestion[clampedStep] ?? false) ? (
+                        {questions[clampedStep].allowFreeText && (textOnly || otherSelectedByQuestion[clampedStep]) ? (
                             <textarea
                                 value={otherTextByQuestion[clampedStep] ?? ''}
                                 onChange={(e) => updateOtherText(clampedStep, e.target.value)}
