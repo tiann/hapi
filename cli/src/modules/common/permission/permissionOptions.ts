@@ -22,7 +22,10 @@ export function hapiPermissionOption(
         id: scope === 'permanent' ? `hapi:${action}:permanent` : `hapi:${action}`,
         action,
         ...(scope ? { scope } : {}),
-        ...(details.rules ? { label: `${base.label}: ${details.rules.join(', ')}`, rules: details.rules } : {})
+        ...(details.rules ? {
+            label: `${base.label} for ${details.rules.join(', ')}${scope === 'session' ? ' in this session' : ''}`,
+            rules: details.rules
+        } : {})
     };
 }
 

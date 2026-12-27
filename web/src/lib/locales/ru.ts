@@ -790,6 +790,7 @@ export default {
   'tool.allowForSession': 'Разрешить для сессии',
   'tool.abortLabel': 'Прервать',
   'tool.option.allowRules': 'Больше не спрашивать для {rules}',
+  'tool.option.allowRulesSession': 'Не спрашивать для {rules} в этой сессии',
   'tool.option.allowSameRequest': 'Не спрашивать об этом же запросе в этой сессии',
   'tool.option.allowEdits': 'Разрешить все правки файлов в этой сессии',
   'tool.option.permanentHint': 'Сохраняется: в следующих сессиях запроса тоже не будет',
