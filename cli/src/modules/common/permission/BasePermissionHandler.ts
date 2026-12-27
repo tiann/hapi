@@ -2,6 +2,7 @@ import type { AgentState } from "@/api/types";
 import type { PermissionMode } from "@hapi/protocol/types";
 import { isHapiDisplayLinksToolName } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
+import type { AgentStateRequest, PermissionOption } from '@hapi/protocol/schemas';
 
 type RpcHandlerManagerLike = {
     registerHandler<TRequest = unknown, TResponse = unknown>(
@@ -272,7 +273,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         input: unknown,
         handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void },
         toolCallId?: string,
-        options: { inputInTranscript?: boolean } = {}
+        options: { inputInTranscript?: boolean; choices?: PermissionOption[] } = {}
     ): void {
         this.pendingRequests.set(id, { ...handlers, toolName, input });
         this.onRequestRegistered(id, toolName, input);
@@ -285,6 +286,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
                     ...(toolCallId ? { toolCallId } : {}),
                     arguments: input,
                     ...(options.inputInTranscript ? { inputInTranscript: true } : {}),
+                    ...(options.choices?.length ? { options: options.choices } : {}),
                     createdAt: Date.now()
                 }
             }
@@ -306,6 +308,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
 
             const nextRequests = { ...currentState.requests };
             delete nextRequests[id];
+            const { options: _options, ...settled }: AgentStateRequest = request;
 
             return {
                 ...currentState,
@@ -313,7 +316,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
                 completedRequests: {
                     ...currentState.completedRequests,
                     [id]: {
-                        ...request,
+                        ...settled,
                         completedAt: Date.now(),
                         status: completion.status,
                         reason: completion.reason,

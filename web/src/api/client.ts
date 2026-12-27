@@ -1338,6 +1338,7 @@ export class ApiClient {
             decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
             answers?: Record<string, string[]> | Record<string, { answers: string[] }>
             instanceId?: string
+            optionId?: string
         }
     ): Promise<PermissionDecisionResponse> {
         const body = typeof modeOrOptions === 'string' || modeOrOptions === undefined
@@ -1355,6 +1356,7 @@ export class ApiClient {
         options?: {
             decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
             instanceId?: string
+            optionId?: string
         }
     ): Promise<PermissionDecisionResponse> {
         return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/deny`, {

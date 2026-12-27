@@ -219,7 +219,8 @@ export class RpcGateway {
         allowTools?: string[],
         decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
         answers?: Record<string, string[]> | Record<string, { answers: string[] }>,
-        instanceId?: string
+        instanceId?: string,
+        optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
         const response = await this.sessionRpc(sessionId, RPC_METHODS.Permission, {
             id: requestId,
@@ -228,7 +229,8 @@ export class RpcGateway {
             allowTools,
             decision,
             answers,
-            instanceId
+            instanceId,
+            optionId
         })
         assertPermissionDecisionAccepted(requestId, response, 'answer')
         return requestId.startsWith(CODEX_ASYNC_QUESTION_REQUEST_PREFIX)
@@ -240,13 +242,15 @@ export class RpcGateway {
         sessionId: string,
         requestId: string,
         decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
-        instanceId?: string
+        instanceId?: string,
+        optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
         const response = await this.sessionRpc(sessionId, RPC_METHODS.Permission, {
             id: requestId,
             approved: false,
             decision,
-            instanceId
+            instanceId,
+            optionId
         })
         assertPermissionDecisionAccepted(requestId, response, 'dismissal')
         return requestId.startsWith(CODEX_ASYNC_QUESTION_REQUEST_PREFIX)
