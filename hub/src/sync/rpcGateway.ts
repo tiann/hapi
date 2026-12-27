@@ -465,8 +465,12 @@ export class RpcGateway {
                 })()
             return { type: 'error', message: `Unexpected spawn result: ${details}` }
         } catch (error) {
-            // Ambiguous: the machine RPC may have started a child before failing.
-            // Do not claim childStarted: false — hub keeps the stub.
+            // rpcCall throws this only before emitWithAck. A reconnect can put
+            // the machine online before its spawn handler is registered.
+            if (error instanceof RpcTargetMissingError) {
+                return { type: 'error', message: error.message, childStarted: false }
+            }
+            // A lost acknowledgement after dispatch is still ambiguous.
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
     }
