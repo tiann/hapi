@@ -412,7 +412,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
-            released: record?.released === true,
+            released: record?.released === true || undefined,
           }]];
         }));
       } catch (error) {
