@@ -1431,6 +1431,65 @@ function claudePromptEcho(text: string) {
     return { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', isTranscriptEcho: true } }
 }
 
+describe('computeSessionReceiptOutcome: the reply as written', () => {
+    const report = '**Result**\n\n- fixed `parse`\n- added a test\n\n```ts\nparse(1)\n```'
+
+    it.each([
+        ['Claude', claudeAssistantRow(report)],
+        ['Codex', { role: 'agent', content: { type: 'codex', data: { type: 'message', message: report } } }]
+    ])('keeps the line breaks and Markdown of a %s reply', (_agent, row) => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', [])
+        h.store.messages.addMessage('worker', row, undefined, null, 600)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: report })
+    })
+
+    it('leaves out the prompt of a delegated task that Claude repeats as text', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', [])
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { content: [
+            { type: 'text', text: '**Delegating** the search.' },
+            { type: 'text', text: 'Search the repo for foo.' },
+            { type: 'tool_use', name: 'Task', input: { prompt: 'Search the repo for foo.' } }
+        ] } } } }, undefined, null, 600)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: '**Delegating** the search.' })
+    })
+
+    it.each([
+        // What a hub from before replies were quoted as written recorded: no formatting.
+        [report, { text: 'Result fixed parse added a test parse(1)' }, 1],
+        ['`# Done`', { text: '# Done' }, 1],
+        ['*Done*', { text: '**Done**', settledAt: 1 }, 1],
+        ['`# Done`', { text: '# Done', settledAt: 1 }, 1],
+        ['**Done**, and pushed', { text: '**Done**', settledAt: 1 }, 2]
+    ])('follows up on %j after recording %j only if more than the formatting changed', async (written, recorded, messages) => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', [written])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare('UPDATE session_receipts SET outcome_json = ? WHERE id = ?').run(JSON.stringify({ type: 'replied', ...recorded }), receipt.id)
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(messages)
+    })
+
+    it('keeps the indentation of a reply that opens with a code block', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', ['\n    const a = 1\n    const b = 2\n\nThat is all.\n'])
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: '    const a = 1\n    const b = 2\n\nThat is all.' })
+    })
+})
+
 describe('computeSessionReceiptOutcome: a Claude worker', () => {
     function outcome(transcript: unknown[]) {
         const h = makeHarness()

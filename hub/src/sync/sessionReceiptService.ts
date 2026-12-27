@@ -9,6 +9,7 @@ import {
     type SessionReceipt,
     type SessionReceiptOutcome
 } from '@hapi/protocol'
+import { extractAssistantMarkdown } from '@hapi/protocol/messages'
 import { createHash } from 'node:crypto'
 import type { Store, StoredMessage } from '../store'
 import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
@@ -197,6 +198,18 @@ function* rowsInTurnOrder(rows: Iterable<StoredMessage>, task: StoredMessage): G
     yield* settle(group)
 }
 
+/**
+ * Whether a receipt already reported this reply, formatting aside. A hub from
+ * before replies were quoted as written recorded them without formatting, so
+ * the record is also compared as it is: taking formatting off twice can take
+ * away characters the reply really has.
+ */
+function alreadyReported(receipt: StoredSessionReceipt, reply: string): boolean {
+    const plain = (text: string) => extractSearchableMessageText({ role: 'agent', content: { type: 'text', text } })?.text ?? text
+    const reported = receipt.outcome?.type === 'replied' ? receipt.outcome.text : ''
+    return [reply, plain(reply)].includes(reported) || plain(reported) === plain(reply)
+}
+
 type ReceiptReplyInput = {
     childSessionId: string
     taskLocalId: string
@@ -266,7 +279,7 @@ function findSessionReceiptReply(
             continue
         }
         if (!extracted) continue
-        reply = extracted.text
+        reply = extractAssistantMarkdown(row.content) ?? extracted.text
         replyId = row.id
     }
     if (reply !== null && reply.trim().length > 0) {
@@ -447,8 +460,7 @@ export class SessionReceiptService {
             if (receipt.outcome) {
                 // A reply a `ready` marker closed after the one stored here goes out once this one has.
                 const closed = this.replyNow(receipt).closedReply
-                const stored = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
-                if (closed && closed.text !== stored) {
+                if (closed && !alreadyReported(receipt, closed.text)) {
                     this.heldTurnEnds.set(receipt.id, { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId })
                 }
                 this.setTimer(receipt.id, 0, () => this.check(receipt.id), 'retry')
@@ -476,7 +488,7 @@ export class SessionReceiptService {
             const closed = this.replyNow(receipt).closedReply
             if (!closed) continue
             const turnEnd: HeldTurnEnd = { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId }
-            if (receipt.outcome?.type === 'replied' && receipt.outcome.text === closed.text) continue
+            if (receipt.outcome?.type === 'replied' && alreadyReported(receipt, closed.text)) continue
             if (!this.deps.getSession(receipt.parentSessionId)?.active) {
                 waitingForParent = true
                 continue
@@ -639,8 +651,7 @@ export class SessionReceiptService {
         // A newer turn end replaces a retry still waiting with an older one.
         this.clearTimer(key)
         if (outcome?.type !== 'replied' || !receipt.outcome) return
-        const previous = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
-        if (previous === outcome.text) return
+        if (alreadyReported(receipt, outcome.text)) return
         // Not woken for this: a delivered receipt outlives its parent being archived, and an archived
         // session must not be resumed. A parent that stopped since can still inspect_peer.
         if (!this.deps.getSession(receipt.parentSessionId)?.active) return
