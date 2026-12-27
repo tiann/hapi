@@ -5,6 +5,7 @@ import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
 import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions'
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants'
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -56,6 +57,7 @@ function denialOutcome(request: PermissionRequest): PermissionResponse {
 
 export class GrokPermissionHandler extends BasePermissionHandler<PermissionResponseMessage, void> {
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>()
+    private readonly sessionGrants = new AcpSessionGrants()
 
     constructor(
         session: ApiSessionClient,
@@ -89,13 +91,17 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
             void this.denyForPlanMode(request, toolName, toolInput)
             return
         }
+        if (this.sessionGrants.covers(request)) {
+            void this.autoApprove(request, toolName, toolInput, 'approved')
+            return
+        }
 
         this.pendingBackendRequests.set(request.id, request)
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
         }, request.toolCallId, {
-            choices: acpPermissionOptions(request, { lastingScope: 'permanent', abort: true })
+            choices: acpPermissionOptions(request, { lastingScope: 'permanent', abort: true }, this.sessionGrants)
         })
         logger.debug(`[Grok] Permission request queued for ${toolName} (${request.id})`)
     }
@@ -157,7 +163,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
     ): Promise<PermissionCompletion> {
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const chosen = request ? chosenAcpOption(request, response.optionId) : null
+        const chosen = request ? chosenAcpOption(request, response.optionId, this.sessionGrants) : null
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied')
 
         if (decision === 'abort' && request) {

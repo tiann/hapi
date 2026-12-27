@@ -15,6 +15,7 @@ import {
     type ElicitedQuestion
 } from './opencodeQuestion';
 import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions';
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -91,6 +92,7 @@ function mapDecisionToOutcome(request: PermissionRequest, decision: PermissionRe
 
 export class OpencodePermissionHandler extends BasePermissionHandler<PermissionResponseMessage, void> {
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>();
+    private readonly sessionGrants = new AcpSessionGrants();
     private readonly pendingQuestions = new Map<string, PendingQuestion>();
 
     constructor(
@@ -198,12 +200,17 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
             return;
         }
 
+        if (this.sessionGrants.covers(request)) {
+            void this.autoApprove(request, toolName, toolInput, 'approved');
+            return;
+        }
+
         this.pendingBackendRequests.set(request.id, request);
         this.addPendingRequest(request.id, toolName, toolInput, {
             resolve: () => {},
             reject: () => {}
         }, request.toolCallId, {
-            choices: acpPermissionOptions(request, { lastingScope: 'permanent', abort: true })
+            choices: acpPermissionOptions(request, { lastingScope: 'permanent', abort: true }, this.sessionGrants)
         });
 
         logger.debug(`[Opencode] Permission request queued for ${toolName} (${request.id})`);
@@ -284,7 +291,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
             logger.debug('[Opencode] Permission response missing backend request', response.id);
         }
 
-        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId) : null;
+        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId, this.sessionGrants) : null;
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied');
 
         if (decision === 'abort' && pendingRequest) {

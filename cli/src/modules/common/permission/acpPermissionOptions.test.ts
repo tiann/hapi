@@ -7,6 +7,7 @@ import { CopilotPermissionHandler } from '@/copilot/utils/permissionHandler'
 import { GrokPermissionHandler } from '@/grok/utils/permissionHandler'
 import { OpencodePermissionHandler } from '@/opencode/utils/permissionHandler'
 import { AcpPermissionHandler } from './AcpPermissionHandler'
+import { AcpSessionGrants } from './acpSessionGrants'
 
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 
@@ -60,6 +61,16 @@ const command: PermissionRequest = {
     ]
 }
 
+const agyCommand = (CommandLine: string, more: object = {}): PermissionRequest => ({
+    ...command,
+    title: CommandLine,
+    rawInput: { CommandLine, WaitMsBeforeAsync: 5000, toolSummary: `Run ${Math.random()}`, ...more },
+    options: [
+        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+    ]
+})
+
 const planReview: PermissionRequest = {
     ...command,
     title: 'ExitPlanMode',
@@ -86,6 +97,7 @@ describe.each(handlers)('%s permission options', (_name, scope, create) => {
         ask(command)
         expect(state().requests?.r1?.options).toEqual([
             { id: 'once', kind: 'allow', label: 'Yes, proceed', scope: 'once' },
+            ...(scope === 'permanent' ? [expect.objectContaining({ id: 'hapi:allow_same_request', scope: 'session' })] : []),
             { id: 'always', kind: 'allow', label: 'Don\'t ask again', scope },
             { id: 'no', kind: 'deny', label: 'No', scope: 'once' },
             { id: 'hapi:abort', kind: 'abort', label: 'Abort', action: 'abort' }
@@ -110,5 +122,59 @@ describe.each(handlers)('%s permission options', (_name, scope, create) => {
         const chosen = request.options[1]!
         await answer({ id: 'r1', approved: chosen.kind === 'allow_once', optionId: chosen.optionId })
         expect(respondToPermission).toHaveBeenCalledWith('agent-session', request, { outcome: 'selected', optionId: chosen.optionId })
+    })
+})
+
+const grantHandlers: [string, Create][] = [
+    ['agy', (session, backend, mode) => new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: new AcpSessionGrants() })],
+    ...handlers.flatMap(([name, scope, create]): [string, Create][] => scope === 'permanent' ? [[name, create]] : [])
+]
+
+describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
+    it('answers only the same command, with the one-time option', async () => {
+        const { ask, answer, state, respondToPermission } = setup(create, 'default')
+        const first = agyCommand('make test', { Cwd: '/repo' })
+        ask(first)
+        await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_same_request' })
+        expect(respondToPermission).toHaveBeenLastCalledWith('agent-session', first, { outcome: 'selected', optionId: 'allow' })
+        expect(state().completedRequests?.r1).toMatchObject({ status: 'approved', decision: 'approved_for_session' })
+
+        const same = { ...agyCommand('make test', { Cwd: '/repo' }), id: 'same' }
+        ask(same)
+        await vi.waitFor(() => expect(state().completedRequests?.same).toMatchObject({ status: 'approved' }))
+        expect(respondToPermission).toHaveBeenLastCalledWith('agent-session', same, { outcome: 'selected', optionId: 'allow' })
+
+        ask({ ...agyCommand('make test && rm x', { Cwd: '/repo' }), id: 'other-command' })
+        ask({ ...agyCommand('make test', { Cwd: '/etc' }), id: 'other-directory' })
+        ask({ ...agyCommand('make test', { Cwd: '/repo', BypassSandbox: true }), id: 'no-sandbox' })
+        expect(Object.keys(state().requests ?? {})).toEqual(['other-command', 'other-directory', 'no-sandbox'])
+    })
+
+    it('covers later file edits, but no command and no plan', async () => {
+        const { ask, answer, state } = setup(create, 'default')
+        const edit = { ...agyCommand(''), title: 'a.txt', kind: 'edit', rawInput: { Path: 'a.txt' } }
+        ask(edit)
+        await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_edits' })
+
+        ask({ ...edit, id: 'edit-2', title: 'b.txt', rawInput: { Path: 'b.txt' } })
+        await vi.waitFor(() => expect(state().completedRequests?.['edit-2']).toMatchObject({ status: 'approved' }))
+
+        ask({ ...agyCommand('ls'), id: 'command' })
+        ask({ ...edit, id: 'plan-file', rawInput: { Path: 'plan.md', ArtifactMetadata: { Summary: 'Plan' } } })
+        ask({ ...planReview, id: 'plan-review', kind: 'edit' })
+        expect(Object.keys(state().requests ?? {})).toEqual(['command', 'plan-file', 'plan-review'])
+        expect(state().requests?.['plan-review']?.options?.some((option) => option.scope === 'session')).toBe(false)
+    })
+
+    it.runIf(name === 'grok' || name === 'opencode')('stays below the plan-mode denial', async () => {
+        let mode: 'default' | 'plan' = 'default'
+        const { ask, answer, state } = setup((session, backend) => name === 'grok'
+            ? new GrokPermissionHandler(session, backend, () => mode)
+            : new OpencodePermissionHandler(session, backend, () => mode), 'default')
+        ask(command)
+        await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_same_request' })
+        mode = 'plan'
+        ask({ ...command, id: 'r2' })
+        await vi.waitFor(() => expect(state().completedRequests?.r2).toMatchObject({ status: 'denied' }))
     })
 })

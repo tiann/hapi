@@ -6,6 +6,7 @@ import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
 import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions';
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import {
     resolveToolAutoApprovalDecision,
     type AutoApprovalContext,
@@ -47,7 +48,9 @@ export class PermissionAdapter {
          * launcher supplies trusted context only for the exact per-session
          * `hapi_<sessionId>_display_links` tool it installed.
          */
-        private readonly getAutoApprovalContext?: (toolName: string) => AutoApprovalContext | undefined
+        private readonly getAutoApprovalContext?: (toolName: string) => AutoApprovalContext | undefined,
+        /** Pass the same grants to every adapter of one conversation: Cursor relaunches in place. */
+        private readonly sessionGrants = new AcpSessionGrants()
     ) {
         settleRequestsOfPreviousAgentProcess(this.backend, this.session);
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
@@ -56,7 +59,7 @@ export class PermissionAdapter {
             async (message) => {
                 // The interceptor and the reply below both act on `decision`.
                 const pending = this.pendingRequests.get(message.id);
-                const chosen = pending ? chosenAcpOption(pending, message.optionId) : null;
+                const chosen = pending ? chosenAcpOption(pending, message.optionId, this.sessionGrants) : null;
                 const response = chosen ? { ...message, decision: chosen.decision } : message;
                 if (this.interceptPermissionResponse) {
                     const handled = await this.interceptPermissionResponse(response);
@@ -90,8 +93,13 @@ export class PermissionAdapter {
             return;
         }
 
+        if (this.sessionGrants.covers(request)) {
+            void this.autoApproveRequest(request, toolName, input, 'approved');
+            return;
+        }
+
         this.pendingRequests.set(request.id, request);
-        const options = acpPermissionOptions(request, { lastingScope: 'permanent', abort: true });
+        const options = acpPermissionOptions(request, { lastingScope: 'permanent', abort: true }, this.sessionGrants);
 
         this.session.updateAgentState((currentState) => ({
             ...currentState,

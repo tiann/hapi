@@ -1,5 +1,6 @@
 import type { PermissionOption } from '@hapi/protocol/schemas'
 import type { PermissionRequest, PermissionResponse } from '@/agent/types'
+import type { AcpSessionGrants } from './acpSessionGrants'
 import type { PermissionCompletion } from './BasePermissionHandler'
 import { hapiPermissionOption, orderPermissionOptions } from './permissionOptions'
 
@@ -17,8 +18,15 @@ export type ChosenAcpOption = {
 
 const ABORT = hapiPermissionOption('abort')
 
-/** The agent's own options for a request that waits for the user, in display order. */
-export function acpPermissionOptions(request: PermissionRequest, traits: AcpOptionTraits = {}): PermissionOption[] {
+/**
+ * The options for a request that waits for the user, in display order: the
+ * agent's own, plus HAPI's session option when `grants` can cover the request.
+ */
+export function acpPermissionOptions(
+    request: PermissionRequest,
+    traits: AcpOptionTraits = {},
+    grants?: AcpSessionGrants
+): PermissionOption[] {
     if (request.options.length === 0) return []
     const options = request.options.map(({ optionId, name, kind }): PermissionOption => {
         const scope = kind.endsWith('_always') ? traits.lastingScope : 'once'
@@ -29,7 +37,10 @@ export function acpPermissionOptions(request: PermissionRequest, traits: AcpOpti
             ...(scope ? { scope } : {})
         }
     })
-    return orderPermissionOptions(traits.abort ? [...options, ABORT] : options)
+    const sessionOption = grants?.option(request)
+    if (sessionOption) options.push(sessionOption)
+    if (traits.abort) options.push(ABORT)
+    return orderPermissionOptions(options)
 }
 
 /**
@@ -43,8 +54,16 @@ export function isAcpChoiceRequest(request: PermissionRequest): boolean {
 }
 
 /** What a reply's `optionId` selects; null when the reply names no option of this request. */
-export function chosenAcpOption(request: PermissionRequest, optionId: string | undefined): ChosenAcpOption | null {
+export function chosenAcpOption(
+    request: PermissionRequest,
+    optionId: string | undefined,
+    grants?: AcpSessionGrants
+): ChosenAcpOption | null {
     if (optionId === ABORT.id) return { decision: 'abort', outcome: { outcome: 'cancelled' } }
+    const once = request.options.find((option) => option.kind === 'allow_once')
+    if (once && grants?.accept(request, optionId)) {
+        return { decision: 'approved_for_session', outcome: { outcome: 'selected', optionId: once.optionId } }
+    }
     const option = request.options.find((candidate) => candidate.optionId === optionId)
     if (!option) return null
     return {

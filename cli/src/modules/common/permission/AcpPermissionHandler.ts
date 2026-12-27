@@ -6,6 +6,7 @@ import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
 import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest, type AcpOptionTraits } from './acpPermissionOptions'
+import type { AcpSessionGrants } from './acpSessionGrants'
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -104,6 +105,9 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         private readonly options: {
             // How this agent's options read to the user.
             optionTraits?: AcpOptionTraits
+            // Offer HAPI's own session approval. The launcher owns the grants,
+            // because an agent process can be replaced within a conversation.
+            sessionGrants?: AcpSessionGrants
             // Agents that title requests with free text (agy: the command
             // line) turn off the HAPI tool-name hints, which could match it.
             autoApprovalRules?: AutoApprovalRuleSet
@@ -152,6 +156,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                     request.toolCallId,
                     this.options.autoApprovalRules
                 )
+                ?? (this.options.sessionGrants?.covers(request) ? 'approved' : null)
             )
         if (autoDecision) {
             const decision = this.options.autoApproveOnce && autoDecision === 'approved_for_session'
@@ -168,7 +173,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             resolve: () => {},
             reject: () => {}
         }, request.toolCallId, {
-            choices: acpPermissionOptions(request, this.options.optionTraits)
+            choices: acpPermissionOptions(request, this.options.optionTraits, this.options.sessionGrants)
         })
         logger.debug(`[ACP] Permission request queued for ${toolName} (${request.id})`)
     }
@@ -228,7 +233,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const chosen = request ? chosenAcpOption(request, response.optionId) : null
+        const chosen = request ? chosenAcpOption(request, response.optionId, this.options.sessionGrants) : null
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied')
 
         if (decision === 'abort' && request) {
