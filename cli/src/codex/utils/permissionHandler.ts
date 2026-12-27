@@ -7,6 +7,7 @@
 
 import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
+import type { PermissionOption } from "@hapi/protocol/schemas";
 import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import {
     BasePermissionHandler,
@@ -18,6 +19,7 @@ import {
 interface PermissionResponse {
     id: string;
     approved: boolean;
+    optionId?: string;
     decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort';
     reason?: string;
     answers?: Record<string, string[]> | Record<string, { answers: string[] }>;
@@ -25,6 +27,7 @@ interface PermissionResponse {
 
 type ToolPermissionResult = {
     decision: 'approved' | 'approved_for_session' | 'denied' | 'abort';
+    optionId?: string;
     reason?: string;
 };
 
@@ -36,6 +39,7 @@ type PermissionResult = ToolPermissionResult | UserInputResult;
 
 export type CodexToolCallOptions = {
     trustedHapiMcp?: boolean;
+    choices?: PermissionOption[];
 };
 
 type CodexPermissionHandlerOptions = {
@@ -133,7 +137,7 @@ export class CodexPermissionHandler extends BasePermissionHandler<PermissionResp
 
         return new Promise<PermissionResult>((resolve, reject) => {
             // Store the pending request
-            this.addPendingRequest(toolCallId, toolName, input, { resolve, reject });
+            this.addPendingRequest(toolCallId, toolName, input, { resolve, reject }, undefined, { choices: options?.choices });
 
             // Send push notification
             // this.session.api.push().sendToAllDevices(
@@ -236,7 +240,7 @@ export class CodexPermissionHandler extends BasePermissionHandler<PermissionResp
                 reason
             };
 
-        pending.resolve(result);
+        pending.resolve({ ...result, optionId: response.optionId });
         logger.debug(`[Codex] Permission ${response.approved ? 'approved' : 'denied'} for ${pending.toolName}`);
 
         this.options?.onComplete?.({

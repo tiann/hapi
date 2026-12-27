@@ -1,6 +1,8 @@
+import { isAbsolute, relative } from 'node:path';
 import { z } from 'zod';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { PermissionDecisionResponse } from '@hapi/protocol/apiTypes';
+import type { PermissionOption } from '@hapi/protocol/schemas';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import type { CodexAppServerClient } from '../codexAppServerClient';
 import { registerAppServerPermissionHandlers, IGNORE_SHARED_REQUEST } from '../utils/appServerPermissionAdapter';
@@ -9,6 +11,7 @@ import { record, string } from './gateway';
 const ReplySchema = z.object({
     id: z.string(), approved: z.boolean(),
     instanceId: z.string().min(1).optional(),
+    optionId: z.string().optional(),
     decision: z.enum(['approved', 'approved_for_session', 'denied', 'abort']).optional(),
     reason: z.string().optional(),
     answers: z.union([z.record(z.string(), z.array(z.string())), z.record(z.string(), z.object({ answers: z.array(z.string()) }))]).optional()
@@ -21,6 +24,7 @@ type Pending = { nativeId: string | number; threadId: string; turnId?: string; t
 export class SharedCodexPermissions {
     private readonly pending = new Map<string, Pending>();
     private readonly retired = new Set<string>();
+    private readonly changedPaths = new Map<string, string[]>();
     private closed = false;
     private questionEvent(request: Pending, status?: 'resolved' | 'canceled'): void {
         const id = `codex:${request.threadId}:question:${request.toolCallId}:${status ?? 'start'}`;
@@ -64,13 +68,30 @@ export class SharedCodexPermissions {
         });
     }
 
+    /** Codex announces a file change as an item before it asks for the approval. */
+    observeItem(method: string, params: unknown): void {
+        const item = record(record(params).item);
+        const id = string(item.id);
+        if (item.type !== 'fileChange' || !id) return;
+        if (method === 'item/completed') { this.changedPaths.delete(id); return; }
+        const root = this.session.getMetadata()?.path;
+        const paths = (Array.isArray(item.changes) ? item.changes.map(record) : [])
+            .flatMap(change => [string(change.path), string(record(change.kind).move_path)])
+            .filter(path => path !== undefined)
+            .map(path => {
+                const inside = root && isAbsolute(path) ? relative(root, path) : '';
+                return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path;
+            });
+        this.changedPaths.set(id, [...new Set(paths)]);
+    }
+
     receive(request: { id: string | number; method: string; params: unknown }): void {
         const threadId = string(record(request.params).threadId);
         if (!threadId) return;
         const key = `${this.generation}:${threadId}:${typeof request.id}:${request.id}`;
         if (this.closed || this.pending.has(key) || this.retired.has(key)) return;
         const handlers = new Map<string, (params: unknown) => unknown>();
-        const ask = (tool: string, input: unknown): Promise<Reply> => new Promise((answer, cancel) => {
+        const ask = (tool: string, input: unknown, options?: PermissionOption[]): Promise<Reply> => new Promise((answer, cancel) => {
             const pending: Pending = { nativeId: request.id, threadId, turnId: string(record(request.params).turnId),
                 toolCallId: string(record(request.params).itemId) ?? key,
                 userInput: request.method === 'item/tool/requestUserInput', input, answer, cancel, submitted: false };
@@ -79,15 +100,16 @@ export class SharedCodexPermissions {
             // Persist its lifecycle so resolution cannot erase the question card.
             if (pending.userInput) this.questionEvent(pending);
             this.session.updateAgentState(state => ({ ...state, requests: { ...state.requests,
-                [key]: { tool, toolCallId: pending.toolCallId, arguments: input, createdAt: Date.now() }
+                [key]: { tool, toolCallId: pending.toolCallId, arguments: input, ...(options ? { options } : {}), createdAt: Date.now() }
             } }));
         });
         registerAppServerPermissionHandlers({
             client: { registerRequestHandler: (method, handler) => { handlers.set(method, handler); } },
             shared: true,
-            permissionHandler: { handleToolCall: async (_id, name, input) => {
-                const reply = await ask(name, input);
-                return { decision: reply.approved ? (reply.decision === 'approved_for_session' ? 'approved_for_session' : 'approved') : reply.decision === 'denied' ? 'denied' : 'abort' };
+            getChangedPaths: itemId => this.changedPaths.get(itemId) ?? [],
+            permissionHandler: { handleToolCall: async (_id, name, input, options) => {
+                const reply = await ask(name, input, options?.choices);
+                return { optionId: reply.optionId, decision: reply.approved ? (reply.decision === 'approved_for_session' ? 'approved_for_session' : 'approved') : reply.decision === 'denied' ? 'denied' : 'abort' };
             } },
             onUserInputRequest: async ({ input }) => {
                 const reply = await ask('request_user_input', input);
@@ -129,7 +151,8 @@ export class SharedCodexPermissions {
             if (request.userInput) this.questionEvent(request, status);
             this.session.updateAgentState(state => {
                 const requests = { ...state.requests };
-                const prior = requests[key]; delete requests[key];
+                const prior = requests[key] && { ...requests[key] }; delete requests[key];
+                delete prior?.options;
                 return { ...state, requests, completedRequests: { ...state.completedRequests,
                     ...(prior ? { [key]: { ...prior, completedAt: Date.now(), status } } : {})
                 } };

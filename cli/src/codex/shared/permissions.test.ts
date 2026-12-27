@@ -8,7 +8,7 @@ function fixture(answerAsyncQuestion?: (reply: PermissionReply) => Promise<boole
     let state: AgentState = {};
     const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
     const send = vi.fn();
-    const session = { getMetadata: () => ({ codexSessionId: 'thread' }), sendAgentMessage: send,
+    const session = { getMetadata: () => ({ codexSessionId: 'thread', path: '/repo' }), sendAgentMessage: send,
         updateAgentState: (fn: (state: AgentState) => AgentState) => { state = fn(state); },
         rpcHandlerManager: { registerHandler: (key: string, fn: (raw: unknown) => Promise<unknown>) => handlers.set(key, fn) } } as unknown as ApiSessionClient;
     const respond = vi.fn();
@@ -138,5 +138,23 @@ describe('shared request arbitration', () => {
         permissions.receive(request);
         permissions.resolved('thread', request.id);
         await vi.waitFor(() => expect(waitCloses).toBe(1));
+    });
+
+    it('offers the files of a change for the session and sends the chosen reply', async () => {
+        const f = fixture();
+        f.permissions.observeItem('item/started', { threadId: 'thread', item: { type: 'fileChange', id: 'patch', changes: [
+            { path: '/repo/src/a.ts', kind: { type: 'update', move_path: '/other/b.ts' }, diff: '' }
+        ] } });
+        f.permissions.receive({ id: 2, method: 'item/fileChange/requestApproval', params: { threadId: 'thread', turnId: 'turn', itemId: 'patch' } });
+        const [id, pending] = Object.entries(f.state().requests ?? {})[0]!;
+        expect(pending.options?.map(({ id, rules }) => ({ id, rules }))).toEqual([
+            { id: 'hapi:allow', rules: undefined },
+            { id: 'hapi:allow_rules', rules: ['src/a.ts', '/other/b.ts'] },
+            { id: 'hapi:abort', rules: undefined }
+        ]);
+        await f.handlers.get('permission')!({ id, approved: true, optionId: 'hapi:allow_rules' });
+        await vi.waitFor(() => expect(f.respond).toHaveBeenCalledWith(2, { decision: 'acceptForSession' }));
+        f.permissions.resolved('thread', 2);
+        expect(f.state().completedRequests?.[id]).not.toHaveProperty('options');
     });
 });

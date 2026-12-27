@@ -1,15 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
+import { hapiPermissionOption } from '@/modules/common/permission/permissionOptions';
+import { shellQuote } from '@/modules/common/shellQuote';
+import type { PermissionOption } from '@hapi/protocol/schemas';
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types';
-import type { CodexPermissionHandler } from './permissionHandler';
+import type { CodexPermissionHandler, CodexToolCallOptions } from './permissionHandler';
 import type { CodexAppServerClient } from '../codexAppServerClient';
 
 type PermissionDecision = 'approved' | 'approved_for_session' | 'denied' | 'abort';
 
 type PermissionResult = {
     decision: PermissionDecision;
+    optionId?: string;
     reason?: string;
 };
+
+/** A button and the reply that it sends to Codex. */
+type PermissionChoice = { option: PermissionOption; reply: unknown };
 
 type ElicitationSchemaProperty = {
     title?: unknown;
@@ -66,6 +73,65 @@ function mapDecision(decision: PermissionDecision): { decision: string } {
         case 'abort':
             return { decision: 'cancel' };
     }
+}
+
+function commandChoices(params: Record<string, unknown>): PermissionChoice[] {
+    const available = Array.isArray(params.availableDecisions) ? params.availableDecisions : null;
+    const offers = (decision: string) => !available || available.some((item) => item === decision || asRecord(item)?.[decision]);
+    const choices: PermissionChoice[] = [];
+
+    if (offers('accept')) {
+        choices.push({ option: hapiPermissionOption('allow'), reply: { decision: 'accept' } });
+    }
+
+    const host = asString(asRecord(params.networkApprovalContext)?.host);
+    // Codex remembers an ordinary command although it leaves this decision out of
+    // the list. It does not remember stdin writes and human-only commands.
+    if (offers('acceptForSession') || (!host && (params.kind ?? 'command') === 'command')) {
+        choices.push({
+            option: host
+                ? hapiPermissionOption('allow_rules', { rules: [host] })
+                : hapiPermissionOption('allow_same_request'),
+            reply: { decision: 'acceptForSession' }
+        });
+    }
+
+    const amendment = params.proposedExecpolicyAmendment;
+    if (Array.isArray(amendment) && amendment.length > 0 && offers('acceptWithExecpolicyAmendment')) {
+        choices.push({
+            option: hapiPermissionOption('allow_rules', {
+                scope: 'permanent',
+                rules: [`${amendment.map((word) => shellQuote(String(word))).join(' ')} *`]
+            }),
+            reply: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } } }
+        });
+    }
+
+    if (offers('cancel')) {
+        choices.push({ option: hapiPermissionOption('abort'), reply: { decision: 'cancel' } });
+    }
+    return choices;
+}
+
+function fileChangeChoices(params: Record<string, unknown>, paths: string[]): PermissionChoice[] {
+    return [
+        { option: hapiPermissionOption('allow'), reply: { decision: 'accept' } },
+        // Codex remembers each file, whatever the next edit to it is. It neither
+        // reads nor saves that memory for a request that states a reason.
+        ...(paths.length > 0 && !asString(params.reason) ? [{
+            option: hapiPermissionOption('allow_rules', { rules: paths }),
+            reply: { decision: 'acceptForSession' }
+        }] : []),
+        { option: hapiPermissionOption('abort'), reply: { decision: 'cancel' } }
+    ];
+}
+
+function permissionGrantChoices(requested: unknown): PermissionChoice[] {
+    return [
+        { option: hapiPermissionOption('allow'), reply: mapPermissionGrant(requested, 'approved') },
+        { option: hapiPermissionOption('allow_same_request'), reply: mapPermissionGrant(requested, 'approved_for_session') },
+        { option: hapiPermissionOption('deny'), reply: mapPermissionGrant(requested, 'denied') }
+    ];
 }
 
 function mapPermissionGrant(
@@ -187,9 +253,22 @@ function getMcpToolApprovalMeta(params: unknown): Record<string, unknown> | null
     return meta;
 }
 
-function mcpApprovalSupportsSessionPersistence(meta: Record<string, unknown>): boolean {
-    if (meta.persist === 'session') return true;
-    return Array.isArray(meta.persist) && meta.persist.includes('session');
+function mcpApprovalSupportsPersistence(meta: Record<string, unknown>, persist: 'session' | 'always'): boolean {
+    return meta.persist === persist || (Array.isArray(meta.persist) && meta.persist.includes(persist));
+}
+
+function mcpToolChoices(meta: Record<string, unknown>, serverName: unknown, toolName: string): PermissionChoice[] {
+    // Codex remembers the tool, whatever its arguments are.
+    const rules = [typeof serverName === 'string' ? `${serverName}/${toolName}` : toolName];
+    const accept = (persist: 'session' | 'always') => ({ action: 'accept', content: null, _meta: { persist } });
+    return [
+        { option: hapiPermissionOption('allow'), reply: mapMcpToolApprovalDecision('approved', meta) },
+        ...(mcpApprovalSupportsPersistence(meta, 'session')
+            ? [{ option: hapiPermissionOption('allow_rules', { rules }), reply: accept('session') }] : []),
+        ...(mcpApprovalSupportsPersistence(meta, 'always')
+            ? [{ option: hapiPermissionOption('allow_rules', { scope: 'permanent', rules }), reply: accept('always') }] : []),
+        { option: hapiPermissionOption('abort'), reply: mapMcpToolApprovalDecision('abort', meta) }
+    ];
 }
 
 function buildMcpToolApprovalInput(
@@ -229,7 +308,7 @@ function mapMcpToolApprovalDecision(
     return {
         action: 'accept',
         content: null,
-        _meta: decision === 'approved_for_session' && mcpApprovalSupportsSessionPersistence(meta)
+        _meta: decision === 'approved_for_session' && mcpApprovalSupportsPersistence(meta, 'session')
             ? { persist: 'session' }
             : null
     };
@@ -384,6 +463,8 @@ export function registerAppServerPermissionHandlers(args: {
     client: Pick<CodexAppServerClient, 'registerRequestHandler'>;
     permissionHandler: Pick<CodexPermissionHandler, 'handleToolCall'>;
     shared?: boolean;
+    /** Every path of a file change; the approval request does not carry them. */
+    getChangedPaths?: (itemId: string) => string[];
     getPermissionMode?: () => PermissionModeOf<typeof Flavors.codex> | undefined;
     onUserInputRequest?: (request: { id: string; input: unknown }) => Promise<
         | { decision: 'accept'; answers: UserInputAnswer }
@@ -392,6 +473,21 @@ export function registerAppServerPermissionHandlers(args: {
 }): void {
     const { client, permissionHandler, getPermissionMode, onUserInputRequest } = args;
 
+    // A reply without an option id (voice, Telegram, older apps) carries only a decision.
+    const askUser = async (
+        toolCallId: string,
+        toolName: string,
+        input: unknown,
+        choices: PermissionChoice[],
+        mapReply: (decision: PermissionDecision) => unknown,
+        options?: CodexToolCallOptions
+    ): Promise<unknown> => {
+        const result: PermissionResult = await permissionHandler.handleToolCall(
+            toolCallId, toolName, input, { ...options, choices: choices.map((choice) => choice.option) }
+        );
+        return choices.find((choice) => choice.option.id === result.optionId)?.reply ?? mapReply(result.decision);
+    };
+
     client.registerRequestHandler('item/commandExecution/requestApproval', async (params) => {
         const record = asRecord(params) ?? {};
         const toolCallId = asString(record.itemId) ?? randomUUID();
@@ -399,17 +495,17 @@ export function registerAppServerPermissionHandlers(args: {
         const command = record.command;
         const cwd = asString(record.cwd);
 
-        const result = await permissionHandler.handleToolCall(
+        return askUser(
             toolCallId,
             'CodexBash',
             {
                 message: reason,
                 command,
                 cwd
-            }
-        ) as PermissionResult;
-
-        return mapDecision(result.decision);
+            },
+            commandChoices(record),
+            mapDecision
+        );
     });
 
     client.registerRequestHandler('item/fileChange/requestApproval', async (params) => {
@@ -418,16 +514,16 @@ export function registerAppServerPermissionHandlers(args: {
         const reason = asString(record.reason);
         const grantRoot = asString(record.grantRoot);
 
-        const result = await permissionHandler.handleToolCall(
+        return askUser(
             toolCallId,
             'CodexPatch',
             {
                 message: reason,
                 grantRoot
-            }
-        ) as PermissionResult;
-
-        return mapDecision(result.decision);
+            },
+            fileChangeChoices(record, args.getChangedPaths?.(toolCallId) ?? []),
+            mapDecision
+        );
     });
 
     client.registerRequestHandler('item/permissions/requestApproval', async (params) => {
@@ -435,17 +531,17 @@ export function registerAppServerPermissionHandlers(args: {
         const toolCallId = asString(record.itemId) ?? randomUUID();
         const permissions = record.permissions ?? {};
 
-        const result = await permissionHandler.handleToolCall(
+        return askUser(
             toolCallId,
             'CodexPermission',
             {
                 message: asString(record.reason),
                 cwd: asString(record.cwd),
                 permissions
-            }
-        ) as PermissionResult;
-
-        return mapPermissionGrant(permissions, result.decision);
+            },
+            permissionGrantChoices(permissions),
+            (decision) => mapPermissionGrant(permissions, decision)
+        );
     });
 
     client.registerRequestHandler('item/tool/requestApproval', async (params) => {
@@ -501,13 +597,14 @@ export function registerAppServerPermissionHandlers(args: {
         if (approvalMeta) {
             const requestId = asString(request.elicitationId) ?? randomUUID();
             const approval = buildMcpToolApprovalInput(params, approvalMeta);
-            const result = await permissionHandler.handleToolCall(
+            return askUser(
                 requestId,
                 approval.toolName,
                 approval.input,
+                mcpToolChoices(approvalMeta, approval.input.serverName, approval.toolName),
+                (decision) => mapMcpToolApprovalDecision(decision, approvalMeta),
                 { trustedHapiMcp: isHapiBridgeElicitation(params) }
-            ) as PermissionResult;
-            return mapMcpToolApprovalDecision(result.decision, approvalMeta);
+            );
         }
 
         const input = buildElicitationUserInput(params);
