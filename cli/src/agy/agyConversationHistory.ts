@@ -1,17 +1,5 @@
 import type { Metadata } from '@/api/types';
 import { toConversationHistoryCapabilities } from '@hapi/protocol/conversationHistory';
-import type { AgyTranscriptStep } from './agyReactiveWakeup';
-
-/**
- * Last step before a prompt's own turn, from the transcript rows written since
- * it was sent. `session/fork` at this step keeps every earlier turn and drops
- * the prompt. Null when no turn precedes the prompt, or when agy never wrote
- * the prompt down (a rejected or early-stopped request).
- */
-export function agyStepBeforePrompt(steps: AgyTranscriptStep[]): number | null {
-    const prompt = steps.find((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT');
-    return prompt && prompt.step_index > 0 ? prompt.step_index - 1 : null;
-}
 
 /** agy addresses a step by this id in `agent_message_chunk` updates and in fork points. */
 export function agyStepMessageId(stepIndex: number): string {

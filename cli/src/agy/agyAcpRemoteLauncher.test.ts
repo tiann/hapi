@@ -5848,15 +5848,16 @@ describe('agy conversation history', () => {
     });
     afterEach(() => { rmSync(brainDir, { recursive: true, force: true }); });
 
-    type Row = [stepIndex: number, source: string, type: string];
-    const PROMPT = (index: number): Row => [index, 'USER_EXPLICIT', 'USER_INPUT'];
+    type Row = [stepIndex: number, source: string, type: string, content?: string];
+    // A prompt row carries its own text, as agy writes it; other rows default to `step N`.
+    const PROMPT = (index: number, text?: string): Row => [index, 'USER_EXPLICIT', 'USER_INPUT', text];
     const REPLY = (index: number): Row => [index, 'MODEL', 'PLANNER_RESPONSE'];
 
     function writeTranscript(conversationId: string, rows: Row[]): void {
         const dir = join(brainDir, conversationId, '.system_generated', 'logs');
         mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'transcript.jsonl'), rows.map(([step_index, source, type]) =>
-            JSON.stringify({ step_index, source, type, status: 'DONE', content: `step ${step_index}` }) + '\n').join(''));
+        writeFileSync(join(dir, 'transcript.jsonl'), rows.map(([step_index, source, type, content]) =>
+            JSON.stringify({ step_index, source, type, status: 'DONE', content: content ?? `step ${step_index}` }) + '\n').join(''));
     }
 
     function startHistorySession(opts: {
@@ -5904,8 +5905,8 @@ describe('agy conversation history', () => {
 
     it('forks after the turn before the selected message', async () => {
         const h = startHistorySession();
-        await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
-        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
+        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3, 'm2'), REPLY(4)]);
 
         expect(h.metadata()).toMatchObject({
             capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true } },
@@ -5930,14 +5931,14 @@ describe('agy conversation history', () => {
             resume: 'child',
             metadata: { conversationHistoryPoints: { m2: true }, conversationHistoryIndexes: { m2: 2 } }
         });
-        await h.turn('m3', 'child', [PROMPT(5), REPLY(7)]);
+        await h.turn('m3', 'child', [PROMPT(5, 'm3'), REPLY(7)]);
         expect(h.metadata().conversationHistoryIndexes).toEqual({ m2: 2, m3: 4 });
         await h.stop();
     });
 
     it('records no point for a message agy never wrote to its transcript', async () => {
         const h = startHistorySession();
-        await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
         await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2)], new Error('prompt rejected'));
         expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
         await h.stop();
@@ -5945,8 +5946,8 @@ describe('agy conversation history', () => {
 
     it('records a message whose turn failed after agy wrote it', async () => {
         const h = startHistorySession();
-        await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
-        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3)], new Error('turn failed'));
+        await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
+        await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3, 'm2')], new Error('turn failed'));
         expect(h.metadata().conversationHistoryIndexes).toEqual({ m2: 2 });
         await h.stop();
     });
@@ -5964,8 +5965,8 @@ describe('agy conversation history', () => {
         it('stops offering forks, since the new conversation lacks the earlier messages', async () => {
             const h = startReplaced(async () => true);
             await h.started();
-            await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
-            await h.turn('m4', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+            await h.turn('m3', 'agy-conv-new', [PROMPT(0, 'm3'), REPLY(2)]);
+            await h.turn('m4', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3, 'm4'), REPLY(4)]);
             expect(h.metadata()).toMatchObject({ agySessionId: 'agy-conv-new', conversationHistoryDiverged: true, capabilities: {} });
             expect(h.metadata().capabilities).not.toHaveProperty('conversationHistory');
             expect(h.metadata().conversationHistoryPoints).toBeUndefined();
@@ -5979,7 +5980,7 @@ describe('agy conversation history', () => {
             await vi.waitFor(() => expect(h.metadata()).toHaveProperty('agySessionId', 'agy-conv-new'));
             await vi.waitFor(() => expect(stored).toBeTypeOf('function'));
             // The wait must not hold back the first message.
-            await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            await h.turn('m3', 'agy-conv-new', [PROMPT(0, 'm3'), REPLY(2)]);
             expect(h.client.emitSessionReady).not.toHaveBeenCalled();
             stored(true);
             await h.started();
@@ -5988,7 +5989,7 @@ describe('agy conversation history', () => {
 
         it('does not report ready while the hub has not confirmed the new id', async () => {
             const h = startReplaced(async () => false);
-            await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            await h.turn('m3', 'agy-conv-new', [PROMPT(0, 'm3'), REPLY(2)]);
             expect(h.client.emitSessionReady).not.toHaveBeenCalled();
             await h.stop();
         });
@@ -6021,7 +6022,7 @@ describe('agy conversation history', () => {
     it('keeps forks off when an earlier launch lost the conversation', async () => {
         const h = startHistorySession({ resume: 'replacement', metadata: { conversationHistoryDiverged: true } });
         await h.started();
-        await h.turn('m1', 'replacement', [PROMPT(4), REPLY(5)]);
+        await h.turn('m1', 'replacement', [PROMPT(4, 'm1'), REPLY(5)]);
         expect(h.metadata()).toMatchObject({ conversationHistoryDiverged: true });
         expect(h.metadata().capabilities).not.toHaveProperty('conversationHistory');
         expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
@@ -6081,7 +6082,7 @@ describe('agy conversation history', () => {
 
         it('rejects the fork when a turn starts during the copy', async () => {
             const h = startHistorySession();
-            await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
             const { pendingFork, release } = gateFork(h, () => {});
             const turnDone = h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
             await vi.waitFor(() => expect(h.backend.prompts).toHaveLength(2));
@@ -6095,7 +6096,7 @@ describe('agy conversation history', () => {
 
         it('rejects the fork when agy writes new steps during the copy', async () => {
             const h = startHistorySession();
-            await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
             const { pendingFork, release } = gateFork(h, () => {
                 writeTranscript('agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
             });
@@ -6107,14 +6108,258 @@ describe('agy conversation history', () => {
 
         it('still forks before a chosen message when agy writes new steps', async () => {
             const h = startHistorySession();
-            await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
-            await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+            await h.turn('m1', 'agy-conv-new', [PROMPT(0, 'm1'), REPLY(2)]);
+            await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3, 'm2'), REPLY(4)]);
             const { pendingFork, release } = gateFork(h, () => {
                 writeTranscript('agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4), PROMPT(5), REPLY(6)]);
             }, { messageLocalId: 'm2' });
             release();
             await expect(pendingFork).resolves.toEqual({ nativeSessionId: 'agy-conv-fork' });
             await h.stop();
+        });
+    });
+
+    describe('fork point for the prompt row the turn owns', () => {
+        type Handlers = Map<string, (payload?: unknown) => Promise<unknown>>;
+        const steer = (client: ReturnType<typeof makeClient>, localId: string) =>
+            (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.SteerQueuedMessage)!({ localId });
+        const consumedSteer = (client: ReturnType<typeof makeClient>, localId: string) =>
+            client.emitMessagesConsumed.mock.calls.filter(([ids, opts]) =>
+                (ids as string[])[0] === localId && (opts as { steered?: boolean } | undefined)?.steered === true).length;
+        const readyCount = (client: ReturnType<typeof makeClient>) =>
+            sessionEvents(client).filter((e) => (e as { type?: string } | null)?.type === 'ready').length;
+
+        function trackMetadata(client: ReturnType<typeof makeClient>, base: Record<string, unknown> = {}) {
+            let metadata = base;
+            client.updateMetadata.mockImplementation((update: (current: object) => object) => {
+                metadata = update(metadata) as Record<string, unknown>;
+            });
+            client.getMetadata.mockImplementation(() => metadata as never);
+            return () => metadata;
+        }
+
+        /** Runs a prompt whose script writes `rows` while agy answers, then ends cleanly. */
+        async function answeredTurn(
+            backend: FakeAgyBackend,
+            client: ReturnType<typeof makeClient>,
+            queue: MessageQueue2<AgyMode>,
+            conversation: string,
+            localId: string,
+            text: string,
+            rows: Row[],
+            priorReadies: number
+        ): Promise<void> {
+            backend.promptScripts.push(async (onUpdate) => {
+                writeTranscript(conversation, rows);
+                onUpdate({ type: 'text', text: 'answer' });
+                onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            });
+            queue.push(text, REVIEW, localId);
+            await vi.waitFor(() => expect(readyCount(client)).toBeGreaterThan(priorReadies));
+        }
+
+        it('does not take the delayed steer row of the previous turn as the next prompt\'s point', async () => {
+            const { session, queue, client } = makeSession();
+            const metadata = trackMetadata(client);
+            const backend = new FakeAgyBackend();
+            backend.supportsFork = true;
+            const releases: Array<() => void> = [];
+            backend.promptScripts.push(
+                async (onUpdate) => {
+                    onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+                    await new Promise<void>((resolve) => { releases.push(resolve); });
+                },
+                async (onUpdate) => {
+                    onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                    await new Promise<void>((resolve) => { releases.push(resolve); });
+                }
+            );
+
+            queue.push('first prompt', REVIEW, 'turn-1');
+            const { run } = launch(session, [backend], { brainDir });
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+            writeTranscript('agy-conv-new', [PROMPT(0, 'first prompt'), REPLY(2)]);
+
+            // Turn 1 takes `alpha` and `beta` and ends before agy flushes their folded row.
+            queue.push('alpha', REVIEW, 'steer-alpha');
+            queue.push('beta', REVIEW, 'steer-beta');
+            expect(await steer(client, 'steer-alpha')).toEqual({ steered: true });
+            expect(await steer(client, 'steer-beta')).toEqual({ steered: true });
+            releases[0]!();
+            backend.steerCompletions[0]!.resolve('end_turn');
+            backend.steerCompletions[1]!.resolve('end_turn');
+            await vi.waitFor(() => expect(readyCount(client)).toBe(1));
+
+            // Turn 2 dispatches; its folded steer row flushes before turn 2's own row.
+            queue.push('alpha\n\nbeta', REVIEW, 'turn-2');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            writeTranscript('agy-conv-new', [
+                PROMPT(0, 'first prompt'), REPLY(2), REPLY(4),
+                PROMPT(6, 'alpha\n\nbeta'),
+                PROMPT(8, 'alpha\n\nbeta'),
+                REPLY(10)
+            ]);
+            releases[1]!();
+            await vi.waitFor(() => expect(readyCount(client)).toBe(2));
+
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'turn-2': 7 });
+            expect(metadata().conversationHistoryPoints).toEqual({ 'turn-2': true });
+            queue.close();
+            await run;
+        });
+
+        it('keeps the point from the prompt row when a steer joins the turn or the turn is stopped', async () => {
+            const { session, queue, client } = makeSession();
+            const metadata = trackMetadata(client);
+            const backend = new FakeAgyBackend();
+            backend.supportsFork = true;
+            // An earlier turn so the tested prompt rows sit past step 0.
+            writeTranscript('agy-conv-new', [PROMPT(0, 'earlier'), REPLY(2)]);
+            let releaseSteered!: () => void;
+            let releaseStopped!: () => void;
+            let releaseThird!: () => void;
+            backend.promptScripts.push(
+                async (onUpdate) => {
+                    onUpdate({ type: 'tool_call', id: 't1', name: 'run_command', input: {}, status: 'in_progress' });
+                    await new Promise<void>((resolve) => { releaseSteered = resolve; });
+                },
+                async (onUpdate) => {
+                    onUpdate({ type: 'tool_call', id: 't2', name: 'run_command', input: {}, status: 'in_progress' });
+                    await new Promise<void>((resolve) => { releaseStopped = resolve; });
+                },
+                async (onUpdate) => {
+                    onUpdate({ type: 'tool_call', id: 't3', name: 'run_command', input: {}, status: 'in_progress' });
+                    await new Promise<void>((resolve) => { releaseThird = resolve; });
+                }
+            );
+
+            queue.push('steered prompt', REVIEW, 'turn-1');
+            const { run } = launch(session, [backend], { brainDir });
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+            writeTranscript('agy-conv-new', [PROMPT(0, 'earlier'), REPLY(2), PROMPT(4, 'steered prompt'), REPLY(6)]);
+            queue.push('lint it', REVIEW, 'steer-1');
+            expect(await steer(client, 'steer-1')).toEqual({ steered: true });
+            writeTranscript('agy-conv-new', [
+                PROMPT(0, 'earlier'), REPLY(2), PROMPT(4, 'steered prompt'), REPLY(6), REPLY(7), PROMPT(8, 'lint it'), REPLY(10)
+            ]);
+            await vi.waitFor(() => expect(consumedSteer(client, 'steer-1')).toBe(1));
+            releaseSteered();
+            backend.steerCompletions[0]!.resolve('end_turn');
+            await vi.waitFor(() => expect(readyCount(client)).toBe(1));
+            // The steer's row must not move the point off the prompt's own row.
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'turn-1': 3 });
+
+            // A stopped prompt whose row agy wrote still gets its point.
+            queue.push('stopped prompt', REVIEW, 'turn-2');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+            writeTranscript('agy-conv-new', [
+                PROMPT(0, 'earlier'), REPLY(2), PROMPT(4, 'steered prompt'), REPLY(6), REPLY(7), PROMPT(8, 'lint it'), REPLY(10),
+                REPLY(11), PROMPT(12, 'stopped prompt'), REPLY(14)
+            ]);
+            backend.onCancel = () => {
+                releaseStopped();
+            };
+            await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+            await vi.waitFor(() => expect(readyCount(client)).toBe(2));
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'turn-1': 3, 'turn-2': 11 });
+
+            // A stopped prompt whose row never appeared gets no point.
+            queue.push('vanished prompt', REVIEW, 'turn-3');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(3));
+            backend.onCancel = () => {
+                releaseThird();
+            };
+            await (client.rpcHandlerManager.handlers as Handlers).get(RPC_METHODS.Abort)!();
+            await vi.waitFor(() => expect(readyCount(client)).toBe(3));
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'turn-1': 3, 'turn-2': 11 });
+            queue.close();
+            await run;
+        });
+
+        it('publishes the point of a prompt whose row flushed after its turn ended', async () => {
+            const { session, queue, client } = makeSession();
+            const metadata = trackMetadata(client);
+            const backend = new FakeAgyBackend();
+            backend.supportsFork = true;
+            const { run } = launch(session, [backend], { brainDir });
+            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-late', 'later', [REPLY(2)], 0);
+            expect(metadata().conversationHistoryIndexes).toBeUndefined();
+
+            // The prompt's own row flushes before the next prompt dispatches.
+            writeTranscript('agy-conv-new', [REPLY(2), PROMPT(4, 'later')]);
+            await answeredTurn(
+                backend, client, queue, 'agy-conv-new', 'm-next', 'next',
+                [REPLY(2), PROMPT(4, 'later'), REPLY(6), PROMPT(8, 'next'), REPLY(10)],
+                1
+            );
+
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-late': 3, 'm-next': 7 });
+            queue.close();
+            await run;
+        });
+
+        it('publishes nothing for two unseen prompts sharing one text, but the distinct one still publishes', async () => {
+            const { session, queue, client } = makeSession();
+            const metadata = trackMetadata(client);
+            const backend = new FakeAgyBackend();
+            backend.supportsFork = true;
+            const { run } = launch(session, [backend], { brainDir });
+            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-a', 'dup', [REPLY(2)], 0);
+            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-b', 'dup', [REPLY(2), REPLY(6)], 1);
+            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-c', 'unique', [REPLY(2), REPLY(6)], 2);
+            expect(metadata().conversationHistoryIndexes).toBeUndefined();
+
+            // Both `dup` rows flush together and cannot be told apart; the
+            // `unique` row belongs to one prompt alone.
+            writeTranscript('agy-conv-new', [REPLY(2), REPLY(6), PROMPT(8, 'dup'), PROMPT(10, 'dup'), PROMPT(12, 'unique')]);
+            await answeredTurn(
+                backend, client, queue, 'agy-conv-new', 'm-d', 'third',
+                [REPLY(2), REPLY(6), PROMPT(8, 'dup'), PROMPT(10, 'dup'), PROMPT(12, 'unique'), REPLY(13), PROMPT(14, 'third'), REPLY(16)],
+                3
+            );
+
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-c': 11, 'm-d': 13 });
+            queue.close();
+            await run;
+        });
+
+        it('publishes a pending point, and drops the next one when the conversation is replaced', async () => {
+            const { session, queue, client } = makeSession();
+            const metadata = trackMetadata(client);
+            const first = new FakeAgyBackend();
+            first.supportsFork = true;
+            const second = new FakeAgyBackend();
+            second.supportsFork = true;
+            second.resumeError = new Error('conversation gone');
+            second.newSession = async () => 'agy-conv-next';
+            const { run } = launch(session, [first, second], { brainDir });
+            await answeredTurn(first, client, queue, 'agy-conv-new', 'm-p1', 'first unseen', [REPLY(2)], 0);
+
+            // The first prompt's row flushes before the next prompt dispatches.
+            writeTranscript('agy-conv-new', [REPLY(2), PROMPT(4, 'first unseen')]);
+            await answeredTurn(
+                first, client, queue, 'agy-conv-new', 'm-p2', 'pending',
+                [REPLY(2), PROMPT(4, 'first unseen'), REPLY(6)],
+                1
+            );
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-p1': 3 });
+
+            first.alive = false;
+            // The replacement cannot resume; agy starts a new conversation, and
+            // the still-pending row flushes there.
+            writeTranscript('agy-conv-next', [REPLY(2), PROMPT(10, 'pending')]);
+            await answeredTurn(
+                second, client, queue, 'agy-conv-next', 'm-q', 'follow-up',
+                [REPLY(2), PROMPT(10, 'pending')],
+                2
+            );
+
+            expect(metadata()).toMatchObject({ conversationHistoryDiverged: true, agySessionId: 'agy-conv-next' });
+            // The replacement clears the old conversation's points and never
+            // publishes the pending one into the new conversation.
+            expect(metadata().conversationHistoryIndexes).toBeUndefined();
+            queue.close();
+            await run;
         });
     });
 });
