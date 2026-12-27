@@ -61,8 +61,9 @@ import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
  * child exits must be allowed to start a new child for the same HAPI row.
  */
 export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<SpawnSessionResult>) & {
-  captureChild: (existingSessionId: string) => Promise<SpawnSessionResult> | null
-  releaseChild: (existingSessionId: string, expected: Promise<SpawnSessionResult> | null) => void
+  /** Identifies the current spawn. A refreshed result for the same child keeps it. */
+  captureChild: (existingSessionId: string) => symbol | null
+  releaseChild: (existingSessionId: string, expected: symbol | null) => void
   recoverChild: (existingSessionId: string, result: SpawnSessionResult) => void
   markChildAlive: (existingSessionId: string) => void
   markChildStopping: (existingSessionId: string) => void
@@ -72,7 +73,7 @@ export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<Spawn
 export function createSpawnDeduplicator(
   spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>
 ): SpawnDeduplicator {
-  const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
+  const completedOrInFlight = new Map<string, { result: Promise<SpawnSessionResult>; spawn: symbol }>();
   const childState = new Map<string, 'alive' | 'stopping'>();
 
   const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
@@ -82,20 +83,20 @@ export function createSpawnDeduplicator(
     }
     const existing = completedOrInFlight.get(key);
     if (existing) {
-      return await existing;
+      return await existing.result;
     }
 
     const task = spawnOnce(options);
-    completedOrInFlight.set(key, task);
+    completedOrInFlight.set(key, { result: task, spawn: Symbol(key) });
     task.then((result) => {
       // A failure before a PID exists can retry immediately. Once startRunner
       // has registered a child PID, keep its result until exit/stale detection
       // confirms that the child is gone.
-      if (result.type !== 'success' && !childState.has(key) && completedOrInFlight.get(key) === task) {
+      if (result.type !== 'success' && !childState.has(key) && completedOrInFlight.get(key)?.result === task) {
         completedOrInFlight.delete(key);
       }
     }, () => {
-      if (!childState.has(key) && completedOrInFlight.get(key) === task) {
+      if (!childState.has(key) && completedOrInFlight.get(key)?.result === task) {
         completedOrInFlight.delete(key);
       }
     });
@@ -103,11 +104,14 @@ export function createSpawnDeduplicator(
   };
   dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult) => {
     childState.set(existingSessionId, 'alive');
-    completedOrInFlight.set(existingSessionId, Promise.resolve(result));
+    completedOrInFlight.set(existingSessionId, {
+      result: Promise.resolve(result),
+      spawn: completedOrInFlight.get(existingSessionId)?.spawn ?? Symbol(existingSessionId)
+    });
   };
-  dedupe.captureChild = (existingSessionId: string) => completedOrInFlight.get(existingSessionId) ?? null;
-  dedupe.releaseChild = (existingSessionId: string, expected: Promise<SpawnSessionResult> | null) => {
-    if (!expected || completedOrInFlight.get(existingSessionId) !== expected) return;
+  dedupe.captureChild = (existingSessionId: string) => completedOrInFlight.get(existingSessionId)?.spawn ?? null;
+  dedupe.releaseChild = (existingSessionId: string, expected: symbol | null) => {
+    if (!expected || completedOrInFlight.get(existingSessionId)?.spawn !== expected) return;
     childState.delete(existingSessionId);
     completedOrInFlight.delete(existingSessionId);
   };
@@ -1275,11 +1279,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // spawn results. Only what existed when the stop began goes, never a newer spawn.
     const releaseStoppedSpawn = (
       sessionId: string,
-      cachedResult: Promise<SpawnSessionResult> | null,
+      cachedSpawn: symbol | null,
       childPids: ReadonlySet<number>,
       recordsAtStopStart: ReadonlyMap<number, PersistedResumeProcess>
     ) => {
-      spawnSession.releaseChild(sessionId, cachedResult);
+      spawnSession.releaseChild(sessionId, cachedSpawn);
       for (const pid of childPids) {
         if (existingSessionIdByChildPid.get(pid) === sessionId) existingSessionIdByChildPid.delete(pid);
       }
@@ -1815,7 +1819,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       sessionId: string,
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
-      const cachedResult = spawnSession.captureChild(sessionId);
+      const cachedSpawn = spawnSession.captureChild(sessionId);
       const stoppedChildPids = new Set<number>();
       for (const [pid, trackedSessionId] of existingSessionIdByChildPid) {
         if (trackedSessionId === sessionId) stoppedChildPids.add(pid);
@@ -1832,7 +1836,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
       }
       if (result === 'stopped' || result === 'already_gone') {
-        releaseStoppedSpawn(sessionId, cachedResult, stoppedChildPids, persistedAtStopStart);
+        releaseStoppedSpawn(sessionId, cachedSpawn, stoppedChildPids, persistedAtStopStart);
       }
       return result;
     });

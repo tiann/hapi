@@ -200,6 +200,41 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
     })
 
+    it('starts a new process to resume a root whose wrapper a heartbeat verified during the stop', async () => {
+        mocks.marker.mockReturnValue(null as unknown as string)
+        const runner = await startConnected([{
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex',
+        }])
+        try {
+            mocks.readRuntimes.mockImplementation(async () => {
+                // The start marker becomes readable here, and heartbeats run before the stop continues.
+                mocks.marker.mockReturnValue('generation')
+                await new Promise(resolve => setTimeout(resolve, 100))
+                return [{
+                    id: 'runtime', pid: 4242, marker: 'generation', endpoint: 'unused',
+                    command: 'codex', args: [], codexHome: home,
+                    hub: configuration.apiUrl, authHash: 'test-auth',
+                    sessions: {
+                        root: { threadId: 'thread', namespace: 'test', active: false },
+                        fork: { threadId: 'fork', namespace: 'test', active: true },
+                    },
+                }]
+            })
+            await expect(stopSession('root')).resolves.toBe('stopped')
+
+            mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+                pid: 5252, stdout: new EventEmitter(), stderr: new EventEmitter()
+            }))
+            const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+            await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
+            reportSession('root', { hostPid: 5252, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
+            await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+        } finally {
+            await runner.close()
+        }
+    })
+
     it('starts a new process to resume a root archived after a heartbeat retargets its wrapper to a fork', async () => {
         const runner = await startConnected([{
             requestedSessionId: 'root', confirmedSessionId: 'root',
