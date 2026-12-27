@@ -204,7 +204,7 @@ describe('message packs', () => {
         }
     })
 
-    it('sees a tool call that a resumed agent updates in place below a packed newest message', async () => {
+    it('finds open tool calls below a packed newest message without unpacking on every sweep', async () => {
         const id = newSession('a')
         fill(id, 10)
         const call = (status: string) => ({ role: 'agent', content: { type: 'codex', data: { type: 'tool-call', callId: 'resumed', name: 'x', status, input: long(1) } } })
@@ -212,9 +212,18 @@ describe('message packs', () => {
         store.messages.addMessage(id, text('waiting '.repeat(50)))
         await pack()
         expect(store.messages.endsInPack(id)).toBe(true)
-        expect(store.messages.getLiveToolWork(id)).toBe(false)
-        db.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND seq = 11').run(JSON.stringify(call('in_progress')), id)
         expect(store.messages.getLiveToolWork(id)).toBe(true)
+        // A resumed agent that repeats the same snapshot leaves the packed row as it is.
+        store.messages.upsertToolCallMessage(id, call('pending'), 'resumed')
+        expect(rows(id)).toHaveLength(12)
+        expect(store.messages.getLiveToolWork(id)).toBe(true)
+        const parse = spyOn(JSON, 'parse')
+        try {
+            expect(store.messages.getLiveToolWork(id)).toBe(true)
+            expect(parse).not.toHaveBeenCalled()
+        } finally {
+            parse.mockRestore()
+        }
         db.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND seq = 11').run(JSON.stringify(call('completed')), id)
         expect(store.messages.getLiveToolWork(id)).toBe(false)
         expectConsistent(1)
@@ -234,10 +243,9 @@ describe('message packs', () => {
             data[data.length >> 1]! ^= 1
             db.prepare('UPDATE message_packs SET data = ? WHERE id = ?').run(data, row.id)
 
-            // What every hub start and every sweep asks must not unpack anything.
+            // What every hub start asks must not unpack anything.
             expect(store.messages.hasConversationContent(damaged)).toBe(true)
             expect(store.messages.endsInPack(damaged)).toBe(true)
-            expect(store.messages.getLiveToolWork(damaged)).toBe(false)
             expect(error).not.toHaveBeenCalled()
 
             expect(rows(damaged).map((message) => message.content)).toEqual([long(0), ...Array(19).fill(null)])

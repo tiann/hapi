@@ -10,7 +10,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, decodeMessageContents, decodeMessagesInTurn, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, decodeMessageContents, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import { isPackReference } from './messagePacks'
 import {
     indexMessageContent,
@@ -696,23 +696,43 @@ function isTerminalToolCallRow(value: unknown): boolean {
  *    no tool_result is a human prompt and does.
  *
  *  Anything older than the window reads as no work — the same err-closed
- *  bias the upsert scan uses for ancient rows. */
+ *  bias the upsert scan uses for ancient rows.
+ *
+ *  The sweep asks every few seconds. An answer that needed packed rows is kept
+ *  while the window is unchanged, so that it does not unpack them each time. */
 export function getLiveToolWork(db: Database, sessionId: string): boolean {
     const rows = prepareCached(db, `
-        SELECT seq, content FROM messages
+        SELECT content FROM messages
         WHERE session_id = ?
         ORDER BY seq DESC
         LIMIT ?
-    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'seq' | 'content'>>
+    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'content'>>
 
+    const newestPacked = rows.findIndex(isPacked)
+    if (newestPacked === -1) return scanLiveToolWork(db, rows) ?? false
+    const newer = scanLiveToolWork(db, rows.slice(0, newestPacked))
+    if (newer !== null) return newer
+
+    let answers = packedToolWorkByDb.get(db)
+    if (!answers) {
+        answers = new Map()
+        packedToolWorkByDb.set(db, answers)
+    }
+    const window = rows.reduce((hash, row) => Bun.hash.wyhash(row.content, hash), 0n)
+    const known = answers.get(sessionId)
+    if (known?.window === window) return known.live
+    const live = scanLiveToolWork(db, rows) ?? false
+    answers.set(sessionId, { window, live })
+    return live
+}
+
+const packedToolWorkByDb = new WeakMap<Database, Map<string, { window: bigint; live: boolean }>>()
+
+/** Null when none of the rows (newest first) decides the answer. */
+function scanLiveToolWork(db: Database, rows: Array<Pick<DbMessageRow, 'content'>>): boolean | null {
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
-    let reachedPacked = false
-    for (const [index, row] of rows.entries()) {
-        if (!reachedPacked && isPacked(row)) {
-            reachedPacked = true
-            if (!hasRewrittenRow(db, sessionId, rows.slice(index))) return false
-        }
+    for (const row of rows) {
         const decoded = decodeMessageContent(db, row.content)
         // A human turn (web prompt, native user row) starts a new round and
         // closes every tool call older than it — stop, nothing is open.
@@ -748,7 +768,7 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
             return true
         }
     }
-    return false
+    return null
 }
 
 /** Merge an incoming tool-call snapshot into a known live row. Shared by the
@@ -1656,14 +1676,16 @@ export function findFirstConversationSeq(db: Database, sessionId: string): numbe
     }
 }
 
-/** Searches the last `limit` messages, newest first, decoding them only as far as needed. */
+/** Searches the last `limit` messages, newest first. Loads one at a time:
+ *  a single message can be many megabytes. */
 export function findNewestMessage<T>(
     db: Database, sessionId: string, limit: number, find: (content: unknown, createdAt: number) => T | null
 ): T | null {
-    const rows = prepareCached(db, 'SELECT content, created_at FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?')
-        .all(sessionId, limit) as Array<Pick<DbMessageRow, 'content' | 'created_at'>>
-    for (const [row, content] of decodeMessagesInTurn(db, rows)) {
-        const found = find(content, row.created_at)
+    const query = prepareCached(db, 'SELECT content, created_at FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?')
+    for (let offset = 0; offset < limit; offset += 1) {
+        const row = query.get(sessionId, offset) as Pick<DbMessageRow, 'content' | 'created_at'> | null
+        if (!row) return null
+        const found = find(decodeMessageContent(db, row.content), row.created_at)
         if (found !== null) return found
     }
     return null
@@ -1671,15 +1693,6 @@ export function findNewestMessage<T>(
 
 function isPacked(row: Pick<DbMessageRow, 'content'>): boolean {
     return typeof row.content === 'string' && isPackReference(row.content)
-}
-
-/** Packed rows were settled when the session had been idle for a week. That no
- *  longer holds once a resumed agent has rewritten a message among them, whose
- *  state then depends on its neighbours. `rows` starts at the newest packed row;
- *  messages up to the opening one are never packed, so they do not count. */
-function hasRewrittenRow(db: Database, sessionId: string, rows: Array<Pick<DbMessageRow, 'seq' | 'content'>>): boolean {
-    const openingSeq = findFirstConversationSeq(db, sessionId) ?? 0
-    return rows.some((row) => !isPacked(row) && row.seq > openingSeq)
 }
 
 export function endsInPack(db: Database, sessionId: string): boolean {
