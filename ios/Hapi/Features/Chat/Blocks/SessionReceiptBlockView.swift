@@ -25,13 +25,6 @@ struct SessionReceiptBlockView: View {
         text.utf16.count > 600 || text.utf16.lazy.filter { $0 == 10 }.count >= 10
     }
 
-    /// Files the reply names are in the peer's workspace, not in the open session's.
-    static func peerURL(_ url: URL, sessionId: String) -> URL {
-        guard var link = FilePathLink(url: url) else { return url }
-        link.sessionId = sessionId
-        return link.url ?? url
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -42,10 +35,7 @@ struct SessionReceiptBlockView: View {
                         .foregroundStyle(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                replies
-                    .environment(\.hapiOpenURL, HapiOpenURLAction { [openURL, sessionId = receipt.childSessionId] url in
-                        openURL(Self.peerURL(url, sessionId: sessionId))
-                    })
+                replies.fileLinks(inSession: receipt.childSessionId)
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 12)
@@ -86,6 +76,7 @@ struct SessionReceiptBlockView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Reply from \(receipt.childName)"))
+        .accessibilityValue(receipt.covers > 1 ? Text("answers \(receipt.covers) messages") : Text(verbatim: ""))
         .accessibilityIdentifier("session-receipt-open-\(id)")
     }
 

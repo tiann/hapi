@@ -106,6 +106,10 @@ struct ChatView: View {
         return { [interactor = model.interactor] prompt in await interactor.sendPromptText(prompt) }
     }
 
+    private func openFile(_ link: FilePathLink, in sessionId: String) {
+        viewerRoute = FileViewerRoute(sessionId: sessionId, path: link.path, mode: .file, line: link.line)
+    }
+
     var body: some View {
         Group {
             if model.isInitialLoading {
@@ -250,15 +254,11 @@ struct ChatView: View {
         // this subtree; the destinations above inherit the handler too).
         .handlesHapiLinks(
             openWorkspaceFile: { link in
-                viewerRoute = FileViewerRoute(
-                    sessionId: link.sessionId ?? sessionId,
-                    path: link.path,
-                    mode: .file,
-                    line: link.line
-                )
+                openFile(link, in: sessionId)
             },
             openSession: onOpenLinkedSession
         )
+        .environment(\.openSessionFile) { openFile($1, in: $0) }
         .sheet(isPresented: $scratchlistOpen) {
             ScratchlistView(
                 store: model.scratchlist,

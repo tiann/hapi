@@ -59,6 +59,8 @@ data class ChatMedia(
      * containment-checked against it, exactly like the web's `workspacePath`.
      */
     val workspacePath: () -> String? = { null },
+    /** Workspace root of another session, for images in a peer's quoted reply. */
+    val peerWorkspacePath: (sessionId: String) -> String? = { null },
 )
 
 val LocalChatMedia = staticCompositionLocalOf {

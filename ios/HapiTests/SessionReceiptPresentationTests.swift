@@ -24,14 +24,21 @@ final class SessionReceiptPresentationTests: XCTestCase {
         return host.sizeThatFits(in: CGSize(width: 366, height: CGFloat.greatestFiniteMagnitude)).height
     }
 
-    func testFileLinksOpenInThePeersWorkspace() throws {
-        let file = try XCTUnwrap(FilePathLink(path: "src/parser.ts", line: 12).url)
-        XCTAssertEqual(
-            FilePathLink(url: SessionReceiptBlockView.peerURL(file, sessionId: "peer-1")),
-            FilePathLink(path: "src/parser.ts", line: 12, sessionId: "peer-1")
-        )
+    func testFileLinksOpenInTheNamedSessionsWorkspace() async throws {
+        let files = expectation(description: "file opened")
+        let others = expectation(description: "other links passed on")
         let web = try XCTUnwrap(URL(string: "https://example.com/a"))
-        XCTAssertEqual(SessionReceiptBlockView.peerURL(web, sessionId: "peer-1"), web)
+        let action = sessionFileLinkAction(sessionId: "peer-1", openFile: { sessionId, link in
+            XCTAssertEqual(sessionId, "peer-1")
+            XCTAssertEqual(link, FilePathLink(path: "docs/plan.md", line: 12))
+            files.fulfill()
+        }, openURL: HapiOpenURLAction { url in
+            XCTAssertEqual(url, web)
+            others.fulfill()
+        })
+        action(try XCTUnwrap(FilePathLink(path: "docs/plan.md", line: 12).url))
+        action(web)
+        await fulfillment(of: [files, others], timeout: 2)
     }
 
     func testFoldsALongReplyUntilAsked() {

@@ -71,6 +71,7 @@ fun SessionReceiptBlockView(id: String, receipt: SessionReceipt, modifier: Modif
     val links = LocalMarkdownLinkHandler.current
     val secondary = MaterialTheme.hapi.textSecondary
     val label = stringResource(R.string.chat_receipt_label, receipt.childName)
+    val covers = if (receipt.covers > 1) pluralStringResource(R.plurals.chat_receipt_covers, receipt.covers, receipt.covers) else null
     ToolCardSurface(modifier.testTag("session-receipt")) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Row(
@@ -79,7 +80,10 @@ fun SessionReceiptBlockView(id: String, receipt: SessionReceipt, modifier: Modif
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(role = Role.Button) { links.onSessionReference(receipt.childSessionId) }
-                    .semantics(mergeDescendants = true) { contentDescription = label }
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = label
+                        if (covers != null) stateDescription = covers
+                    }
                     .heightIn(min = 44.dp)
                     .padding(horizontal = 12.dp)
                     .testTag("session-receipt-open"),
@@ -92,12 +96,7 @@ fun SessionReceiptBlockView(id: String, receipt: SessionReceipt, modifier: Modif
                     receipt.childName, style = HapiTypography.rowSubtitle.copy(fontWeight = FontWeight.Medium),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                 )
-                if (receipt.covers > 1) {
-                    Text(
-                        pluralStringResource(R.plurals.chat_receipt_covers, receipt.covers, receipt.covers),
-                        style = HapiTypography.caption, color = secondary,
-                    )
-                }
+                if (covers != null) Text(covers, style = HapiTypography.caption, color = secondary)
                 Icon(
                     painterResource(R.drawable.ic_sym_chevron_right), contentDescription = null,
                     tint = secondary, modifier = Modifier.size(16.dp),
@@ -137,8 +136,9 @@ private fun PeerContentScope(sessionId: String, content: @Composable () -> Unit)
             }
         }
     }
-    // The peer's workspace root is not known here, so absolute image paths stay links.
-    val peerMedia = remember(media, sessionId) { media.copy(sessionId = sessionId, workspacePath = { null }) }
+    val peerMedia = remember(media, sessionId) {
+        media.copy(sessionId = sessionId, workspacePath = { media.peerWorkspacePath(sessionId) })
+    }
     CompositionLocalProvider(LocalMarkdownLinkHandler provides peerLinks, LocalChatMedia provides peerMedia, content = content)
 }
 

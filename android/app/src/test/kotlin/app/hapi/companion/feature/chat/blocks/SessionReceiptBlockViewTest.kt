@@ -1,6 +1,10 @@
 package app.hapi.companion.feature.chat.blocks
 
+import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -12,12 +16,19 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.test.core.app.ApplicationProvider
 import app.hapi.companion.feature.chat.ChatBlockCard
+import app.hapi.companion.feature.chat.ChatMedia
+import app.hapi.companion.feature.chat.LocalChatMedia
 import app.hapi.companion.ui.markdown.LocalMarkdownLinkHandler
 import app.hapi.companion.ui.markdown.MarkdownLinkHandler
+import app.hapi.companion.ui.markdown.SessionImageRequest
 import app.hapi.companion.ui.theme.HapiTheme
 import app.hapi.protocol.chat.UserTextBlock
 import app.hapi.protocol.markdown.HrefDecision
+import coil.ImageLoader
+import coil.fetch.Fetcher
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -37,7 +48,7 @@ class SessionReceiptBlockViewTest {
 
     private val opened = mutableListOf<String>()
 
-    private fun show(text: String, sentFrom: String = "hapi-system") {
+    private fun show(text: String, sentFrom: String = "hapi-system", media: ChatMedia? = null) {
         val links = object : MarkdownLinkHandler {
             override fun onFilePath(path: String, line: Int?) { opened += "own:$path" }
             override fun onSessionReference(sessionId: String) { opened += "session:$sessionId" }
@@ -51,6 +62,7 @@ class SessionReceiptBlockViewTest {
             HapiTheme {
                 CompositionLocalProvider(
                     LocalMarkdownLinkHandler provides links,
+                    LocalChatMedia provides (media ?: LocalChatMedia.current),
                     LocalOpenSessionFile provides { sessionId, path, line -> opened += "$sessionId:$path:$line" },
                 ) { ChatBlockCard(block, basePath = null) }
             }
@@ -68,6 +80,8 @@ class SessionReceiptBlockViewTest {
         show(receipt("**Done**, tests pass.", covers = 3))
         compose.onNodeWithText("Done, tests pass.").assertIsDisplayed()
         compose.onNodeWithText("answers 3 messages", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("session-receipt-open")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "answers 3 messages"))
         compose.onAllNodesWithText("hapi receipt", substring = true).assertCountEquals(0)
         compose.onAllNodesWithTag("session-receipt-toggle").assertCountEquals(0)
         compose.onNodeWithTag("session-receipt-open").performClick()
@@ -79,6 +93,28 @@ class SessionReceiptBlockViewTest {
         show(receipt("`src/parser.ts:12`"))
         compose.onNodeWithText("src/parser.ts:12").performClick()
         assertEquals(listOf("peer-1:src/parser.ts:12"), opened)
+    }
+
+    @Test
+    fun `loads an image at an absolute path in the peer's workspace`() {
+        val requested = CopyOnWriteArrayList<String>()
+        val loader = ImageLoader.Builder(ApplicationProvider.getApplicationContext<Context>())
+            .components {
+                add(Fetcher.Factory<SessionImageRequest> { data, _, _ ->
+                    requested += "${data.sessionId}:${data.path}"
+                    null
+                })
+            }
+            .build()
+        show(
+            receipt("![shot](/work/peer/shot.png)"),
+            media = ChatMedia(
+                imageLoader = null, generatedImageUrl = { null }, sessionFileImageLoader = loader, sessionId = "own",
+                workspacePath = { "/work/own" }, peerWorkspacePath = { if (it == "peer-1") "/work/peer" else null },
+            ),
+        )
+        compose.waitUntil(5_000) { requested.isNotEmpty() }
+        assertEquals("peer-1:/work/peer/shot.png", requested.first())
     }
 
     @Test

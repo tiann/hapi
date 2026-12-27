@@ -625,6 +625,9 @@ fun HapiNavigation() {
                         // session detail is in scope.
                         sessionFileImageLoader = hubGraph.sessionFileImageLoader,
                         sessionId = sessionId,
+                        peerWorkspacePath = { peerId ->
+                            hubGraph.sessionStore.sessions.value.firstOrNull { it.id == peerId }?.metadata?.path
+                        },
                     )
                 },
                 onBack = closeChat,
