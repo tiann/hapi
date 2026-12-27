@@ -1618,6 +1618,57 @@ export type SqliteStorageUsageResponse = {
     totalBytes: number
 }
 
+/** Time since a session was last used, in days. */
+export type StorageAge = 'under7' | '7to30' | '30to90' | 'over90'
+
+export const STORAGE_CLEANUP_DAYS = [90, 30, 7] as const
+
+export type StorageCleanupDays = typeof STORAGE_CLEANUP_DAYS[number]
+
+/** All sessions of one agent in one age range; the chart and the clean-up form sum these. */
+export type StorageUsageGroup = {
+    age: StorageAge
+    agent: string
+    sessions: number
+    /** Stored message bytes. Indexes and search data are not included. */
+    bytes: number
+    /** The part a clean-up may delete: archived, not pinned, not running. */
+    deletableSessions: number
+    deletableBytes: number
+}
+
+export type StorageUsageSession = {
+    id: string
+    title: string
+    agent: string
+    active: boolean
+    lastUsedAt: number
+    bytes: number
+}
+
+export type StorageCleanupStatus = {
+    running: boolean
+    total: number
+    deleted: number
+    failed: Array<{ id: string; title: string; error: string }>
+}
+
+export type StorageUsageResponse = {
+    path: string
+    totalBytes: number
+    freeBytes: number | null
+    /** Message sizes are measured in the background. */
+    scan: 'running' | 'done' | 'failed'
+    /** Null until the first measurement since the hub started has finished. */
+    usage: { groups: StorageUsageGroup[]; largest: StorageUsageSession[] } | null
+    cleanup: StorageCleanupStatus | null
+}
+
+export type StorageCleanupRequest = {
+    olderThanDays: StorageCleanupDays
+    agent?: string
+}
+
 export type UsageSummaryBucket = {
     key: string
     inputTokens: number

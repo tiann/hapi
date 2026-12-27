@@ -340,6 +340,8 @@ Source: `hub/src/web/routes/usage.ts`, `hub/src/web/routes/storage.ts`. Both `40
 | `GET /api/usage/summary` | Query: `range=7d\|30d\|all` (default 7d), `timeZone` (IANA, validated) | `UsageSummaryResponse` `{range, totals, daily[], byAgent[], byModel[], updatedAt}` |
 | `GET /api/usage/quotas` | Query: `refresh=1\|true` (bypass Runner caches) | `UsageQuotasResponse` `{machines: [{machineId, machineName, supported, accounts[], fetchedAt, error?}], updatedAt}`; `Cache-Control: no-store` |
 | `GET /api/storage/sqlite` | — | `{path, databaseBytes, walBytes, shmBytes, totalBytes}` |
+| `GET /api/storage/usage` | — | `StorageUsageResponse` `{path, totalBytes, freeBytes, scan, usage, cleanup}`; `usage` is `null` until the first background measurement finishes, so poll while `scan` is `running` |
+| `POST /api/storage/cleanup` | `{olderThanDays: 90\|30\|7, agent?}` | `202` `StorageCleanupStatus` `{running, total, deleted, failed[]}`; `409` if a clean-up is already running. Progress is in `cleanup` of `GET /api/storage/usage` |
 
 ### Agent activity
 

@@ -1622,6 +1622,23 @@ export function getMaxSeq(db: Database, sessionId: string): number {
     return row?.maxSeq ?? 0
 }
 
+/** Stored content bytes of up to `limit` messages after `afterSeq`; null when there are none. */
+export function getContentBytesPage(
+    db: Database,
+    sessionId: string,
+    afterSeq: number,
+    limit: number
+): { bytes: number; lastSeq: number } | null {
+    // octet_length() of a plain column reads only the row header, so large messages stay on disk.
+    const row = prepareCached(db, `
+        SELECT SUM(size) AS bytes, MAX(seq) AS lastSeq FROM (
+            SELECT seq, octet_length(content) AS size FROM messages
+            WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?
+        )
+    `).get(sessionId, afterSeq, limit) as { bytes: number | null; lastSeq: number | null }
+    return row.lastSeq === null ? null : { bytes: row.bytes ?? 0, lastSeq: row.lastSeq }
+}
+
 /** Lowest seq still stored for the session (null when the session is empty). */
 export function getMinSeq(db: Database, sessionId: string): number | null {
     const row = db.prepare(

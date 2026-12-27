@@ -1,8 +1,13 @@
+import type { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
+import type { StorageCleanupStatus, StorageUsageResponse } from '@hapi/protocol/apiTypes'
+import { RpcRegistry } from '../../socket/rpcRegistry'
+import { Store } from '../../store'
+import { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createStorageRoutes } from './storage'
 
@@ -12,17 +17,19 @@ afterEach(async () => {
     await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-describe('GET /api/storage/sqlite', () => {
-    function createApp(dbPath: string, namespace = 'default') {
-        const app = new Hono<WebAppEnv>()
-        app.use('*', async (c, next) => {
-            c.set('namespace', namespace)
-            await next()
-        })
-        app.route('/api', createStorageRoutes(dbPath))
-        return app
-    }
+const memoryStore = new Store(':memory:')
 
+function createApp(dbPath: string, namespace = 'default', store = memoryStore, engine: SyncEngine | null = null) {
+    const app = new Hono<WebAppEnv>()
+    app.use('*', async (c, next) => {
+        c.set('namespace', namespace)
+        await next()
+    })
+    app.route('/api', createStorageRoutes(dbPath, store, () => engine))
+    return app
+}
+
+describe('GET /api/storage/sqlite', () => {
     it('returns the database and existing sidecar sizes', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-storage-'))
         directories.push(directory)
@@ -51,5 +58,106 @@ describe('GET /api/storage/sqlite', () => {
 
         expect(response.status).toBe(403)
         expect(await response.json()).toEqual({ error: 'Storage usage is only available to the hub owner' })
+    })
+})
+
+describe('storage usage and clean-up', () => {
+    const DAY = 24 * 60 * 60 * 1000
+
+    async function setUp() {
+        const directory = await mkdtemp(join(tmpdir(), 'hapi-storage-'))
+        directories.push(directory)
+        const dbPath = join(directory, 'hapi.db')
+        const store = new Store(dbPath)
+        const io = { of: () => ({ to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, new RpcRegistry(), { broadcast() {} } as never)
+        const app = createApp(dbPath, 'default', store, engine)
+
+        const db = (store as unknown as { db: Database }).db
+
+        const addSession = (name: string, daysAgo: number, options: { flavor?: string; archived?: boolean } = {}): string => {
+            const { flavor = 'codex', archived = true } = options
+            const { id } = engine.getOrCreateSession(name, {
+                path: '/tmp/project', host: 'localhost', name, flavor,
+                ...(archived ? { lifecycleState: 'archived' } : {})
+            }, null, 'default')
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: name } })
+            // Sessions can only be created now, so move them into the past.
+            const usedAt = Date.now() - daysAgo * DAY
+            db.prepare('UPDATE sessions SET updated_at = ?, last_user_message_at = ? WHERE id = ?').run(usedAt, usedAt, id)
+            engine.getSession(id)!.updatedAt = usedAt
+            engine.getSession(id)!.lastUserMessageAt = usedAt
+            return id
+        }
+        const poll = async (done: (usage: StorageUsageResponse) => boolean): Promise<StorageUsageResponse> => {
+            for (;;) {
+                const usage = await (await app.request('/api/storage/usage')).json() as StorageUsageResponse
+                if (done(usage)) return usage
+            }
+        }
+        const cleanUp = (body: unknown) => app.request('/api/storage/cleanup', {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+        })
+        return { store, db, engine, addSession, poll, cleanUp, [Symbol.dispose]: () => { engine.stop(); store.close() } }
+    }
+
+    it('sums message sizes by age and agent and lists the largest sessions', async () => {
+        using hub = await setUp()
+        const big = hub.addSession('big', 100)
+        // More than one page of the size query; addMessage() is slow in bulk.
+        hub.db.prepare(`
+            WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 2501)
+            INSERT INTO messages (id, session_id, content, created_at, seq)
+            SELECT 'big-' || i, ?, '"xxxxxxxxxxxxxxxxxxxx"', 0, i FROM n
+        `).run(big)
+        hub.addSession('kept', 100, { archived: false })
+        hub.addSession('recent', 1, { flavor: 'claude' })
+
+        const first = await hub.poll(() => true)
+        expect(first).toMatchObject({ scan: 'running', usage: null, cleanup: null })
+        expect(first.totalBytes).toBeGreaterThan(0)
+
+        const { usage } = await hub.poll((response) => response.scan === 'done')
+        const old = usage!.groups.find((group) => group.age === 'over90' && group.agent === 'codex')!
+        expect(old).toMatchObject({ sessions: 2, deletableSessions: 1 })
+        expect(usage!.groups.find((group) => group.age === 'under7')).toMatchObject({ agent: 'claude', sessions: 1 })
+        expect(usage!.largest[0]).toMatchObject({ id: big, title: 'big', bytes: old.deletableBytes })
+        expect(old.deletableBytes).toBeGreaterThan(2_500 * 20)
+        expect(usage!.largest).toHaveLength(3)
+    })
+
+    it('deletes only old, archived, idle sessions and reports the ones that fail', async () => {
+        using hub = await setUp()
+        const old = hub.addSession('old', 100)
+        const stuck = hub.addSession('stuck', 100)
+        const kept = [
+            hub.addSession('month', 40),
+            hub.addSession('other agent', 100, { flavor: 'claude' }),
+            hub.addSession('unarchived', 100, { archived: false }),
+            hub.addSession('pinned', 100),
+            hub.addSession('active', 100),
+            hub.addSession('job', 100)
+        ]
+        hub.engine.getSession(kept[3])!.globalPinned = true
+        hub.engine.getSession(kept[4])!.active = true
+        hub.store.sessionJobs.upsert(kept[5], 'import', { label: 'Import', status: 'running' })
+        const deleteSession = hub.engine.deleteSession.bind(hub.engine)
+        hub.engine.deleteSession = async (id) => {
+            if (id === stuck) throw new Error('Fork is pending')
+            await deleteSession(id)
+        }
+
+        expect((await hub.cleanUp({ olderThanDays: 1 })).status).toBe(400)
+        const response = await hub.cleanUp({ olderThanDays: 90, agent: 'codex' })
+        expect(response.status).toBe(202)
+        expect(await response.json() as StorageCleanupStatus).toMatchObject({ running: true, total: 2 })
+        expect((await hub.cleanUp({ olderThanDays: 90 })).status).toBe(409)
+
+        const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
+        expect(cleanup).toEqual({
+            running: false, total: 2, deleted: 1, failed: [{ id: stuck, title: 'stuck', error: 'Fork is pending' }]
+        })
+        expect(hub.store.sessions.getSession(old)).toBeNull()
+        for (const id of [stuck, ...kept]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
     })
 })

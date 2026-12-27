@@ -1,72 +1,108 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import type { StorageUsageGroup, StorageUsageResponse } from '@hapi/protocol/apiTypes'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
-import { queryKeys } from '@/lib/query-keys'
 import SettingsStoragePage from './storage'
 
 const tokenFor = (ns: string) => `x.${btoa(JSON.stringify({ ns }))}.x`
 const context = { token: '', baseUrl: '' }
-
-const getSqliteStorageUsage = vi.fn().mockResolvedValue({
-    path: 'C:\\hapi\\hapi.db',
-    databaseBytes: 1,
-    walBytes: 2,
-    shmBytes: 3,
-    totalBytes: 6,
-})
+const getStorageUsage = vi.fn()
+const startStorageCleanup = vi.fn().mockResolvedValue(undefined)
 
 vi.mock('@/lib/app-context', () => ({
-    useAppContext: () => ({ api: { getSqliteStorageUsage }, ...context }),
+    useAppContext: () => ({ api: { getStorageUsage, startStorageCleanup }, ...context }),
+}))
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@tanstack/react-router')>(),
+    Link: ({ params, children }: { params: { sessionId: string }; children: React.ReactNode }) =>
+        <a href={`/sessions/${params.sessionId}`}>{children}</a>,
 }))
 
-function renderPage(queryClient: QueryClient) {
+const MB = 1024 * 1024
+const group = (age: StorageUsageGroup['age'], agent: string, sessions: number, mb: number): StorageUsageGroup => ({
+    age, agent, sessions, bytes: mb * MB, deletableSessions: sessions - 1, deletableBytes: (mb - 1) * MB
+})
+const usage: StorageUsageResponse = {
+    path: '/data/hapi.db',
+    totalBytes: 200 * MB,
+    freeBytes: 5 * MB,
+    scan: 'done',
+    usage: {
+        groups: [group('under7', 'claude', 2, 10), group('30to90', 'codex', 3, 30), group('over90', 'codex', 5, 60)],
+        largest: [
+            { id: 'big', title: 'Big one', agent: 'codex', active: false, lastUsedAt: 1, bytes: 40 * MB },
+            { id: 'live', title: 'Live one', agent: 'claude', active: true, lastUsedAt: 1, bytes: 9 * MB },
+        ],
+    },
+    cleanup: null,
+}
+
+function renderPage(queryClient = new QueryClient()) {
     return render(
         <QueryClientProvider client={queryClient}>
-            <I18nProvider>
-                <SettingsStoragePage />
-            </I18nProvider>
+            <I18nProvider><SettingsStoragePage /></I18nProvider>
         </QueryClientProvider>,
     )
 }
 
 describe('SettingsStoragePage', () => {
     beforeEach(() => {
-        getSqliteStorageUsage.mockClear()
+        getStorageUsage.mockReset().mockResolvedValue(usage)
+        startStorageCleanup.mockClear()
         Object.assign(context, { token: tokenFor('default'), baseUrl: 'http://hub.local' })
     })
 
-    it('uses paired button theme colors and shows a single chart card without a duplicate exact-sizes table', async () => {
-        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        renderPage(queryClient)
-
-        const refreshButton = screen.getByRole('button', { name: /refresh/i })
-        expect(refreshButton).toHaveClass('bg-[var(--app-button)]')
-        expect(refreshButton).toHaveClass('text-[var(--app-button-text)]')
-        expect(refreshButton).not.toHaveClass('text-white')
-
-        await waitFor(() => {
-            expect(screen.getByRole('img', { name: /Relative share/i })).toBeInTheDocument()
-        })
-
-        expect(screen.queryByRole('heading', { name: /Exact sizes/i })).not.toBeInTheDocument()
-        expect(screen.getByTestId('storage-pie-legend-database')).toBeInTheDocument()
-        expect(screen.getByTestId('storage-pie-total')).toBeInTheDocument()
-        expect(screen.getByTestId('storage-pie-path')).toHaveTextContent('C:\\hapi\\hapi.db')
+    it('shows the total before the sizes are measured', async () => {
+        getStorageUsage.mockResolvedValue({ ...usage, scan: 'running', usage: null })
+        renderPage()
+        expect(await screen.findByText('200 MB')).toBeInTheDocument()
+        expect(screen.getByText('Measuring message sizes…')).toBeInTheDocument()
     })
 
-    it('does not show or refetch the previous owner\'s cached usage after a same-tab account change', async () => {
-        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    it('charts the same bytes by age or by agent', async () => {
+        renderPage()
+        expect(await screen.findByTestId('storage-row-over90')).toHaveTextContent('60 MB · 60%Sessions: 5')
+        expect(screen.getByTestId('storage-row-7to30')).toHaveTextContent('0 B · 0%')
+
+        fireEvent.click(screen.getByRole('radio', { name: 'Agent' }))
+        expect(screen.getByTestId('storage-row-codex')).toHaveTextContent('90 MB · 90%Sessions: 8')
+
+        expect(screen.getByRole('link', { name: 'Big one' })).toHaveAttribute('href', '/sessions/big')
+        expect(screen.getByRole('button', { name: 'Delete Live one' })).toBeDisabled()
+    })
+
+    it('confirms the count and size before cleaning up, then shows what failed', async () => {
+        renderPage()
+        fireEvent.click(await screen.findByRole('radio', { name: '30 days' }))
+        fireEvent.change(screen.getByRole('combobox', { name: 'Agent' }), { target: { value: 'codex' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Delete old sessions…' }))
+
+        const dialog = await screen.findByRole('dialog')
+        expect(dialog).toHaveTextContent('Sessions to delete: 6')
+        expect(dialog).toHaveTextContent('Approximate message size: 88 MB')
+        expect(dialog).toHaveTextContent('This action cannot be undone.')
+
+        getStorageUsage.mockResolvedValue({
+            ...usage,
+            cleanup: { running: false, total: 6, deleted: 5, failed: [{ id: 'stuck', title: 'Stuck', error: 'Fork is pending' }] },
+        })
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+        await waitFor(() => expect(startStorageCleanup).toHaveBeenCalledWith({ olderThanDays: 30, agent: 'codex' }))
+        expect(await screen.findByText('Last clean-up: 5 of 6 sessions deleted')).toBeInTheDocument()
+        expect(screen.getByText(/Fork is pending/)).toBeInTheDocument()
+    })
+
+    it('does not show the previous owner\'s cached usage after a same-tab account change', async () => {
+        const queryClient = new QueryClient()
         const ownerPage = renderPage(queryClient)
-        expect(await screen.findByTestId('storage-pie-path')).toHaveTextContent('C:\\hapi\\hapi.db')
+        expect(await screen.findByText('/data/hapi.db')).toBeInTheDocument()
         ownerPage.unmount()
 
         context.token = tokenFor('tenant')
         renderPage(queryClient)
-
-        expect(screen.queryByTestId('storage-pie-path')).not.toBeInTheDocument()
+        expect(screen.queryByText('/data/hapi.db')).not.toBeInTheDocument()
         expect(screen.getByText('Only the hub owner can view this page.')).toBeInTheDocument()
-        expect(getSqliteStorageUsage).toHaveBeenCalledTimes(1)
-        expect(queryClient.getQueryData([...queryKeys.sqliteStorage, 'default', 'http://hub.local'])).toBeDefined()
+        expect(getStorageUsage).toHaveBeenCalledTimes(1)
     })
 })

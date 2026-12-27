@@ -55,7 +55,7 @@ See `src/router.tsx` for route definitions.
 - `/settings/voice/voices` - Full-page voice picker.
 - `/settings/voice/advanced` - Voice persona, tuning, and diagnostics.
 - `/settings/machines` - Machine management and runner status.
-- `/settings/storage` - SQLite storage sizes for the hub owner.
+- `/settings/storage` - Hub database size, usage by age or agent, clean-up of old sessions, and the largest sessions, for the hub owner.
 - `/settings/usage` - Cache-aware token usage dashboard for the hub owner.
 - `/settings/about` - Application links and version information.
 
