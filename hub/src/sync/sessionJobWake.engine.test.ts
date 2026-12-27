@@ -451,6 +451,28 @@ describe('SyncEngine wake requeue on machine-updated (#1489)', () => {
         } finally { finish(); engine.stop(); store.close() }
     })
 
+    it('does not clean up a failed Pi resume while the session has a running job', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const { id } = engine.getOrCreateSession('pi', {
+                path: '/work', host: 'test', flavor: 'pi', piResumeAttempt: { state: 'quarantined', machineId: 'runner', startedAt: 1 }
+            } as never, null, 'ns')
+            const stopped: string[] = []
+            const internals = engine as unknown as {
+                rpcGateway: { stopRunnerSession(machineId: string, sessionId: string): Promise<string> }
+                reconcilePersistedPiResumeAttempt(session: unknown): Promise<boolean>
+            }
+            internals.rpcGateway.stopRunnerSession = async (_machineId, sessionId) => { stopped.push(sessionId); return 'stopped' }
+            engine.upsertSessionJob(id, 'batch', { label: 'batch', status: 'running' })
+            expect(await internals.reconcilePersistedPiResumeAttempt(engine.getSession(id))).toBe(false)
+            expect(stopped).toEqual([])
+            engine.upsertSessionJob(id, 'batch', { label: 'batch', status: 'completed' })
+            await internals.reconcilePersistedPiResumeAttempt(engine.getSession(id))
+            expect(stopped).toEqual([id])
+        } finally { engine.stop(); store.close() }
+    })
+
     it('requeues when runner state marks machine online before first heartbeat', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }
