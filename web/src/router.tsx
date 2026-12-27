@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton, NativeAppPromoSheet } from '@/components/NativeAppPromo'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import {
     Outlet,
     createRootRoute,
@@ -23,7 +23,7 @@ import {
 } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionChat } from '@/components/SessionChat'
-import { SessionList } from '@/components/SessionList'
+import { ReopenStatus, SessionList } from '@/components/SessionList'
 import { SidebarShowButton } from '@/components/SidebarToggle'
 import { NewSession } from '@/components/NewSession'
 import { WorkspaceBrowser } from '@/components/WorkspaceBrowser'
@@ -50,6 +50,7 @@ import { useSkills } from '@/hooks/queries/useSkills'
 import { buildSessionMentionSuggestions } from '@/lib/sessionMentionSuggestions'
 import { createDeferredSuggestions } from '@/lib/deferredSuggestions'
 import type { Suggestion, SuggestionRequestContext } from '@/hooks/useActiveSuggestions'
+import { sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
@@ -395,6 +396,9 @@ function SessionsPage() {
                 <div className="flex-1 min-h-0">
                     <Outlet />
                 </div>
+                {!isSessionsIndex && (
+                    <ReopenStatus className={`pb-[calc(env(safe-area-inset-bottom)+0.25rem)] ${shouldShowSidebar ? 'split:hidden' : ''}`} />
+                )}
             </div>
             </div>
             <NativeAppPromoSheet enabled={isSessionsIndex} />
@@ -507,11 +511,7 @@ function SessionPage() {
     // it.  The bumped `id` still lets the composer dedupe restorations of
     // identical text.
     //
-    // We persist the classifier `code` (not the bound action) so the
-    // composer-visible action stays reactive to `reopeningSessionId` state
-    // changes -- the action is built fresh on each render from {raw error
-    // record} x {current reopen state}.  See classifySendError + the
-    // Reopen affordance below.
+    // Store the error code so the action reflects the current shared reopen state.
     type RawSendError = {
         id: number
         text: string
@@ -523,7 +523,8 @@ function SessionPage() {
         restoreSuppressed: boolean
     }
     const [sendErrors, setSendErrors] = useState<Record<string, RawSendError>>({})
-    const [reopeningSessionId, setReopeningSessionId] = useState<string | null>(null)
+    const { reopenSession } = useSessionActions(api, sessionId)
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationKey(sessionId), exact: true }) > 0
     const sendErrorIdRef = useRef(0)
     const clearSendError = useCallback(() => {
         setSendErrors((prev) => {
@@ -545,55 +546,30 @@ function SessionPage() {
         })
     }, [sessionId])
 
-    // Reopen recovery (#918): one-click affordance attached to the inline
-    // composer error when the rejected send was inactive-session.  Mirrors
-    // SessionList's Reopen UX -- POST /sessions/:id/reopen via
-    // api.reopenSession -- so the operator's mental model is consistent
-    // across surfaces.  We do NOT auto-replay the send: per #917 the reopen
-    // path has known fragility, so the operator re-clicks Send on the
-    // restored composer text once Reopen lands.
-    const reopenFromErrorAffordance = useCallback((errorSessionId: string) => {
+    // Recover the draft after a rejected send, leaving the retry to the operator (#918).
+    const reopenFromErrorAffordance = async () => {
         if (!api) return
-        setReopeningSessionId((prev) => prev ?? errorSessionId)
-        void (async () => {
-            try {
-                const result = await api.reopenSession(errorSessionId)
-                // Clear the inline error -- the operator now has a live
-                // session to retry against.
-                setSendErrors((prev) => {
-                    if (!(errorSessionId in prev)) return prev
-                    const next = { ...prev }
-                    delete next[errorSessionId]
-                    return next
-                })
-                await queryClient.invalidateQueries({ queryKey: queryKeys.session(result.sessionId) })
-                await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-                if (result.sessionId && result.sessionId !== errorSessionId) {
-                    retargetSharePendingTransfer(errorSessionId, result.sessionId)
-                    await transferComposerDraftThenNavigate(
-                        errorSessionId,
-                        result.sessionId,
-                        () => navigate({
-                            to: '/sessions/$sessionId',
-                            params: { sessionId: result.sessionId },
-                            replace: true,
-                            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                        }),
-                    )
-                }
-            } catch (err) {
-                const message = err instanceof Error ? err.message : t('dialog.error.default')
-                addToast({
-                    title: t('resume.failed.title'),
-                    body: message,
-                    sessionId: errorSessionId,
-                    url: ''
-                })
-            } finally {
-                setReopeningSessionId(null)
-            }
-        })()
-    }, [api, queryClient, navigate, addToast, t])
+        try {
+            const result = await reopenSession(async targetId => {
+                await queryClient.invalidateQueries({ queryKey: queryKeys.session(targetId) })
+                retargetSharePendingTransfer(sessionId, targetId)
+                await transferComposerDraftThenNavigate(sessionId, targetId, () => navigate({
+                    to: '/sessions/$sessionId',
+                    params: { sessionId: targetId },
+                    replace: true,
+                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                }))
+            })
+            if (result) clearSendError()
+        } catch (err) {
+            addToast({
+                title: t('resume.failed.title'),
+                body: err instanceof Error ? err.message : t('dialog.error.default'),
+                sessionId,
+                url: ''
+            })
+        }
+    }
 
     const cursorReopenGate = resolveCursorReopenGate({
         applicable: cursorChatStoreApplicable,
@@ -625,8 +601,8 @@ function SessionPage() {
             action: rawSendError.code === 'session_inactive' && canOfferInactiveReopen
                 ? {
                     label: t('chat.sendError.sessionInactive.action'),
-                    onClick: () => reopenFromErrorAffordance(sessionId),
-                    pending: reopeningSessionId === sessionId
+                    onClick: reopenFromErrorAffordance,
+                    pending: reopening
                 }
                 : null
         }
