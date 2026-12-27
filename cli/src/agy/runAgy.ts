@@ -5,6 +5,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import { registerKillSessionHandler } from '@/claude/registerKillSessionHandler';
 import type { AgentState } from '@/api/types';
+import { AGY_AUTO_NOT_OFFERED_MESSAGE } from './session';
 import type { AgyMode, PermissionMode } from './types';
 import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { registerLocalHandoffHandler } from '@/agent/localHandoff';
@@ -19,8 +20,6 @@ import { listAgyModels } from '@/modules/common/agyModels';
 import { parseAgySwarmBoardCommand } from './agySwarmBoard';
 import { normalizeAgyModelSelection } from './utils/agyModelSelection';
 import { agyImageAttachmentsFor } from './utils/agyPromptContent';
-
-const AGY_AUTO_UNAVAILABLE_MESSAGE = 'Antigravity no longer offers Auto mode; this session now uses Request Review.';
 
 export async function runAgy(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -129,28 +128,6 @@ export async function runAgy(opts: {
         });
         session.onRetryQueuedMessage((localId) => messageQueue.releaseIndeterminateReservation(localId));
 
-        // One change at a time, so a refused one returns to the mode agy confirmed.
-        let permissionModeChange: Promise<void> = Promise.resolve();
-        const changePermissionMode = (mode: PermissionMode): Promise<void> => {
-            const change = permissionModeChange.then(async () => {
-                const previous = currentPermissionMode;
-                currentPermissionMode = mode;
-                try {
-                    await sessionWrapperRef.current?.applyPermissionMode(mode);
-                } catch (error) {
-                    if (currentPermissionMode === mode) {
-                        currentPermissionMode = previous;
-                        // Sent again: agy may have switched without answering.
-                        await sessionWrapperRef.current?.applyPermissionMode(previous)
-                            .catch((restoreError: unknown) => logger.debug('[agy] Failed to restore the previous mode', restoreError));
-                    }
-                    throw error;
-                }
-            });
-            permissionModeChange = change.catch(() => {});
-            return change;
-        };
-
         registerSessionConfigRpc<PermissionMode>({
             rpcHandlerManager: session.rpcHandlerManager,
             flavor: 'agy',
@@ -172,7 +149,10 @@ export async function runAgy(opts: {
                     selection = normalizeAgyModelSelection(model, effort, models.availableModels ?? []);
                 }
                 if (config.permissionMode !== undefined) {
-                    await changePermissionMode(config.permissionMode);
+                    if (config.permissionMode === 'auto' && !sessionWrapperRef.current?.getAdvertisedAgyModes()?.includes('auto')) {
+                        throw new Error(AGY_AUTO_NOT_OFFERED_MESSAGE);
+                    }
+                    currentPermissionMode = config.permissionMode;
                 }
                 if (selection) {
                     sessionModel = selection.model;
@@ -229,16 +209,6 @@ export async function runAgy(opts: {
                     // A requested effort still applies on top of the default's base.
                     sessionModel = sessionEffort ? (splitAgyModelSelection(modelId).model ?? modelId) : modelId;
                     syncSessionMode();
-                };
-                instance.onAgyModesReported = (modes) => {
-                    if (currentPermissionMode !== 'auto' || modes.includes('auto')) return;
-                    // agy stopped advertising Auto: keep the stored selection
-                    // launchable and tell the user once.
-                    currentPermissionMode = 'request-review';
-                    instance.sendSessionEvent({ type: 'message', message: AGY_AUTO_UNAVAILABLE_MESSAGE });
-                    instance.applyPermissionMode('request-review')
-                        .then(() => syncSessionMode())
-                        .catch((error) => logger.debug('[agy] Failed to switch after losing Auto mode', error));
                 };
                 syncSessionMode();
             }

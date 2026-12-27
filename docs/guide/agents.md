@@ -472,7 +472,9 @@ the prompt is loaded by DSH through its own `skill` tool and catalog.
   over ACP only on some platforms, so HAPI offers it for a session only when
   that session's ACP `availableModes` include `auto` (the CLI publishes them
   in the session metadata), and the legacy stream-json driver rejects it
-  instead of downgrading it to `--dangerously-skip-permissions`. On ACP, mode
+  instead of downgrading it to `--dangerously-skip-permissions`. HAPI turns
+  Auto on for each prompt and off when its turn ends, so work agy starts by
+  itself while idle asks for approval. On ACP, mode
   changes apply to the next message without
   restarting agy. Conversation titles come from agy when available; otherwise
   HAPI uses a cleaned first-prompt preview. On ACP each response's

@@ -1250,7 +1250,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         queue.close();
         await runPromise;
 
-        expect(backend.setModeCalls).toEqual(['accept-edits', 'default', 'default']);
+        expect(backend.setModeCalls).toEqual(['accept-edits', 'default']);
     });
 
     it('yields immediately to a real user message queued while reactive wakeup is settling', async () => {

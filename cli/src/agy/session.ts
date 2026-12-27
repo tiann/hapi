@@ -16,6 +16,8 @@ type LocalLaunchFailure = {
  * (or once `session/prompt` is dispatched over ACP), so the queue does not
  * acknowledge on dequeue.
  */
+export const AGY_AUTO_NOT_OFFERED_MESSAGE = 'Auto mode is not available in this Antigravity session. Choose another permission mode.';
+
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
@@ -75,13 +77,8 @@ export class AgySession extends AgentSessionBase<AgyMode> {
         this.effort = effort;
     };
 
-    /** Operator mode change. The ACP launcher replaces this to switch agy while no turn runs. */
-    applyPermissionMode = async (mode: PermissionMode): Promise<void> => {
-        this.setPermissionMode(mode);
-    };
-
-    /** Set by runAgy: reacts to the modes a fresh or replacement ACP session advertised. */
-    onAgyModesReported: (modes: readonly string[]) => void = () => {};
+    /** ACP mode ids reported by the running agy session; null when none were reported. */
+    getAdvertisedAgyModes: () => readonly string[] | null = () => null;
 
     recordLocalLaunchFailure = (message: string, exitReason: LocalLaunchExitReason): void => {
         this.localLaunchFailure = { message, exitReason };

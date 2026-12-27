@@ -33,7 +33,7 @@ import {
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { waitForAcpShutdownSettlement } from '@/modules/common/remote/settleAcpLauncherShutdown';
 import type { SessionEffort, SessionModel } from '@/api/types';
-import type { AgySession } from './session';
+import { AGY_AUTO_NOT_OFFERED_MESSAGE, type AgySession } from './session';
 import { parseToolCallLifetimeId } from '@/agent/backends/acp/toolCallLifetimes';
 import { AGY_BACKGROUND_COMMAND_RESULT, mapAgyToolCall, mapAgyToolResult } from './agyToolCards';
 import { formatAgySwarmBoard, parseAgySwarmBoardCommand } from './agySwarmBoard';
@@ -712,11 +712,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private messagesSinceContextUsage = 0;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
-    // Null until HAPI sent this backend a mode.
-    private lastSentAcpMode: string | null = null;
-    // Mode writes between turns run one after another; a turn waits for them
-    // before it sends its own mode.
-    private idleModeWrites: Promise<void> = Promise.resolve();
+    // True after a turn sent `auto`; reset before idle so agy never stays in Auto.
+    private autoModeArmed = false;
+    // ACP mode ids reported by the running backend; null until reported.
+    private advertisedAgyModes: readonly string[] | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
     // Stop discards the activity that owns the handler: its later command starts are dropped
@@ -766,10 +765,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             maxIdleMs: opts.reactiveMaxIdleMs ?? REACTIVE_MAX_IDLE_MS
         };
         this.session.setKillHandler(() => this.handleKill());
-        this.session.applyPermissionMode = async (mode: PermissionMode): Promise<void> => {
-            this.session.setPermissionMode(mode);
-            await this.syncIdleMode();
-        };
+        this.session.getAdvertisedAgyModes = () => this.advertisedAgyModes;
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -820,7 +816,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const wakeupRun = this.runReactiveWakeup();
                 this.turnSettled = wakeupRun.then(() => {}, () => {});
                 await wakeupRun;
-                await this.restoreIdleMode();
                 continue;
             }
             const batch = nextWork.batch;
@@ -834,7 +829,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
             this.turnSettled = turnRun.then(() => {}, () => {});
             await turnRun;
-            await this.restoreIdleMode();
         }
     }
 
@@ -1461,8 +1455,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     private publishAvailableModes(acpSessionId: string): void {
         const reported = this.backend?.getSessionModesMetadata(acpSessionId)?.availableModes;
-        this.session.client.updateMetadata((metadata) => {
-            if (reported && reported.length > 0) {
+        if (reported && reported.length > 0) {
+            this.advertisedAgyModes = [...reported];
+            this.session.client.updateMetadata((metadata) => {
                 const existing = metadata.agyAvailableModes;
                 if (Array.isArray(existing)
                     && existing.length === reported.length
@@ -1470,12 +1465,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     return metadata;
                 }
                 return { ...metadata, agyAvailableModes: [...reported] };
-            }
+            });
+            return;
+        }
+        this.clearAdvertisedAgyModes();
+    }
+
+    private clearAdvertisedAgyModes(): void {
+        this.advertisedAgyModes = null;
+        this.session.client.updateMetadata((metadata) => {
             if (metadata.agyAvailableModes === undefined) return metadata;
             const { agyAvailableModes: _modes, ...rest } = metadata;
             return rest;
         });
-        this.session.onAgyModesReported(reported ?? []);
     }
 
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
@@ -1654,7 +1656,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messagesSinceContextUsage = 0;
             }
             this.acpSessionId = acpSessionId;
-            this.lastSentAcpMode = null;
+            this.autoModeArmed = false;
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
             if (reportedCommands.length > 0) {
                 this.recordAvailableCommands(reportedCommands);
@@ -1766,6 +1768,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
 
     /** Stops a backend for good: late permission requests are cancelled, not approved. */
     private async retireBackend(backend: AcpSdkBackend): Promise<void> {
+        this.clearAdvertisedAgyModes();
         backend.setAvailableCommandsUpdateListener?.(null);
         backend.setUsageUpdateListener?.(null);
         backend.onPermissionRequest((request) => {
@@ -1789,15 +1792,16 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             flavor: 'agy',
             agyAvailableModes: backend.getSessionModesMetadata(acpSessionId)?.availableModes
         })) {
-            this.reportTurnError('Antigravity Auto mode is not advertised by this agy session');
+            this.reportTurnError(AGY_AUTO_NOT_OFFERED_MESSAGE);
             return false;
         }
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
-        await this.idleModeWrites;
         if (this.turn?.aborted) return false;
+        const acpMode = agyAcpModeForPermission(mode.permissionMode);
+        this.autoModeArmed = acpMode === 'auto';
         try {
-            await this.sendAcpMode(backend, acpSessionId, agyAcpModeForPermission(mode.permissionMode));
+            await backend.setMode(acpSessionId, acpMode);
         } catch (error) {
             this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
             return false;
@@ -1817,38 +1821,51 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return true;
     }
 
-    /** Sends one `session/set_mode`; throws when agy did not confirm it. */
-    private async sendAcpMode(backend: AcpSdkBackend, acpSessionId: string, acpMode: string): Promise<void> {
-        // Unknown until agy answers: a timed-out write may still take effect.
-        this.lastSentAcpMode = null;
-        await backend.setMode(acpSessionId, acpMode);
-        this.lastSentAcpMode = acpMode;
-    }
-
     /**
-     * Keeps an idle agy in the selected mode: a wakeup agy starts by itself
-     * must not run in the mode of the last prompt. A turn keeps its own mode
-     * until it ends. Throws when agy did not confirm the mode.
+     * Auto belongs to the turn that asked for it: work agy starts by itself later
+     * must ask again. An agy that does not confirm the reset is stopped.
      */
-    private syncIdleMode(): Promise<void> {
-        const write = this.idleModeWrites.then(async () => {
-            const { backend, acpSessionId } = this;
-            // A queued prompt brings its own mode and starts next.
-            if (this.turn || this.shouldExit || this.session.queue.size() > 0) return;
-            if (this.backendLost || !backend?.isTransportAlive() || !acpSessionId) return;
-            // Read here, not when the write was queued: the latest selection wins.
-            const acpMode = agyAcpModeForPermission(this.session.getPermissionMode() as PermissionMode | undefined);
-            if (acpMode !== this.lastSentAcpMode) await this.sendAcpMode(backend, acpSessionId, acpMode);
-        });
-        this.idleModeWrites = write.catch(() => {});
-        return write;
+    private async resetAutoModeIfNeeded(): Promise<void> {
+        if (!this.autoModeArmed) return;
+        this.autoModeArmed = false;
+        const { backend, acpSessionId } = this;
+        if (this.backendLost || !backend || !acpSessionId || !backend.isTransportAlive()) return;
+        try {
+            await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000);
+        } catch (error) {
+            logger.warn('[agy-acp] Failed to reset Auto mode before idle; retiring backend', error);
+            this.backendLost = true;
+            this.backend = null;
+            this.handlerOwnerTurn = null;
+            this.discardingStoppedStarts = false;
+            try {
+                await this.retireBackend(backend);
+            } catch (retireError) {
+                logger.debug('[agy-acp] Failed to retire backend after Auto reset failure', retireError);
+            }
+            this.session.sendSessionEvent({
+                type: 'message',
+                message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
+            });
+        }
     }
 
-    private async restoreIdleMode(): Promise<void> {
+    private async sendAcpModeWithTimeout(
+        backend: AcpSdkBackend,
+        acpSessionId: string,
+        acpMode: string,
+        timeoutMs: number
+    ): Promise<void> {
+        let timer: ReturnType<typeof setTimeout> | null = null;
         try {
-            await this.syncIdleMode();
-        } catch (error) {
-            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+            await Promise.race([
+                backend.setMode(acpSessionId, acpMode),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`session/set_mode timed out after ${timeoutMs}ms`)), timeoutMs);
+                })
+            ]);
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     }
 
@@ -2185,6 +2202,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         : {})
                 });
             }
+            await this.resetAutoModeIfNeeded();
             session.onThinkingChange(false);
             await this.permissionHandler?.cancelAll('Prompt finished');
             if (session.queue.size() === 0 && !this.shouldExit) {

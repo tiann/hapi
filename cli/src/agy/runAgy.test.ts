@@ -168,10 +168,52 @@ describe('runAgy model and effort config', () => {
         expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'plan' }))
     })
 
-    it('routes a selected permission mode through the session hook and keeps the selection queued', async () => {
+    it('refuses selecting auto without a live advertising backend', async () => {
         const instance = {
             setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
-            applyPermissionMode: vi.fn(async () => {}),
+            getAdvertisedAgyModes: vi.fn(() => null),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'auto' })).rejects.toThrow(
+                'Auto mode is not available in this Antigravity session. Choose another permission mode.'
+            )
+            expect(instance.setPermissionMode).not.toHaveBeenCalledWith('auto')
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'request-review' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
+    it('accepts auto only when the running agy session advertises it', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => ['default', 'auto']),
+        }
+        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
+            messageQueue: MessageQueue2<AgyMode>
+            onSessionReady: (session: typeof instance) => void
+        }) => {
+            onSessionReady(instance)
+            await expect(getConfigHandler()({ permissionMode: 'auto' })).resolves.toEqual({
+                applied: { permissionMode: 'auto' },
+            })
+            expect(instance.setPermissionMode).toHaveBeenCalledWith('auto')
+            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
+            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
+                .toMatchObject({ permissionMode: 'auto' })
+        })
+        await runAgy({ workingDirectory: '/tmp' })
+    })
+
+    it('stores a non-auto mode selection without writing to agy and uses it for the next prompt', async () => {
+        const instance = {
+            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
+            getAdvertisedAgyModes: vi.fn(() => ['default', 'auto']),
         }
         mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
             messageQueue: MessageQueue2<AgyMode>
@@ -181,84 +223,13 @@ describe('runAgy model and effort config', () => {
             await expect(getConfigHandler()({ permissionMode: 'acceptEdits' })).resolves.toEqual({
                 applied: { permissionMode: 'acceptEdits' },
             })
-            expect(instance.applyPermissionMode).toHaveBeenCalledWith('acceptEdits')
             expect(instance.setPermissionMode).toHaveBeenCalledWith('acceptEdits')
-            expect(instance.pushKeepAlive).toHaveBeenCalled()
+            expect((instance as Record<string, unknown>).applyPermissionMode).toBeUndefined()
             mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
             expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
                 .toMatchObject({ permissionMode: 'acceptEdits' })
         })
         await runAgy({ workingDirectory: '/tmp' })
-    })
-
-    it('fails the request and returns to the previous mode when agy refuses the switch', async () => {
-        const instance = {
-            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
-            applyPermissionMode: vi.fn(async (mode: string) => { if (mode === 'plan') throw new Error('agy refused') }),
-        }
-        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
-            messageQueue: MessageQueue2<AgyMode>
-            onSessionReady: (session: typeof instance) => void
-        }) => {
-            onSessionReady(instance)
-            await getConfigHandler()({ permissionMode: 'acceptEdits' })
-
-            // Two refused requests at once: neither may become the mode the other returns to.
-            const refused = await Promise.allSettled([
-                getConfigHandler()({ permissionMode: 'plan' }),
-                getConfigHandler()({ permissionMode: 'plan' }),
-            ])
-
-            expect(refused.map((result) => result.status)).toEqual(['rejected', 'rejected'])
-            expect(instance.applyPermissionMode.mock.calls.map(([mode]) => mode))
-                .toEqual(['acceptEdits', 'plan', 'acceptEdits', 'plan', 'acceptEdits'])
-            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
-            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
-                .toMatchObject({ permissionMode: 'acceptEdits' })
-        })
-        await runAgy({ workingDirectory: '/tmp' })
-    })
-
-    it('downgrades Auto to Request Review when a fresh ACP session stops advertising it', async () => {
-        const instance = {
-            setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
-            sendSessionEvent: vi.fn(),
-            applyPermissionMode: vi.fn(async () => {}),
-        }
-        let reportedModes: ((modes: readonly string[]) => void) | undefined
-        mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
-            messageQueue: MessageQueue2<AgyMode>
-            onSessionReady: (session: typeof instance) => void
-        }) => {
-            onSessionReady(instance)
-            reportedModes = (instance as { onAgyModesReported?: (modes: readonly string[]) => void }).onAgyModesReported
-            // Advertised Auto stays selected.
-            reportedModes!(['default', 'auto'])
-            expect(instance.applyPermissionMode).not.toHaveBeenCalled()
-            expect(instance.sendSessionEvent).not.toHaveBeenCalled()
-
-            reportedModes!(['default', 'plan'])
-            await vi.waitFor(() => expect(instance.setPermissionMode).toHaveBeenCalledWith('request-review'))
-            expect(instance.applyPermissionMode).toHaveBeenCalledWith('request-review')
-            expect(instance.sendSessionEvent).toHaveBeenCalledWith({
-                type: 'message',
-                message: 'Antigravity no longer offers Auto mode; this session now uses Request Review.'
-            })
-            expect(instance.sendSessionEvent).toHaveBeenCalledTimes(1)
-
-            // New prompts snapshot the fallback mode, not the lost Auto.
-            mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
-            expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
-                .toMatchObject({ permissionMode: 'request-review' })
-
-            // Announced once: a replacement session reporting the same modes is silent.
-            const announcements = instance.sendSessionEvent.mock.calls.length
-            const switches = instance.applyPermissionMode.mock.calls.length
-            reportedModes!(['default', 'plan'])
-            expect(instance.sendSessionEvent).toHaveBeenCalledTimes(announcements)
-            expect(instance.applyPermissionMode).toHaveBeenCalledTimes(switches)
-        })
-        await runAgy({ permissionMode: 'auto', workingDirectory: '/tmp' })
     })
 
     it('cleans up a bootstrapped session if catalog initialization rejects', async () => {
