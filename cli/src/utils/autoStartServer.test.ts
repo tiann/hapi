@@ -49,7 +49,7 @@ it('waits for a hub that rewrites its database, and starts its own only if that 
     expect(spawnHappyCLI).not.toHaveBeenCalled()
 
     healthy = false
-    started = maybeAutoStartServer({ quiet: true })
+    started = maybeAutoStartServer({ quiet: true, waitForReady: false })
     await vi.advanceTimersByTimeAsync(60_000)
     // Killed: no process has this id.
     writeFileSync(marker, String(2 ** 30))

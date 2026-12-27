@@ -161,7 +161,6 @@ export async function maybeAutoStartServer(options?: {
 
         if (getRewritingHubPid(configuration.happyHomeDir) !== null) {
             logger.debug('[AUTO-START] Another hub is rewriting its database')
-            if (options?.waitForReady === false) return
             if (!options?.quiet) {
                 console.log(chalk.gray('Waiting for the HAPI hub to rewrite its database...'))
             }
