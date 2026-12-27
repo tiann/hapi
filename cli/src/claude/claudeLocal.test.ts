@@ -36,10 +36,6 @@ vi.mock('@/utils/spawnWithTerminalGuard', () => ({
     spawnWithTerminalGuard: harness.spawn
 }))
 
-vi.mock('@/constants/uploadPaths', () => ({
-    getHapiBlobsDir: () => '/tmp/hapi-blobs'
-}))
-
 vi.mock('@/utils/shellEscape', () => ({
     stripNewlinesForWindowsShellArg: (value: string) => value
 }))
@@ -73,8 +69,7 @@ describe('claudeLocal model arguments', () => {
         expect(getSpawnArgs()).toEqual([
             '--append-system-prompt', 'HAPI system prompt',
             '--model', 'claude-opus-4-1',
-            '--settings', '/tmp/hooks.json',
-            '--add-dir', '/tmp/hapi-blobs'
+            '--settings', '/tmp/hooks.json'
         ])
     })
 
