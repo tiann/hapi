@@ -124,13 +124,16 @@ function buildRequestUserInputUpdatedInput(input: unknown, answers: unknown): Re
 }
 
 const ALLOW_RULES_ID = hapiPermissionOption('allow_rules').id;
+const ALLOW_SAME_REQUEST_ID = hapiPermissionOption('allow_same_request').id;
 const ALLOW_EDITS_ID = hapiPermissionOption('allow_edits').id;
 
-function buildPermissionOptions(toolName: string, rules: PermissionRule[]): PermissionOption[] | undefined {
+function buildPermissionOptions(toolName: string, rules: PermissionRule[], mode: PermissionMode): PermissionOption[] | undefined {
     if (isQuestionToolName(toolName)) return undefined;
     return [
         hapiPermissionOption('allow'),
-        ...(rules.length > 0 ? [hapiPermissionOption('allow_rules', { rules: rules.map(describeRule) })] : []),
+        ...(rules.length > 0
+            ? [hapiPermissionOption('allow_rules', { rules: rules.map(describeRule) })]
+            : toolName === 'Bash' && mode !== 'plan' ? [hapiPermissionOption('allow_same_request')] : []),
         ...(getToolDescriptor(toolName).edit ? [hapiPermissionOption('allow_edits')] : []),
         hapiPermissionOption('deny')
     ];
@@ -274,6 +277,9 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         // Handle default case for all other tools
         const grantedRules = response.optionId === ALLOW_RULES_ID ? this.offeredRules.get(response.id) ?? [] : [];
         grantedRules.forEach((rule) => this.grantedRules.add(serializeRule(rule)));
+        if (response.optionId === ALLOW_SAME_REQUEST_ID) {
+            this.allowedBashLiterals.add((pending.input as { command: string }).command);
+        }
         const result: PermissionResult = response.approved
             ? {
                 behavior: 'allow',
@@ -297,7 +303,8 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         // Check if tool is explicitly allowed
         if (!isQuestionTool && toolName === 'Bash') {
             const inputObj = input as { command?: string };
-            if (inputObj?.command) {
+            // A command remembered while editing must not answer for the user in plan mode.
+            if (inputObj?.command && this.permissionMode !== 'plan') {
                 // Check literal matches
                 if (this.allowedBashLiterals.has(inputObj.command)) {
                     return { behavior: 'allow', updatedInput: input as Record<string, unknown> };
@@ -397,7 +404,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
                     this.offeredRules.delete(id);
                     reject(error);
                 }
-            }, undefined, { inputInTranscript: true, choices: buildPermissionOptions(toolName, rules) });
+            }, undefined, { inputInTranscript: true, choices: buildPermissionOptions(toolName, rules, this.permissionMode) });
 
             logger.debug(`Permission request sent for tool call ${id}: ${toolName}`);
         });

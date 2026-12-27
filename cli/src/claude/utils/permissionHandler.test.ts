@@ -478,8 +478,8 @@ describe('PermissionHandler — rules suggested by Claude', () => {
     const suggest = (toolName: string, ruleContent: string) => ({
         type: 'addRules', rules: [{ toolName, ruleContent }], behavior: 'allow', destination: 'localSettings'
     });
-    const ask = (handler: PermissionHandler, id: string, toolName: string, permissionSuggestions?: unknown) => handler.handleToolCall(
-        toolName, {}, { permissionMode: 'default' } as any,
+    const ask = (handler: PermissionHandler, id: string, toolName: string, permissionSuggestions?: unknown, input: unknown = {}) => handler.handleToolCall(
+        toolName, input, { permissionMode: 'default' } as any,
         { signal: new AbortController().signal, toolUseId: id, permissionSuggestions }
     );
 
@@ -510,13 +510,29 @@ describe('PermissionHandler — rules suggested by Claude', () => {
         expect(handler.getGrantedRules()).toEqual([]);
     });
 
-    it('offers no rule when Claude would still ask for the directory, and switches mode for file edits', async () => {
+    it('remembers the exact command when Claude would still ask for the directory, except in plan mode', async () => {
         const { session, getAgentState, deliverRpcResponse } = createFakeSession();
         const handler = new PermissionHandler(session);
         const optionIds = (id: string) => getAgentState().requests?.[id].options?.map((option) => option.id);
 
-        void ask(handler, 'tc-1', 'Bash', [suggest('Bash', 'touch /x/a'), { type: 'addDirectories', directories: ['/x'], destination: 'session' }]);
-        expect(optionIds('tc-1')).toEqual(['hapi:allow', 'hapi:deny']);
+        const input = { command: 'touch /x/a\ntouch /x/b' };
+        const suggestions = [suggest('Bash', 'touch /x/a'), { type: 'addDirectories', directories: ['/x'], destination: 'session' }];
+        const first = ask(handler, 'tc-1', 'Bash', suggestions, input);
+        expect(optionIds('tc-1')).toEqual(['hapi:allow', 'hapi:allow_same_request', 'hapi:deny']);
+        await deliverRpcResponse({ id: 'tc-1', approved: true, optionId: 'hapi:allow_same_request' });
+        expect(await first).toEqual({ behavior: 'allow', updatedInput: input });
+        handler.reset();
+        expect((await ask(handler, 'tc-3', 'Bash', suggestions, input)).behavior).toBe('allow');
+
+        handler.handleModeChange('plan');
+        void ask(handler, 'tc-4', 'Bash', suggestions, input);
+        expect(optionIds('tc-4')).toEqual(['hapi:allow', 'hapi:deny']);
+    });
+
+    it('switches mode for file edits', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const optionIds = (id: string) => getAgentState().requests?.[id].options?.map((option) => option.id);
 
         const edit = ask(handler, 'tc-2', 'Write');
         expect(optionIds('tc-2')).toEqual(['hapi:allow', 'hapi:allow_edits', 'hapi:deny']);
