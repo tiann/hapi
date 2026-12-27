@@ -908,62 +908,68 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
     }
 })
 
-it.each([
-    ['disconnected', ['default']],
-    ['error', []],
-] as const)('submits a draft with attachments once dictation ends as %s', async (finalStatus, sent) => {
-    runtime.dictationEnabled = true
-    runtime.dictation.stopAndInsert.mockClear()
-    runtime.dictation.stopAndSend.mockClear()
-    try {
-        const controls = renderComposer('typed', null)
+describe('dictation Send with attachments', () => {
+    function startSend(schedule: PendingSchedule | null = null) {
+        runtime.dictationEnabled = true
+        runtime.dictation.stopAndInsert.mockClear()
+        runtime.dictation.stopAndSend.mockClear()
+        runtime.dictation.toggle.mockClear()
+        const controls = renderComposer('typed', schedule)
         act(() => controls.current!.addAttachment())
         expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-send-ready', 'true')
         send()
         expect(runtime.dictation.stopAndInsert).toHaveBeenCalledWith('composer-a')
         expect(runtime.dictation.stopAndSend).not.toHaveBeenCalled()
+        setStatus(controls, 'connecting')
+        return controls
+    }
 
-        runtime.dictation.status = 'connecting'
-        act(() => controls.current!.programmaticSetText('typed'))
-        expect(runtime.sentIntents).toEqual([])
+    // The mocked hook is not reactive; republishing the text re-renders the composer.
+    function setStatus(controls: { current: HarnessControls | null }, status: string) {
+        runtime.dictation.status = status
+        act(() => controls.current!.programmaticSetText(input().value))
+    }
 
-        runtime.dictation.status = finalStatus
-        act(() => controls.current!.programmaticSetText('typed spoken'))
-        await waitFor(() => expect(runtime.sentIntents).toEqual(sent))
-
-        // The request is one-shot: later edits must not send by themselves.
-        runtime.dictation.status = 'disconnected'
-        act(() => controls.current!.programmaticSetText('next draft'))
-        expect(runtime.sentIntents).toEqual(sent)
-    } finally {
+    afterEach(() => {
         cleanup()
         runtime.dictation.status = 'connected'
         runtime.dictationEnabled = false
-    }
-})
+    })
 
-it('waits for the transcript to render before submitting a draft with attachments', async () => {
-    runtime.dictationEnabled = true
-    try {
-        const controls = renderComposer('typed', null)
-        act(() => controls.current!.addAttachment())
-        send()
+    it('submits once the transcript has rendered', async () => {
+        const controls = startSend()
 
         // assistant-ui publishes setText later than React commits the dictation status.
         type Update = Parameters<NonNullable<typeof runtime.setSnapshot>>[0]
         const publish = runtime.setSnapshot!
         let deferred: Update | undefined
         runtime.setSnapshot = (update) => { deferred = update }
-        runtime.dictation.status = 'disconnected'
         act(() => runtime.onDictatedText!('typed spoken'))
-        act(() => controls.current!.programmaticSetText('typed'))
+        setStatus(controls, 'disconnected')
         expect(runtime.sentIntents).toEqual([])
 
         act(() => publish(deferred!))
         await waitFor(() => expect(runtime.sentIntents).toEqual(['default']))
-    } finally {
-        cleanup()
-        runtime.dictation.status = 'connected'
-        runtime.dictationEnabled = false
-    }
+    })
+
+    it.each(['error', 'disconnected'])('keeps the draft when dictation ends as %s without a transcript', (status) => {
+        const controls = startSend()
+        // Repeated Send while transcribing must not stop the provider again.
+        send()
+        expect(runtime.dictation.toggle).not.toHaveBeenCalled()
+        expect(runtime.dictation.stopAndInsert).toHaveBeenCalledOnce()
+
+        setStatus(controls, status)
+        act(() => controls.current!.programmaticSetText('next draft'))
+        expect(runtime.sentIntents).toEqual([])
+    })
+
+    it('keeps the draft when the schedule clears while transcribing', () => {
+        const controls = startSend({ type: 'absolute', ms: 1234 })
+        acceptAndClearSchedule(controls)
+        act(() => runtime.onDictatedText!('typed spoken'))
+        setStatus(controls, 'disconnected')
+        expect(runtime.sentIntents).toEqual([])
+        expect(input().value).toBe('typed spoken')
+    })
 })
