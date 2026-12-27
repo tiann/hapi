@@ -22,6 +22,8 @@ import { hashObject } from '@/utils/deterministicJson';
 
 
 const harness = vi.hoisted(() => ({
+    exit: null as (() => void) | null,
+    beforeWrite: null as (() => void) | null,
     backendOverride: null as AcpSdkBackend | null,
     transcriptFetchImpl: null as null | (() => Promise<Response>),
     servePid: null as number | null,
@@ -102,6 +104,7 @@ const harness = vi.hoisted(() => ({
     promptRequestInFlight: null as null | boolean,
     // v2-compat harness: flavor detection + port/password discovery stubs.
     detectedVersion: null as null | 'v1' | 'v2',
+    detectionError: null as null | Error,
     discoverV2Rest: true,
     advertisesCompact: true,
     commandCatalogPending: false,
@@ -138,6 +141,7 @@ vi.mock('./utils/opencodeBackend', () => ({
         harness.createBackendArgs.push(opts ?? {});
         if (harness.backendOverride) return harness.backendOverride;
         return {
+        setExitListener: (handler: () => void) => { harness.exit = handler; },
         initialize: vi.fn(async () => {}),
         newSession: vi.fn(async () => {
             if (harness.newSessionImpl) {
@@ -177,8 +181,10 @@ vi.mock('./utils/opencodeBackend', () => ({
             }
         }),
         prompt: vi.fn(async (_sessionId: string, content: PromptContent[], onMessage?: (message: unknown) => void,
-            options?: { shouldSend?: () => boolean }) => {
+            options?: { shouldSend?: () => boolean; timing?: { onSent?: () => void } }) => {
             if (options?.shouldSend?.() === false) return false;
+            harness.beforeWrite?.();
+            options?.timing?.onSent?.();
             harness.promptOnMessage = onMessage ?? null;
             harness.promptContents.push(content);
             harness.events.push('prompt:start');
@@ -255,7 +261,10 @@ vi.mock('./utils/opencodeBackend', () => ({
     }),
     shouldDiscoverOpencodeV2Rest: () => harness.discoverV2Rest,
     listChildPids: vi.fn(async () => []),
-    detectOpencodeFlavorVersion: vi.fn(async () => harness.detectedVersion ?? 'v1'),
+    detectOpencodeFlavorVersion: vi.fn(async () => {
+        if (harness.detectionError) throw harness.detectionError;
+        return harness.detectedVersion ?? 'v1';
+    }),
     listLoopbackListeners: vi.fn(async () => new Set(harness.loopbackListeners)),
     discoverOpencodeV2RestPort: vi.fn(async (opts: { beforeSnapshot: Set<number>; ownerPids?: number[] }) => {
         harness.v2DiscoveryCalls.push({ beforeSnapshot: opts.beforeSnapshot, ownerPids: opts.ownerPids ?? null });
@@ -595,7 +604,7 @@ function createSessionStub(
     const queue = new MessageQueue2<OpencodeMode>((mode) => JSON.stringify(mode));
     items.forEach(({ message, mode, localId }, index) => {
         if (index === 0 && items.length > 1) {
-            queue.pushIsolateAndClear(message, mode, localId);
+            queue.pushIsolated(message, mode, localId);
         } else {
             queue.push(message, mode, localId);
         }
@@ -631,6 +640,7 @@ function createSessionStub(
     });
 
     const client = {
+        holdUndeliveredOnEnd: vi.fn(),
         sessionId: `entry-fixture-${crypto.randomUUID()}`,
         on: vi.fn(),
         off: vi.fn(),
@@ -805,6 +815,7 @@ afterEach(async () => {
     harness.abortSoftSteersCalls = 0;
     harness.promptRequestInFlight = null;
     harness.detectedVersion = null;
+    harness.detectionError = null;
     harness.discoverV2Rest = true;
     harness.advertisesCompact = true;
     harness.commandCatalogPending = false;
@@ -1665,7 +1676,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
         } finally { session.queue.close(); await launcher; fetchSpy.mockRestore(); }
     });
 
-    it.each([false, true])('drains a reconnect received while preparation is unresolved after execution settles (retry=%s)', async retry => {
+    it.each([false, true, 'FC6'] as const)('settles rewind preparation across reconnect or child exit (%s)', async retry => {
         harness.detectedVersion = 'v2'; harness.discoveredPort = 41234;
         harness.discoveredPassword = 'fixture-password'; harness.servePid = process.pid;
         const rows = [{ id: 'u1', type: 'user', text: 'one' }, { id: 'a1', type: 'assistant', text: 'answer' },
@@ -1715,6 +1726,14 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             harness.clientMetadata!.opencodeRewind = operation;
             const executing = rpcHandlers.get('rewind-conversation')!({ messageLocalId: 'two', opencodeRewind: operation }) as Promise<unknown>;
             await vi.waitFor(() => expect(reports).toContain('prepared'));
+            if (retry === 'FC6') {
+                harness.exit!();
+                failPreparation();
+                await executing;
+                await expect(pending).rejects.toThrow('OpenCode stopped');
+                expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
+                return;
+            }
             expect(connected).toBeTypeOf('function'); connected!(); connected!();
             expect(gate.isBlocked()).toBe(true);
             failPreparation(); await executing;
@@ -1727,7 +1746,10 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             await vi.waitFor(() => expect(harness.clientMetadata?.opencodeRewind).toMatchObject({ operationId: 'latched', phase: 'rejected' }));
             expect(reports.filter(phase => phase === 'rejected')).toHaveLength(retry ? 2 : 1);
             expect(gate.isBlocked()).toBe(false);
-        } finally { gate.release(); session.queue.close(); await pending; fetchSpy.mockRestore(); }
+        } finally {
+            gate.release(); session.queue.close(); fetchSpy.mockRestore();
+            if (retry !== 'FC6') await pending;
+         }
     });
 
     it.each(['execute', 'recover', 'applied-ack-loss', 'unknown-success'] as const)('keeps a reconstructed Hub reservation gated during committed %s consumption', async mode => {
@@ -3037,6 +3059,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             prompt: vi.fn(async () => {}),
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
+            setExitListener: vi.fn(),
             onStderrError: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
@@ -4405,6 +4428,7 @@ describe('opencodeRemoteLauncher inline model switch', () => {
             prompt: vi.fn(async () => {}),
             cancelPrompt: vi.fn(async () => {}),
             respondToPermission: vi.fn(async () => {}),
+            setExitListener: vi.fn(),
             onStderrError: vi.fn(),
             setSessionInfoUpdateListener: vi.fn(),
             refreshSessionInfo: vi.fn(async () => {}),
@@ -5706,6 +5730,100 @@ describe('opencodeRemoteLauncher mid-turn steer', () => {
             rejectPrompt(error);
         }, runPromise };
     }
+
+    it('does not request a hold when ACP exits before native session creation', async () => {
+        const stub = createSessionStub([], { keepOpen: true });
+        harness.newSessionImpl = async () => {
+            harness.exit!();
+            throw new Error('session/new interrupted');
+        };
+        await expect(opencodeRemoteLauncher(stub.session as never)).rejects.toThrow();
+        expect(stub.session.client.holdUndeliveredOnEnd).not.toHaveBeenCalled();
+    });
+
+    it('requests a hold when ACP exits while loading an existing native session', async () => {
+        const { session } = createSessionStub([]);
+        session.sessionId = 'ses_existing';
+        harness.loadSessionImpl = async () => {
+            harness.exit!();
+            throw new Error('session/load interrupted');
+        };
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('OpenCode stopped');
+        expect(session.client.holdUndeliveredOnEnd).toHaveBeenCalledOnce();
+    });
+
+    it('FC1 idle', async () => {
+        const stub = createSessionStub([], { keepOpen: true });
+        const gate = new OpenCodeRuntimeGate();
+        Object.assign(stub.session, { runtimeGate: gate });
+        const run = opencodeRemoteLauncher(stub.session as never);
+        await vi.waitFor(() => expect(stub.rpcHandlers.has(RPC_METHODS.Switch)).toBe(true));
+        harness.exit!();
+        gate.release();
+        await expect(run).rejects.toThrow('OpenCode stopped');
+        expect(stub.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
+    });
+
+    it('FC2 fails before dispatch', async () => {
+        const stub = createSessionStub([{ message: 'first', mode: createMode(), localId: 'first' }]);
+        const ack = vi.fn();
+        stub.session.queue.onBatchConsumed = ack;
+        harness.beforeWrite = () => { harness.exit!(); throw new Error('broken pipe'); };
+        try {
+            await expect(opencodeRemoteLauncher(stub.session as never)).rejects.toThrow('OpenCode stopped');
+            expect(ack).not.toHaveBeenCalled();
+            expect(stub.steerIndeterminateCalls).toEqual([['first']]);
+        } finally { harness.beforeWrite = null; }
+    });
+
+    it.each(['FC3 running', 'FC7 switching'])('%s', async phase => {
+        const ack = vi.fn();
+        const { stub, runPromise, rejectPrompt } = await startTurn({
+            prepareSession: stub => { stub.session.queue.onBatchConsumed = ack; }
+        });
+        stub.session.queue.push('next', createMode(), 'next');
+        const switching = phase.startsWith('FC7') ? stub.rpcHandlers.get(RPC_METHODS.Switch)!({}) : null;
+        harness.exit!();
+        rejectPrompt(new Error('closed'));
+        await expect(runPromise).rejects.toThrow('OpenCode stopped');
+        await switching;
+        expect(ack.mock.calls.map(call => call[0])).toEqual([['first']]);
+        expect(harness.promptCount).toBe(1);
+    });
+
+    it('FC5 aborts a clear reservation', async () => {
+        const stub = createSessionStub([{ message: '/clear', mode: createClearMode() }]);
+        const complete = vi.fn(), abort = vi.fn();
+        await expect(opencodeRemoteLauncher(stub.session as never, {
+            onClearRequested: async () => { harness.exit!(); },
+            onClearCleanupComplete: complete, onClearCleanupFailed: abort
+        })).rejects.toThrow('OpenCode stopped');
+        expect(abort).toHaveBeenCalledOnce();
+        expect(complete).not.toHaveBeenCalled();
+    });
+
+    it('FC4 tears down an unresolved inbox steer', async () => {
+        harness.detectedVersion = 'v2'; harness.discoveredPort = 48274; harness.discoveredPassword = 'test-only';
+        let id = ''; let cancelled = false;
+        const nativeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            if (init?.method === 'POST') id = JSON.parse(String(init.body)).id;
+            if (init?.method === 'DELETE') { cancelled = true; return new Response(null, { status: 204 }); }
+            const item = { id, sessionID: 'acp-session-1', type: 'user', delivery: 'steer', payload: { text: 'correction' } };
+            if (init?.method === 'POST') return Response.json({ data: item });
+            return String(url).endsWith('/inbox') ? Response.json({ data: [item] }) : new Response(null, { status: 404 });
+        });
+        try {
+            const { stub, rejectPrompt, runPromise } = await startTurn();
+            stub.session.queue.push('correction', createMode(), 'v2-steer');
+            await steerHandlerOf(stub)({ localId: 'v2-steer' });
+            harness.exit!();
+            rejectPrompt(new Error('closed'));
+            await expect(runPromise).rejects.toThrow('OpenCode stopped');
+            expect(cancelled).toBe(true);
+            expect(stub.emitMessagesConsumedCalls).toEqual([]);
+            expect(stub.session.client.holdUndeliveredOnEnd).toHaveBeenCalled();
+        } finally { nativeFetch.mockRestore(); }
+    });
 
     async function stopTurn(
         stub: SteerSession,
@@ -8646,6 +8764,18 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         expect(sessionEvents.filter(e => e.message === '📦 Compaction started')).toHaveLength(1);
     });
 
+    it('surfaces a version-detection failure in the session and releases the bridge server', async () => {
+        harness.detectionError = new Error('`opencode --version` did not answer within 30 seconds. Start the session again when the machine is less busy.');
+        const { session, sentAgentMessages } = createSessionStub([{ message: 'hello', mode: createMode() }]);
+
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('did not answer within 30 seconds');
+
+        expect(sentAgentMessages).toContainEqual({ type: 'error', message: harness.detectionError.message });
+        expect(harness.cleanupEvents).toContain('cleanup:server-stop');
+        const { createOpencodeBackend } = await import('./utils/opencodeBackend');
+        expect(vi.mocked(createOpencodeBackend)).not.toHaveBeenCalled();
+    });
+
     it('v2: spawns with only [acp] args + majorVersion and discovers the REST port after the session is established', async () => {
         harness.detectedVersion = 'v2';
         harness.loopbackListeners = [1000];
@@ -8892,6 +9022,19 @@ describe('opencodeRemoteLauncher v2 compact verification and discovery notice', 
             { phase: 'poll', aborted: false }
         ]);
         expect(sentAgentMessages.some((event) => (event as { type?: string }).type === 'compact-summary')).toBe(true);
+    });
+
+    it('ends with an error on child exit during a pending v2 compaction poll', async () => {
+        harness.detectedVersion = 'v2';
+        harness.discoveredPort = 41234;
+        harness.discoveredPassword = 'pw-secret';
+        harness.sessionModelsMetadata = { currentModelId: 'ollama/x', availableModels: [] };
+        compactHarness.pollImpl = ({ signal }) => new Promise((resolve) => {
+            signal?.addEventListener('abort', () => resolve({ status: 'unverified', reason: 'aborted' }));
+            harness.exit!();
+        });
+        const { session } = createSessionStub([{ message: '', mode: createCompactMode('ollama/x') }]);
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('OpenCode stopped');
     });
 
     it('v2: a plain Stop during the poll holds the barrier — waiting message, thinking kept, no abort; the suppressed outcome never renders', async () => {

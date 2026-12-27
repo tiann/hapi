@@ -16,14 +16,28 @@ import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 
 export type OpencodeFlavorVersion = 'v1' | 'v2';
 
+// Usually answers in about 0.1s, but an overloaded host can take many seconds.
+const VERSION_PROBE_TIMEOUT_MS = 30_000;
+
+class OpencodeVersionProbeTimeoutError extends Error {
+    constructor(command: string) {
+        super(
+            `\`${command} --version\` did not answer within ${VERSION_PROBE_TIMEOUT_MS / 1000} seconds. `
+            + 'Start the session again when the machine is less busy.'
+        );
+        this.name = 'OpencodeVersionProbeTimeoutError';
+    }
+}
+
 /**
  * Detects whether the installed `opencode` binary speaks the v1 (≤1.x) or
  * v2 (≥2.x) CLI contract. v2 dropped the `opencode acp` `--cwd/--port/
  * --hostname` flags and redesigned the internal HTTP API (see the
  * opencode-v2-compat plan), so the launcher needs the major version before
- * spawning. Runs `command --version` (5s timeout) and parses the first
- * `v?N.` from stdout; any spawn failure, timeout or unparseable output
- * falls back to 'v1' — the pre-v2-aware behavior.
+ * spawning. Runs `command --version` and parses the first `v?N.` from
+ * stdout. A timeout without a version rejects: guessing 'v1' would launch
+ * v2 with flags it refuses. A spawn failure, empty output or unparseable
+ * output falls back to 'v1' — the pre-v2-aware behavior.
  */
 export async function detectOpencodeFlavorVersion(command = getAgentLaunchCommand('opencode')): Promise<'v1' | 'v2'> {
     try {
@@ -39,8 +53,13 @@ export async function detectOpencodeFlavorVersion(command = getAgentLaunchComman
             let out = '';
             const timer = setTimeout(() => {
                 child.kill();
-                reject(new Error('opencode --version timed out'));
-            }, 5000);
+                // The version may have arrived although the process hangs.
+                if (/v?(\d+)\./.exec(out)) {
+                    resolve(out);
+                    return;
+                }
+                reject(new OpencodeVersionProbeTimeoutError(command));
+            }, VERSION_PROBE_TIMEOUT_MS);
             child.stdout?.on('data', (chunk) => {
                 out += String(chunk);
             });
@@ -56,7 +75,8 @@ export async function detectOpencodeFlavorVersion(command = getAgentLaunchComman
         const match = /v?(\d+)\./.exec(stdout);
         const major = match ? Number.parseInt(match[1]!, 10) : Number.NaN;
         return major === 2 ? 'v2' : 'v1';
-    } catch {
+    } catch (error) {
+        if (error instanceof OpencodeVersionProbeTimeoutError) throw error;
         return 'v1';
     }
 }

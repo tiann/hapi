@@ -72,7 +72,7 @@ function createSession(modes: KimiMode[] = [
 ], keepQueueOpen = false) {
     const queue = new MessageQueue2<KimiMode>((mode) => JSON.stringify(mode))
     if (!keepQueueOpen) {
-        queue.pushIsolateAndClear('first', modes[0])
+        queue.pushIsolated('first', modes[0])
         queue.push('second', modes[1])
         queue.close()
     }

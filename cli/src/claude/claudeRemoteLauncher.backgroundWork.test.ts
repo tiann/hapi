@@ -172,6 +172,39 @@ describe('claudeRemoteLauncher background work', () => {
         expect(client.wireEvents[3]!.payload.message.content).toContain('Monitor "CLI test run finish" stream ended')
     })
 
+    it('reports that background tasks are gone when the Claude process holding them exits', async () => {
+        const client = createClientStub()
+        const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))
+        const session = createSession(client, queue)
+        queue.push('Start a server', DEFAULT_MODE, 'u-1')
+        const seenByNext: unknown[] = []
+        const snapshots = () => client.wireEvents.map((event) => event.payload)
+            .filter((payload) => payload.subtype === 'background_tasks_changed').map((payload) => payload.tasks.length)
+
+        harness.runScript = async (opts) => {
+            await opts.nextMessage()
+            opts.onSessionFound('sess-1')
+            opts.onMessage({ type: 'system', subtype: 'background_tasks_changed', uuid: 'snap-1',
+                tasks: [{ task_id: 'bash_1', task_type: 'local_bash', description: 'server' }] })
+            harness.runScript = async (next) => {
+                seenByNext.push(...snapshots())
+                await next.onReady()
+                client.rpcHandlers.get(RPC_METHODS.Switch)?.()
+            }
+            queue.push('again', DEFAULT_MODE, 'u-2')
+            throw new Error('Claude Code process exited with code 1')
+        }
+
+        const done = claudeRemoteLauncher(session as any)
+        // Not only once the respawn delay is over.
+        await vi.waitFor(() => expect(snapshots()).toEqual([1, 0]))
+        expect(seenByNext).toEqual([])
+        await done
+        session.stopKeepAlive()
+        expect(seenByNext).toEqual([1, 0])
+        expect(snapshots()).toEqual([1, 0])
+    })
+
     it('leaves a subagent background command to its raw notification', async () => {
         const client = createClientStub()
         const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode))

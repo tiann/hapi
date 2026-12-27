@@ -16,9 +16,10 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
 import { useSyncingState } from '@/hooks/useSyncingState'
 import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePushNotifications'
+import { usePageZoomGuard } from '@/hooks/usePageZoomGuard'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
-import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
+import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { refreshAllAgyCatalogs } from '@/lib/agyCatalogAnnouncement'
 import { AppContextProvider } from '@/lib/app-context'
 import { clearMessageWindow, recoverWindowAfterGapResume, rewindMessageWindow, syncTailMessages } from '@/lib/message-window-store'
@@ -41,6 +42,7 @@ import { ReconnectingBanner } from '@/components/ReconnectingBanner'
 import { VoiceErrorBanner } from '@/components/VoiceErrorBanner'
 import { RunnerVersionSkewBanner } from '@/components/RunnerVersionSkewBanner'
 import { LoadingState } from '@/components/LoadingState'
+import { CodexQuestionSubmissionProvider } from '@/components/ToolCard/CodexQuestionSubmission'
 import { ToastContainer } from '@/components/ToastContainer'
 import { PwaUpdateProvider, usePwaUpdateContext } from '@/lib/pwa-update-context'
 import { fetchThroughAuthProxy } from '@/api/authProxy'
@@ -177,41 +179,7 @@ function AppInner() {
     // Track visual viewport height for mobile keyboard avoidance (see useViewportHeight.ts)
     useViewportHeight()
 
-    useEffect(() => {
-        const preventDefault = (event: Event) => {
-            event.preventDefault()
-        }
-
-        const onWheel = (event: WheelEvent) => {
-            if (event.ctrlKey) {
-                event.preventDefault()
-            }
-        }
-
-        const onKeyDown = (event: KeyboardEvent) => {
-            const modifier = event.ctrlKey || event.metaKey
-            if (!modifier) return
-            if (event.key === '+' || event.key === '-' || event.key === '=' || event.key === '0') {
-                event.preventDefault()
-            }
-        }
-
-        document.addEventListener('gesturestart', preventDefault as EventListener, { passive: false })
-        document.addEventListener('gesturechange', preventDefault as EventListener, { passive: false })
-        document.addEventListener('gestureend', preventDefault as EventListener, { passive: false })
-
-        window.addEventListener('wheel', onWheel, { passive: false })
-        window.addEventListener('keydown', onKeyDown)
-
-        return () => {
-            document.removeEventListener('gesturestart', preventDefault as EventListener)
-            document.removeEventListener('gesturechange', preventDefault as EventListener)
-            document.removeEventListener('gestureend', preventDefault as EventListener)
-
-            window.removeEventListener('wheel', onWheel)
-            window.removeEventListener('keydown', onKeyDown)
-        }
-    }, [])
+    usePageZoomGuard()
 
     useEffect(() => {
         const tg = getTelegramWebApp()
@@ -341,7 +309,7 @@ function AppInner() {
         // what the replay just delivered. First connects and long gaps arrive
         // with resumed=false and take the resync path.
         if (invalidationKeys.length === 0) {
-            return
+            return invalidationKeys
         }
 
         // Increment token to track this specific connection
@@ -357,7 +325,7 @@ function AppInner() {
             startSync()
         }
         const invalidations = [
-            ...invalidationKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+            ...invalidationKeys.map((queryKey) => resyncAppQuery(queryClient, queryKey)),
             refreshAllAgyCatalogs(queryClient)
         ]
         const refreshMessages = (selectedSessionId && api)
@@ -373,6 +341,7 @@ function AppInner() {
                     endSync()
                 }
             })
+        return invalidationKeys
     }, [api, queryClient, refreshHubHealth, selectedSessionId, startSync, endSync, reportSseConnect])
 
     const handleSseDisconnect = useCallback((reason: string) => {
@@ -657,7 +626,9 @@ function AppInner() {
                     />
                     <RunnerVersionSkewBanner inStatusStack={connectionBannerHeight > 0} />
                     <div className="flex min-h-0 flex-1 flex-col">
-                        <Outlet />
+                        <CodexQuestionSubmissionProvider key={baseUrl}>
+                            <Outlet />
+                        </CodexQuestionSubmissionProvider>
                     </div>
                 </div>
                 <ToastContainer />
