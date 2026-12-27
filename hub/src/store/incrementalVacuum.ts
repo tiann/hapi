@@ -29,6 +29,19 @@ function removeCopy(copyPath: string): void {
     }
 }
 
+function checkCopy(copyPath: string, userVersion: unknown): void {
+    const copy = new Database(copyPath, { readonly: true })
+    try {
+        const check = pragma(copy, 'quick_check(1)')
+        if (check !== 'ok') throw new Error(`The copy did not pass its check: ${check}`)
+        if (pragma(copy, 'auto_vacuum') !== AUTO_VACUUM_INCREMENTAL || pragma(copy, 'user_version') !== userVersion) {
+            throw new Error('Copy does not match the original')
+        }
+    } finally {
+        copy.close(true)
+    }
+}
+
 function formatMb(bytes: number): string {
     return `${Math.round(bytes / 1048576)} MB`
 }
@@ -40,17 +53,26 @@ function formatMb(bytes: number): string {
  * one. A kill at any point leaves either the old or the new file complete, and
  * any failure leaves the original in use.
  *
+ * Windows cannot replace a file that is still open, and closing it first would
+ * let another process write to it in between. There SQLite rewrites the file
+ * in place under the same lock, and its journal undoes an interrupted rewrite.
+ *
  * Only for the hub's own startup, before it opens its `Store`.
  */
 export function convertToIncrementalVacuum(dbPath: string): void {
     if (dbPath.startsWith('file:') || !existsSync(dbPath) || statSync(dbPath).size === 0) return
     let db: Database | null = null
     let copyPath: string | null = null
+    const inPlace = process.platform === 'win32'
     try {
         const path = realpathSync(dbPath)
         const { ino } = statSync(path)
         db = new Database(path, { readwrite: true })
-        if (pragma(db, 'auto_vacuum') === AUTO_VACUUM_INCREMENTAL) return
+        if (pragma(db, 'auto_vacuum') === AUTO_VACUUM_INCREMENTAL) {
+            // Left by a kill right after a rewrite in place.
+            removeCopy(`${path}.vacuum`)
+            return
+        }
 
         // From here on every lock is kept, so nobody else can replace the file
         // any more. Another hub may have done that since we opened it.
@@ -63,47 +85,42 @@ export function convertToIncrementalVacuum(dbPath: string): void {
         // from even reading.
         pragma(db, 'journal_mode = DELETE')
         db.exec('BEGIN EXCLUSIVE; COMMIT')
-        // None of the old file's companions may end up next to the new one.
-        // SQLite keeps its finished journal while locks are kept, and on macOS
-        // also the WAL. All rows are in the main file by now, and nothing below
-        // writes.
-        if (pragma(db, 'journal_mode = MEMORY') !== 'memory') throw new Error('Could not leave WAL mode')
-        for (const suffix of ['-journal', '-wal', '-shm']) rmSync(`${path}${suffix}`, { force: true })
+        if (!inPlace) {
+            // None of the old file's companions may end up next to the new one.
+            // SQLite keeps its finished journal while locks are kept, and on macOS
+            // also the WAL. All rows are in the main file by now, and nothing below
+            // writes.
+            if (pragma(db, 'journal_mode = MEMORY') !== 'memory') throw new Error('Could not leave WAL mode')
+            for (const suffix of ['-journal', '-wal', '-shm']) rmSync(`${path}${suffix}`, { force: true })
+        }
 
         copyPath = `${path}.vacuum`
         removeCopy(copyPath)
         const pageSize = Number(pragma(db, 'page_size'))
         const liveBytes = (Number(pragma(db, 'page_count')) - Number(pragma(db, 'freelist_count'))) * pageSize
+        // In place needs a temporary copy and a journal.
+        const neededBytes = liveBytes * (inPlace ? 2.2 : 1.1)
         const disk = statfsSync(dirname(path))
-        if (disk.bavail * disk.bsize < liveBytes * 1.1) {
-            console.warn(`[Store] Not enough free disk to make the database shrinkable (needs ${formatMb(liveBytes * 1.1)}); trying again at the next start.`)
+        if (disk.bavail * disk.bsize < neededBytes) {
+            console.warn(`[Store] Not enough free disk to make the database shrinkable (needs ${formatMb(neededBytes)}); trying again at the next start.`)
             return
         }
 
         const oldBytes = statSync(path).size
         const startedAt = Date.now()
         console.log(`[Store] Rewriting the database once so that deleted data frees disk space (${formatMb(liveBytes)}). This can take a few minutes...`)
+        // In place it stays empty and only tells a waiting CLI about the rewrite.
         writeFileSync(copyPath, '', { mode: 0o600 })
         db.exec('PRAGMA auto_vacuum = INCREMENTAL')
-        db.exec(`VACUUM INTO '${copyPath.replaceAll("'", "''")}'`)
-
-        const copy = new Database(copyPath, { readonly: true })
-        try {
-            const check = pragma(copy, 'quick_check(1)')
-            if (check !== 'ok') throw new Error(`The copy did not pass its check: ${check}`)
-            if (pragma(copy, 'auto_vacuum') !== AUTO_VACUUM_INCREMENTAL
-                || pragma(copy, 'user_version') !== pragma(db, 'user_version')) {
-                throw new Error('Copy does not match the original')
-            }
-        } finally {
-            copy.close(true)
+        if (inPlace) {
+            db.exec('VACUUM')
+        } else {
+            db.exec(`VACUUM INTO '${copyPath.replaceAll("'", "''")}'`)
+            checkCopy(copyPath, pragma(db, 'user_version'))
+            fsyncPath(copyPath, 'r+')
+            renameSync(copyPath, path)
+            fsyncPath(dirname(path), 'r')
         }
-
-        fsyncPath(copyPath, 'r+')
-        // Windows cannot replace a file that is still open.
-        if (process.platform === 'win32') db.close(true)
-        renameSync(copyPath, path)
-        if (process.platform !== 'win32') fsyncPath(dirname(path), 'r')
         console.log(`[Store] Database rewritten in ${Math.round((Date.now() - startedAt) / 1000)} s: ${formatMb(oldBytes)} -> ${formatMb(statSync(path).size)}`)
     } catch (error) {
         console.warn('[Store] Could not make the database shrinkable; continuing:', error)

@@ -69,6 +69,44 @@ describe('incremental vacuum', () => {
         expectIntact(id)
     })
 
+    it('rewrites in place on Windows, locked until it is done', () => {
+        const id = createOldDatabase()
+        const { ino } = fs.statSync(path)
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+        const originalExec = Database.prototype.exec
+        let otherWrite: unknown
+        const exec = spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
+            const result = originalExec.call(this, sql)
+            if (sql === 'VACUUM') {
+                const other = new Database(path)
+                try {
+                    other.run('DELETE FROM messages')
+                } catch (error) {
+                    otherWrite = error
+                }
+                other.close(true)
+            }
+            return result
+        })
+        Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
+        try {
+            convertToIncrementalVacuum(path)
+        } finally {
+            Object.defineProperty(process, 'platform', platform)
+            exec.mockRestore()
+        }
+
+        expect(String(otherWrite)).toContain('database is locked')
+        expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
+        expect(fs.statSync(path).ino).toBe(ino)
+        expect(autoVacuum()).toBe(2)
+        // A kill after the rewrite leaves its marker, which the next start removes.
+        fs.writeFileSync(`${path}.vacuum`, '')
+        convertToIncrementalVacuum(path)
+        expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
+        expectIntact(id)
+    })
+
     it('leaves no old WAL beside the new file where SQLite keeps it, as on macOS', () => {
         const id = createOldDatabase()
         const exec = spyOn(Database.prototype, 'exec').mockImplementationOnce(function (this: Database, sql: string) {
