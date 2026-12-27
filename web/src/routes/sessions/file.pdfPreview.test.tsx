@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { encodeBase64 } from '@/lib/utils'
@@ -45,6 +45,7 @@ function renderPage() {
     )
     const { rerender } = render(page())
     return {
+        refetch: () => queryClient.refetchQueries(),
         openFile: (path: string) => {
             route.path = path
             rerender(page())
@@ -106,6 +107,19 @@ describe('FilePage PDF preview', () => {
         openFile('docs/notes.txt')
 
         expect(await screen.findByText('+new line')).toBeInTheDocument()
+    })
+
+    it('stays on the diff the reader chose when the PDF changes', async () => {
+        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('%PDF-1.7 one') })
+        const { refetch } = renderPage()
+        await screen.findByTitle('report.pdf')
+        fireEvent.click(screen.getByRole('button', { name: 'Diff' }))
+        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('%PDF-1.7 two') })
+
+        await act(refetch)
+
+        expect(screen.getByText(/^Binary files/)).toBeInTheDocument()
+        expect(screen.queryByTitle('report.pdf')).toBeNull()
     })
 
     it('keeps the diff first for text that only has a .pdf name', async () => {

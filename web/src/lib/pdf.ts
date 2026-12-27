@@ -1,7 +1,8 @@
 const PDF_MIME_TYPE = 'application/pdf'
 
-// With its version, so that text which only mentions `%PDF-` is not taken for a PDF.
-const PDF_SIGNATURE = /%PDF-\d\.\d/
+// At the start of a line and with its version, so that text which only
+// mentions the signature is not taken for a PDF.
+const PDF_SIGNATURE = /(?:^|[\r\n])%PDF-\d\.\d/
 const PDF_SIGNATURE_BYTES = '%PDF-1.7'.length
 
 // PDF viewers accept other bytes before the signature, up to this offset.

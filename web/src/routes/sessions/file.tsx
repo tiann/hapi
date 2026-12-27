@@ -393,8 +393,10 @@ export default function FilePage() {
         persistMarkdownPreviewMode(mode)
     }
 
+    // Not the blob itself: a refetch must not take the reader away from the diff.
+    const isPdf = pdfBlob !== null
     useEffect(() => {
-        if (imageMimeType || pdfBlob) {
+        if (imageMimeType || isPdf) {
             setDisplayMode('file')
             // The next file opened in this page starts from its diff again.
             return () => setDisplayMode('diff')
@@ -407,7 +409,7 @@ export default function FilePage() {
             setDisplayMode('file')
         }
         return
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType, pdfBlob])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, isPdf, filePath])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
