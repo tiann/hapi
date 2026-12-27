@@ -1,6 +1,7 @@
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types';
 import { cursorCliSkuBaseId, cursorModelBaseId, cursorModelBaseMatches, isCursorAutoModelId, matchCliSkuToAcpWireId, parseCursorSkuParamHints, parseCursorWireParams, resolveCursorLegacyModelBase } from '@hapi/protocol';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
+import { isAcpIndeterminateError } from '@/agent/backends/acp/AcpStdioTransport';
 import { logger } from '@/ui/logger';
 
 export type CursorAcpMode = 'agent' | 'plan' | 'ask' | 'debug';
@@ -25,6 +26,14 @@ export function resolveCursorModeAfterPlanApproval(
         return 'default';
     }
     return mode;
+}
+
+/** YOLO, Default and Auto-review differ only in HAPI's approvals, not in Cursor's own mode. */
+export function isSameCursorAcpMode(
+    a: PermissionModeOf<typeof Flavors.cursor> | undefined,
+    b: PermissionModeOf<typeof Flavors.cursor> | undefined
+): boolean {
+    return toCursorAcpMode(a) === toCursorAcpMode(b);
 }
 
 /** True when HAPI permission mode should spawn/toggle Cursor Auto-review. */
@@ -54,27 +63,32 @@ function resolveAcpModeConfigValue(
     return acpMode;
 }
 
+/** False only when Cursor refused the mode; an unknown outcome (e.g. a timeout) may have been applied. */
 export async function applyCursorAcpMode(
     backend: AcpSdkBackend,
     sessionId: string,
     mode: PermissionModeOf<typeof Flavors.cursor> | undefined
-): Promise<void> {
+): Promise<boolean> {
     const configValue = resolveAcpModeConfigValue(mode, backend, sessionId);
 
+    let unknown = false;
     const modeOption = backend.getConfigOptionByCategory?.(sessionId, 'mode');
     if (modeOption && backend.setConfigOption) {
         try {
             await backend.setConfigOption(sessionId, modeOption.id, configValue);
-            return;
+            return true;
         } catch (error) {
+            unknown = isAcpIndeterminateError(error);
             logger.debug('[cursor-acp] session/set_config_option for mode failed, trying set_mode', error);
         }
     }
 
     try {
         await backend.setMode(sessionId, configValue);
+        return true;
     } catch (error) {
         logger.warn(`[cursor-acp] Failed to set mode ${configValue}`, error);
+        return unknown || isAcpIndeterminateError(error);
     }
 }
 

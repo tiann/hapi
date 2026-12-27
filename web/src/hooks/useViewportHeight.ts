@@ -29,9 +29,12 @@ export function useViewportHeight(): void {
             // Only apply when the visual viewport is meaningfully smaller than
             // the window (keyboard is open). A small threshold (1px) avoids
             // false positives from sub-pixel rounding.
-            const diff = window.innerHeight - viewport.height
+            // Pinch zoom also shrinks the visual viewport; undo its scale so
+            // only the keyboard counts.
+            const height = viewport.height * viewport.scale
+            const diff = window.innerHeight - height
             if (diff > 1) {
-                root.style.setProperty('--app-viewport-height', `${viewport.height}px`)
+                root.style.setProperty('--app-viewport-height', `${height}px`)
                 // On iOS PWA (black-translucent status bar + viewport-fit=cover),
                 // the browser scrolls the page upward when the keyboard opens to
                 // keep the focused input visible. This pushes the header behind

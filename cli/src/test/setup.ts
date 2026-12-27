@@ -39,6 +39,9 @@ process.env.HAPI_RUNNER_HTTP_TIMEOUT ??= '60000'
 // Keep heartbeat short so the version-mismatch test doesn't need to wait 60s
 process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL ??= '30000'
 
+// Tests that count agy launches must not depend on this machine's agy login.
+process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true'
+
 // Postmortem 2026-12-01 (oos-linux root disk fill): a vitest worker outlived
 // its orchestrator and kept running — including, in that incident, a runner
 // lifecycle stuck in a log-spamming retry loop — with nothing left to reap

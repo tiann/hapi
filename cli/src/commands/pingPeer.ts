@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import chalk from 'chalk'
 import { PeerDeliveryModeSchema, type PeerDeliveryMode } from '@/modules/pingPeer/deliveryMode'
-import { HAPI_SESSION_ID_ENV } from '@/agent/hapiSessionEnv'
+import { HAPI_SESSION_ID_ENV, resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { initializeToken } from '@/ui/tokenInit'
 import {
     PingPeerError,
@@ -262,6 +262,8 @@ export async function handlePingPeerCommand(args: string[]): Promise<void> {
     const result = await pingPeer({
         sessionIdPrefix: parsed.sessionIdPrefix,
         message,
+        // A remote Cursor shell can hold a worker row's id; replies belong in the chat that owns it.
+        callerSessionId: resolveDisplayLinksOwningSessionId(),
         deliveryMode: parsed.deliveryMode,
         wake: parsed.wake,
         waitActiveSecs: parsed.waitActiveSecs ?? envWaitActiveSecs(),

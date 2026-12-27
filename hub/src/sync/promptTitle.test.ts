@@ -22,6 +22,21 @@ describe('createPromptTitle', () => {
         expect(createPromptTitle(userText('   '))).toBeNull()
         expect(createPromptTitle({ role: 'agent', content: { type: 'text', text: 'working' } })).toBeNull()
     })
+
+    it('skips inline attachment references', () => {
+        const blob = '/tmp/hapi-blobs/5225a255-2bcf-4750-a9b4-3387303b7ef2-Cz3xgz/1797710039985-0594fd3e-1c0b-4c55-9a53-1f0f2f0c7a11-image.png'
+        const windowsBlob = 'C:\\Users\\me\\AppData\\Local\\Temp\\hapi-blobs\\5225a255\\1797710039985-image.png'
+
+        expect(createPromptTitle(userText(`@${blob} @${blob}\n\nFix the login redirect`))).toBe('Fix the login redirect')
+        expect(createPromptTitle(userText(`@${windowsBlob} Fix the login redirect`))).toBe('Fix the login redirect')
+        expect(createPromptTitle(userText(`@${blob}`))).toBeNull()
+        expect(createPromptTitle(userText(`@${blob} /compact`))).toBeNull()
+        expect(createPromptTitle(userText('@src/login.ts fix the redirect'))).toBe('@src/login.ts fix the redirect')
+        expect(createPromptTitle(userText('@src/hapi-blobs/index.ts'))).toBe('@src/hapi-blobs/index.ts')
+
+        const spacedBlob = 'C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\hapi-blobs\\5225a255\\1797710039985-image.png'
+        expect(createPromptTitle(userText(`@${spacedBlob} @${spacedBlob}\n\nFix the login redirect`))).toBe('Fix the login redirect')
+    })
 })
 
 describe('prompt title', () => {

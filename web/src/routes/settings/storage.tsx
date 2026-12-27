@@ -1,26 +1,37 @@
 import { useQuery } from '@tanstack/react-query'
 import { StorageUsagePie } from '@/components/settings/StorageUsagePie'
 import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { formatFileSize } from '@/lib/file-metadata'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 
 export default function SettingsStoragePage() {
-    const { api } = useAppContext()
+    const { api, token, baseUrl } = useAppContext()
     const { t } = useTranslation()
+    const namespace = getNamespaceFromToken(token)
+    const isOwner = namespace === 'default'
     const query = useQuery({
-        queryKey: queryKeys.sqliteStorage,
+        queryKey: [...queryKeys.sqliteStorage, namespace, baseUrl],
         queryFn: async () => {
             if (!api) throw new Error('API unavailable')
             return await api.getSqliteStorageUsage()
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api) && isOwner,
         staleTime: 0,
         retry: false,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
     })
+
+    if (!isOwner) {
+        return (
+            <SettingsPageContent description={t('settings.storage.description')}>
+                <SettingsSection><SettingsRow label={t('settings.ownerOnly')} /></SettingsSection>
+            </SettingsPageContent>
+        )
+    }
 
     return (
         <SettingsPageContent description={t('settings.storage.description')}>

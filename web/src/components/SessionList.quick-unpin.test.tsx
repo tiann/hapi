@@ -2,9 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
-import type { SessionSummary } from '@/types/api'
+import type { SessionsResponse, SessionSummary } from '@/types/api'
+import { useSessions } from '@/hooks/queries/useSessions'
 import { I18nProvider } from '@/lib/i18n-context'
 import { en, ru, zhCN } from '@/lib/locales'
+import { queryKeys } from '@/lib/query-keys'
 import { markSessionSeen } from '@/lib/sessionLastSeen'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import { DEFAULT_SESSION_PREVIEW_LIMIT } from '@/hooks/useSessionPreviewLimit'
@@ -79,6 +81,13 @@ function renderList(
         ...view,
         rerenderSessions: (nextSessions: SessionSummary[]) => view.rerender(renderTree(nextSessions)),
     }
+}
+
+// Lets the unpin request settle and the list re-render before the refreshed
+// sessions arrive, the usual order after the mutation's query invalidation.
+async function settleBeforeRefresh(finishUnpin: () => void) {
+    await act(async () => finishUnpin())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unpin' })).toBeEnabled())
 }
 
 describe('session row hover unpin', () => {
@@ -477,7 +486,7 @@ describe('session row hover unpin', () => {
         fireEvent.click(unpinButton)
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('global-pin-blocked-2', 'none'))
 
-        await act(async () => finishUnpin())
+        await settleBeforeRefresh(finishUnpin)
         rerenderSessions(sessions(false))
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
@@ -591,7 +600,7 @@ describe('session row hover unpin', () => {
         fireEvent.click(unpinButton)
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-work', 'none'))
 
-        await act(async () => finishUnpin())
+        await settleBeforeRefresh(finishUnpin)
         rerenderSessions(sessions(false))
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
@@ -651,6 +660,49 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
         const movedRowButton = screen.getByRole('button', { name: /Title global-pin/ })
         expect(document.activeElement).toBe(movedRowButton)
+    })
+
+    it('keeps following a settled project pin while another session updates before the list refreshes', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const newerSessions = Array.from({ length: DEFAULT_SESSION_PREVIEW_LIMIT + 1 }, (_, i) => {
+            const updatedAt = 2000 + i
+            markSessionSeen(`busy-${i}`, updatedAt)
+            return makeSession({
+                id: `busy-${i}`,
+                active: i === 0,
+                updatedAt,
+                metadata: { path: '/work/quiet', name: `Busy ${i}` },
+            })
+        })
+        markSessionSeen('project-pin', 1000)
+        const sessions = (pinned: boolean) => [
+            makeSession({
+                id: 'project-pin',
+                active: false,
+                pinned,
+                updatedAt: 1000,
+                metadata: { path: '/work/quiet', name: 'Title project-pin' },
+            }),
+            ...newerSessions,
+        ]
+        const initial = sessions(true)
+        const { rerenderSessions } = renderList(initial, { setSessionPinMode })
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('project-pin', 'none'))
+
+        await settleBeforeRefresh(finishUnpin)
+        // Another session changes first; the pinned row is still the old one.
+        rerenderSessions([initial[0]!, { ...initial[1]!, updatedAt: 3000 }, ...initial.slice(2)])
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title project-pin/ }))
     })
 
     it('keeps a project group open when keyboard-unpinning its sole unselected read inactive project pin', async () => {
@@ -1010,9 +1062,8 @@ describe('session row hover unpin', () => {
         fireEvent.click(unpinButton, { detail: 0 })
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('global-pin', 'none'))
 
-        // Mutation settles, but SSE snapshot arrives with globalPinned still true (e.g. another client re-pinned).
-        await act(async () => finishUnpin())
-        rerenderSessions([
+        // Mutation settles, but the refreshed list still has globalPinned true (e.g. another client re-pinned).
+        const repinned = [
             makeSession({
                 id: 'global-pin',
                 active: false,
@@ -1026,7 +1077,10 @@ describe('session row hover unpin', () => {
                 updatedAt: 900,
                 metadata: { path: '/work/quiet', name: 'Quiet old' },
             }),
-        ])
+        ]
+        client.setQueryData<SessionsResponse>(queryKeys.sessions, { sessions: repinned })
+        await act(async () => finishUnpin())
+        rerenderSessions(repinned)
 
         // Later, another client unpins the session; collapsed destination must stay collapsed.
         rerenderSessions([
@@ -1047,6 +1101,133 @@ describe('session row hover unpin', () => {
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
         expect(screen.queryByRole('button', { name: /Quiet old/ })).toBeNull()
+    })
+
+    describe('with the sessions query', () => {
+        const pinnedRow = (globalPinned: boolean) => makeSession({
+            id: 'global-pin',
+            active: false,
+            globalPinned,
+            updatedAt: 1000,
+            metadata: { path: '/work/quiet', name: 'Title global-pin' },
+        })
+        const quietRow = () => makeSession({
+            id: 'quiet-old',
+            active: false,
+            updatedAt: 900,
+            metadata: { path: '/work/quiet', name: 'Quiet old' },
+        })
+
+        // Renders the list from the real query and keyboard-unpins the global
+        // pin, stopping with the request settled and its refetch in flight.
+        async function unpinUntilRefetch() {
+            markSessionSeen('global-pin', 1000)
+            markSessionSeen('quiet-old', 900)
+            const refetch: { resolve: (response: SessionsResponse) => void; reject: (error: Error) => void } = {
+                resolve: () => {},
+                reject: () => {},
+            }
+            const getSessions = vi.fn(() => new Promise<SessionsResponse>((resolve, reject) => {
+                refetch.resolve = resolve
+                refetch.reject = reject
+            })).mockResolvedValueOnce({ sessions: [pinnedRow(true), quietRow()] })
+            const api = {
+                getSessions,
+                setSessionPinMode: vi.fn(async () => {}),
+            } as unknown as ApiClient
+            const client = new QueryClient({
+                defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
+            })
+            function QueriedList() {
+                const { sessions } = useSessions(api)
+                return (
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={api}
+                    />
+                )
+            }
+            render(
+                <QueryClientProvider client={client}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <QueriedList />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            const unpinButton = await screen.findByRole('button', { name: 'Unpin' })
+            unpinButton.focus()
+            fireEvent.click(unpinButton, { detail: 0 })
+            await waitFor(() => expect(getSessions).toHaveBeenCalledTimes(2))
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Unpin' })).toBeEnabled())
+            return {
+                client,
+                refetch,
+                cachedRow: () => client.getQueryData<SessionsResponse>(queryKeys.sessions)
+                    ?.sessions.find((session) => session.id === 'global-pin'),
+            }
+        }
+
+        // Another client unpins the row later: it moves into its collapsed
+        // project, which must stay collapsed.
+        async function expectLaterUnpinIgnored(client: QueryClient) {
+            act(() => {
+                client.setQueryData<SessionsResponse>(queryKeys.sessions, { sessions: [pinnedRow(false), quietRow()] })
+            })
+            await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+            expect(screen.queryByRole('button', { name: /Title global-pin/ })).toBeNull()
+            expect(screen.queryByRole('button', { name: /Quiet old/ })).toBeNull()
+        }
+
+        it('keeps following the row when a live patch replaces its summary before the refetch completes', async () => {
+            const { client, refetch, cachedRow } = await unpinUntilRefetch()
+
+            const before = cachedRow()
+            act(() => {
+                client.setQueryData<SessionsResponse>(queryKeys.sessions, (previous) => previous && ({
+                    ...previous,
+                    sessions: previous.sessions.map((session) =>
+                        session.id === 'global-pin' ? { ...session, model: 'patched-model' } : session),
+                }))
+            })
+            expect(cachedRow()).not.toBe(before)
+            expect(cachedRow()?.globalPinned).toBe(true)
+            // Let the list render the patched, still pinned row.
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+
+            await act(async () => refetch.resolve({ sessions: [pinnedRow(false), quietRow()] }))
+
+            await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title global-pin/ }))
+        })
+
+        it('stops following when the completed refetch reuses the still pinned summary', async () => {
+            const { client, refetch, cachedRow } = await unpinUntilRefetch()
+
+            const before = cachedRow()
+            await act(async () => refetch.resolve({ sessions: [pinnedRow(true), quietRow()] }))
+            await waitFor(() => expect(client.isFetching()).toBe(0))
+            expect(cachedRow()).toBe(before)
+
+            await expectLaterUnpinIgnored(client)
+        })
+
+        it('stops following when the refetch fails', async () => {
+            const { client, refetch } = await unpinUntilRefetch()
+
+            await act(async () => refetch.reject(new Error('offline')))
+            await waitFor(() => expect(client.isFetching()).toBe(0))
+
+            await expectLaterUnpinIgnored(client)
+        })
     })
 
     it('reports a failed unpin in a toast', async () => {
