@@ -1,5 +1,5 @@
 import { mergeReadState } from '@hapi/protocol'
-import type { Session, SessionPatch, SessionSummary } from '@/types/api'
+import type { AgentState, Session, SessionPatch, SessionSummary } from '@/types/api'
 
 // Pure session-patch application logic, extracted from useSSE.ts so the rules
 // are importable without React (unit tests, fixture generation, native-client
@@ -9,10 +9,27 @@ import type { Session, SessionPatch, SessionSummary } from '@/types/api'
 // agentState. SSE reconnects + per-query invalidation can leave the cache
 // holding state that's NEWER than a buffered older patch about to replay;
 // applying that older patch would regress resume / session-id / pending-
-// requests state. Mirrors the CLI room handler contract: strictly newer
-// only. Exported so the rule is unit-testable in isolation from the hook.
+// requests state. Replacing a versioned field requires a strictly newer
+// version. Equal versions may supply missing request instance IDs.
 export function isNewerVersionedPatch(patchVersion: number, currentVersion: number): boolean {
     return patchVersion > currentVersion
+}
+
+/** At equal state versions, older hubs may omit issuance IDs on otherwise matching requests. */
+export function fillMissingPendingRequestInstanceIds(current: AgentState, incoming: AgentState | null | undefined): AgentState {
+    const currentRequests = current.requests
+    const incomingRequests = incoming?.requests
+    if (!currentRequests || !incomingRequests) return current
+
+    let enriched: AgentState['requests']
+    for (const [id, request] of Object.entries(currentRequests)) {
+        if (request.instanceId || !Object.hasOwn(incomingRequests, id)) continue
+        const candidate = incomingRequests[id]
+        if (!candidate.instanceId || candidate.tool !== request.tool) continue
+        enriched ??= { ...currentRequests }
+        enriched[id] = { ...request, instanceId: candidate.instanceId }
+    }
+    return enriched ? { ...current, requests: enriched } : current
 }
 
 /**
@@ -162,12 +179,67 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
         nextSession.metadataVersion = patch.metadata.version
         changed = true
     }
-    if (patch.agentState !== undefined && isNewerVersionedPatch(patch.agentState.version, nextSession.agentStateVersion)) {
-        nextSession.agentState = patch.agentState.value
-        nextSession.agentStateVersion = patch.agentState.version
-        changed = true
+    if (patch.agentState !== undefined) {
+        const { version, value } = patch.agentState
+        if (!Number.isFinite(session.agentStateVersion) || isNewerVersionedPatch(version, session.agentStateVersion)) {
+            assign('agentState', value)
+            assign('agentStateVersion', version)
+        } else if (version === session.agentStateVersion && session.agentState) {
+            assign('agentState', fillMissingPendingRequestInstanceIds(session.agentState, value))
+        }
     }
     return changed ? nextSession : null
+}
+
+/**
+ * True when the thinking and presence fields of a full session snapshot are
+ * older than the cached ones (#1717, #2710). Snapshots arrive on both SSE
+ * streams with no ordering between them.
+ *
+ * Ordered by `thinkingRevision` (monotonic, hub-issued), not `thinkingAt`
+ * (CLI-reported, clamped, so two transitions can share one value). The hub
+ * resets it to 0 on restart, so a snapshot from another `hubGeneration` always
+ * wins, and so does a 0 unless both sides are known to be the same process.
+ */
+export function isStaleThinkingSnapshot(
+    cached: Pick<Session, 'thinkingRevision' | 'hubGeneration'>,
+    incoming: Pick<Session, 'thinkingRevision' | 'hubGeneration'>
+): boolean {
+    const generationsKnown = cached.hubGeneration !== undefined && incoming.hubGeneration !== undefined
+    const sameHubGeneration = generationsKnown && cached.hubGeneration === incoming.hubGeneration
+    if (generationsKnown && !sameHubGeneration) return false
+    const incomingRevision = incoming.thinkingRevision ?? 0
+    if (incomingRevision === 0 && !sameHubGeneration) return false
+    return (cached.thinkingRevision ?? 0) > incomingRevision
+}
+
+/**
+ * Merge a full session snapshot into the cached detail Session. The hub bumps
+ * `thinkingRevision` whenever it changes presence or the turn start too, and
+ * when it resets background work as a session ends, so a stale snapshot must
+ * not bring any of them back.
+ */
+export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming: Session): Session {
+    return {
+        ...incoming,
+        ...(cached !== undefined && isStaleThinkingSnapshot(cached, incoming)
+            ? {
+                active: cached.active,
+                // Only moves forward, and a queued turn's patch leaves it out.
+                activeAt: Math.max(cached.activeAt, incoming.activeAt),
+                activeTurnStartedAt: cached.activeTurnStartedAt,
+                thinking: cached.thinking,
+                thinkingConfirmed: cached.thinkingConfirmed,
+                thinkingAt: cached.thinkingAt,
+                thinkingRevision: cached.thinkingRevision,
+                backgroundTaskCount: cached.backgroundTaskCount,
+                backgroundTasks: cached.backgroundTasks,
+                derivedToolWork: cached.derivedToolWork
+            }
+            : {}),
+        contentRevision: Math.max(cached?.contentRevision ?? 0, incoming.contentRevision ?? 0),
+        readState: mergeReadState(cached?.readState, incoming.readState)
+    }
 }
 
 /**
@@ -309,6 +381,7 @@ export function reconcileDelayedListSession(
                 pendingRequestsCount: prior.pendingRequestsCount,
                 pendingRequestKinds: prior.pendingRequestKinds,
                 pendingRequests: prior.pendingRequests,
+                firstPendingQuestionId: prior.firstPendingQuestionId,
                 pendingRequestsNewestAt: prior.pendingRequestsNewestAt,
                 agentStateVersion: prior.agentStateVersion
             }

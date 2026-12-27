@@ -63,6 +63,31 @@ describe('permission mode persistence', () => {
         expect(reloadedSession?.permissionMode).toBe('yolo')
     })
 
+    it('shows a stored mode written while the session is inactive', () => {
+        const store = new Store(':memory:')
+        const engine = createEngine(store)
+        const session = engine.getOrCreateSession(
+            'permission-mode-reimport',
+            { path: '/tmp/project', host: 'localhost', flavor: 'codex' },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+        engine.handleSessionAlive({ sid: session.id, time: Date.now(), permissionMode: 'default' })
+        engine.handleSessionEnd({ sid: session.id, time: Date.now() })
+
+        // A Codex re-import stores the chosen mode straight in the metadata.
+        const stored = store.sessions.getSession(session.id)!
+        store.sessions.updateSessionMetadata(
+            session.id,
+            { ...(stored.metadata as Record<string, unknown>), preferredPermissionMode: 'yolo' },
+            stored.metadataVersion,
+            'default'
+        )
+        engine.handleRealtimeEvent({ type: 'session-updated', sessionId: session.id })
+
+        expect(engine.getSession(session.id)?.permissionMode).toBe('yolo')
+    })
+
     it('shows persisted permission mode before keepalive after hub restart', () => {
         const store = new Store(':memory:')
         const engine = createEngine(store)

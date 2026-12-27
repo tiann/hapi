@@ -55,8 +55,16 @@ export function normalize(rows: Row[], facts: ProcessFacts, launches: unknown[],
 
     function clean(value: any, key: string, path: string): any {
         if (Array.isArray(value)) return value.map(v => clean(v, '', path))
-        if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort()
-            .map(k => [k, clean(value[k], k, path + '/' + k)]))
+        if (value && typeof value === 'object') {
+            if (Array.isArray(value.segments)) {
+                const durations = value.segments.map((segment: { duration_ms: number }) => segment.duration_ms)
+                assert.ok(durations.every((ms: number) => Number.isSafeInteger(ms) && ms >= 0), path + '/segments')
+                assert.equal(durations.reduce((sum: number, ms: number) => sum + ms, 0), value.duration_ms ?? value.durationMs, path + '/segments')
+            }
+            return Object.fromEntries(Object.keys(value).sort()
+                .map(k => [k, clean(value[k], k, path + '/' + k)]))
+        }
+        if (path.endsWith('/segments/duration_ms')) return '<ms>'
         if (clockPaths.has(path) || metadataClock.test(path) || requestClock.test(path)) {
             if (key === 'timestamp') {
                 assert.equal(typeof value, 'string', path)
@@ -83,6 +91,10 @@ export function normalize(rows: Row[], facts: ProcessFacts, launches: unknown[],
         if (path.endsWith('/metadata/version') || key === 'happyCliVersion') {
             assert.equal(value, pkg.version)
             return '<version>'
+        }
+        if (path.endsWith('/metadata/startedCliMtimeMs')) {
+            assert.ok(typeof value === 'number' && value > 0, path)
+            return '<build>'
         }
         if (key === 'happyLibDir') { assert.equal(value, runtimeDir); return '<lib>' }
         if (key === 'happyToolsDir') { assert.equal(value, join(runtimeDir, 'tools/unpacked')); return '<tools>' }
