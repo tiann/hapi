@@ -306,7 +306,7 @@ export function ComposerExpandButton(props: {
             className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
                 props.expanded
                     ? 'bg-[var(--app-bg)] text-[var(--app-link)]'
-                    : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                    : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
             }`}
             onClick={props.onToggle}
         >
@@ -466,8 +466,8 @@ function ScratchlistToggleButton(props: {
                 }}
                 className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                     props.scratchlistMode
-                        ? 'bg-amber-500 text-white enabled:hover:bg-amber-600'
-                        : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                        ? 'bg-amber-500 text-white hover:bg-amber-600'
+                        : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                 }`}
             >
                 <ScratchlistToggleIcon />
@@ -525,7 +525,7 @@ function TerminalButton(props: {
                 type="button"
                 aria-label={props.label}
                 title={props.label}
-                className="relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors enabled:hover:bg-[var(--app-bg)] enabled:hover:text-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                className="relative flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                 onClick={() => {
                     if (fue.status !== 'acknowledged') {
                         fue.engage()
@@ -661,7 +661,7 @@ export function UnifiedButton(props: {
         // Single visual signal carries the "this goes to the scratchlist"
         // contract; without it, the modal state is invisible to the user.
         icon = <SendIcon />
-        className = 'bg-amber-500 text-white enabled:hover:bg-amber-600'
+        className = 'bg-amber-500 text-white hover:bg-amber-600'
         ariaLabel = t('scratchlist.sendToScratchlist')
     } else if (hasText) {
         icon = <SendIcon />
@@ -835,8 +835,8 @@ export function DictationButton(props: {
             data-variant={companion ? 'companion' : 'toolbar'}
             className={
                 companion
-                    ? `flex ${draftVoiceCompanionSizeClass()} items-center justify-center bg-black text-white transition-colors enabled:hover:bg-black/90 disabled:cursor-not-allowed disabled:opacity-50`
-                    : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50'
+                    ? `flex ${draftVoiceCompanionSizeClass()} items-center justify-center bg-black text-white transition-colors hover:bg-black/90 disabled:cursor-not-allowed disabled:opacity-50`
+                    : 'flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50'
             }
         >
             <VoiceAssistantIcon size={iconSize} />
@@ -980,7 +980,7 @@ export function ComposerButtons(props: {
                         aria-label={t('composer.attach')}
                         title={t('composer.attach')}
                         disabled={props.controlsDisabled || hasSchedule}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                         <AttachmentIcon />
                     </ComposerPrimitive.AddAttachment>
@@ -994,7 +994,7 @@ export function ComposerButtons(props: {
                         type="button"
                         aria-label={t('composer.settings')}
                         title={t('composer.settings')}
-                        className="settings-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]"
+                        className="settings-button flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]"
                         onClick={props.onSettingsToggle}
                         disabled={props.settingsDisabled ?? props.controlsDisabled}
                     >
@@ -1022,7 +1022,7 @@ export function ComposerButtons(props: {
                         className={`flex h-8 items-center rounded-full px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                             props.fastModeEnabled
                                 ? 'bg-[var(--app-button)] text-[var(--app-button-text)]'
-                                : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                         }`}
                     >
                         {t('misc.fastModeFast')}
@@ -1040,7 +1040,7 @@ export function ComposerButtons(props: {
                         className={`flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors ${
                             props.modelValueOpen
                                 ? 'bg-[var(--app-secondary-bg)] text-[var(--app-link)]'
-                                : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                         }`}
                         onClick={props.onModelValueToggle}
                         disabled={props.modelValueDisabled}
@@ -1061,7 +1061,7 @@ export function ComposerButtons(props: {
                         className={`flex h-8 items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors ${
                             props.effortValueOpen
                                 ? 'bg-[var(--app-secondary-bg)] text-[var(--app-link)]'
-                                : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                         }`}
                         onClick={props.onEffortValueToggle}
                         disabled={props.effortValueDisabled}
@@ -1089,7 +1089,7 @@ export function ComposerButtons(props: {
                         aria-label={t('composer.abort')}
                         title={t('composer.abort')}
                         disabled={props.abortDisabled}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors enabled:hover:bg-[var(--app-bg)] enabled:hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50"
                         onClick={props.onAbort}
                     >
                         <AbortIcon spinning={props.isAborting} />
@@ -1104,7 +1104,7 @@ export function ComposerButtons(props: {
                         aria-label={t('composer.switchRemote')}
                         title={t('composer.switchRemote')}
                         disabled={props.switchDisabled}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors enabled:hover:bg-[var(--app-bg)] enabled:hover:text-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-bg)] hover:text-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
                         onClick={props.onSwitch}
                     >
                         <SwitchToRemoteIcon />
@@ -1120,8 +1120,8 @@ export function ComposerButtons(props: {
                         title={props.voiceMicMuted ? t('voice.unmute') : t('voice.mute')}
                         className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
                             props.voiceMicMuted
-                                ? 'bg-gray-200 text-gray-600 enabled:hover:bg-gray-300'
-                                : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                                ? 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                         }`}
                         onClick={props.onVoiceMicToggle}
                     >
@@ -1174,8 +1174,8 @@ export function ComposerButtons(props: {
                             }}
                             className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                                 hasSchedule
-                                    ? 'bg-blue-500 text-white enabled:hover:bg-blue-600'
-                                    : 'text-[var(--app-fg)]/60 enabled:hover:bg-[var(--app-bg)] enabled:hover:text-[var(--app-fg)]'
+                                    ? 'bg-blue-500 text-white hover:bg-blue-600'
+                                    : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)]'
                             }`}
                         >
                             <ScheduleIcon className="h-[18px] w-[18px]" />

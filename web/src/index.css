@@ -2,6 +2,16 @@
 @import "katex/dist/katex.min.css";
 @config "../tailwind.config.ts";
 
+/* Same as Tailwind's built-in `hover`, except that disabled elements do not react.
+   `:where()` keeps the specificity unchanged. */
+@custom-variant hover {
+    &:hover:where(:not(:disabled, [aria-disabled="true"])) {
+        @media (hover: hover) {
+            @slot;
+        }
+    }
+}
+
 :root {
     --app-bg: var(--tg-theme-bg-color, #ffffff);
     --app-fg: var(--tg-theme-text-color, #111827);
