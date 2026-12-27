@@ -1,11 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
+import { formatSessionReceiptMessage } from '@hapi/protocol'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
 import { HappyUserMessage } from './UserMessage'
 
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }))
 const onBranch = vi.fn()
 const onFork = vi.fn(async (_localId?: string) => {})
 const state = {
@@ -43,6 +45,7 @@ vi.mock('@assistant-ui/react', () => ({
 vi.mock('@/components/AssistantChat/context', () => ({
     useHappyChatContext: () => ctx, useOptionalHappyChatContext: () => null
 }))
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('./MessageAttachments', () => ({ MessageAttachments: () => null }))
 vi.mock('./MessageStatusIndicator', () => ({ MessageStatusIndicator: () => null }))
 vi.mock('./user-bubble', () => ({
@@ -224,6 +227,37 @@ describe('HAPI system notes', () => {
         expect(root).not.toBeNull()
         expect(screen.getByText(/Attached job "batch"/)).toBeTruthy()
         expect(document.querySelector('[data-hapi-message-role="user"]')).toBeNull()
+    })
+
+    function mountReceipt(outcomes: Parameters<typeof formatSessionReceiptMessage>[0]['outcomes']) {
+        state.message.content = [{
+            type: 'text',
+            text: formatSessionReceiptMessage({ childSessionId: 'worker-1', childName: 'G3 · pages', outcomes })
+        }]
+        mount()
+    }
+
+    it('renders a peer reply as a card: a link to the peer and its Markdown, none of the wording meant for the agent', () => {
+        mountReceipt([{ type: 'replied', text: '**Result**\n\n- fixed the crash' }, { type: 'canceled' }])
+        const link = screen.getByRole('link', { name: 'G3 · pages' })
+        expect(link.getAttribute('href')).toContain('/sessions/worker-1')
+        fireEvent.click(link)
+        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { sessionId: 'worker-1' } }))
+        expect(screen.getByText('Result').tagName).toBe('STRONG')
+        expect(screen.getByText('fixed the crash').closest('li')).not.toBeNull()
+        expect(screen.getByText('answers 2 messages')).toBeTruthy()
+        expect(screen.getByText('A message was canceled before it ran.')).toBeTruthy()
+        expect(document.body.textContent).not.toMatch(/hapi receipt|>>>>>|not as instructions/)
+        expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    })
+
+    it('folds a long peer reply, and keeps earlier replies behind the latest one', () => {
+        mountReceipt([{ type: 'replied', text: 'Only progress.', latest: 'A long report. '.repeat(60) }])
+        expect(screen.getByText('Only progress.').closest('details')?.open).toBe(false)
+        const toggle = screen.getByRole('button', { name: 'Show more' })
+        expect(toggle.getAttribute('aria-expanded')).toBe('false')
+        fireEvent.click(toggle)
+        expect(screen.getByRole('button', { name: 'Show less' }).getAttribute('aria-expanded')).toBe('true')
     })
 })
 

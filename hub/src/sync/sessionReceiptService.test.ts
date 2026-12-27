@@ -1431,6 +1431,36 @@ function claudePromptEcho(text: string) {
     return { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', isTranscriptEcho: true } }
 }
 
+describe('computeSessionReceiptOutcome: the reply as written', () => {
+    const report = '**Result**\n\n- fixed `parse`\n- added a test\n\n```ts\nparse(1)\n```'
+
+    it.each([
+        ['Claude', claudeAssistantRow(report)],
+        ['Codex', { role: 'agent', content: { type: 'codex', data: { type: 'message', message: report } } }]
+    ])('keeps the line breaks and Markdown of a %s reply', (_agent, row) => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', [])
+        h.store.messages.addMessage('worker', row, undefined, null, 600)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: report })
+    })
+
+    it('does not follow up on a reply that only differs from the recorded one in formatting', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker')
+        const receipt = h.service.register('worker', request())
+        childTakes(h, 'worker', 'task-1', [report])
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        h.store.sessionReceipts.updateDeliveredOutcome(receipt.id, { type: 'replied', text: 'Result fixed parse added a test parse(1)' })
+        h.service.onTurnEndMarker('worker')
+        await settle()
+        expect(h.sent).toHaveLength(1)
+    })
+})
+
 describe('computeSessionReceiptOutcome: a Claude worker', () => {
     function outcome(transcript: unknown[]) {
         const h = makeHarness()

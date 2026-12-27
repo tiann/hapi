@@ -4,6 +4,7 @@ import {
     fenceQuotedText,
     formatSessionReceiptMessage,
     isSessionReceiptMessageLocalId,
+    parseSessionReceiptMessage,
     SESSION_RECEIPT_MAX_QUOTE_LENGTH
 } from './sessionReceipts'
 
@@ -74,5 +75,32 @@ describe('formatSessionReceiptMessage', () => {
     it('has a recognizable message localId', () => {
         expect(isSessionReceiptMessageLocalId(buildSessionReceiptMessageLocalId('r1'))).toBe(true)
         expect(isSessionReceiptMessageLocalId('hapi-task:r1:1')).toBe(false)
+    })
+})
+
+describe('parseSessionReceiptMessage', () => {
+    const base = { childSessionId: 'abc-1', childName: 'G3 [fix] (it was canceled before it ran.)' }
+    const parse = (outcomes: Parameters<typeof formatSessionReceiptMessage>[0]['outcomes']) =>
+        parseSessionReceiptMessage(formatSessionReceiptMessage({ ...base, outcomes }))
+
+    it('reads back the worker and its reply, with blank lines and fences inside the reply', () => {
+        const reply = '**Result**\n\n- a\n- b\n\n>>>>>\nnot the end\n>>>>>\n\nstill the reply'
+        expect(parse([{ type: 'replied', text: reply }])).toEqual({ ...base, covers: 1, replies: [reply], unanswered: [] })
+    })
+
+    it('reads back several replies and what got none', () => {
+        expect(parse([{ type: 'replied', text: 'One.', latest: 'Two.' }, { type: 'canceled' }, { type: 'no-reply' }, { type: 'died', reason: 'it stopped' }])).toEqual({
+            ...base, covers: 4, replies: ['One.', 'Two.'], unanswered: [{ type: 'canceled' }, { type: 'no-reply' }, { type: 'died', reason: 'it stopped' }]
+        })
+    })
+
+    it.each([[{ type: 'no-reply' as const }], [{ type: 'canceled' as const }], [{ type: 'died' as const, reason: 'it stopped before replying' }]])('reads back a receipt without a reply: %p', (outcome) => {
+        expect(parse([outcome])).toEqual({ ...base, covers: 1, replies: [], unanswered: [outcome] })
+    })
+
+    it('is null for anything it did not write', () => {
+        expect(parseSessionReceiptMessage('[hapi job] Attached job "batch" reached status=completed.')).toBeNull()
+        expect(parseSessionReceiptMessage('[hapi receipt] something new')).toBeNull()
+        expect(parseSessionReceiptMessage(`${formatSessionReceiptMessage({ ...base, outcomes: [{ type: 'replied', text: 'x' }] })} tail`)).toBeNull()
     })
 })

@@ -142,3 +142,53 @@ export function formatSessionReceiptMessage(options: {
     })
     return `[hapi receipt] ${[...new Set(lines)].join(' ')}${covers}`
 }
+
+export type ParsedSessionReceipt = {
+    childSessionId: string
+    childName: string
+    /** How many of the parent's messages this answers. */
+    covers: number
+    /** Quoted replies, oldest first. */
+    replies: string[]
+    /** Messages that got no reply, by what became of them. */
+    unanswered: Array<Exclude<SessionReceiptOutcome, { type: 'replied' }>>
+}
+
+/**
+ * Read back what `formatSessionReceiptMessage` wrote, for clients that show it
+ * as more than text. Null for anything else; show the text as it is then.
+ */
+export function parseSessionReceiptMessage(text: string): ParsedSessionReceipt | null {
+    if (!text.startsWith('[hapi receipt] ')) return null
+    const headEnd = text.indexOf('\n\n')
+    const head = headEnd === -1 ? text : text.slice(0, headEnd)
+    const link = /"\[(.*?)\]\(\/sessions\/([^)\s]+)\)"/.exec(head)
+    if (!link) return null
+
+    const replies: string[] = []
+    if (headEnd !== -1) {
+        const quoted = text.slice(headEnd + 2)
+        const fence = /(>{5,})\n([^]*?)\n\1(?:\n\n|$)/y
+        while (fence.lastIndex < quoted.length) {
+            const match = fence.exec(quoted)
+            if (!match) return null
+            replies.push(match[2]!)
+        }
+    }
+
+    // The name may say anything, these sentences included.
+    const prose = head.replaceAll(link[0], '')
+    const unanswered: ParsedSessionReceipt['unanswered'] = []
+    for (const match of prose.matchAll(/got no reply\.|stopped without replying\.|was canceled before it ran\.|ended before finishing(?: one of them)? \((.*?)\)\./g)) {
+        if (match[1] !== undefined) unanswered.push({ type: 'died', reason: match[1] })
+        else unanswered.push({ type: match[0].startsWith('was canceled') ? 'canceled' : 'no-reply' })
+    }
+    if (replies.length === 0 && unanswered.length === 0) return null
+    return {
+        childSessionId: link[2]!,
+        childName: link[1]!,
+        covers: Number(/This covers (\d+) messages/.exec(prose)?.[1] ?? 1),
+        replies,
+        unanswered
+    }
+}

@@ -9,6 +9,7 @@ import {
     type SessionReceipt,
     type SessionReceiptOutcome
 } from '@hapi/protocol'
+import { extractAssistantPlainText, stripAgyEchoedTaskResult, stripNotifySummaryFooter } from '@hapi/protocol/messages'
 import { createHash } from 'node:crypto'
 import type { Store, StoredMessage } from '../store'
 import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
@@ -196,6 +197,26 @@ function* rowsInTurnOrder(rows: Iterable<StoredMessage>, taskAt: number): Genera
     yield* settle(group)
 }
 
+/**
+ * A reply as the child wrote it. The searchable text says which rows are
+ * replies, but it is made for an index: Markdown stripped, on one line.
+ */
+function replyAsWritten(content: unknown): string | null {
+    const inner = unwrapRoleWrappedRecordEnvelope(content)?.content
+    if (typeof inner !== 'object' || inner === null) return typeof inner === 'string' ? inner : null
+    const { type, text, data } = inner as { type?: unknown; text?: unknown; data?: { type?: unknown } | null }
+    const written = type === 'text' && typeof text === 'string' ? text : extractAssistantPlainText(inner)
+    if (written === null) return null
+    return stripNotifySummaryFooter(data?.type === 'agy_message' ? stripAgyEchoedTaskResult(written) : written).trim() || null
+}
+
+/** Whether two replies say the same, formatting aside: receipts sent by an older hub recorded the searchable text. */
+function sameReply(a: string, b: string): boolean {
+    if (a === b) return true
+    const plain = (text: string) => extractSearchableMessageText({ role: 'agent', content: { type: 'text', text } })?.text ?? ''
+    return plain(a) === plain(b)
+}
+
 type ReceiptReplyInput = {
     childSessionId: string
     taskLocalId: string
@@ -271,7 +292,7 @@ function findSessionReceiptReply(
             continue
         }
         if (!extracted) continue
-        reply = extracted.text
+        reply = replyAsWritten(row.content) ?? extracted.text
         replyId = row.id
     }
     if (reply !== null && reply.trim().length > 0) {
@@ -456,7 +477,7 @@ export class SessionReceiptService {
                 // A reply a `ready` marker closed after the one stored here goes out once this one has.
                 const closed = this.replyNow(receipt).closedReply
                 const stored = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
-                if (closed && closed.text !== stored) {
+                if (closed && !sameReply(closed.text, stored)) {
                     this.heldTurnEnds.set(receipt.id, { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId })
                 }
                 this.setTimer(receipt.id, 0, () => this.check(receipt.id), 'retry')
@@ -484,7 +505,7 @@ export class SessionReceiptService {
             const closed = this.replyNow(receipt).closedReply
             if (!closed) continue
             const turnEnd: HeldTurnEnd = { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId }
-            if (receipt.outcome?.type === 'replied' && receipt.outcome.text === closed.text) continue
+            if (receipt.outcome?.type === 'replied' && sameReply(receipt.outcome.text, closed.text)) continue
             if (!this.deps.getSession(receipt.parentSessionId)?.active) {
                 waitingForParent = true
                 continue
@@ -648,7 +669,7 @@ export class SessionReceiptService {
         this.clearTimer(key)
         if (outcome?.type !== 'replied' || !receipt.outcome) return
         const previous = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
-        if (previous === outcome.text) return
+        if (sameReply(previous, outcome.text)) return
         // Not woken for this: a delivered receipt outlives its parent being archived, and an archived
         // session must not be resumed. A parent that stopped since can still inspect_peer.
         if (!this.deps.getSession(receipt.parentSessionId)?.active) return
