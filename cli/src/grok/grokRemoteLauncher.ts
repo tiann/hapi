@@ -287,7 +287,8 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
             session.client,
             backend,
             () => session.getPermissionMode() as PermissionMode | undefined,
-            new AcpSessionGrants(session.path)
+            // `cd` lasts between Grok's commands, and a request does not say where it runs.
+            new AcpSessionGrants(session.path, true)
         )
         session.client.rpcHandlerManager.registerHandler(
             RPC_METHODS.SteerQueuedMessage,
