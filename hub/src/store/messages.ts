@@ -10,7 +10,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, decodeMessageContents, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -124,12 +124,21 @@ export function addImportedMessage(
         return { message: toStoredMessage(db, row), inserted: true }
     })()
 }
-function toStoredMessage(db: Database, row: DbMessageRow): StoredMessage {
+function toStoredMessages(db: Database, rows: DbMessageRow[]): StoredMessage[] {
+    const contents = decodeMessageContents(db, rows)
+    return rows.map((row, index) => toStoredMessage(db, row, contents[index]))
+}
+
+function toStoredMessage(
+    db: Database,
+    row: DbMessageRow,
+    content: unknown = decodeMessageContent(db, row.content)
+): StoredMessage {
     return {
         id: row.id,
         sessionId: row.session_id,
         ...(row.content_revision > 0 ? { contentRevision: row.content_revision } : {}),
-        content: decodeMessageContent(db, row.content),
+        content,
         createdAt: row.created_at,
         seq: row.seq,
         localId: row.local_id,
@@ -976,7 +985,7 @@ export function getMessages(
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?'
     ).all(sessionId, safeLimit) as DbMessageRow[]
 
-    return rows.reverse().map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows.reverse())
 }
 
 export function getAllMessages(
@@ -987,7 +996,7 @@ export function getAllMessages(
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC'
     ).all(sessionId) as DbMessageRow[]
 
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 /**
@@ -1009,7 +1018,7 @@ export function getInvokedMessages(
         'SELECT * FROM messages WHERE session_id = ? AND invoked_at IS NOT NULL ORDER BY seq ASC'
     ).all(sessionId) as DbMessageRow[]
 
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 export function getMessagesAfterSeq(
@@ -1021,7 +1030,7 @@ export function getMessagesAfterSeq(
         'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC'
     ).all(sessionId, afterSeq) as DbMessageRow[]
 
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 /**
@@ -1042,7 +1051,7 @@ export function getMessagesPage(
         'SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?'
     ).all(sessionId, afterSeq, limit) as DbMessageRow[]
 
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 /** Current seq for a message that still lives on this session (merge-stable id). */
@@ -1079,7 +1088,7 @@ export function getFirstMessages(
         'SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?'
     ).all(sessionId, safeLimit) as DbMessageRow[]
 
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 /** CLI reconnect backfill: returns messages above the seq cursor that are
@@ -1110,7 +1119,7 @@ export function getDeliverableMessagesAfter(
         LIMIT ?
     `).all(sessionId, safeAfterSeq, now, safeLimit) as DbMessageRow[]
 
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 /** How far back to look for a stream's replaceable snapshots.
@@ -1318,7 +1327,7 @@ export function getMessagesByPosition(
         limit: safeLimit
     }) as DbMessageRow[]
     // Reverse so results are in ascending display order (oldest first)
-    return rows.reverse().map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows.reverse())
 }
 
 /** Return messages strictly after a display-position cursor in ascending order.
@@ -1357,7 +1366,7 @@ export function getMessagesAfterPosition(
         untilSeq: until?.seq ?? null,
         limit: safeLimit
     }) as DbMessageRow[]
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 export function getNewestMessagePosition(db: Database, sessionId: string): MessagePosition | null {
@@ -1425,7 +1434,7 @@ export function getUninvokedLocalMessages(
     const rows = prepareCached(db,
         `SELECT * FROM messages WHERE session_id = ? AND invoked_at IS NULL AND local_id IS NOT NULL${deliverableClause} ORDER BY seq ASC`
     ).all(sessionId) as DbMessageRow[]
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 export type LocalMessageState = {
@@ -1472,7 +1481,7 @@ export function getMatureScheduledMessages(
     const rows = prepareCached(db,
         "SELECT * FROM messages WHERE scheduled_at IS NOT NULL AND scheduled_at <= ? AND invoked_at IS NULL AND delivery_state = 'queued' ORDER BY scheduled_at ASC"
     ).all(beforeTime) as DbMessageRow[]
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
 }
 
 /** Returns immediate-queued local messages for a session — i.e. rows that have
@@ -1517,7 +1526,7 @@ export function getImmediateQueuedLocalMessages(
           AND delivery_state = 'queued'
         ORDER BY seq ASC
     `).all(sessionId) as DbMessageRow[]
-    return rows.map((row) => toStoredMessage(db, row))
+    return toStoredMessages(db, rows)
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }
 

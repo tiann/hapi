@@ -42,8 +42,8 @@ export type PackTotals = { packs: number; messages: number; bytesBefore: number;
 export type PackOptions = {
     now?: number
     isStopped?: () => boolean
-    /** Sessions finished by earlier passes, with the activity time they had then. */
-    done?: Map<string, number>
+    /** Sessions finished by earlier passes, with their state at that time. */
+    done?: Map<string, string>
 }
 
 /** Keeps the packer from holding the event loop, and spreads its load. */
@@ -128,12 +128,11 @@ async function collectRows(
                 buffer[size + raw.length] = NEWLINE
                 rows.push({ id: row.id, type: row.type, stored: row.stored!, offset: size, length: raw.length })
                 size += raw.length + 1
-                await pacer.restIfDue()
             }
             cursor.seq = seq
             cursor.rowId = rowId
+            await pacer.restIfDue()
         }
-        await pacer.restIfDue()
     }
     return { rows, size, atEnd: true }
 }
@@ -143,9 +142,12 @@ async function collectRows(
  * their own: the count grows in the same transaction as the rows switch, so a
  * hub killed between two batches leaves a smaller but valid pack.
  */
-async function replaceRows(db: Database, data: Buffer, rows: PackedRow[], pacer: Pacer, isStopped: () => boolean): Promise<number> {
+async function replaceRows(
+    db: Database, sessionId: string, cutoff: number, data: Buffer, rows: PackedRow[], pacer: Pacer, isStopped: () => boolean
+): Promise<number> {
     const replace = prepareCached(db, `
-        UPDATE messages SET content = ? WHERE id = ? AND typeof(content) = ? AND CAST(content AS BLOB) = ?
+        UPDATE messages SET content = ?
+        WHERE id = ? AND session_id = ? AND invoked_at IS NOT NULL AND typeof(content) = ? AND CAST(content AS BLOB) = ?
     `)
     // SQLite merges half-empty pages only when a row is deleted, so after plain
     // updates the file could never shrink. Assigning rowid deletes and inserts
@@ -156,6 +158,7 @@ async function replaceRows(db: Database, data: Buffer, rows: PackedRow[], pacer:
     let replaced = 0
     for (let start = 0; start < rows.length && !isStopped(); start += REPLACE_BATCH) {
         const changed = db.transaction(() => {
+            if (!isIdle(db, sessionId, cutoff)) return 0
             if (start === 0) {
                 packId = Number(prepareCached(db, 'INSERT INTO message_packs (data) VALUES (?)').run(data).lastInsertRowid)
                 prepareCached(db, 'INSERT INTO message_pack_refs (pack_id, refs) VALUES (?, 0)').run(packId)
@@ -163,15 +166,13 @@ async function replaceRows(db: Database, data: Buffer, rows: PackedRow[], pacer:
                 // Everything switched so far was deleted meanwhile, and the pack with it.
                 return 0
             }
-            let count = 0
-            const batch = rows.slice(start, start + REPLACE_BATCH)
-            for (const row of batch) {
-                count += replace.run(formatPackReference(packId, row.offset, row.length), row.id, row.type, row.stored).changes
-            }
-            for (let i = 0; i < batch.length; i += MERGE_PAGES_EVERY) mergePages.run(batch[i]!.id)
+            const switched = rows.slice(start, start + REPLACE_BATCH).filter((row) => replace.run(
+                formatPackReference(packId, row.offset, row.length), row.id, sessionId, row.type, row.stored
+            ).changes > 0)
+            for (let i = 0; i < switched.length; i += MERGE_PAGES_EVERY) mergePages.run(switched[i]!.id)
             // With no row switched the new pack's count stays 0, which drops it.
-            prepareCached(db, 'UPDATE message_pack_refs SET refs = refs + ? WHERE pack_id = ?').run(count, packId)
-            return count
+            prepareCached(db, 'UPDATE message_pack_refs SET refs = refs + ? WHERE pack_id = ?').run(switched.length, packId)
+            return switched.length
         })()
         if (changed === 0) break
         replaced += changed
@@ -198,9 +199,9 @@ async function packSession(
         if (bytesAfter >= bytesBefore) continue
         const unpacked = await pacer.offThread(decompress(data))
         if (!unpacked.equals(raw)) throw new Error('compressed pack does not match its messages')
-        if (isStopped() || !isIdle(db, sessionId, cutoff)) return
+        if (isStopped()) return
 
-        const messages = await replaceRows(db, data, group.rows, pacer, isStopped)
+        const messages = await replaceRows(db, sessionId, cutoff, data, group.rows, pacer, isStopped)
         if (messages === 0) continue
         totals.packs += 1
         totals.messages += messages
@@ -211,26 +212,29 @@ async function packSession(
 
 /** Packs every session idle for a week, least recently used first. */
 export async function packIdleSessions(db: Database, options: PackOptions = {}): Promise<PackTotals> {
-    const { isStopped = () => false, done = new Map<string, number>() } = options
+    const { isStopped = () => false, done = new Map<string, string>() } = options
     const cutoff = (options.now ?? Date.now()) - IDLE_MS
     const totals: PackTotals = { packs: 0, messages: 0, bytesBefore: 0, bytesAfter: 0 }
     const pacer = new Pacer()
     const buffer = Buffer.allocUnsafe(PACK_RAW_BYTES)
     const sessions = prepareCached(db, `
-        SELECT id, ${LAST_ACTIVITY} AS last_activity FROM sessions
+        SELECT id, ${LAST_ACTIVITY} || ':' || COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0) AS state
+        FROM sessions
         WHERE active = 0 AND ${LAST_ACTIVITY} < ?
-        ORDER BY last_activity ASC
-    `).all(cutoff) as Array<{ id: string; last_activity: number }>
+        ORDER BY ${LAST_ACTIVITY} ASC
+    `).all(cutoff) as Array<{ id: string; state: string }>
     for (const session of sessions) {
         if (isStopped()) break
-        if (done.get(session.id) === session.last_activity) continue
+        if (done.get(session.id) === session.state) continue
         try {
             await packSession(db, session.id, cutoff, buffer, pacer, isStopped, totals)
+            // Imports and merges add messages without counting as activity, so
+            // the state includes the newest seq. A failed session is retried.
+            done.set(session.id, session.state)
         } catch (error) {
             if (isStopped()) break
             console.error(`[Store] Could not pack session ${session.id}:`, error)
         }
-        done.set(session.id, session.last_activity)
     }
     return totals
 }
@@ -239,7 +243,7 @@ export async function packIdleSessions(db: Database, options: PackOptions = {}):
 export function startMessagePacker(db: Database): () => void {
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
-    const done = new Map<string, number>()
+    const done = new Map<string, string>()
     const isStopped = () => stopped
     const schedule = (delay: number) => {
         timer = setTimeout(async () => {

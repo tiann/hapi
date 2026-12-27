@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
-import { isPackReference, readPackedJson } from './messagePacks'
+import { isPackReference, packIdOf, readPackedJson } from './messagePacks'
 
 /** JSON payloads at or above this many chars are stored zstd-compressed (BLOB).
  *  Below it the plaintext JSON is kept: zstd gains little on tiny strings and
@@ -105,4 +105,13 @@ export function decodeMessageContent(db: Database, raw: string | Uint8Array | nu
     } catch {
         return null
     }
+}
+
+/** Decodes many rows and keeps their order. Rows of merged sessions can alternate
+ *  between more packs than are cached, so rows of the same pack are read together. */
+export function decodeMessageContents(db: Database, rows: Array<{ content: string | Uint8Array }>): Array<unknown | null> {
+    const contents = new Array<unknown | null>(rows.length).fill(null)
+    const byPack = rows.map((row, index) => ({ index, packId: packIdOf(row.content) })).sort((a, b) => a.packId - b.packId)
+    for (const { index } of byPack) contents[index] = decodeMessageContent(db, rows[index]!.content)
+    return contents
 }

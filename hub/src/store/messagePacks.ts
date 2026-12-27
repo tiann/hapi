@@ -58,8 +58,12 @@ export function isPackReference(content: string): boolean {
     return content.startsWith(PACK_REFERENCE_PREFIX)
 }
 
-// A page of messages lies in one or two packs. Two more cover rows read in
-// insertion order after merges, where several packs alternate.
+/** Sort key that puts the rows of one pack together; 0 for other content. */
+export function packIdOf(content: string | Uint8Array | null): number {
+    return typeof content === 'string' ? Number(PACK_REFERENCE.exec(content)?.[1] ?? 0) : 0
+}
+
+// A page of messages lies in one or two packs, more after merges.
 const MAX_CACHED_PACKS = 4
 // Packs never change, so entries cannot go stale. A damaged pack is kept as
 // null: otherwise each of its rows would decompress it again just to fail.

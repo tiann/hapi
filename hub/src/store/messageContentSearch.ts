@@ -9,7 +9,7 @@ import {
     isLiveStreamSnapshot,
     unwrapRoleWrappedRecordEnvelope
 } from '@hapi/protocol/messages'
-import { decodeMessageContent } from './contentCodec'
+import { decodeMessageContents } from './contentCodec'
 import { prepareCached } from './statementCache'
 
 export const MESSAGE_CONTENT_SEARCH_TABLE = 'message_content_search'
@@ -125,8 +125,9 @@ function scanInjectedTurnUuidsForSessions(
                 content: string | Uint8Array
             }>
         if (rows.length === 0) break
-        for (const row of rows) {
-            const uuid = extractInjectedTurnUuid(decodeMessageContent(db, row.content))
+        const contents = decodeMessageContents(db, rows)
+        for (const [index, row] of rows.entries()) {
+            const uuid = extractInjectedTurnUuid(contents[index])
             if (!uuid) continue
             const sessionUuids = bySession.get(row.session_id) ?? new Set<string>()
             sessionUuids.add(uuid)
@@ -692,8 +693,9 @@ function rebuildMessageContentSearchInternal(db: Database, sessionIds?: string[]
             : selectBatch.all(afterRowId, SEARCH_REBUILD_BATCH_SIZE)) as DbMessageRow[]
         if (rows.length === 0) break
 
-        for (const row of rows) {
-            const decodedContent = decodeMessageContent(db, row.content)
+        const contents = decodeMessageContents(db, rows)
+        for (const [index, row] of rows.entries()) {
+            const decodedContent = contents[index]
             if (isLiveStreamSnapshot(decodedContent)) continue
             const renderKey = extractMessageRenderKey(decodedContent)
             const searchKey = renderKey ? `${row.session_id}:${renderKey}` : row.id

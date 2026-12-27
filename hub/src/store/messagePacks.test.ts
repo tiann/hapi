@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 
 import { Store } from '.'
+import { decodeMessageContents } from './contentCodec'
 import { packIdleSessions, type PackOptions } from './messagePacker'
 
 const NEXT_MONTH = Date.now() + 30 * 24 * 60 * 60 * 1000
@@ -151,6 +152,52 @@ describe('message packs', () => {
         await packing
         expect(rows(id).map((message) => message.content)).toEqual([...contents.slice(0, 118), text('new')])
         expectConsistent(1)
+    })
+
+    it('stops when the session resumes, and packs the rest and later additions in the next passes', async () => {
+        const id = newSession('a')
+        fill(id, 120)
+        const before = rows(id)
+        const done = new Map<string, string>()
+        const packing = pack({ done })
+        while (!db.prepare('SELECT 1 FROM message_packs').get()) await Bun.sleep(0)
+        store.sessions.setSessionActive(id, true, Date.now() + 1000, 'default')
+        expect((await packing).messages).toBeLessThan(120)
+        expect(rows(id)).toEqual(before)
+        expectConsistent(1)
+
+        store.sessions.setSessionActive(id, false, Date.now() + 1000, 'default')
+        await pack({ done })
+        expect(db.prepare("SELECT 1 FROM messages WHERE substr(content, 1, 5) <> 'pack:'").get()).toBeNull()
+        expect(await pack({ done })).toMatchObject({ messages: 0 })
+        // A merge or import adds rows without touching the activity time.
+        const other = newSession('b')
+        fill(other, 20)
+        db.prepare('UPDATE messages SET session_id = ?, seq = seq + 120 WHERE session_id = ?').run(id, other)
+        expect(await pack({ done })).toMatchObject({ messages: 20 })
+        expectConsistent()
+    })
+
+    it('unpacks each pack once for a page that alternates between more packs than are cached', async () => {
+        const error = spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const sessions = Array.from({ length: 6 }, (_, i) => newSession(`s${i}`))
+            for (const id of sessions) fill(id, 20)
+            await pack()
+            expectConsistent(6)
+            sessions.forEach((id, i) => db.prepare('UPDATE messages SET session_id = ?, seq = seq * 6 + ?, invoked_at = seq * 6 + ? WHERE session_id = ?')
+                .run(sessions[0]!, i, i, id))
+            expect(new Set(store.messages.getMessagesByPosition(sessions[0]!, 200).map((message) => message.seq)).size).toBe(120)
+            // Every attempt to unpack a damaged pack is logged, so the log counts them.
+            db.exec("UPDATE message_packs SET data = x'00'")
+            const reopened = Database.deserialize(db.serialize())
+            const contents = decodeMessageContents(reopened, reopened.prepare('SELECT content FROM messages ORDER BY seq').all() as Array<{ content: string }>)
+            expect(contents).toEqual(Array(120).fill(null))
+            expect(error).toHaveBeenCalledTimes(6)
+            reopened.close()
+        } finally {
+            error.mockRestore()
+        }
     })
 
     it('loses only the messages of a damaged pack', async () => {
