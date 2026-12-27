@@ -20,6 +20,12 @@ describe('PDF detection', () => {
         expect(base64ToPdfBlob(btoa(content))).toBeNull()
     })
 
+    it('does not take text that mentions the marker for a PDF', async () => {
+        const text = 'The file should begin with %PDF- and a version.'
+        expect(await asPdfBlob(new Blob([text]), 'report.pdf')).toBeNull()
+        expect(base64ToPdfBlob(btoa(text))).toBeNull()
+    })
+
     it('returns null for invalid base64', () => {
         expect(base64ToPdfBlob('%%%')).toBeNull()
     })

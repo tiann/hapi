@@ -269,19 +269,20 @@ export default function FilePage() {
     const diffFailed = diffQuery.data?.success === false
 
     const fileContentResult = fileQuery.data
-    const decodedContentResult = fileContentResult?.success && fileContentResult.content
+    const pdfContent = pdfFile && fileContentResult?.success ? fileContentResult.content : undefined
+    const pdfBlob = useMemo(() => pdfContent ? base64ToPdfBlob(pdfContent) : null, [pdfContent])
+    // A PDF can be large and is never shown as text, so it is not decoded as text.
+    const decodedContentResult = !pdfBlob && fileContentResult?.success && fileContentResult.content
         ? decodeBase64(fileContentResult.content)
         : { text: '', ok: true }
     const decodedContent = decodedContentResult.text
     const binaryFile = fileContentResult?.success
-        ? !decodedContentResult.ok || isBinaryContent(decodedContent)
+        ? pdfBlob !== null || !decodedContentResult.ok || isBinaryContent(decodedContent)
         : false
     const imagePreviewUrl = fileContentResult?.success && fileContentResult.content && imageMimeType
         ? `data:${imageMimeType};base64,${fileContentResult.content}`
         : null
 
-    const pdfContent = pdfFile && fileContentResult?.success ? fileContentResult.content : undefined
-    const pdfBlob = useMemo(() => pdfContent ? base64ToPdfBlob(pdfContent) : null, [pdfContent])
     const [pdfPreview, setPdfPreview] = useState<{ blob: Blob; url: string } | null>(null)
     useEffect(() => {
         if (!pdfBlob) return
