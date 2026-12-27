@@ -12,15 +12,17 @@ import { AcpSessionGrants } from './acpSessionGrants'
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 
 type Mode = 'default' | 'yolo'
+
+const grants = () => new AcpSessionGrants('/repo')
 type Create = (session: ApiSessionClient, backend: AgentBackend, mode: Mode) => unknown
 
 const handlers: [string, 'session' | 'permanent', Create][] = [
-    ['cursor', 'permanent', (session, backend, mode) => new PermissionAdapter(session, backend, () => mode)],
+    ['cursor', 'permanent', (session, backend, mode) => new PermissionAdapter(session, backend, () => mode, undefined, undefined, grants())],
     ['kimi', 'session', (session, backend, mode) => new AcpPermissionHandler(session, backend, () => mode, {
         optionTraits: { lastingScope: 'session', abort: true }
     })],
-    ['grok', 'permanent', (session, backend, mode) => new GrokPermissionHandler(session, backend, () => mode === 'yolo' ? 'bypassPermissions' : mode)],
-    ['opencode', 'permanent', (session, backend, mode) => new OpencodePermissionHandler(session, backend, () => mode)],
+    ['grok', 'permanent', (session, backend, mode) => new GrokPermissionHandler(session, backend, () => mode === 'yolo' ? 'bypassPermissions' : mode, grants())],
+    ['opencode', 'permanent', (session, backend, mode) => new OpencodePermissionHandler(session, backend, () => mode, grants())],
     ['copilot', 'session', (session, backend, mode) => new CopilotPermissionHandler(session, backend, () => mode)]
 ]
 
@@ -126,7 +128,7 @@ describe.each(handlers)('%s permission options', (_name, scope, create) => {
 })
 
 const grantHandlers: [string, Create][] = [
-    ['agy', (session, backend, mode) => new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: new AcpSessionGrants() })],
+    ['agy', (session, backend, mode) => new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: grants() })],
     ...handlers.flatMap(([name, scope, create]): [string, Create][] => scope === 'permanent' ? [[name, create]] : [])
 ]
 
@@ -150,31 +152,50 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
         expect(Object.keys(state().requests ?? {})).toEqual(['other-command', 'other-directory', 'no-sandbox'])
     })
 
-    it('covers later file edits, but no command and no plan', async () => {
+    it('covers later file edits in the working directory, but no command and no plan', async () => {
         const { ask, answer, state } = setup(create, 'default')
-        const edit = { ...agyCommand(''), title: 'a.txt', kind: 'edit', rawInput: { Path: 'a.txt' } }
+        const edit = { ...agyCommand(''), title: 'a.txt', kind: 'edit', rawInput: undefined, paths: ['a.txt'] }
         ask(edit)
         await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_edits' })
 
-        ask({ ...edit, id: 'edit-2', title: 'b.txt', rawInput: { Path: 'b.txt' } })
+        ask({ ...edit, id: 'edit-2', title: 'b.txt', paths: ['/repo/src/../b.txt'] })
         await vi.waitFor(() => expect(state().completedRequests?.['edit-2']).toMatchObject({ status: 'approved' }))
 
         ask({ ...agyCommand('ls'), id: 'command' })
-        ask({ ...edit, id: 'plan-file', rawInput: { Path: 'plan.md', ArtifactMetadata: { Summary: 'Plan' } } })
+        ask({ ...edit, id: 'plan-file', rawInput: { ArtifactMetadata: { Summary: 'Plan' } } })
+        ask({ ...edit, id: 'outside', paths: ['a.txt', '../other/a.txt'] })
+        ask({ ...edit, id: 'sibling', paths: ['/repo-2/a.txt'] })
+        ask({ ...edit, id: 'unknown-path', paths: undefined })
         ask({ ...planReview, id: 'plan-review', kind: 'edit' })
-        expect(Object.keys(state().requests ?? {})).toEqual(['command', 'plan-file', 'plan-review'])
-        expect(state().requests?.['plan-review']?.options?.some((option) => option.scope === 'session')).toBe(false)
+        expect(Object.keys(state().requests ?? {})).toEqual(['command', 'plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review'])
+        for (const id of ['plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review']) {
+            expect(state().requests?.[id]?.options?.some((option) => option.scope === 'session')).toBe(false)
+        }
     })
 
-    it.runIf(name === 'grok' || name === 'opencode')('stays below the plan-mode denial', async () => {
+    it('is not used in plan mode', async () => {
         let mode: 'default' | 'plan' = 'default'
         const { ask, answer, state } = setup((session, backend) => name === 'grok'
-            ? new GrokPermissionHandler(session, backend, () => mode)
-            : new OpencodePermissionHandler(session, backend, () => mode), 'default')
+            ? new GrokPermissionHandler(session, backend, () => mode, grants())
+            : name === 'opencode'
+                ? new OpencodePermissionHandler(session, backend, () => mode, grants())
+                : name === 'cursor'
+                    ? new PermissionAdapter(session, backend, () => mode, undefined, undefined, grants())
+                    : new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: grants() }), 'default')
         ask(command)
         await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_same_request' })
         mode = 'plan'
         ask({ ...command, id: 'r2' })
-        await vi.waitFor(() => expect(state().completedRequests?.r2).toMatchObject({ status: 'denied' }))
+        await vi.waitFor(() => expect(state().completedRequests?.r2?.status ?? state().requests?.r2).toBeTruthy())
+        expect(state().completedRequests?.r2?.status).not.toBe('approved')
     })
+})
+
+it('matches a Cursor command by its title, the whole command in backticks', () => {
+    const sessionGrants = grants()
+    const shell = (title: string): PermissionRequest => ({ ...command, title, rawInput: undefined })
+    expect(sessionGrants.accept(shell('`npm test`'), 'hapi:allow_same_request')).toBe(true)
+    expect(sessionGrants.covers(shell('`npm test`'))).toBe(true)
+    expect(sessionGrants.covers(shell('`npm test && rm x`'))).toBe(false)
+    expect(sessionGrants.option(shell('Run a command'))).toBeNull()
 })

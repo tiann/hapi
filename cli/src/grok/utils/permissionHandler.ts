@@ -5,7 +5,7 @@ import { deriveToolInput, deriveToolName } from '@/agent/utils'
 import { logger } from '@/ui/logger'
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests'
 import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions'
-import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants'
+import type { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants'
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -57,12 +57,12 @@ function denialOutcome(request: PermissionRequest): PermissionResponse {
 
 export class GrokPermissionHandler extends BasePermissionHandler<PermissionResponseMessage, void> {
     private readonly pendingBackendRequests = new Map<string, PermissionRequest>()
-    private readonly sessionGrants = new AcpSessionGrants()
 
     constructor(
         session: ApiSessionClient,
         private readonly backend: AgentBackend,
-        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.grok> | undefined
+        private readonly getPermissionMode: () => PermissionModeOf<typeof Flavors.grok> | undefined,
+        private readonly sessionGrants?: AcpSessionGrants
     ) {
         super(session)
         settleRequestsOfPreviousAgentProcess(this.backend, session)
@@ -91,7 +91,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
             void this.denyForPlanMode(request, toolName, toolInput)
             return
         }
-        if (this.sessionGrants.covers(request)) {
+        if (this.sessionGrants?.covers(request)) {
             void this.autoApprove(request, toolName, toolInput, 'approved')
             return
         }

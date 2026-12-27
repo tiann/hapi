@@ -146,6 +146,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         })
         const toolInput = sanitizePermissionToolInput(toolName, deriveToolInput(request))
         const mode = this.getPermissionMode()
+        const sessionGrants = mode === 'plan' ? undefined : this.options.sessionGrants
         const autoDecision = isAcpChoiceRequest(request) || this.options.requiresUser?.(request)
             ? null
             : (
@@ -156,7 +157,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
                     request.toolCallId,
                     this.options.autoApprovalRules
                 )
-                ?? (this.options.sessionGrants?.covers(request) ? 'approved' : null)
+                ?? (sessionGrants?.covers(request) ? 'approved' : null)
             )
         if (autoDecision) {
             const decision = this.options.autoApproveOnce && autoDecision === 'approved_for_session'
@@ -173,7 +174,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
             resolve: () => {},
             reject: () => {}
         }, request.toolCallId, {
-            choices: acpPermissionOptions(request, this.options.optionTraits, this.options.sessionGrants)
+            choices: acpPermissionOptions(request, this.options.optionTraits, sessionGrants)
         })
         logger.debug(`[ACP] Permission request queued for ${toolName} (${request.id})`)
     }

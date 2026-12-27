@@ -52,6 +52,7 @@ import {
     type OpencodeEventSubscription,
     type OpencodeRetryStatus
 } from './utils/opencodeEventStream';
+import { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import { OpencodePermissionHandler } from './utils/permissionHandler';
 import { presentQuestionToolCall } from './utils/opencodeQuestion';
 import { getOpencodeNativeToolInstruction, PLAN_MODE_INSTRUCTION } from './utils/systemPrompt';
@@ -1209,7 +1210,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         this.permissionHandler = new OpencodePermissionHandler(
             session.client,
             backend,
-            () => session.getPermissionMode() as PermissionMode | undefined
+            () => session.getPermissionMode() as PermissionMode | undefined,
+            new AcpSessionGrants(session.path)
         );
         // Archive and SIGTERM end the process through the runner lifecycle. A
         // question form the user never answered would otherwise leave OpenCode
