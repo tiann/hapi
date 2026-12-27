@@ -473,6 +473,29 @@ describe('SyncEngine wake requeue on machine-updated (#1489)', () => {
         } finally { engine.stop(); store.close() }
     })
 
+    it('delivers a wake that ran out of retries once the last running job ends or is removed', async () => {
+        for (const finish of ['complete', 'remove'] as const) {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+            try {
+                const { id } = engine.getOrCreateSession('active', { path: '/work', host: 'test', flavor: 'codex' }, null, 'ns')
+                engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+                const sent: string[] = []
+                engine.sendMessage = async (_id, body) => { sent.push(body.localId!) }
+                engine.upsertSessionJob(id, 'other', { label: 'other', status: 'running' })
+                // Out of retries: the wake is still owed, but no timer is left for it.
+                store.sessionJobs.upsert(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+                engine.patchSessionJob(id, 'other', { status: 'running' })
+                await new Promise(resolve => setImmediate(resolve))
+                expect(sent).toEqual([])
+                if (finish === 'complete') engine.patchSessionJob(id, 'other', { status: 'completed' })
+                else engine.deleteSessionJob(id, 'other')
+                await new Promise(resolve => setImmediate(resolve))
+                expect(sent).toEqual(['hapi-job-wake:done:one'])
+            } finally { engine.stop(); store.close() }
+        }
+    })
+
     it('requeues when runner state marks machine online before first heartbeat', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }

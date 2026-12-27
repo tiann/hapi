@@ -2542,6 +2542,7 @@ export class SyncEngine {
         const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
         this.sessionCache.emitAttachedJobChanged(sessionId, primary)
         this.maybeScheduleJobTerminalWake(sessionId, jobKey)
+        if (!primary) this.retryDeferredJobWakes(sessionId)
         return {
             outcome: 'upserted',
             job: toAttachedJob(result.job)
@@ -2563,6 +2564,7 @@ export class SyncEngine {
         const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
         this.sessionCache.emitAttachedJobChanged(sessionId, primary)
         this.maybeScheduleJobTerminalWake(sessionId, jobKey)
+        if (!primary) this.retryDeferredJobWakes(sessionId)
         return {
             outcome: 'patched',
             job: toAttachedJob(result.job)
@@ -2657,6 +2659,19 @@ export class SyncEngine {
                 this.maybeScheduleJobTerminalWake(loc.sessionId, loc.jobKey)
             }
         }, 250)
+    }
+
+    /**
+     * A running job puts off the cleanup of a failed resume, and with it the
+     * wakes of jobs that ended meanwhile. Those may have used up their retries
+     * by the time the last job ends.
+     */
+    private retryDeferredJobWakes(sessionId: string): void {
+        for (const job of this.store.sessionJobs.listPendingTerminalWakes()) {
+            if (job.sessionId !== sessionId) continue
+            this.clearJobTerminalWakeRetry(sessionId, job.key)
+            this.maybeScheduleJobTerminalWake(sessionId, job.key)
+        }
     }
 
     /**
@@ -2871,6 +2886,7 @@ export class SyncEngine {
         if (result.outcome === 'deleted') {
             const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
             this.sessionCache.emitAttachedJobChanged(sessionId, primary)
+            if (!primary) this.retryDeferredJobWakes(sessionId)
         }
         return result
     }
