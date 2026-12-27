@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -12,6 +12,10 @@ import {
 } from './kimiWireLocator';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A scan that meets a marker of another pid lists the process tree synchronously, which can
+// take longer than several poll intervals on a busy machine. So wait for the callback itself.
+const waitForScan = (assertion: () => void) => vi.waitFor(assertion, { timeout: 4_000, interval: 20 });
 
 describe('encodeKimiWorkDirKey', () => {
     it('matches the kimi-code workspace id scheme', () => {
@@ -89,8 +93,7 @@ describe('kimiWireLocator', () => {
             const sessionDir = await seedSession('session_aaa-bbb');
             await writePresence(sessionDir, process.pid);
 
-            await wait(250);
-            expect(located).toHaveLength(1);
+            await waitForScan(() => expect(located).toHaveLength(1));
             expect(located[0]?.sessionId).toBe('session_aaa-bbb');
             expect(located[0]?.wirePath).toBe(getKimiWirePath(join(homeDir, 'sessions', encodeKimiWorkDirKey(workDir), 'session_aaa-bbb')));
             expect(located[0]?.statePath).toBe(getKimiStatePath(join(homeDir, 'sessions', encodeKimiWorkDirKey(workDir), 'session_aaa-bbb')));
@@ -116,8 +119,7 @@ describe('kimiWireLocator', () => {
         try {
             await locator.prepare();
             locator.start(process.pid);
-            await wait(200);
-            expect(located).toHaveLength(1);
+            await waitForScan(() => expect(located).toHaveLength(1));
             expect(located[0]?.sessionId).toBe('session_old-resume');
         } finally {
             await locator.cleanup();
@@ -144,8 +146,7 @@ describe('kimiWireLocator', () => {
 
             const newDir = await seedSession('session_new-launch');
             await writePresence(newDir, process.pid);
-            await wait(200);
-            expect(located).toHaveLength(1);
+            await waitForScan(() => expect(located).toHaveLength(1));
             expect(located[0]?.sessionId).toBe('session_new-launch');
         } finally {
             await locator.cleanup();
@@ -165,15 +166,15 @@ describe('kimiWireLocator', () => {
 
         try {
             await locator.prepare();
-            locator.start(process.pid);
             const oneDir = await seedSession('session_one');
             const twoDir = await seedSession('session_two');
             await writePresence(oneDir, process.pid);
             await writePresence(twoDir, process.pid);
-            await wait(200);
+            // Start only now: a scan between the two markers would see a single candidate.
+            locator.start(process.pid);
 
+            await waitForScan(() => expect(ambiguous).toHaveLength(1));
             expect(located).toHaveLength(0);
-            expect(ambiguous).toHaveLength(1);
             expect(ambiguous[0]?.sort()).toEqual(['session_one', 'session_two']);
         } finally {
             await locator.cleanup();
@@ -209,8 +210,7 @@ describe('kimiWireLocator', () => {
 
             const ownDir = await seedSession('session_owned_presence');
             await writePresence(ownDir, childPid, startedAt);
-            await wait(120);
-            expect(locatedFresh.map((r) => r.sessionId)).toEqual(['session_owned_presence']);
+            await waitForScan(() => expect(locatedFresh.map((r) => r.sessionId)).toEqual(['session_owned_presence']));
         } finally {
             await freshLocator.cleanup();
         }
@@ -232,8 +232,7 @@ describe('kimiWireLocator', () => {
             expect(locatedResumed).toHaveLength(0);
 
             await writeLock('session_owned_lock', childPid, startedAt);
-            await wait(120);
-            expect(locatedResumed.map((r) => r.sessionId)).toEqual(['session_owned_lock']);
+            await waitForScan(() => expect(locatedResumed.map((r) => r.sessionId)).toEqual(['session_owned_lock']));
         } finally {
             await resumeLocator.cleanup();
         }
