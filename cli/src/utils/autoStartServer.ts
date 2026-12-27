@@ -69,19 +69,14 @@ async function checkServerHealth(url: string): Promise<boolean> {
     }
 }
 
-/**
- * Checking the finished copy does not write to it, so it may look idle for this
- * long. On Windows it is only an empty marker, so this limits the whole wait for
- * another hub's rewrite there.
- */
-const REWRITE_IDLE_LIMIT_MS = 5 * 60_000
+/** How long to wait for another hub's rewrite. Its marker may also have been left by a kill. */
+const OTHER_REWRITE_LIMIT_MS = 5 * 60_000
 
 /**
  * True while a hub rewrites its database, which it does once and before it
  * listens (hub/src/store/incrementalVacuum.ts). Giving up then would end the
  * CLI, and the hub with it, so that a large database never gets finished.
- * If our own hub has exited, another one may hold the database; a recent copy
- * tells that apart from one left by a kill.
+ * If our own hub has exited, another one may hold the database.
  */
 function isDatabaseRewriting(ownHubRunning: boolean): boolean {
     const dbPath = process.env.DB_PATH
@@ -89,7 +84,7 @@ function isDatabaseRewriting(ownHubRunning: boolean): boolean {
         : join(configuration.happyHomeDir, 'hapi.db')
     try {
         const { mtimeMs } = statSync(`${realpathSync(dbPath)}.vacuum`)
-        return ownHubRunning || Date.now() - mtimeMs < REWRITE_IDLE_LIMIT_MS
+        return ownHubRunning || Date.now() - mtimeMs < OTHER_REWRITE_LIMIT_MS
     } catch {
         return false
     }

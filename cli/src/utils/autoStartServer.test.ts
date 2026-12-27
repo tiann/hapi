@@ -14,7 +14,7 @@ it('keeps waiting while the database is rewritten, by our hub or another one', a
     mkdirSync(join(dir, 'data'))
     writeFileSync(join(dir, 'data', 'hapi.db'), '')
     symlinkSync(join(dir, 'data', 'hapi.db'), join(dir, 'hapi.db'))
-    const copyPath = join(dir, 'data', 'hapi.db.vacuum')
+    const markerPath = join(dir, 'data', 'hapi.db.vacuum')
     vi.stubEnv('DB_PATH', join(dir, 'hapi.db'))
     let healthy = false
     vi.stubGlobal('fetch', async () => ({ ok: healthy }))
@@ -23,15 +23,15 @@ it('keeps waiting while the database is rewritten, by our hub or another one', a
 
     for (const hub of [running, exited]) {
         healthy = false
-        writeFileSync(copyPath, '')
-        setTimeout(() => { rmSync(copyPath); healthy = true }, 200)
+        writeFileSync(markerPath, '')
+        setTimeout(() => { rmSync(markerPath); healthy = true }, 200)
         expect(await waitForServerReady('http://hub', hub, 50, 5)).toBe(true)
     }
 
     // Left behind by a kill, and nobody is working on it.
     healthy = false
-    writeFileSync(copyPath, '')
-    utimesSync(copyPath, 0, 0)
+    writeFileSync(markerPath, '')
+    utimesSync(markerPath, 0, 0)
     expect(await waitForServerReady('http://hub', exited, 50, 5)).toBe(false)
     rmSync(dir, { recursive: true })
 })

@@ -56,23 +56,9 @@ describe('incremental vacuum', () => {
         store.close()
     }
 
-    it('rewrites an old database, replacing a partial copy left by a kill', () => {
-        const id = createOldDatabase()
-        fs.writeFileSync(`${path}.vacuum`, 'partial copy')
-        fs.writeFileSync(`${path}.vacuum-journal`, 'partial journal')
-
-        convertToIncrementalVacuum(path)
-
-        expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
-        expect(fs.statSync(path).mode & 0o777).toBe(process.platform === 'win32' ? 0o666 : 0o600)
-        expect(autoVacuum()).toBe(2)
-        expectIntact(id)
-    })
-
-    it('rewrites in place on Windows, locked until it is done', () => {
+    it('rewrites an old database in place, locked until it is done', () => {
         const id = createOldDatabase()
         const { ino } = fs.statSync(path)
-        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
         const originalExec = Database.prototype.exec
         let otherWrite: unknown
         const exec = spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
@@ -88,26 +74,20 @@ describe('incremental vacuum', () => {
             }
             return result
         })
-        Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
-        try {
-            convertToIncrementalVacuum(path)
-        } finally {
-            Object.defineProperty(process, 'platform', platform)
-            exec.mockRestore()
-        }
+        convertToIncrementalVacuum(path)
+        exec.mockRestore()
 
         expect(String(otherWrite)).toContain('database is locked')
-        expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
         expect(fs.statSync(path).ino).toBe(ino)
-        expect(autoVacuum()).toBe(2)
         // A kill after the rewrite leaves its marker, which the next start removes.
         fs.writeFileSync(`${path}.vacuum`, '')
         convertToIncrementalVacuum(path)
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
+        expect(autoVacuum()).toBe(2)
         expectIntact(id)
     })
 
-    it('leaves no old WAL beside the new file where SQLite keeps it, as on macOS', () => {
+    it('leaves no old WAL beside the rewritten file where SQLite keeps it, as on macOS', () => {
         const id = createOldDatabase()
         const exec = spyOn(Database.prototype, 'exec').mockImplementationOnce(function (this: Database, sql: string) {
             this.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1)
@@ -121,15 +101,12 @@ describe('incremental vacuum', () => {
         expectIntact(id)
     })
 
-    it('keeps the original when the disk is too full or the copy cannot be made or swapped in', () => {
+    it('keeps the database as it was when the disk is too full or the rewrite cannot start', () => {
         const id = createOldDatabase()
         const statfs = spyOn(fs, 'statfsSync').mockReturnValue({ bavail: 1, bsize: 1 } as never)
         convertToIncrementalVacuum(path)
         statfs.mockRestore()
-        const rename = spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('rename failed') })
-        convertToIncrementalVacuum(path)
-        rename.mockRestore()
-        // Something else at the path of the copy, which cannot be removed either.
+        // Something else at the path of the marker, which cannot be removed either.
         fs.mkdirSync(`${path}.vacuum`)
         convertToIncrementalVacuum(path)
         fs.rmdirSync(`${path}.vacuum`)

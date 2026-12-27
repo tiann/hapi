@@ -139,9 +139,6 @@ export class Store {
         }
 
         this.db = new Database(dbPath, { create: true, readwrite: true, strict: true })
-        // No busy_timeout yet: another hub may be replacing this file
-        // (convertToIncrementalVacuum). Waiting for its lock would leave us on
-        // the deleted file with the new file's WAL, which loses commits.
         const { page_count: pageCount } = this.db.query('PRAGMA page_count').get() as { page_count: number }
         // Has to be set before the first write.
         if (pageCount === 0) this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
