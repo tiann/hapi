@@ -274,7 +274,10 @@ function createRunnerSession(mode: 'local' | 'remote' = 'remote'): Session {
         client: harness.sessionStub,
         path: '/tmp/hapi-rewind-test',
         logPath: '/tmp/hapi-rewind-test.log',
-        sessionId: null,
+        // Reopen shape: loop() seeds Session.sessionId from resumeSessionId, so
+        // durableResumeId is set. sessionId: null plus a later live assignment
+        // is not a production path.
+        sessionId: 'native-a',
         claudeEnvVars: {},
         claudeArgs: ['--resume', 'native-a'],
         mcpServers: {},
@@ -1910,7 +1913,7 @@ describe('runClaude rewind proof lifetime', () => {
             expect(harness.loopOpts.messageQueue.size()).toBe(0)
 
             const pushSpy = vi.spyOn(harness.loopOpts.messageQueue, 'push')
-            const clearSpy = vi.spyOn(harness.loopOpts.messageQueue, 'pushIsolateAndClear')
+            const clearSpy = vi.spyOn(harness.loopOpts.messageQueue, 'pushIsolated')
 
             // Reconnect starts settleUnknownRewind(true): unknownRewindIntent becomes null while
             // requestRemoteRestart() is still awaited.
@@ -1932,7 +1935,9 @@ describe('runClaude rewind proof lifetime', () => {
             resolveRestart()
             await vi.advanceTimersByTimeAsync(0)
             await vi.waitFor(() => {
-                expect(harness.loopOpts.messageQueue.queue.map((i: any) => i.localId)).toEqual(['user-msg-2-clear', 'user-msg-3'])
+                // The flushed queue keeps FIFO order: M1 outranks the /clear
+                // that arrived after it, so it is delivered first.
+                expect(harness.loopOpts.messageQueue.queue.map((i: any) => i.localId)).toEqual(['user-msg-1', 'user-msg-2-clear', 'user-msg-3'])
             })
             expect(events).toEqual(['restart-start', 'restart-done'])
             expect(pushSpy.mock.calls.map((c: any[]) => c[2])).toEqual(['user-msg-1', 'user-msg-3'])
@@ -2564,6 +2569,39 @@ describe('runClaude rewind proof lifetime', () => {
             expect(harness.state.metadata.claudeRewind).toMatchObject({ truncateFromLocalId: 'local-2', discardedThroughSeq: 7 })
         } finally {
             harness.suppressHubCutMarker = false
+            sessionInstance.stopKeepAlive()
+        }
+    })
+
+    it('rejects a rewind planned from the live transcript after a resume mismatch', { timeout: 20_000 }, async () => {
+        const prev = snapshotRunner()
+        const runPromise = runClaude({
+            workingDirectory: '/tmp/hapi-rewind-test',
+            startedBy: 'runner',
+            startingMode: 'remote'
+        })
+        runPromise.catch((error) => { harness.runError = error })
+
+        await waitForFreshRunner(prev)
+
+        const sessionInstance = createRunnerSession()
+        sessionInstance.onSessionFound('native-b')
+        sessionInstance.requestRemoteRestart = async () => {}
+        try {
+            harness.loopOpts.onSessionReady(sessionInstance)
+            harness.sessionStub.updateMetadata((metadata: any) => ({
+                ...metadata,
+                conversationHistoryEntryIds: { 'local-1': 'uuid-1', 'local-2': 'uuid-2' }
+            }))
+
+            expect(sessionInstance.sessionId).toBe('native-b')
+            expect(sessionInstance.getClaudeResumeSessionId()).toBe('native-a')
+
+            const rewind = harness.rpcHandlers.get(RPC_METHODS.RewindConversation)!
+            const result = await rewind({ messageLocalId: 'local-1' })
+            expect(result).toMatchObject({ success: false, outcome: 'rejected' })
+            expect(harness.state.metadata.claudeRewind).toBeUndefined()
+        } finally {
             sessionInstance.stopKeepAlive()
         }
     })

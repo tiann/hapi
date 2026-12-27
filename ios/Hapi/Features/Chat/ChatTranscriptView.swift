@@ -57,7 +57,7 @@ enum TranscriptRow: Identifiable, Equatable {
         case .message(.toolGroup, _): return "tool-group"
         case .message(.block(let block), _):
             switch block {
-            case .userText: return "user"
+            case .userText(let text): return text.sessionReceipt == nil ? "user" : "receipt"
             case .agentText(let text):
                 if let kind = markdownCache.cachedReuseKind(text.text) {
                     return "agent-\(kind)"

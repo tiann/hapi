@@ -2,13 +2,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@/types/api'
-import type { Session } from '@/types/api'
+import type { ApiClient } from '@/api/client'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { useSessions } from '@/hooks/queries/useSessions'
+import type { AgentState, Session, SessionsResponse, SessionSummary } from '@/types/api'
+import { CodexQuestionSubmissionProvider, getCodexQuestionSubmission, useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
+import { createQueryClient } from '@/lib/query-client'
 import { readSessionWithLiveUpdates } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
-import { useSessions } from './queries/useSessions'
-import type { ApiClient } from '@/api/client'
-import type { SessionsResponse } from '@/types/api'
+import { getAppSseResyncQueryKeys, resyncAppQuery } from '@/lib/sseResync'
 import { reconcileDelayedListSession } from '@/lib/sessionPatch'
 import { findLatestCompletedBoundaryId } from '@/lib/assistant-runtime'
 import type { VisibleChatBlock } from '@/chat/toolGroups'
@@ -72,21 +74,21 @@ class FakeEventSource {
     }
 }
 
-function renderUseSSE(options?: {
-    onDisconnect?: (reason: string) => void
-}) {
-    const queryClient = new QueryClient()
+type SseOptions = Parameters<typeof useSSE>[0]
+
+function renderUseSSE(options: Partial<SseOptions> = {}, queryClient = createQueryClient()) {
     const wrapper = ({ children }: { children: ReactNode }) =>
         createElement(QueryClientProvider, { client: queryClient }, children)
-    const hook = renderHook(() => useSSE({
+    const initialProps: SseOptions = {
         enabled: true,
         token: 'test-token',
         baseUrl: 'http://hub.test',
         subscription: { all: true },
         onEvent: () => {},
-        onDisconnect: options?.onDisconnect
-    }), { wrapper })
-    return { ...hook, queryClient }
+        ...options
+    }
+    const hook = renderHook(useSSE, { wrapper, initialProps })
+    return { ...hook, queryClient, wrapper, initialProps }
 }
 
 describe('useSSE connection liveness (mobile suspend/resume)', () => {
@@ -296,6 +298,200 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
     })
 })
 
+describe('useSSE pending refreshes', () => {
+    beforeEach(() => {
+        vi.useFakeTimers()
+        vi.spyOn(Math, 'random').mockReturnValue(0)
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+
+    afterEach(() => {
+        vi.restoreAllMocks()
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+    })
+
+    function renderGlobalStream() {
+        const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0, staleTime: 5000 } } })
+        return renderUseSSE({
+            scope: 'global',
+            onConnect: info => {
+                const keys = getAppSseResyncQueryKeys(info, false)
+                for (const key of keys) void resyncAppQuery(client, key)
+                return keys
+            }
+        }, client)
+    }
+
+    function queueUpdates(source: FakeEventSource, sessionId: string) {
+        source.simulateMessage({ type: 'session-updated', sessionId, data: { scratchlistUpdatedAt: 1234 } })
+        source.simulateMessage({ type: 'machine-updated', machineId: 'mint' }, 'hub:42:team')
+    }
+
+    function reconnect(resume: 'ok' | 'gap') {
+        const sources = FakeEventSource.instances
+        const previous = sources.length
+        act(() => {
+            sources[previous - 1].onerror?.({})
+            vi.advanceTimersByTime(1)
+        })
+        expect(sources).toHaveLength(previous + 1)
+        const next = sources[previous]
+        expect(new URL(next.url).searchParams.get('lastEventId')).toBe('hub:42:team')
+        act(() => {
+            next.simulateOpen()
+            next.simulateMessage({ type: 'connection-changed', data: { subscriptionId: 'new', resume } })
+        })
+        return next
+    }
+
+    it('batches updates across repeated reconnects without delaying or duplicating the refresh', () => {
+        const { queryClient } = renderGlobalStream()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => {
+            queueUpdates(FakeEventSource.instances[0], 'first')
+            vi.advanceTimersByTime(5)
+        })
+        const next = reconnect('ok')
+        act(() => queueUpdates(next, 'second'))
+        reconnect('ok')
+        expect(invalidate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(9))
+        const keys = [
+            queryKeys.sessions, queryKeys.machines, queryKeys.scratchlistSessionIds,
+            queryKeys.session('first'), queryKeys.session('second'),
+            queryKeys.scratchlist('first'), queryKeys.scratchlist('second')
+        ]
+        expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual(expect.arrayContaining(keys))
+        act(() => vi.advanceTimersByTime(5000))
+        expect(invalidate).toHaveBeenCalledTimes(keys.length)
+    })
+
+    it('refreshes an invalidated list even when the next event only removes one machine', async () => {
+        const { wrapper, queryClient } = renderGlobalStream()
+        queryClient.setQueryData(queryKeys.machines, { machines: [{ id: 'mint' }, { id: 'teemo' }] })
+        const getMachines = vi.fn().mockResolvedValue({ machines: [] })
+        const api = { getMachines } as unknown as ApiClient
+        const { result } = renderHook(() => useMachines(api, true), { wrapper })
+        await queryClient.invalidateQueries({ queryKey: queryKeys.machines, refetchType: 'none' })
+        expect(getMachines).not.toHaveBeenCalled()
+        act(() => FakeEventSource.instances[0].simulateMessage({ type: 'machine-updated', machineId: 'mint', data: null }))
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(getMachines).toHaveBeenCalledTimes(1)
+        expect(result.current.machines).toEqual([])
+    })
+
+    it.each(['resume', 'retry', 'gap', 'failure'] as const)('bounds machine requests after reconnect (%s)', async scenario => {
+        const { wrapper } = renderGlobalStream()
+        const getMachines = vi.fn().mockRejectedValue(new Error('Unavailable'))
+        const api = { getMachines } as unknown as ApiClient
+        const { result } = renderHook(() => useMachines(api, true), { wrapper })
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(result.current.listState).toBe('error')
+        expect(getMachines).toHaveBeenCalledTimes(2)
+        if (scenario !== 'failure') getMachines.mockResolvedValue({ machines: [{ id: 'mint', active: true }] })
+        act(() => FakeEventSource.instances[0].simulateMessage({ type: 'machine-updated', machineId: 'mint' }, 'hub:42:team'))
+        reconnect(scenario === 'gap' ? 'gap' : 'ok')
+        if (scenario === 'retry') await act(async () => { await result.current.refetch() })
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+        if (scenario === 'failure') {
+            expect(result.current.listState).toBe('error')
+            expect(getMachines).toHaveBeenCalledTimes(4)
+            return
+        }
+        expect(result.current.machines.map(machine => machine.id)).toEqual(['mint'])
+        expect(result.current.listState).toBe('ready')
+        expect(getMachines).toHaveBeenCalledTimes(3)
+    })
+
+    it('keeps scratchlist details on a global gap without repeating the full sync', async () => {
+        const { wrapper, queryClient } = renderGlobalStream()
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+        const getSessions = vi.fn().mockResolvedValue({ sessions: [] })
+        const api = { getSessions } as unknown as ApiClient
+        renderHook(() => useSessions(api), { wrapper })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => queueUpdates(FakeEventSource.instances[0], 'first'))
+        reconnect('gap')
+        await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('first') })
+        expect(getSessions).toHaveBeenCalledTimes(1)
+        expect(invalidate).toHaveBeenCalledTimes(getAppSseResyncQueryKeys({ resumed: false }, false).length + 1)
+    })
+
+    it('refreshes updates received after the global sync starts in the same batch', async () => {
+        const { queryClient } = renderGlobalStream()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => queueUpdates(FakeEventSource.instances[0], 'first'))
+        const next = reconnect('gap')
+        await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+        invalidate.mockClear()
+        act(() => {
+            queueUpdates(next, 'second')
+            vi.advanceTimersByTime(100)
+        })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session('second') })
+        expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.session('first') })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('first') })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('second') })
+        expect(invalidate).toHaveBeenCalledTimes(6)
+    })
+
+    it('keeps session details on a session stream gap without a global sync', () => {
+        const { queryClient } = renderUseSSE({ subscription: { sessionId: 'first' } })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => FakeEventSource.instances[0].simulateMessage({
+            type: 'session-updated', sessionId: 'first', data: { scratchlistUpdatedAt: 1234 }
+        }, 'hub:42:team'))
+        reconnect('gap')
+        act(() => vi.advanceTimersByTime(100))
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session('first') })
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('first') })
+        expect(invalidate).toHaveBeenCalledTimes(4)
+    })
+
+    it('keeps a pending update when a hidden tab reconnects on visibility change', () => {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        const { queryClient } = renderGlobalStream()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => {
+            queueUpdates(FakeEventSource.instances[0], 'first')
+            FakeEventSource.instances[0].onerror?.({})
+        })
+        expect(FakeEventSource.instances).toHaveLength(1)
+        visibility.mockReturnValue('visible')
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        expect(FakeEventSource.instances).toHaveLength(2)
+        act(() => vi.advanceTimersByTime(100))
+        expect(invalidate).toHaveBeenCalledTimes(5)
+    })
+
+    it.each([
+        ['disable', { enabled: false }],
+        ['token', { token: 'another-token' }],
+        ['hub', { baseUrl: 'http://other.test' }],
+        ['subscription', { subscription: { sessionId: 'second' } }],
+        ['unmount', null]
+    ] as const)('discards the old batch on %s', (_reason, change) => {
+        const { queryClient, initialProps, rerender, unmount } = renderUseSSE()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        act(() => queueUpdates(FakeEventSource.instances[0], 'first'))
+        if (change) rerender({ ...initialProps, ...change })
+        else unmount()
+        act(() => vi.advanceTimersByTime(100))
+        expect(invalidate).not.toHaveBeenCalled()
+        if (change && !('enabled' in change)) {
+            act(() => {
+                FakeEventSource.instances[1].simulateMessage({ type: 'session-updated', sessionId: 'second' })
+                vi.advanceTimersByTime(100)
+            })
+            expect(invalidate).toHaveBeenCalledTimes(2)
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session('second') })
+        }
+    })
+})
+
 describe('useSSE scratchlist status invalidation', () => {
     beforeEach(() => {
         vi.useFakeTimers()
@@ -323,6 +519,49 @@ describe('useSSE scratchlist status invalidation', () => {
 
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlist('session-1') })
         expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.scratchlistSessionIds })
+        unmount()
+    })
+})
+
+describe('useSSE session-removed receipt cleanup', () => {
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('clears Codex question receipts when the hub removes the session', () => {
+        const client = createQueryClient()
+        const wrapper = ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client },
+                createElement(CodexQuestionSubmissionProvider, null, children))
+        const { result, unmount } = renderHook(() => {
+            useSSE({
+                enabled: true,
+                token: 'test-token',
+                baseUrl: 'http://hub.test',
+                subscription: { all: true },
+                onEvent: () => {}
+            })
+            return useCodexQuestionSubmission('session-1')
+        }, { wrapper })
+
+        const agentState = {
+            requests: { question: { tool: 'request_user_input', arguments: {}, instanceId: 'issuance' } }
+        } as AgentState
+        act(() => {
+            client.setQueryData(queryKeys.session('session-1'), {
+                session: { id: 'session-1', agentStateVersion: 1, agentState }
+            })
+        })
+        const receipt: CodexQuestionSubmission = { status: 'answered', answers: { q: { answers: ['Web'] } } }
+        act(() => { result.current.record!('session-1', 'question', 'issuance', receipt) })
+        expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toEqual(receipt)
+
+        act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({ type: 'session-removed', sessionId: 'session-1' })
+        })
+        expect(getCodexQuestionSubmission(result.current.submissions, 'question', 'issuance')).toBeUndefined()
         unmount()
     })
 })
@@ -741,6 +980,237 @@ describe('activeTurnStartedAt session patches (#2783)', () => {
     })
 })
 
+describe('full session snapshots that arrive late (#2710)', () => {
+    const snapshot = (overrides: Record<string, unknown>) => ({
+        ...makeSummary({ id: 'session-1' }), namespace: 'default', seq: 1, createdAt: 1,
+        agentState: null, thinkingAt: 1_000, active: true, activeAt: 1_000, thinking: true,
+        activeTurnStartedAt: 1_000, thinkingRevision: 2, hubGeneration: 'process-a',
+        ...overrides
+    })
+    const receive = (data: unknown) => act(() => FakeEventSource.instances[0]?.simulateMessage({
+        type: 'session-updated', sessionId: 'session-1', data
+    }))
+    const footer = { status: 'done', at: 2_000, note: null }
+
+    function renderRunningSession() {
+        const hook = renderUseSSE()
+        hook.queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+        receive(snapshot({}))
+        return {
+            ...hook,
+            chat: () => hook.queryClient.getQueryData<{ session: Session }>(queryKeys.session('session-1'))!.session,
+            listRow: () => hook.queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions[0]!
+        }
+    }
+
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('keeps chat and list idle but still applies the footer', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive({
+            thinking: false, thinkingConfirmed: true, thinkingAt: 3_000, thinkingRevision: 3,
+            hubGeneration: 'process-a', activeTurnStartedAt: null, activeAt: 3_000
+        })
+        receive(snapshot({ lastNotify: footer, notifyUpdatedAt: 2_000 }))
+
+        expect(chat()).toMatchObject({
+            thinking: false, thinkingConfirmed: true, thinkingAt: 3_000, thinkingRevision: 3,
+            activeTurnStartedAt: null, activeAt: 3_000, lastNotify: footer
+        })
+        expect(listRow()).toMatchObject({ thinking: false, lastNotify: footer })
+        unmount()
+    })
+
+    const ended = {
+        active: false, activeAt: 1_000, thinking: false, activeTurnStartedAt: null,
+        thinkingRevision: 3, hubGeneration: 'process-a',
+        backgroundTaskCount: 0, backgroundTasks: [], derivedToolWork: false
+    }
+    const working = {
+        backgroundTaskCount: 1, backgroundTasks: [{ id: 'task-1', type: 'shell', description: 'build' }], derivedToolWork: true
+    }
+
+    it('does not bring an ended session or its background work back in the chat', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive(ended)
+        receive(snapshot({ ...working, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...ended, lastNotify: footer })
+        expect(listRow().active).toBe(false)
+        unmount()
+    })
+
+    it('does not let a chat fetch already under way bring the session back', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const read = vi.fn(async (): Promise<{ session: Session }> => ({ session: { ...captured, ...ended } }))
+            .mockImplementationOnce(async () => {
+                receive(ended)
+                receive(snapshot({ ...working, lastNotify: footer }))
+                expect(chat().lastNotify).toEqual(footer)
+                return { session: captured }
+            })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject(ended)
+        unmount()
+    })
+
+    const idle = {
+        thinking: false, thinkingConfirmed: true, thinkingRevision: 3,
+        hubGeneration: 'process-a', activeTurnStartedAt: null
+    }
+
+    it('does not let a late footer override a chat fetch that already has the next turn', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(idle)
+        const nextTurn = { thinking: true, thinkingConfirmed: false, thinkingRevision: 4, activeTurnStartedAt: 4_000 }
+        const response = { session: { ...chat(), ...nextTurn } }
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive(snapshot({ lastNotify: footer }))
+            expect(chat().lastNotify).toEqual(footer)
+            return response
+        })
+        expect(session).toMatchObject(nextTurn)
+        unmount()
+    })
+
+    it('still ignores a late snapshot after a chat fetch that saw the turn end', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive({ ...idle, activeAt: 3_000 })
+            return { session: captured }
+        })
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...idle, activeAt: 3_000, lastNotify: footer })
+        unmount()
+    })
+
+    it('still ignores a late snapshot after a chat fetch that saw a reconnect and a second stop', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(snapshot({ ...ended, thinkingRevision: 2 }))
+        const captured = chat()
+        const reconnect = { active: true, activeAt: 2_000, thinkingRevision: 3 }
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive({ ...reconnect, hubGeneration: 'process-a' })
+            receive({ ...ended, activeAt: 2_000, thinkingRevision: 4 })
+            return { session: captured }
+        })
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ ...reconnect, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...ended, activeAt: 2_000, thinkingRevision: 4, lastNotify: footer })
+        unmount()
+    })
+
+    const reconnect = { active: true, activeAt: 3_000, thinking: false, thinkingRevision: 4, hubGeneration: 'process-a' }
+    const queuedTurn = {
+        active: true, thinking: true, thinkingConfirmed: false,
+        activeTurnStartedAt: 4_000, thinkingRevision: 5, hubGeneration: 'process-a'
+    }
+
+    it.each([
+        ['in order', [reconnect, queuedTurn]],
+        ['out of order', [queuedTurn, reconnect]]
+    ])('keeps a reconnect and its queued turn that arrive %s while a chat fetch is verifying a stop', async (_name, updates) => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const read = vi.fn(async (): Promise<{ session: Session }> => {
+            updates.forEach(receive)
+            return { session: { ...captured, ...ended } }
+        }).mockImplementationOnce(async () => {
+            receive(ended)
+            return { session: captured }
+        })
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(read).toHaveBeenCalledTimes(2)
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ ...ended, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...queuedTurn, activeAt: 3_000, lastNotify: footer })
+        unmount()
+    })
+
+    it.each([
+        ['in order', [ended, reconnect]],
+        ['out of order', [reconnect, ended]]
+    ])('does not bring background work back when a stop and a reconnect arrive %s during a chat fetch', async (_name, updates) => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(working)
+        const captured = chat()
+        const started = { derivedToolWork: true }
+        const read = vi.fn(async (): Promise<{ session: Session }> => ({
+            session: { ...captured, ...ended, ...reconnect, ...started }
+        })).mockImplementationOnce(async () => {
+            updates.forEach(receive)
+            receive(started)
+            return { session: captured }
+        })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject({ ...reconnect, backgroundTaskCount: 0, backgroundTasks: [], ...started })
+        expect(read).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
+    it('drops ended background work even if the session restarts again while a chat fetch is verified', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(working)
+        const captured = chat()
+        const read = vi.fn(async () => {
+            receive(reconnect)
+            receive(ended)
+            return { session: captured }
+        })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject({ ...reconnect, backgroundTaskCount: 0, backgroundTasks: [], derivedToolWork: false })
+        expect(read).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
+    it.each([
+        ['reconnect patch', reconnect],
+        // Resuming moves presence but not the revision.
+        ['resume snapshot', snapshot({ ...ended, active: true, activeAt: 3_000 })],
+        ['resume snapshot from the moment it stopped', snapshot({ ...ended, active: true })]
+    ])('keeps a returning session online, and later stopped, when its next turn overtakes the %s', (_name, update) => {
+        const { chat, unmount } = renderRunningSession()
+        receive(ended)
+        receive(queuedTurn)
+        receive(update)
+        expect(chat()).toMatchObject(queuedTurn)
+        // A late snapshot still moves the clock forward; a late patch does not.
+        if ('id' in update) expect(chat().activeAt).toBe(update.activeAt)
+
+        receive({ ...ended, activeAt: update.activeAt, thinkingRevision: 6 })
+        receive(update)
+        expect(chat().active).toBe(false)
+        unmount()
+    })
+
+    it.each([
+        ['a newer revision', { thinkingRevision: 3 }],
+        ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
+        ['revision 0 when a restart cannot be ruled out', { thinkingRevision: 0, hubGeneration: undefined }]
+    ])('applies a snapshot with %s', (_name, order) => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive(snapshot({ ...order, thinking: false, active: false }))
+
+        expect(chat()).toMatchObject({ thinking: false, active: false, thinkingRevision: order.thinkingRevision })
+        expect(listRow()).toMatchObject({ thinking: false, active: false })
+        unmount()
+    })
+})
+
 describe('useSSE user-activity ordering', () => {
     beforeEach(() => {
         FakeEventSource.instances = []
@@ -769,6 +1239,38 @@ describe('useSSE user-activity ordering', () => {
         patch('old', { lastUserMessageAt: 4_000 })
         expect(read()[0]!.lastUserMessageAt).toBe(200_000)
         expect(read().map(s => s.id)).toEqual(['old', 'new'])
+        unmount()
+    })
+
+    it('preserves the issued question across an older full snapshot, then accepts its removal', () => {
+        const { queryClient, unmount } = renderUseSSE()
+        const id = 'session-1'
+        const detail = queryKeys.session(id)
+        const initial = {
+            ...makeSummary(), namespace: 'default', seq: 1, createdAt: 1, thinkingAt: 0,
+            agentStateVersion: 1, agentState: {}
+        }
+        const pending = { requests: { question: { tool: 'request_user_input', arguments: {}, instanceId: 'issued' } } }
+        const deliver = (data: unknown) => act(() => {
+            FakeEventSource.instances[0]?.simulateMessage({ type: 'session-updated', sessionId: id, data })
+        })
+        queryClient.setQueryData(queryKeys.sessions, { sessions: [makeSummary()] })
+        deliver(initial)
+        deliver({ agentState: { version: 2, value: pending } })
+        expect(queryClient.getQueryData(detail)).toMatchObject({ session: { agentStateVersion: 2, agentState: pending } })
+
+        deliver({ ...initial, pinned: true })
+        expect(queryClient.getQueryData(detail)).toMatchObject({
+            session: { pinned: true, agentStateVersion: 2, agentState: pending }
+        })
+        expect(queryClient.getQueryData(queryKeys.sessions)).toMatchObject({
+            sessions: [{ pinned: true, agentStateVersion: 2, pendingRequestsCount: 1 }]
+        })
+
+        deliver({ ...initial, agentStateVersion: 3, agentState: { requests: {} } })
+        expect(queryClient.getQueryData(detail)).toMatchObject({
+            session: { agentStateVersion: 3, agentState: { requests: {} } }
+        })
         unmount()
     })
 

@@ -74,7 +74,7 @@ describe('createGrokBackend', () => {
     })
 
     it('concatenates ACP text chunks as deltas instead of overlap-deduping them', () => {
-        createGrokBackend({ cwd: '/tmp/project', model: 'grok-4.6' })
+        createGrokBackend({ command: '/opt/grok/bin/grok', cwd: '/tmp/project', model: 'grok-4.6' })
         expect(constructorCalls).toHaveLength(1)
         expect(constructorCalls[0]?.textChunkMode).toBe('delta')
         expect(constructorCalls[0]?.flavor).toBe('grok')
@@ -91,6 +91,14 @@ describe('formatGrokError', () => {
     it('turns ACP auth failures into an actionable login hint', () => {
         expect(formatGrokError(new Error('Authentication required: no auth method id provided')))
             .toContain('grok login --device-auth')
+    })
+
+    it.each([
+        ['/opt/unified/cursor-agent', '`cursor-agent login`'],
+        ['C:\\Grok Build\\agent.cmd', '`agent login`'],
+        ['/opt/grok/bin/grok', '`grok login --device-auth`']
+    ])('names the installed command %s in the login hint', (command, hint) => {
+        expect(formatGrokError(new Error('Authentication required'), command)).toContain(hint)
     })
 
     it('preserves unrelated Grok errors', () => {

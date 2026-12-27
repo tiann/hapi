@@ -277,6 +277,13 @@ export function SessionRowSummary(props: {
         : s.active && (s.pendingRequestsCount ?? 0) > 0
             ? (s.pendingRequestKinds?.length && !s.pendingRequestKinds.includes('permission') ? 'input' : 'permission')
             : null
+    // The metadata line has a min-height, so rendering it empty leaves a blank
+    // line. A PR ref counts even when the list draws the chip itself: that chip
+    // is absolutely positioned over this line.
+    const hasMeta = Boolean(
+        blocked || projectLabel || machineLabel || showPath || worktreeLabel
+        || requestKind || hasScheduleTooltip || todoProgress || primaryPrRef
+    )
     const combineKeyboardTooltips = Boolean(
         requestKind && urgentAttention && nestedTooltips && attentionId
         && hasScheduleTooltip && scheduleId
@@ -408,161 +415,163 @@ export function SessionRowSummary(props: {
                     Budget: SESSION_ROW_PARENT_AFFORDANCE_REM. Do not reserve
                     that width until the chip exists. Path/todos stay on the
                     second line; job meter and search excerpt render below. */}
-                <div
-                    className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs"
-                    data-parent-affordance-rem={SESSION_ROW_PARENT_AFFORDANCE_REM}
-                >
-                    {blocked && blockedLabel ? (
-                        <span
-                            data-testid="session-blocked-chip"
-                            className={`inline-flex min-w-0 max-w-[40%] truncate items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
-                                blocked.stale
-                                    ? 'border-[var(--app-border)] text-[var(--app-hint)]'
-                                    : sessionBlockedIsError(blocked)
-                                        ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
-                                        : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
-                            }`}
-                            title={[
-                                blocked.note ?? blockedLabel,
-                                blockedSinceAbsolute
-                                    ? t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })
-                                    : null,
-                            ].filter(Boolean).join(' · ')}
-                            aria-label={[
-                                blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel,
-                                blockedSinceAbsolute
-                                    ? t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })
-                                    : null,
-                            ].filter(Boolean).join(' · ')}
-                        >
-                            {blockedLabel}
-                        </span>
-                    ) : null}
-                    {projectLabel || machineLabel ? (
-                        <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
-                            {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
-                        </div>
-                    ) : showPath || worktreeLabel ? (
-                        <div
-                            className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
-                            title={worktreeLabel
-                                ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
-                                : s.metadata?.path}
-                        >
-                            {worktreeLabel ?? s.metadata?.path ?? s.id}
-                        </div>
-                    ) : (
-                        <div className="min-w-0 flex-1" />
-                    )}
-                    {/* min-w-0: trail yields inside the PR reserve. Do not put
-                        overflow-hidden on this wrapper — it clips permission /
-                        schedule HoverTooltips. Icons stay shrink-0; only the
-                        todo text truncates (contract sacrifice #5). */}
-                    <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1 text-xs">
-                        {/* Permission + schedule live on the meta trail so the
-                            title cluster cannot spill into Archive/Unpin. */}
-                        {requestKind && urgentAttention && nestedTooltips && attentionId ? (
-                            <SessionAttentionIndicator
-                                attention={attention}
-                                summary={s}
-                                label={attentionLabel ?? ''}
-                                tooltipId={attentionId}
-                                pendingRequestId={pendingRequestId}
-                                keyboardReveal={!combineKeyboardTooltips}
-                            />
-                        ) : requestKind ? (
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
-                                <SessionRequestIcon
-                                    kind={requestKind}
-                                    label={attentionLabel ?? t('session.item.pending')}
-                                    requestId={pendingRequestId}
+                {hasMeta ? (
+                    <div
+                        className="session-row-meta flex min-w-0 flex-nowrap items-center gap-x-1.5 text-xs"
+                        data-parent-affordance-rem={SESSION_ROW_PARENT_AFFORDANCE_REM}
+                    >
+                        {blocked && blockedLabel ? (
+                            <span
+                                data-testid="session-blocked-chip"
+                                className={`inline-flex min-w-0 max-w-[40%] truncate items-center rounded border px-1 py-px text-[10px] font-semibold uppercase leading-none tracking-wide ${
+                                    blocked.stale
+                                        ? 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                        : sessionBlockedIsError(blocked)
+                                            ? 'border-[var(--app-badge-error-border)] bg-[var(--app-badge-error-bg)] text-[var(--app-badge-error-text)]'
+                                            : 'border-[var(--app-badge-warning-border)] bg-[var(--app-badge-warning-bg)] text-[var(--app-badge-warning-text)]'
+                                }`}
+                                title={[
+                                    blocked.note ?? blockedLabel,
+                                    blockedSinceAbsolute
+                                        ? t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })
+                                        : null,
+                                ].filter(Boolean).join(' · ')}
+                                aria-label={[
+                                    blocked.note ? `${blockedLabel} — ${blocked.note}` : blockedLabel,
+                                    blockedSinceAbsolute
+                                        ? t('session.time.referent.blockedSince', { time: blockedSinceAbsolute })
+                                        : null,
+                                ].filter(Boolean).join(' · ')}
+                            >
+                                {blockedLabel}
+                            </span>
+                        ) : null}
+                        {projectLabel || machineLabel ? (
+                            <div className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]" title={[projectLabel, machineLabel].filter(Boolean).join(' · ')}>
+                                {[projectLabel, machineLabel].filter(Boolean).join(' · ')}
+                            </div>
+                        ) : showPath || worktreeLabel ? (
+                            <div
+                                className="min-w-0 flex-1 truncate text-xs text-[var(--app-hint)]"
+                                title={worktreeLabel
+                                    ? s.metadata?.worktree?.worktreePath ?? s.metadata?.path
+                                    : s.metadata?.path}
+                            >
+                                {worktreeLabel ?? s.metadata?.path ?? s.id}
+                            </div>
+                        ) : (
+                            <div className="min-w-0 flex-1" />
+                        )}
+                        {/* min-w-0: trail yields inside the PR reserve. Do not put
+                            overflow-hidden on this wrapper — it clips permission /
+                            schedule HoverTooltips. Icons stay shrink-0; only the
+                            todo text truncates (contract sacrifice #5). */}
+                        <div className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-1 text-xs">
+                            {/* Permission + schedule live on the meta trail so the
+                                title cluster cannot spill into Archive/Unpin. */}
+                            {requestKind && urgentAttention && nestedTooltips && attentionId ? (
+                                <SessionAttentionIndicator
+                                    attention={attention}
+                                    summary={s}
+                                    label={attentionLabel ?? ''}
+                                    tooltipId={attentionId}
+                                    pendingRequestId={pendingRequestId}
+                                    keyboardReveal={!combineKeyboardTooltips}
                                 />
-                                {!urgentAttention && !inRunningSection ? (
-                                    <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
-                                ) : null}
-                            </span>
-                        ) : null}
-                        {hasScheduleTooltip && nestedTooltips && scheduleId ? (
-                            <HoverTooltip
-                                id={scheduleId}
-                                target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
-                                side="bottom"
-                                // Hover stays on this icon. Keyboard uses the
-                                // combined bubble when permission is also
-                                // present, so start-align is no longer needed.
-                                align="end"
-                                className="shrink-0"
-                                revealOnParentFocusClass={
-                                    combineKeyboardTooltips ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS
-                                }
-                            >
-                                {/* Fire detail is the meaning; repeating
-                                    "Scheduled message pending" above it only
-                                    spends a line. */}
-                                <span className="block font-medium">
-                                    {formatScheduledTooltipDetail(s, t)}
-                                </span>
-                            </HoverTooltip>
-                        ) : hasScheduleTooltip ? (
-                            <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
-                                <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
-                            </span>
-                        ) : null}
-                        {combineKeyboardTooltips && combinedTooltipId && attention ? (
-                            <HoverTooltip
-                                id={combinedTooltipId}
-                                target={<span className="inline-flex h-0 w-0 overflow-hidden" aria-hidden />}
-                                // Bottom of the row: top-of-list rows sit under
-                                // the list chrome, so side=top clips first.
-                                // Density (no pending heading / Approve lead)
-                                // keeps the bubble short enough for mid-list.
-                                side="bottom"
-                                // Row span: a 14rem end-aligned bubble on a
-                                // zero-width target at the trail clips the
-                                // left of a 280px list. left-1/right-1 stays
-                                // inside the row.
-                                align="row"
-                                className="shrink-0"
-                                revealOnHover={false}
-                                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
-                            >
-                                <span className="block">
-                                    <AttentionTooltipBody
-                                        attention={attention}
-                                        summary={s}
-                                        label={attentionLabel ?? ''}
-                                        t={t}
-                                        compact
+                            ) : requestKind ? (
+                                <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
+                                    <SessionRequestIcon
+                                        kind={requestKind}
+                                        label={attentionLabel ?? t('session.item.pending')}
+                                        requestId={pendingRequestId}
                                     />
-                                    <span className="mt-1 block text-[var(--app-hint)]">
+                                    {!urgentAttention && !inRunningSection ? (
+                                        <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
+                                    ) : null}
+                                </span>
+                            ) : null}
+                            {hasScheduleTooltip && nestedTooltips && scheduleId ? (
+                                <HoverTooltip
+                                    id={scheduleId}
+                                    target={<ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />}
+                                    side="bottom"
+                                    // Hover stays on this icon. Keyboard uses the
+                                    // combined bubble when permission is also
+                                    // present, so start-align is no longer needed.
+                                    align="end"
+                                    className="shrink-0"
+                                    revealOnParentFocusClass={
+                                        combineKeyboardTooltips ? undefined : SESSION_ROW_TOOLTIP_FOCUS_CLASS
+                                    }
+                                >
+                                    {/* Fire detail is the meaning; repeating
+                                        "Scheduled message pending" above it only
+                                        spends a line. */}
+                                    <span className="block font-medium">
                                         {formatScheduledTooltipDetail(s, t)}
                                     </span>
+                                </HoverTooltip>
+                            ) : hasScheduleTooltip ? (
+                                <span className="shrink-0" aria-label={scheduledLabel} title={scheduledLabel}>
+                                    <ScheduleIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
                                 </span>
-                            </HoverTooltip>
-                        ) : null}
-                        {todoProgress ? (
-                            <span className="flex min-w-0 items-center gap-1 truncate text-[var(--app-hint)]">
-                                <BulbIcon className="h-3 w-3 shrink-0" />
-                                <span className="min-w-0 truncate tabular-nums">{todoProgress.completed}/{todoProgress.total}</span>
-                            </span>
-                        ) : null}
-                        {/* The blocked chip already names the reason; repeating
-                            "pending N" here just crowds the title out of a narrow row. */}
-                        {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
-                            <span className="shrink-0 text-[var(--app-badge-warning-text)]">
-                                {t('session.item.pending')} {s.pendingRequestsCount}
-                            </span>
-                        ) : null}
-                        {primaryPrRef && showPrChip ? (
-                            <SessionPrChip
-                                refs={s.metadata?.externalRefs}
-                                displayProfile={prChipDisplay}
-                                nowMs={prNowMs}
-                                interactive={false}
-                            />
-                        ) : null}
+                            ) : null}
+                            {combineKeyboardTooltips && combinedTooltipId && attention ? (
+                                <HoverTooltip
+                                    id={combinedTooltipId}
+                                    target={<span className="inline-flex h-0 w-0 overflow-hidden" aria-hidden />}
+                                    // Bottom of the row: top-of-list rows sit under
+                                    // the list chrome, so side=top clips first.
+                                    // Density (no pending heading / Approve lead)
+                                    // keeps the bubble short enough for mid-list.
+                                    side="bottom"
+                                    // Row span: a 14rem end-aligned bubble on a
+                                    // zero-width target at the trail clips the
+                                    // left of a 280px list. left-1/right-1 stays
+                                    // inside the row.
+                                    align="row"
+                                    className="shrink-0"
+                                    revealOnHover={false}
+                                    revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+                                >
+                                    <span className="block">
+                                        <AttentionTooltipBody
+                                            attention={attention}
+                                            summary={s}
+                                            label={attentionLabel ?? ''}
+                                            t={t}
+                                            compact
+                                        />
+                                        <span className="mt-1 block text-[var(--app-hint)]">
+                                            {formatScheduledTooltipDetail(s, t)}
+                                        </span>
+                                    </span>
+                                </HoverTooltip>
+                            ) : null}
+                            {todoProgress ? (
+                                <span className="flex min-w-0 items-center gap-1 truncate text-[var(--app-hint)]">
+                                    <BulbIcon className="h-3 w-3 shrink-0" />
+                                    <span className="min-w-0 truncate tabular-nums">{todoProgress.completed}/{todoProgress.total}</span>
+                                </span>
+                            ) : null}
+                            {/* The blocked chip already names the reason; repeating
+                                "pending N" here just crowds the title out of a narrow row. */}
+                            {!attention && !blocked && s.active && s.pendingRequestsCount > 0 ? (
+                                <span className="shrink-0 text-[var(--app-badge-warning-text)]">
+                                    {t('session.item.pending')} {s.pendingRequestsCount}
+                                </span>
+                            ) : null}
+                            {primaryPrRef && showPrChip ? (
+                                <SessionPrChip
+                                    refs={s.metadata?.externalRefs}
+                                    displayProfile={prChipDisplay}
+                                    nowMs={prNowMs}
+                                    interactive={false}
+                                />
+                            ) : null}
+                        </div>
                     </div>
-                </div>
+                ) : null}
                 {attachedJob && jobProgressLabel ? (
                     <div
                         className={`flex min-w-0 items-center gap-2 text-[11px] leading-none ${
