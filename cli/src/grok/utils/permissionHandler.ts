@@ -75,7 +75,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         const mode = this.getPermissionMode() ?? 'default'
 
         const autoDecision: AutoApprovalDecision | null = mode === 'bypassPermissions'
-            ? 'approved_for_session'
+            ? 'approved'
             : this.resolveAutoApprovalDecision(mode, toolName, request.toolCallId)
         if (autoDecision) {
             void this.autoApprove(request, toolName, toolInput, autoDecision)

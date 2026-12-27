@@ -57,11 +57,11 @@ describe('CodexPermissionHandler', () => {
         });
     });
 
-    it('auto-approves yolo requests for the session', async () => {
+    it('auto-approves yolo requests one at a time', async () => {
         const { handler, getAgentState } = createHarness('yolo');
 
         await expect(handler.handleToolCall('perm-1', 'CodexPatch', { grantRoot: '/tmp' })).resolves.toEqual({
-            decision: 'approved_for_session'
+            decision: 'approved'
         });
 
         expect(getAgentState().requests).toEqual({});
@@ -69,7 +69,7 @@ describe('CodexPermissionHandler', () => {
             'perm-1': {
                 tool: 'CodexPatch',
                 status: 'approved',
-                decision: 'approved_for_session'
+                decision: 'approved'
             }
         });
     });

@@ -343,7 +343,7 @@ describe('PermissionAdapter', () => {
         });
     });
 
-    it('auto-approves non-title tools for the session in yolo mode', async () => {
+    it('auto-approves non-title tools once in yolo mode', async () => {
         const harness = createHarnessWithMode(() => 'yolo');
 
         harness.emitPermissionRequest(buildRequest({
@@ -361,7 +361,7 @@ describe('PermissionAdapter', () => {
                     id: 'perm-yolo',
                     title: 'Read'
                 }),
-                response: { outcome: 'selected', optionId: 'allow-always' }
+                response: { outcome: 'selected', optionId: 'allow-once' }
             }
         ]);
         expect(harness.getAgentState().requests).toEqual({});
@@ -369,7 +369,7 @@ describe('PermissionAdapter', () => {
             'perm-yolo': {
                 tool: 'Read',
                 status: 'approved',
-                decision: 'approved_for_session'
+                decision: 'approved'
             }
         });
     });

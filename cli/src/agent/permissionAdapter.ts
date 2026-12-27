@@ -108,13 +108,7 @@ export class PermissionAdapter {
         input: unknown,
         decision: AutoApprovalDecision
     ): Promise<void> {
-        const optionId = pickOptionId(
-            request,
-            decision === 'approved_for_session'
-                ? ['allow_always', 'allow_once']
-                : ['allow_once', 'allow_always'],
-            { fallbackToFirst: false }
-        );
+        const optionId = pickOptionId(request, ['allow_once', 'allow_always'], { fallbackToFirst: false });
 
         const outcome: PermissionResponse = optionId
             ? { outcome: 'selected', optionId }

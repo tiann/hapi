@@ -77,14 +77,14 @@ describe('GrokPermissionHandler', () => {
         expect(harness.state().requests?.['perm-1']).toMatchObject({ tool: 'Shell' })
     })
 
-    it('auto-approves bypassPermissions with the advertised allow-always option', async () => {
+    it('auto-approves bypassPermissions once, leaving no saved grant', async () => {
         const harness = createHarness('bypassPermissions')
         harness.emit(request())
         await flush()
-        expect(harness.responses).toEqual([{ outcome: 'selected', optionId: 'allow-always' }])
+        expect(harness.responses).toEqual([{ outcome: 'selected', optionId: 'allow-once' }])
         expect(harness.state().completedRequests?.['perm-1']).toMatchObject({
             status: 'approved',
-            decision: 'approved_for_session'
+            decision: 'approved'
         })
     })
 

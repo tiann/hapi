@@ -105,18 +105,8 @@ describe('AcpPermissionHandler auto-approval rules', () => {
         ]
     }
 
-    it('grants an always-approve request for the session by default', async () => {
+    it('answers automatic approvals once, even when the agent offers a lasting approval', async () => {
         const { backend, request } = setup('always-proceed')
-
-        request(offersAlways)
-
-        await vi.waitFor(() => expect(backend.respondToPermission).toHaveBeenCalledWith(
-            'acp-1', offersAlways, { outcome: 'selected', optionId: 'always' }
-        ))
-    })
-
-    it('answers automatic approvals once when the agent asks for it', async () => {
-        const { backend, request } = setup('always-proceed', { autoApproveOnce: true })
 
         request(offersAlways)
 
