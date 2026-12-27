@@ -609,7 +609,7 @@
                 "event": "update-state"
               },
               {
-                "contains": "\"claudeSessionId\":",
+                "count": 3,
                 "event": "update-metadata",
                 "result": "success"
               },

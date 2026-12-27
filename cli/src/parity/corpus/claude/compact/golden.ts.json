@@ -647,7 +647,7 @@
                 "event": "message"
               },
               {
-                "contains": "\"claudeSessionId\":",
+                "count": 2,
                 "event": "update-metadata",
                 "result": "success"
               },
@@ -724,6 +724,97 @@
                 "terminal": true
               },
               "claudeAwaitingTranscript": true,
+              "claudeSessionId": "<uuid:5>",
+              "flavor": "claude",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "slashCommands": [
+                "compact"
+              ],
+              "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
+              "startedFromRunner": true,
+              "startingMode": "remote",
+              "tools": [
+                "Bash"
+              ],
+              "version": "<version>"
+            },
+            "sid": "<uuid:1>"
+          }
+        ]
+      },
+      {
+        "event": "update-metadata",
+        "connection": 1,
+        "ack": [
+          {
+            "metadata": {
+              "capabilities": {
+                "automaticSteer": true,
+                "conversationHistory": {
+                  "forkAtMessage": true,
+                  "forkCurrent": true,
+                  "rewindToMessage": true
+                },
+                "terminal": true
+              },
+              "claudeSessionId": "<uuid:5>",
+              "flavor": "claude",
+              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
+              "happyHomeDir": "<tmp>/hapi",
+              "happyLibDir": "<lib>",
+              "happyToolsDir": "<tools>",
+              "homeDir": "<tmp>",
+              "host": "parity",
+              "hostPid": "<pid>",
+              "hostStartMarker": "<marker>",
+              "lifecycleState": "running",
+              "lifecycleStateSince": "<ts>",
+              "machineId": "parity-machine",
+              "os": "linux",
+              "path": "<tmp>/project",
+              "slashCommands": [
+                "compact"
+              ],
+              "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
+              "startedFromRunner": true,
+              "startingMode": "remote",
+              "tools": [
+                "Bash"
+              ],
+              "version": "<version>"
+            },
+            "result": "success",
+            "version": 8
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "expectedVersion": 7,
+            "metadata": {
+              "capabilities": {
+                "automaticSteer": true,
+                "conversationHistory": {
+                  "forkAtMessage": true,
+                  "forkCurrent": true,
+                  "rewindToMessage": true
+                },
+                "terminal": true
+              },
               "claudeSessionId": "<uuid:5>",
               "flavor": "claude",
               "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
@@ -835,97 +926,6 @@
       }
     ],
     "2/update-metadata": [
-      {
-        "event": "update-metadata",
-        "connection": 1,
-        "ack": [
-          {
-            "metadata": {
-              "capabilities": {
-                "automaticSteer": true,
-                "conversationHistory": {
-                  "forkAtMessage": true,
-                  "forkCurrent": true,
-                  "rewindToMessage": true
-                },
-                "terminal": true
-              },
-              "claudeSessionId": "<uuid:5>",
-              "flavor": "claude",
-              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
-              "happyHomeDir": "<tmp>/hapi",
-              "happyLibDir": "<lib>",
-              "happyToolsDir": "<tools>",
-              "homeDir": "<tmp>",
-              "host": "parity",
-              "hostPid": "<pid>",
-              "hostStartMarker": "<marker>",
-              "lifecycleState": "running",
-              "lifecycleStateSince": "<ts>",
-              "machineId": "parity-machine",
-              "os": "linux",
-              "path": "<tmp>/project",
-              "slashCommands": [
-                "compact"
-              ],
-              "startedBy": "runner",
-              "startedCliMtimeMs": "<build>",
-              "startedFromRunner": true,
-              "startingMode": "remote",
-              "tools": [
-                "Bash"
-              ],
-              "version": "<version>"
-            },
-            "result": "success",
-            "version": 8
-          }
-        ],
-        "ackRequested": true,
-        "args": [
-          {
-            "expectedVersion": 7,
-            "metadata": {
-              "capabilities": {
-                "automaticSteer": true,
-                "conversationHistory": {
-                  "forkAtMessage": true,
-                  "forkCurrent": true,
-                  "rewindToMessage": true
-                },
-                "terminal": true
-              },
-              "claudeSessionId": "<uuid:5>",
-              "flavor": "claude",
-              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
-              "happyHomeDir": "<tmp>/hapi",
-              "happyLibDir": "<lib>",
-              "happyToolsDir": "<tools>",
-              "homeDir": "<tmp>",
-              "host": "parity",
-              "hostPid": "<pid>",
-              "hostStartMarker": "<marker>",
-              "lifecycleState": "running",
-              "lifecycleStateSince": "<ts>",
-              "machineId": "parity-machine",
-              "os": "linux",
-              "path": "<tmp>/project",
-              "slashCommands": [
-                "compact"
-              ],
-              "startedBy": "runner",
-              "startedCliMtimeMs": "<build>",
-              "startedFromRunner": true,
-              "startingMode": "remote",
-              "tools": [
-                "Bash"
-              ],
-              "version": "<version>"
-            },
-            "sid": "<uuid:1>"
-          }
-        ]
-      },
       {
         "event": "update-metadata",
         "connection": 1,
