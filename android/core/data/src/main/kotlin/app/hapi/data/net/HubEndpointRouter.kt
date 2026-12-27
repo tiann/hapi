@@ -343,6 +343,7 @@ class HubEndpointRouter(
 class EndpointRewriteInterceptor(
     private val primaryHttpUrl: HttpUrl,
     private val router: HubEndpointRouter,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -362,7 +363,7 @@ class EndpointRewriteInterceptor(
             original
         }
 
-        val startedNanos = System.nanoTime()
+        val startedNanos = nanoTime()
         return try {
             val response = chain.proceed(requestToSend)
             if (activeBase != null) {
@@ -385,8 +386,10 @@ class EndpointRewriteInterceptor(
         if (io is InterruptedIOException && io !is SocketTimeoutException && io.message == "timeout") {
             return true
         }
+        // OkHttp starts the timeout before the interceptors run, so it can expire while
+        // this clock is still short of it.
         val timeoutNanos = call.timeout().timeoutNanos()
-        return timeoutNanos > 0L && (System.nanoTime() - startedNanos) >= timeoutNanos
+        return timeoutNanos > 0L && (nanoTime() - startedNanos) >= timeoutNanos / 10 * 9
     }
 
     private fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean =

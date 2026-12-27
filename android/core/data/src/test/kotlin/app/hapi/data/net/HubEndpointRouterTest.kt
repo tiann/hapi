@@ -9,6 +9,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -22,6 +23,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HubEndpointRouterTest {
@@ -251,63 +253,57 @@ class HubEndpointRouterTest {
     }
 
     @Test
-    fun `callTimeout expiration counts toward failover while early external cancellation does not`() {
-        val primary = MockWebServer()
-        val fallback = MockWebServer()
-        primary.start()
-        fallback.start()
-        try {
-            val primaryOrigin = primary.url("/").toString().removeSuffix("/")
-            val fallbackOrigin = fallback.url("/").toString().removeSuffix("/")
+    fun `a canceled call counts toward failover only once its timeout has nearly run out`() {
+        // OkHttp starts the timeout before the interceptors run, so it can expire
+        // while the interceptor has measured slightly less than the timeout.
+        val failedOverAfter = listOf(40L, 9_900L, 10_000L).associateWith { elapsedMs ->
+            var now = 0L
             val router = HubEndpointRouter(
-                primaryUrl = primaryOrigin,
-                fallbackUrls = listOf(fallbackOrigin),
+                primaryUrl = "https://hub.example.com",
+                fallbackUrls = listOf("https://backup.example.com"),
                 healthProbe = { false },
+                failureThreshold = 1,
             )
-            // 1. Early caller-initiated cancellation must NOT count as a network failure.
-            val longTimeoutClient = OkHttpClient.Builder()
+            val client = OkHttpClient.Builder()
                 .callTimeout(10, TimeUnit.SECONDS)
-                .addInterceptor(EndpointRewriteInterceptor(primary.url("/"), router))
+                .addInterceptor(EndpointRewriteInterceptor("https://hub.example.com/".toHttpUrl(), router) { now })
+                .addInterceptor { chain ->
+                    now += TimeUnit.MILLISECONDS.toNanos(elapsedMs)
+                    chain.call().cancel()
+                    throw IOException("Canceled")
+                }
                 .build()
-            repeat(3) {
-                primary.enqueue(MockResponse().setHeadersDelay(5, TimeUnit.SECONDS).setBody("late"))
-                val call = longTimeoutClient.newCall(Request.Builder().url(primary.url("/api/cancel")).build())
-                val cancelThread = Thread {
-                    Thread.sleep(40)
-                    call.cancel()
-                }
-                cancelThread.start()
-                var threw = false
-                try {
-                    call.execute().close()
-                } catch (_: IOException) {
-                    threw = true
-                }
-                cancelThread.join()
-                assertTrue(threw)
+            assertFailsWith<IOException> {
+                client.newCall(Request.Builder().url("https://hub.example.com/api").build()).execute()
             }
-            assertEquals(primaryOrigin, router.currentBaseUrl, "early user cancel must not trigger failover")
+            router.isOnFallback.also { router.close() }
+        }
+        assertEquals(mapOf(40L to false, 9_900L to true, 10_000L to true), failedOverAfter)
+    }
 
-            // 2. Real callTimeout expirations MUST count toward failover.
-            val shortTimeoutClient = OkHttpClient.Builder()
-                .callTimeout(150, TimeUnit.MILLISECONDS)
+    @Test
+    fun `a hung hub that runs into the real callTimeout counts toward failover`() {
+        val primary = MockWebServer()
+        primary.start()
+        try {
+            val router = HubEndpointRouter(
+                primaryUrl = primary.url("/").toString(),
+                fallbackUrls = listOf("http://backup.example.com"),
+                healthProbe = { false },
+                failureThreshold = 1,
+            )
+            val client = OkHttpClient.Builder()
+                .callTimeout(2, TimeUnit.SECONDS)
                 .addInterceptor(EndpointRewriteInterceptor(primary.url("/"), router))
                 .build()
-            repeat(3) {
-                primary.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBody("hung"))
-                var threw = false
-                try {
-                    shortTimeoutClient.newCall(Request.Builder().url(primary.url("/api/hung")).build()).execute().close()
-                } catch (_: IOException) {
-                    threw = true
-                }
-                assertTrue(threw)
+            primary.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            assertFailsWith<IOException> {
+                client.newCall(Request.Builder().url(primary.url("/api/hung")).build()).execute()
             }
-            assertEquals(fallbackOrigin, router.currentBaseUrl, "3 callTimeouts must rotate to fallback")
+            assertTrue(router.isOnFallback)
             router.close()
         } finally {
             runCatching { primary.shutdown() }
-            runCatching { fallback.shutdown() }
         }
     }
 
