@@ -2032,6 +2032,8 @@ export class SyncEngine {
         if (session?.active && session.metadata?.codexResumePending
             && session.metadata.codexResumePending.nativeSessionId === session.metadata.codexSessionId) {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
+            // Its wakes may have used up their retries while the start was unconfirmed.
+            this.retryDeferredJobWakes(session.id)
         }
         if (session?.metadata?.piResumeAttempt) {
             void this.writePiResumeAttempt(payload.sid, session.namespace, null)
@@ -2672,9 +2674,14 @@ export class SyncEngine {
      * by the time the last job ends.
      */
     private retryDeferredJobWakes(sessionId: string): void {
-        for (const job of this.store.sessionJobs.listPendingTerminalWakes(sessionId)) {
-            this.clearJobTerminalWakeRetry(sessionId, job.key)
-            this.maybeScheduleJobTerminalWake(sessionId, job.key)
+        // A temporary child of a Pi resume holds up the wakes of its original session.
+        const originals = this.sessionCache.getSessions()
+            .filter((session) => session.metadata?.piResumeAttempt?.childSessionId === sessionId)
+        for (const id of new Set([sessionId, ...originals.map((session) => session.id)])) {
+            for (const job of this.store.sessionJobs.listPendingTerminalWakes(id)) {
+                this.clearJobTerminalWakeRetry(id, job.key)
+                this.maybeScheduleJobTerminalWake(id, job.key)
+            }
         }
     }
 
