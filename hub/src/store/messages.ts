@@ -1356,6 +1356,20 @@ export function getMessagesAfterPosition(
     return rows.map(toStoredMessage)
 }
 
+/** Rows inserted after `afterSeq` that reached the hub in `(since, until]`, by the hub's clock whatever theirs says. */
+export function getMessagesReceivedBetween(
+    db: Database,
+    sessionId: string,
+    window: { afterSeq: number; since: number; until: number }
+): StoredMessage[] {
+    const rows = prepareCached(db, `
+        SELECT * FROM messages
+        WHERE session_id = ? AND seq > ? AND received_at > ? AND received_at <= ?
+        ORDER BY seq ASC
+    `).all(sessionId, window.afterSeq, window.since, window.until) as DbMessageRow[]
+    return rows.map(toStoredMessage)
+}
+
 export function getNewestMessagePosition(db: Database, sessionId: string): MessagePosition | null {
     const row = prepareCached(db, `
         SELECT COALESCE(invoked_at, created_at) AS position_at, seq
