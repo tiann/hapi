@@ -222,6 +222,10 @@ export class SharedCodexRoot {
         this.projection.seedFreshUsage();
     }
 
+    /** Matches what YOLO sets, so a stricter policy chosen in Codex itself still asks. */
+    private readonly autoApprove = (): boolean =>
+        this.settings.permissionMode === 'yolo' && this.settingsNative.approvalPolicy === 'on-request';
+
     async prepare(): Promise<void> {
         // Descendants share this bridge. The projection applies successful
         // root title calls so a child cannot rename the parent session.
@@ -230,7 +234,7 @@ export class SharedCodexRoot {
         await initializeSharedClient(this.client);
         this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id),
             this.bootstrap.sessionInfo.agentState?.completedRequests);
-        this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
+        this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor, this.autoApprove);
         this.client.setServerRequestHandler(request => { void this.receiveRequest(request); });
     }
     private async submitQuestionAnswer(threadId: string, text: string, clientUserMessageId: string): Promise<void> {
@@ -618,7 +622,7 @@ export class SharedCodexRoot {
                 try {
                     await initializeSharedClient(this.client);
                     if (this.stopping) return;
-                    this.permissions = new SharedCodexPermissions(this.session, this.client, `${this.host.generation}:${randomUUID()}`, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
+                    this.permissions = new SharedCodexPermissions(this.session, this.client, `${this.host.generation}:${randomUUID()}`, reply => this.asyncQuestions.answer(reply), this.userWaitFor, this.autoApprove);
                     this.client.setServerRequestHandler(request => { void this.receiveRequest(request); });
                     const settingsRevision = this.settingsRevision;
                     const response = record(await this.client.request('thread/resume', { threadId: this.threadId, excludeTurns: true }));

@@ -35,7 +35,8 @@ export class SharedCodexPermissions {
     }
     constructor(private readonly session: ApiSessionClient, private readonly client: CodexAppServerClient, private readonly generation: string,
         answerAsyncQuestion?: (reply: Reply) => Promise<boolean>,
-        private readonly onUserWait?: (threadId: string) => ((endedAt: number) => void) | undefined) {
+        private readonly onUserWait?: (threadId: string) => ((endedAt: number) => void) | undefined,
+        private readonly autoApprove?: () => boolean) {
         session.rpcHandlerManager.registerHandler(RPC_METHODS.Permission, async (raw: unknown) => {
             const reply = ReplySchema.parse(raw);
             if (await answerAsyncQuestion?.(reply)) {
@@ -70,6 +71,7 @@ export class SharedCodexPermissions {
         const key = `${this.generation}:${threadId}:${typeof request.id}:${request.id}`;
         if (this.closed || this.pending.has(key) || this.retired.has(key)) return;
         const handlers = new Map<string, (params: unknown) => unknown>();
+        let autoApproved = false;
         const ask = (tool: string, input: unknown): Promise<Reply> => new Promise((answer, cancel) => {
             const pending: Pending = { nativeId: request.id, threadId, turnId: string(record(request.params).turnId),
                 toolCallId: string(record(request.params).itemId) ?? key,
@@ -86,6 +88,7 @@ export class SharedCodexPermissions {
             client: { registerRequestHandler: (method, handler) => { handlers.set(method, handler); } },
             shared: true,
             permissionHandler: { handleToolCall: async (_id, name, input) => {
+                if (this.autoApprove?.()) { autoApproved = true; return { decision: 'approved' }; }
                 const reply = await ask(name, input);
                 return { decision: reply.approved ? (reply.decision === 'approved_for_session' ? 'approved_for_session' : 'approved') : reply.decision === 'denied' ? 'denied' : 'abort' };
             } },
@@ -107,7 +110,7 @@ export class SharedCodexPermissions {
             if (result === IGNORE_SHARED_REQUEST) return;
             if (this.closed || this.retired.has(key)) return;
             // No pending entry means a native client already resolved the displayed request.
-            if (this.pending.has(key) || request.method === 'mcpServer/elicitation/request' && record(request.params).serverName === 'hapi') {
+            if (autoApproved || this.pending.has(key) || request.method === 'mcpServer/elicitation/request' && record(request.params).serverName === 'hapi') {
                 // The adapter's decision envelope is HAPI-internal, not the
                 // native request_user_input response schema. An invalid first
                 // response would consume Codex's callback even if it cannot decode.
