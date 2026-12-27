@@ -333,7 +333,9 @@ const agy = defineFlavor({
     steering: {
         activeTurnState: 'steeringActive',
         supportsSession: isAgyAcpSession,
-        singleWorkerSteerDelivery: false,
+        // Only the CLI worker that wrote the steer ever sees agy's answer, so
+        // its death or replacement leaves the row without a confirmer.
+        singleWorkerSteerDelivery: true,
         explicitSteerToRuntime: false,
         followUpNeedsAutomaticSteer: false,
         steerConfirmedAtTurnEnd: true,
@@ -521,7 +523,9 @@ const cursor = defineFlavor({
     steering: {
         activeTurnState: 'steeringActive',
         supportsSession: isCursorAcpSession,
-        singleWorkerSteerDelivery: false,
+        // The ACP backend owns the in-flight prompt, but only the CLI worker
+        // that wrote the steer reports its outcome back to the hub.
+        singleWorkerSteerDelivery: true,
         explicitSteerToRuntime: false,
         followUpNeedsAutomaticSteer: false,
         steerConfirmedAtTurnEnd: false,
