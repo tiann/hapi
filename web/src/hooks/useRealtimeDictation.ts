@@ -203,17 +203,26 @@ export function useRealtimeDictation(config: {
                     microphone: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
                 })
                 elevenLabsRef.current = elevenLabs
+                // The service also commits long recordings by itself, so only a
+                // commit received after stop() ends the dictation.
+                let committedText = ''
+                let stopping = false
                 elevenLabs.on(RealtimeEvents.SESSION_STARTED, () => {
                     if (mountedRef.current && elevenLabsActiveRef.current) setStatus('connected')
                 })
                 elevenLabs.on(RealtimeEvents.PARTIAL_TRANSCRIPT, ({ text }) => {
-                    if (elevenLabsActiveRef.current && elevenLabsRef.current === elevenLabs) updatePartial(text)
+                    if (elevenLabsActiveRef.current && elevenLabsRef.current === elevenLabs) updatePartial(appendTranscript(committedText, text))
                 })
                 elevenLabs.on(RealtimeEvents.COMMITTED_TRANSCRIPT, ({ text }) => {
                     if (!elevenLabsActiveRef.current || elevenLabsRef.current !== elevenLabs) return
+                    committedText = appendTranscript(committedText, text)
+                    if (!stopping) {
+                        updatePartial(committedText)
+                        return
+                    }
                     elevenLabsFinalizedRef.current = true
                     elevenLabsActiveRef.current = false
-                    void finish(text)
+                    void finish(committedText)
                     resolveElevenLabsCommitRef.current?.()
                     resolveElevenLabsCommitRef.current = null
                 })
@@ -237,6 +246,7 @@ export function useRealtimeDictation(config: {
                 })
                 sessionRef.current = {
                     stop: async () => {
+                        stopping = true
                         if (mountedRef.current) setStatus('connecting')
                         const committed = new Promise<void>((resolve) => {
                             resolveElevenLabsCommitRef.current = resolve
