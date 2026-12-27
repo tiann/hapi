@@ -56,6 +56,18 @@ function createGateway() {
 }
 
 describe('RpcGateway RPC timeouts', () => {
+    it('proves no spawn only before dispatch, never from a lost acknowledgement', async () => {
+        const registry = new RpcRegistry()
+        const sockets = new Map()
+        const gateway = new RpcGateway({ of: () => ({ sockets }) } as never, registry)
+        const spawn = () => gateway.spawnSession('m', '/work', 'codex')
+        expect(await spawn()).toMatchObject({ type: 'error', childStarted: false })
+        registry.register({ id: 'socket' } as Socket, rpcKey('machine', 'm', 'm:spawn-happy-session'), () => true)
+        expect(await spawn()).toMatchObject({ type: 'error', childStarted: false })
+        sockets.set('socket', { timeout: () => ({ emitWithAck: async () => { throw new Error('ack lost') } }) })
+        expect(await spawn()).toEqual({ type: 'error', message: 'ack lost' })
+    })
+
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {
         const { gateway, timeouts } = createGateway()
         await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')

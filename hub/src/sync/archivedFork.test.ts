@@ -86,7 +86,7 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
-    it('retains an unconfirmed resume across Hub restart and reconciles only a proven stopped process', async () => {
+    it('never stops an unconfirmed Codex process on retry, even across Hub restart', async () => {
         const f = fixture()
         let restarted: SyncEngine | undefined
         try {
@@ -96,12 +96,15 @@ describe('archived Codex fork coordination', () => {
             restarted = new SyncEngine(f.store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
             expect((await restarted.forkConversation(f.source.id, 'ns')).type).toBe('error')
             const rpc = (restarted as unknown as { rpcGateway: RpcGateway }).rpcGateway
-            rpc.stopRunnerSession = async () => 'unknown'
-            expect((await restarted.resumeSession(f.source.id, 'ns')).type).toBe('error')
+            let stops = 0
+            rpc.stopRunnerSession = async () => { stops++; throw new Error('ack lost') }
+            expect(await restarted.resumeSession(f.source.id, 'ns')).toMatchObject({ type: 'error', rollbackSafe: false })
+            restarted.handleSessionAlive({ sid: f.source.id, time: Date.now(), mode: 'remote' })
+            expect((await restarted.reopenSession(f.source.id, 'ns')).type).toBe('error')
+            expect(stops).toBe(0)
             expect(restarted.getSession(f.source.id)?.metadata?.codexResumePending).toBeDefined()
-            rpc.stopRunnerSession = async () => 'already_gone'
-            rpc.spawnSession = async () => ({ type: 'error', message: 'confirmed refusal', childStarted: false })
-            await restarted.resumeSession(f.source.id, 'ns')
+            restarted.handleSessionReady({ sid: f.source.id, time: Date.now() })
+            expect((await restarted.reopenSession(f.source.id, 'ns')).type).toBe('success')
             expect(restarted.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
         } finally { restarted?.stop(); f.engine.stop() }
     })
