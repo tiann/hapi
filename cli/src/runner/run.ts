@@ -388,6 +388,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       bootId?: string;
       // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
       flavor?: string;
+      // The root named by this record was archived while its wrapper lived on,
+      // so a restart must not revive the record's spawn result for resumes.
+      released?: boolean;
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const persistedResumeProcesses = (() => {
@@ -409,6 +412,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
+            released: record?.released === true,
           }]];
         }));
       } catch (error) {
@@ -523,6 +527,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         pidToConfirmedSessionId.set(pid, sessionId);
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
+          // The wrapper serving this row again invalidates a prior release mark.
+          if (persisted.requestedSessionId === sessionId || persisted.confirmedSessionId === sessionId) {
+            delete persisted.released;
+          }
           persisted.confirmedSessionId = sessionId;
           persisted.flavor = sessionMetadata.flavor ?? persisted.flavor;
           persistResumeProcesses();
@@ -1204,6 +1212,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     spawnSession = createSpawnDeduplicator(spawnSessionOnce);
     for (const [pid, record] of persistedResumeProcesses) {
+      // Released while the wrapper lived on: no cached spawn result to recover.
+      if (record.released) continue;
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
       existingSessionIdByChildPid.set(pid, record.requestedSessionId);
       spawnSession.recoverChild(
@@ -1382,10 +1392,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       };
 
       // The wrapper lives on for sibling roots, so no process exit clears this
-      // row. Without this, a resume gets the old spawn result and starts nothing.
+      // row. Without this, a resume gets the old spawn result and starts nothing;
+      // the released flag keeps a restart from reviving the record's result.
       const releaseStoppedSharedRoot = (wrapperPid: number) => {
         spawnSession.onChildExited(sessionId);
         if (existingSessionIdByChildPid.get(wrapperPid) === sessionId) existingSessionIdByChildPid.delete(wrapperPid);
+        const persisted = persistedResumeProcesses.get(wrapperPid);
+        if (persisted && (persisted.requestedSessionId === sessionId || persisted.confirmedSessionId === sessionId)) {
+          persisted.released = true;
+          persistResumeProcesses();
+        }
       };
       const finishStoppedSharedRoot = async (wrapperPid: number) => {
         const result = await finishWithOrphanSweep('stopped');
