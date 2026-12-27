@@ -141,7 +141,8 @@ describe('permissions routes (tiann/hapi#1735)', () => {
     it.each([
         ['approve', '{"decision":"denied"'],
         ['approve', '{"answers":{"0":["Alpha"]}'],
-        ['deny', '{"decision":"abort"']
+        ['deny', '{"decision":"abort"'],
+        ['approve', ' \n']
     ])('rejects a malformed %s body instead of applying defaults: %s', async (action, body) => {
         let called = false
         const reply = async () => { called = true }

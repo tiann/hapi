@@ -75,7 +75,7 @@ export function requireMachine(
  */
 export async function readOptionalJsonBody(c: Context): Promise<{ value: unknown } | Response> {
     const raw = await c.req.text()
-    if (raw.trim().length === 0) {
+    if (raw === '') {
         return { value: {} }
     }
     try {
