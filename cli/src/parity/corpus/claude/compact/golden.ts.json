@@ -646,7 +646,7 @@
                 "event": "message"
               },
               {
-                "contains": "\"claudeSessionId\":",
+                "count": 2,
                 "event": "update-metadata",
                 "result": "success"
               },
@@ -753,87 +753,7 @@
             "sid": "<uuid:1>"
           }
         ]
-      }
-    ],
-    "1/update-state": [
-      {
-        "event": "update-state",
-        "connection": 1,
-        "ack": [
-          {
-            "agentState": {
-              "completedRequests": {},
-              "controlledByUser": false,
-              "requests": {},
-              "startingMode": "remote"
-            },
-            "result": "success",
-            "version": 4
-          }
-        ],
-        "ackRequested": true,
-        "args": [
-          {
-            "agentState": {
-              "completedRequests": {},
-              "controlledByUser": false,
-              "requests": {},
-              "startingMode": "remote"
-            },
-            "expectedVersion": 3,
-            "sid": "<uuid:1>"
-          }
-        ]
-      }
-    ],
-    "2/lifecycle": [
-      {
-        "event": "session-end",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          {
-            "reason": "terminated",
-            "sid": "<uuid:1>",
-            "time": "<ts>"
-          }
-        ]
-      }
-    ],
-    "2/others": [
-      {
-        "event": "ping",
-        "connection": 1,
-        "ack": [],
-        "ackRequested": true,
-        "args": [],
-        "flush": {
-          "archived": true,
-          "pendingWrites": 0,
-          "sessionEnded": true
-        }
-      }
-    ],
-    "2/step": [
-      {
-        "event": "step",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          {
-            "settledAlive": {
-              "effort": null,
-              "mode": "remote",
-              "model": null,
-              "permissionMode": "default",
-              "thinking": false
-            },
-            "signal": "SIGTERM"
-          }
-        ]
-      }
-    ],
-    "2/update-metadata": [
+      },
       {
         "event": "update-metadata",
         "connection": 1,
@@ -922,7 +842,87 @@
             "sid": "<uuid:1>"
           }
         ]
-      },
+      }
+    ],
+    "1/update-state": [
+      {
+        "event": "update-state",
+        "connection": 1,
+        "ack": [
+          {
+            "agentState": {
+              "completedRequests": {},
+              "controlledByUser": false,
+              "requests": {},
+              "startingMode": "remote"
+            },
+            "result": "success",
+            "version": 4
+          }
+        ],
+        "ackRequested": true,
+        "args": [
+          {
+            "agentState": {
+              "completedRequests": {},
+              "controlledByUser": false,
+              "requests": {},
+              "startingMode": "remote"
+            },
+            "expectedVersion": 3,
+            "sid": "<uuid:1>"
+          }
+        ]
+      }
+    ],
+    "2/lifecycle": [
+      {
+        "event": "session-end",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          {
+            "reason": "terminated",
+            "sid": "<uuid:1>",
+            "time": "<ts>"
+          }
+        ]
+      }
+    ],
+    "2/others": [
+      {
+        "event": "ping",
+        "connection": 1,
+        "ack": [],
+        "ackRequested": true,
+        "args": [],
+        "flush": {
+          "archived": true,
+          "pendingWrites": 0,
+          "sessionEnded": true
+        }
+      }
+    ],
+    "2/step": [
+      {
+        "event": "step",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          {
+            "settledAlive": {
+              "effort": null,
+              "mode": "remote",
+              "model": null,
+              "permissionMode": "default",
+              "thinking": false
+            },
+            "signal": "SIGTERM"
+          }
+        ]
+      }
+    ],
+    "2/update-metadata": [
       {
         "event": "update-metadata",
         "connection": 1,
