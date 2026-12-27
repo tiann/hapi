@@ -449,9 +449,7 @@ export async function runPi(opts: {
     let activeCompact: {
         rpcStarted: boolean;
         cancelled: boolean;
-        // Settles however the issued compact RPC settles, so a Stop can bound
-        // its wait on the compaction itself; assigned synchronously with
-        // rpcStarted, so it is set whenever rpcStarted reads true.
+        // Set together with rpcStarted; resolves when the compact RPC ends either way.
         rpcSettled?: Promise<void>;
     } | null = null;
     let activePromptLocalId: string | undefined;
@@ -1267,19 +1265,14 @@ export async function runPi(opts: {
         // Pi reports the cancellation through the compaction_end lifecycle
         // event. If the compact RPC has not been issued yet (still queued on
         // the mutation lock), cancel it in place instead so it never starts.
-        // Pi may acknowledge the abort while the compact RPC is still
-        // unanswered, so the reply itself stays bounded: it resolves only
-        // after both settle, within the same deadline counted from the Stop.
+        // Pi can acknowledge the abort while the compact RPC, which holds the
+        // mutation lock, is still unanswered, so Stop waits for both under one
+        // deadline.
         if (piSpecialCommandInFlight && activeCompact) {
             abortInFlight = true;
             const compact = activeCompact;
             const interrupted = compact.rpcStarted
                 ? (async (): Promise<{ success: true }> => {
-                    // Pi can acknowledge the abort while the compact RPC that
-                    // owns the runtime-mutation lease is still unanswered, so
-                    // the Stop reply waits for both under one deadline counted
-                    // from the Stop: the abort RPC times out through the
-                    // resolver, this timer bounds the compact settlement.
                     let settleTimer: ReturnType<typeof setTimeout> | null = null;
                     try {
                         await Promise.all([
