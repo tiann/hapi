@@ -3480,6 +3480,17 @@ export class SyncEngine {
         this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered)
     }
 
+    /**
+     * Telegram, voice and phone notifications send no option. They can approve or
+     * deny, but not choose between answers such as the plans Kimi offers.
+     */
+    private assertSingleAnswer(sessionId: string, requestId: string, kind: 'allow' | 'deny'): void {
+        const options = this.getSession(sessionId)?.agentState?.requests?.[requestId]?.options ?? []
+        if (options.filter((option) => option.kind === kind && option.scope === 'once').length > 1) {
+            throw new PermissionDecisionRejectedError('answer', 'This request has several answers. Open the session to choose one.')
+        }
+    }
+
     async approvePermission(
         sessionId: string,
         requestId: string,
@@ -3490,12 +3501,7 @@ export class SyncEngine {
         instanceId?: string,
         optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
-        // Telegram, voice and phone notifications send no option. They can approve,
-        // but they cannot choose between answers such as the plans Kimi offers.
-        const options = this.getSession(sessionId)?.agentState?.requests?.[requestId]?.options ?? []
-        if (!optionId && options.filter((option) => option.kind === 'allow' && option.scope === 'once').length > 1) {
-            throw new PermissionDecisionRejectedError('answer', 'This request has several answers. Open the session to choose one.')
-        }
+        if (!optionId) this.assertSingleAnswer(sessionId, requestId, 'allow')
         // Do not clear agentState.requests here on PermissionRequestNotFoundError.
         // A concurrent first answer may still be finalizing asynchronously; hub-side
         // cancel would race it into "canceled" and drop the real decision
@@ -3510,6 +3516,7 @@ export class SyncEngine {
         instanceId?: string,
         optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
+        if (!optionId && decision !== 'abort') this.assertSingleAnswer(sessionId, requestId, 'deny')
         return this.rpcGateway.denyPermission(sessionId, requestId, decision, instanceId, optionId)
     }
 
