@@ -213,6 +213,8 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
     // interrupts queue waiting, this controller interrupts compact HTTP work.
     private compactAbortController: AbortController | null = null;
     private roundSummaryAbortController: AbortController | null = null;
+    /** HAPI message per native input id steered into the current round. */
+    private readonly roundSteerLocalIds = new Map<string, string>();
     /** Distinguishes an active prompt from read-only post-prompt work for Stop semantics. */
     private roundSummaryPhase: RoundSummaryPhase = 'idle';
     /** Validated ID boundary returned by the previous post-prompt fetch; explicit history mutations clear it. */
@@ -1566,6 +1568,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                 const roundSummaryAbortController = new AbortController();
                 this.roundSummaryAbortController = roundSummaryAbortController;
                 this.roundSummaryPhase = 'snapshot';
+                this.roundSteerLocalIds.clear();
                 const roundApi = this.v2RestInfo
                     ? { baseUrl: this.v2RestInfo.baseUrl, api: { version: 'v2' as const, password: this.v2RestInfo.password } }
                     : this.baseUrl ? { baseUrl: this.baseUrl } : null;
@@ -1753,6 +1756,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
                                 promptText: messageText,
                                 snapshot: roundSnapshot,
                                 durationMs: promptDurationMs,
+                                steerLocalIds: this.roundSteerLocalIds,
                                 signal: roundSummaryAbortController.signal
                             }),
                             roundSummaryAbortController
@@ -2180,6 +2184,7 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             if (accepted) return true;
             if (abandoned || !session.queue.commitReservation(taken)) return false;
             accepted = true;
+            this.roundSteerLocalIds.set(opts.inputId, localId);
             session.client.emitMessagesConsumed([localId], { steered: true });
             this.messageBuffer.addMessage(taken.item.message, 'user');
             resolveDelivered();

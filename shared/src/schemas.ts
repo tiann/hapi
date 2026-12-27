@@ -236,6 +236,14 @@ export const MetadataSchema = z.object({
     translateInput: z.boolean().optional(),
     machineId: z.string().optional(),
     claudeSessionId: z.string().optional(),
+    // Fresh SessionStart persisted this id before Claude wrote a usable
+    // transcript. Hub reopen must start without a resume token until the
+    // first turn materializes the conversation.
+    claudeAwaitingTranscript: z.boolean().optional(),
+    // Unmaterialized Claude fork: hub reopen must recreate --resume <source>
+    // --fork-session until the child writes its first transcript.
+    claudePendingForkSourceId: z.string().optional(),
+    claudePendingForkResumeAt: z.string().optional(),
     // Earlier Claude session ids of this HAPI session (Claude rotates the id on
     // some resumes / local↔remote switches). Lets a resume by an older Claude
     // id find the same HAPI session instead of minting a duplicate.
@@ -460,6 +468,10 @@ export const MetadataSchema = z.object({
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
         nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
     }).optional(),
+    /** CLI binary/package mtime this process started from; compare with its runner's (tiann/hapi#2057). */
+    startedCliMtimeMs: z.number().optional(),
+    /** Replies this process itself is watching for (`replyVia: caller`); the watch dies with it. */
+    peerReplyWaits: z.number().optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
@@ -553,6 +565,15 @@ export const AgentStateSchema = z.object({
     // re-spawn in the same mode — notably 'pty', which has no agent terminal
     // otherwise (a reopened PTY session would silently fall back to 'remote').
     startingMode: z.enum(['local', 'remote', 'pty']).nullish(),
+    // Pi extension setStatus/setWidget output, keyed by extension key. Absent
+    // unless an extension has published something.
+    piExtensionUi: z.object({
+        status: z.record(z.string(), z.string()).nullish(),
+        widgets: z.record(z.string(), z.object({
+            lines: z.array(z.string()),
+            placement: z.enum(['aboveEditor', 'belowEditor'])
+        })).nullish()
+    }).nullish(),
     requests: z.record(z.string(), AgentStateRequestSchema).nullish(),
     completedRequests: z.record(z.string(), AgentStateCompletedRequestSchema).nullish()
 })
@@ -682,7 +703,7 @@ export const DecryptedMessageSchema = z.object({
     deliveryState: z.literal('indeterminate').optional(),
     // A live dispatch is still unconfirmed, but is not an invitation to resend.
     deliveryPending: z.literal(true).optional(),
-    // Live signal via messages-consumed (steered:true); not persisted by the hub.
+    // Live signal via messages-consumed (steered:true); not part of messages read from the hub.
     steered: z.boolean().optional()
 })
 
@@ -1203,3 +1224,21 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+/**
+ * One stretch of a turn split by steers, carried as `segments` on the turn's
+ * single stats record. A value the agent does not report is absent.
+ */
+export const RoundSegmentSchema = z.object({
+    /** The message that opened this segment; absent on the first one. */
+    steer_local_id: z.string().optional(),
+    duration_ms: z.number().nonnegative(),
+    /** Prompt tokens, cache included. */
+    input_tokens: z.number().int().nonnegative().optional(),
+    /** Generated tokens, reasoning included. */
+    output_tokens: z.number().int().nonnegative().optional(),
+    generation_ms: z.number().int().positive().optional(),
+    generation_output_tokens: z.number().int().positive().optional()
+})
+
+export type RoundSegment = z.infer<typeof RoundSegmentSchema>
