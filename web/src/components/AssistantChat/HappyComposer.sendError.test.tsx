@@ -42,7 +42,7 @@ const runtime = vi.hoisted(() => ({
     composerEnterBehavior: 'send' as 'send' | 'newline',
     pendingHydration: null as Promise<void> | null,
     dictationEnabled: false,
-    dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn() },
+    dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn(), stopAndInsert: vi.fn() },
 }))
 
 vi.mock('@assistant-ui/react', async () => {
@@ -161,8 +161,8 @@ vi.mock('@/components/AssistantChat/ComposerButtons', () => ({
         </div>
     ),
     // HappyComposer places UnifiedButton beside the card (omitPrimaryButton).
-    UnifiedButton: (props: { onSend: () => void; dictationCanDirectSend?: boolean; voiceLabel?: string }) => (
-        <button type="button" title={props.voiceLabel} data-direct-send={props.dictationCanDirectSend} onClick={() => props.onSend()}>send</button>
+    UnifiedButton: (props: { onSend: () => void; dictationSendReady?: boolean; voiceLabel?: string }) => (
+        <button type="button" title={props.voiceLabel} data-send-ready={props.dictationSendReady} onClick={() => props.onSend()}>send</button>
     ),
     DictationButton: () => null,
     isComposerPrimaryFillHeight: () => true,
@@ -887,9 +887,7 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
         runtime.snapshot = { composer: { text: '', attachments: [] }, thread: { isRunning: false, isDisabled: false } }
         runtime.setSnapshot = vi.fn()
         render(<I18nProvider><HappyComposer sessionId="voice-inactive" active={false} resolveSessionIdForVoice={resolveSessionIdForVoice} /></I18nProvider>)
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'false')
         await act(async () => { hydrate?.() })
-        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-direct-send', 'true')
         send()
         await waitFor(() => expect(runtime.dictation.stopAndSend).toHaveBeenCalledWith('voice-inactive', '', undefined, {
             resolveSessionId: resolveSessionIdForVoice,
@@ -901,5 +899,39 @@ it('refreshes voice Send after empty attachment hydration completes', async () =
         runtime.pendingHydration = null
         runtime.dictationEnabled = false
         runtime.setSnapshot = null
+    }
+})
+
+it.each([
+    ['disconnected', ['default']],
+    ['error', []],
+] as const)('submits a draft with attachments once dictation ends as %s', async (finalStatus, sent) => {
+    runtime.dictationEnabled = true
+    runtime.dictation.stopAndInsert.mockClear()
+    runtime.dictation.stopAndSend.mockClear()
+    try {
+        const controls = renderComposer('typed', null)
+        act(() => controls.current!.addAttachment())
+        expect(screen.getByRole('button', { name: 'send' })).toHaveAttribute('data-send-ready', 'true')
+        send()
+        expect(runtime.dictation.stopAndInsert).toHaveBeenCalledWith('composer-a')
+        expect(runtime.dictation.stopAndSend).not.toHaveBeenCalled()
+
+        runtime.dictation.status = 'connecting'
+        act(() => controls.current!.programmaticSetText('typed'))
+        expect(runtime.sentIntents).toEqual([])
+
+        runtime.dictation.status = finalStatus
+        act(() => controls.current!.programmaticSetText('typed spoken'))
+        await waitFor(() => expect(runtime.sentIntents).toEqual(sent))
+
+        // The request is one-shot: later edits must not send by themselves.
+        runtime.dictation.status = 'disconnected'
+        act(() => controls.current!.programmaticSetText('next draft'))
+        expect(runtime.sentIntents).toEqual(sent)
+    } finally {
+        cleanup()
+        runtime.dictation.status = 'connected'
+        runtime.dictationEnabled = false
     }
 })

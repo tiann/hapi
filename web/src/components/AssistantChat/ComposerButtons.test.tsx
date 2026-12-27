@@ -348,7 +348,6 @@ describe('UnifiedButton — active dictation send action', () => {
                 voiceStatus="connected"
                 voiceEnabled
                 dictationEnabled
-                dictationCanDirectSend
                 controlsDisabled={false}
                 onSend={onSend}
                 onVoiceToggle={onVoiceToggle}
@@ -372,7 +371,6 @@ describe('UnifiedButton — active dictation send action', () => {
                 voiceStatus="connected"
                 voiceEnabled
                 dictationEnabled
-                dictationCanDirectSend
                 fillHeight
                 controlsDisabled={false}
                 onSend={onSend}
@@ -391,25 +389,21 @@ describe('UnifiedButton — active dictation send action', () => {
         expect(onSend).toHaveBeenCalledOnce()
     })
 
-    it('hides the dictation Send button when direct send is not eligible', () => {
-        const onSend = vi.fn()
-        const onVoiceToggle = vi.fn()
+    it('keeps the dictation Send button visible but disabled while attachments upload', () => {
         renderInProviders(
             <UnifiedButton
-                canSend
+                canSend={false}
                 voiceStatus="connected"
                 voiceEnabled
                 dictationEnabled
-                dictationCanDirectSend={false}
+                dictationSendReady={false}
                 controlsDisabled={false}
-                onSend={onSend}
-                onVoiceToggle={onVoiceToggle}
+                onSend={() => {}}
+                onVoiceToggle={() => {}}
             />,
         )
 
-        // Attachments / pending schedule / scratchlist mode make handleSend
-        // fall back to dictation.toggle(); a "Send" label would be misleading.
-        expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+        expect((getButton('Send') as HTMLButtonElement).disabled).toBe(true)
         expect(getButton('Stop')).toBeDefined()
     })
 
@@ -422,7 +416,6 @@ describe('UnifiedButton — active dictation send action', () => {
                 voiceStatus="connected"
                 voiceEnabled
                 dictationEnabled
-                dictationCanDirectSend
                 controlsDisabled={false}
                 onSend={onSend}
                 onVoiceToggle={onVoiceToggle}
