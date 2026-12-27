@@ -72,7 +72,7 @@ export class GeneratedMediaCache {
             if (file.savedAt >= oldestAllowed && kept + file.size <= this.limits.maxTotalBytes) {
                 kept += file.size
             } else {
-                await rm(file.path, { force: true })
+                await rm(file.path, { force: true }).catch(() => { kept += file.size })
             }
         }
         this.totalBytes = kept
@@ -96,8 +96,14 @@ export class GeneratedMediaCache {
         ])
         await mkdir(this.dir, { recursive: true, mode: 0o700 })
         const partial = `${path}.${randomUUID()}`
-        await writeFile(partial, entry, { mode: 0o600 })
-        await rename(partial, path)
+        try {
+            await writeFile(partial, entry, { mode: 0o600 })
+            await rename(partial, path)
+        } catch (error) {
+            // On a full disk, a leftover partial file would keep the last free space.
+            await rm(partial, { force: true }).catch(() => {})
+            throw error
+        }
         this.totalBytes += entry.byteLength
         if (this.totalBytes > this.limits.maxTotalBytes) await this.prune()
     }

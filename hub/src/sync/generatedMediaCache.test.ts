@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, readdir, rm, utimes } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GeneratedImageResponse } from '@hapi/protocol/apiTypes'
@@ -34,6 +34,17 @@ describe('GeneratedMediaCache', () => {
         await Promise.all([cache.load('a', 'img', fetch), cache.load('a', 'img', fetch)])
         expect(fetches).toBe(1)
         expect(await cache.load('a', 'img', async () => media('later'))).toEqual(media('later'))
+    })
+
+    it('still returns the media, and leaves no partial file, when storing it fails', async () => {
+        const cache = new GeneratedMediaCache(dir)
+        await cache.load('a', 'img', async () => media('first'))
+        const [entry] = await readdir(dir)
+        // A directory in the entry's place makes the final rename fail.
+        await rm(join(dir, entry!))
+        await mkdir(join(dir, entry!, 'blocker'), { recursive: true })
+        expect(await cache.load('a', 'img', async () => media('second'))).toEqual(media('second'))
+        expect(await readdir(dir)).toEqual([entry!])
     })
 
     it('drops expired files, and the oldest ones over the size limit', async () => {

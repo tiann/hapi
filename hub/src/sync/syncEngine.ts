@@ -1933,7 +1933,7 @@ export class SyncEngine {
                 const sessionId = event.sessionId
                 // Best effort: a failed copy is fetched again when a client asks for the media.
                 this.mediaSaveTail = this.mediaSaveTail
-                    .then(() => this.readGeneratedImage(sessionId, mediaId))
+                    .then(async () => { await this.readGeneratedImage(sessionId, mediaId) })
                     .catch(() => {})
             }
 
