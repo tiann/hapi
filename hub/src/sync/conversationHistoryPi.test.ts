@@ -9,6 +9,32 @@ function createEngine() {
     return { store, engine }
 }
 
+describe('Grok conversation-history hub integration', () => {
+    it('keeps the source Grok command on a native fork', async () => {
+        const { engine } = createEngine()
+        try {
+            const source = engine.getOrCreateSession('grok-source', {
+                path: '/tmp/project',
+                host: 'localhost',
+                machineId: 'machine-1',
+                flavor: 'grok',
+                grokSessionId: 'grok-source-native',
+                grokCommand: 'agent',
+                capabilities: { conversationHistory: { forkCurrent: true } },
+            }, null, 'default')
+            engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote' })
+            ;(engine as any).rpcGateway.forkConversation = async () => ({ nativeSessionId: 'grok-fork-native' })
+            ;(engine as any).rpcGateway.spawnSession = async (...args: unknown[]) => ({ type: 'success', sessionId: args[12] })
+
+            const result = await engine.forkConversation(source.id, 'default')
+            if (result.type !== 'success') throw new Error(result.message)
+            expect(engine.getSession(result.sessionId)?.metadata?.grokCommand).toBe('agent')
+        } finally {
+            engine.stop()
+        }
+    })
+})
+
 describe('Pi conversation-history hub integration', () => {
     it('returns 409-style deterministic rewind rejection without marking history diverged', async () => {
         const { store, engine } = createEngine()

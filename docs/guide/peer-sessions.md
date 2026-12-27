@@ -51,6 +51,8 @@ From the shell: `hapi ping-peer <id> <message> --delivery-mode auto|queue|steer`
 
 When `auto` cannot confirm a steer after the hub accepted the message, it keeps that one accepted message instead of sending it again, and the result says why it did not steer. If a send is unconfirmed, inspect the target before retrying.
 
+A message that opens with `From: /sessions/<id>` must name the sending session by its full id. If it names another one, replies would go to the wrong place, so nothing is sent and the error gives the correct id. Outside a session the line is not checked.
+
 ### Inactive peers
 
 `ping_peer` refuses an inactive target and sends nothing, unless you pass `wake: true` (shell: `--wake`). Waking resumes the session, waits for it to come online (default 60 s; `--wait SECONDS` or `HAPI_WAIT_ACTIVE_SECS`), then queues the message. The shell command exits with code 5 when it refuses an inactive target.

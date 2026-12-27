@@ -33,6 +33,7 @@ export const MACHINE_CAPABILITIES = {
     AgentAvailability: RPC_METHODS.AgentAvailability,
     AgentQuotas: RPC_METHODS.AgentQuotas,
     CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,
+    ClaudeTranscriptStatus: RPC_METHODS.ClaudeTranscriptStatus,
     StopRunner: RPC_METHODS.StopRunner,
     UsageQuery: RPC_METHODS.UsageQuery,
     /** Read-only file/Git/search RPCs available on the long-lived runner. */
@@ -41,6 +42,8 @@ export const MACHINE_CAPABILITIES = {
     LocalSessionImport: 'local-session-import',
     /** Resolves a `latest:<family>` Codex launch model against its own catalog. */
     CodexModelFamilies: 'codex-model-families',
+    /** Sessions this runner starts report the build they run (`metadata.startedCliMtimeMs`). */
+    SessionBuildReport: 'session-build-report',
 } as const
 
 export type MachineCapability =
@@ -52,11 +55,13 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.AgentAvailability,
     MACHINE_CAPABILITIES.AgentQuotas,
     MACHINE_CAPABILITIES.CursorChatStoreStatus,
+    MACHINE_CAPABILITIES.ClaudeTranscriptStatus,
     MACHINE_CAPABILITIES.StopRunner,
     MACHINE_CAPABILITIES.UsageQuery,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,
     MACHINE_CAPABILITIES.LocalSessionImport,
     MACHINE_CAPABILITIES.CodexModelFamilies,
+    MACHINE_CAPABILITIES.SessionBuildReport,
 ]
 
 /**

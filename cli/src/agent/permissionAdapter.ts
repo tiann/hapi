@@ -218,7 +218,7 @@ export class PermissionAdapter {
             return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
         }
 
-        const optionId = pickOptionId(request, ['reject_once', 'reject_always']);
+        const optionId = pickOptionId(request, ['reject_once', 'reject_always'], { fallbackToFirst: false });
         return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
     }
 
