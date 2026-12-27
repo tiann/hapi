@@ -184,6 +184,85 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
     })
 
+    it('releases the newer wrapper when a root resumed after a release is archived again', async () => {
+        const record = (pid: number) => ({
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid, processStartMarker: 'generation', flavor: 'codex',
+        })
+        const runtime = (id: string, pid: number) => ({
+            id, pid, marker: 'generation', endpoint: 'unused',
+            command: 'codex', args: [], codexHome: home,
+            hub: configuration.apiUrl, authHash: 'test-auth',
+            sessions: {
+                root: { threadId: 'thread', namespace: 'test', active: false },
+                [`${id}-fork`]: { threadId: `${id}-fork`, namespace: 'test', active: true },
+            },
+        })
+        await startWith([{ ...record(4242), released: true }, record(5252)])
+        mocks.readRuntimes.mockResolvedValue([runtime('older', 4242), runtime('newer', 5252)])
+
+        await expect(stopSession('root')).resolves.toBe('stopped')
+        expect(mocks.kill).not.toHaveBeenCalled()
+        expect(persistedResumeRecords()).toEqual([
+            { ...record(4242), released: true },
+            { ...record(5252), released: true },
+        ])
+
+        // Every wrapper has let go of the root, so archiving again changes nothing.
+        await expect(stopSession('root')).resolves.toBe('stopped')
+        expect(mocks.kill).not.toHaveBeenCalled()
+
+        await startRunnerOnExistingState()
+        mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+            pid: 6262, stdout: new EventEmitter(), stderr: new EventEmitter()
+        }))
+        const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
+        reportSession('root', { hostPid: 6262, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
+        await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+    })
+
+    it('releases the newer wrapper on a second archive without a runner restart', async () => {
+        await startWith([])
+        const runtimes: unknown[] = []
+        mocks.readRuntimes.mockImplementation(async () => runtimes)
+        const report = (sessionId: string, pid: number, lifecycleState?: 'archived') => reportSession(sessionId, {
+            hostPid: pid, startedBy: 'runner', flavor: 'codex',
+            capabilities: { concurrentClients: true }, lifecycleState,
+        } as unknown as Parameters<typeof reportSession>[1])
+        const resumeForkAndArchive = async (pid: number) => {
+            mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+                pid, stdout: new EventEmitter(), stderr: new EventEmitter()
+            }))
+            const spawned = mocks.spawnHappyCLI.mock.calls.length
+            const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+            await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(spawned + 1))
+            report('root', pid)
+            await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+            report(`fork-${pid}`, pid)
+            runtimes.push({
+                id: `runtime-${pid}`, pid, marker: 'generation', endpoint: 'unused',
+                command: 'codex', args: [], codexHome: home,
+                hub: configuration.apiUrl, authHash: 'test-auth',
+                sessions: {
+                    root: { threadId: 'thread', namespace: 'test', active: false },
+                    [`fork-${pid}`]: { threadId: `fork-${pid}`, namespace: 'test', active: true },
+                },
+            })
+            report('root', pid, 'archived')
+            await expect(stopSession('root')).resolves.toBe('stopped')
+        }
+
+        await resumeForkAndArchive(4242)
+        await resumeForkAndArchive(5252)
+
+        expect(mocks.kill).not.toHaveBeenCalled()
+        expect(persistedResumeRecords()).toMatchObject([
+            { pid: 4242, released: true },
+            { pid: 5252, released: true },
+        ])
+    })
+
     it('keeps the mandatory Hub preparation for a recovered OpenCode process', async () => {
         await startWith([{
             requestedSessionId: 'opencode-session', confirmedSessionId: 'opencode-session',

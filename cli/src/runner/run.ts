@@ -1551,6 +1551,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       for (const [pid, session] of pidToTrackedSession.entries()) {
         if (session.happySessionId === sessionId ||
           session.requestedHappySessionId === sessionId) {
+          // Released by an earlier archive; a newer wrapper may serve this root.
+          if (persistedResumeProcesses.get(pid)?.released) continue;
 
           // Primary match, but live shared siblings still use this wrapper
           // (KillSession may already have cleared this id from sharedSessions).
@@ -1669,6 +1671,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       ]);
       for (const pid of fallbackPids) {
         const persisted = persistedResumeProcesses.get(pid);
+        // Released by an earlier archive; a newer wrapper may serve this root.
+        if (persisted?.released) continue;
         const requestedSessionId = pidToRequestedSessionId.get(pid) ?? persisted?.requestedSessionId;
         const confirmedSessionId = pidToConfirmedSessionId.get(pid) ?? persisted?.confirmedSessionId;
         if (requestedSessionId !== sessionId && confirmedSessionId !== sessionId) continue;
