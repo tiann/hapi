@@ -414,7 +414,6 @@ export class SharedCodexRoot {
             ...('serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
             ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
-        if (this.settings.permissionMode !== 'yolo') this.yoloChosenHere = false;
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
@@ -644,6 +643,9 @@ export class SharedCodexRoot {
     async applySettings(raw: unknown): Promise<{ applied: RuntimeSettings }> {
         const config = SettingsSchema.parse(raw);
         if (Object.keys(config).length === 0) return { applied: this.settings };
+        if (config.permissionMode) this.yoloChosenHere = config.permissionMode === 'yolo';
+        // Already full access: Codex would never confirm a change that changes nothing.
+        if (this.host.attached && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.autoApprove()) return { applied: this.settings };
         if (typeof config.modelReasoningEffort === 'string') config.modelReasoningEffort = parseReasoningEffortValue(config.modelReasoningEffort);
         if (config.modelReasoningEffort === null) {
             // Native public null means "leave effort alone", not reset. Resolve
@@ -671,11 +673,6 @@ export class SharedCodexRoot {
                 developer_instructions: null
             } } } : {})
         };
-        // Codex sends no notification when nothing changes.
-        if (settingsMatch(this.settingsNative, params)) {
-            if (config.permissionMode === 'yolo') this.yoloChosenHere = true;
-            return { applied: this.settings };
-        }
         let changed!: () => void;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const accepted = new Promise<void>((resolve, reject) => {
@@ -688,9 +685,7 @@ export class SharedCodexRoot {
             await this.client.request('thread/settings/update', params);
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
-            await accepted; this.alive();
-            if (config.permissionMode === 'yolo') this.yoloChosenHere = true;
-            return { applied: this.settings };
+            await accepted; this.alive(); return { applied: this.settings };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
     async initialSettings(options: SharedLaunchOptions): Promise<void> {
