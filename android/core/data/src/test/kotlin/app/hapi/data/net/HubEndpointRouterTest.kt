@@ -138,7 +138,7 @@ class HubEndpointRouterTest {
                 healthProbe = { false },
             )
             val client = OkHttpClient.Builder()
-                .addInterceptor(EndpointRewriteInterceptor(primary.url("/"), router))
+                .routeThrough(router, primary.url("/"))
                 .build()
 
             // Primary hits 3x 502 -> router fails over to fallback.
@@ -253,36 +253,30 @@ class HubEndpointRouterTest {
     }
 
     @Test
-    fun `a canceled call counts toward failover only once its timeout has nearly run out`() {
-        // OkHttp starts the timeout before the interceptors run, so it can expire
-        // while the interceptor has measured slightly less than the timeout.
-        val failedOverAfter = listOf(40L, 9_900L, 10_000L).associateWith { elapsedMs ->
-            var now = 0L
-            val router = HubEndpointRouter(
-                primaryUrl = "https://hub.example.com",
-                fallbackUrls = listOf("https://backup.example.com"),
-                healthProbe = { false },
-                failureThreshold = 1,
-            )
-            val client = OkHttpClient.Builder()
-                .callTimeout(10, TimeUnit.SECONDS)
-                .addInterceptor(EndpointRewriteInterceptor("https://hub.example.com/".toHttpUrl(), router) { now })
-                .addInterceptor { chain ->
-                    now += TimeUnit.MILLISECONDS.toNanos(elapsedMs)
-                    chain.call().cancel()
-                    throw IOException("Canceled")
-                }
-                .build()
-            assertFailsWith<IOException> {
-                client.newCall(Request.Builder().url("https://hub.example.com/api").build()).execute()
+    fun `a cancel by the caller does not count toward failover`() {
+        val router = HubEndpointRouter(
+            primaryUrl = "https://hub.example.com",
+            fallbackUrls = listOf("https://backup.example.com"),
+            healthProbe = { false },
+            failureThreshold = 1,
+        )
+        val client = OkHttpClient.Builder()
+            .callTimeout(10, TimeUnit.SECONDS)
+            .routeThrough(router, "https://hub.example.com/".toHttpUrl())
+            .addInterceptor { chain ->
+                chain.call().cancel()
+                throw IOException("Canceled")
             }
-            router.isOnFallback.also { router.close() }
+            .build()
+        assertFailsWith<IOException> {
+            client.newCall(Request.Builder().url("https://hub.example.com/api").build()).execute()
         }
-        assertEquals(mapOf(40L to false, 9_900L to true, 10_000L to true), failedOverAfter)
+        assertFalse(router.isOnFallback)
+        router.close()
     }
 
     @Test
-    fun `a hung hub that runs into the real callTimeout counts toward failover`() {
+    fun `each callTimeout of a hung hub counts once toward failover`() {
         val primary = MockWebServer()
         primary.start()
         try {
@@ -290,17 +284,25 @@ class HubEndpointRouterTest {
                 primaryUrl = primary.url("/").toString(),
                 fallbackUrls = listOf("http://backup.example.com"),
                 healthProbe = { false },
-                failureThreshold = 1,
+                failureThreshold = 2,
             )
             val client = OkHttpClient.Builder()
-                .callTimeout(2, TimeUnit.SECONDS)
-                .addInterceptor(EndpointRewriteInterceptor(primary.url("/"), router))
+                .callTimeout(400, TimeUnit.MILLISECONDS)
+                // The timeout runs from before the first interceptor.
+                .addInterceptor { chain ->
+                    Thread.sleep(200)
+                    chain.proceed(chain.request())
+                }
+                .routeThrough(router, primary.url("/"))
                 .build()
-            primary.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-            assertFailsWith<IOException> {
-                client.newCall(Request.Builder().url(primary.url("/api/hung")).build()).execute()
+            val failedOver = List(2) {
+                primary.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+                assertFailsWith<IOException> {
+                    client.newCall(Request.Builder().url(primary.url("/api/hung")).build()).execute()
+                }
+                router.isOnFallback
             }
-            assertTrue(router.isOnFallback)
+            assertEquals(listOf(false, true), failedOver)
             router.close()
         } finally {
             runCatching { primary.shutdown() }
