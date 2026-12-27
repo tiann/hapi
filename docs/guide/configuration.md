@@ -21,6 +21,7 @@ HAPI keeps its state in one directory, `~/.hapi` by default (override with
 ├── hapi.db              # SQLite database (hub)
 ├── jwt-secret.json      # Web/native JWT signing key (hub)
 ├── owner-id.json        # Hub owner id (hub)
+├── media-cache/         # Images and files shown in chats, kept 3 days, 512 MB at most (hub)
 ├── runner.state.json    # Runner process state
 └── logs/                # Log files
 ```

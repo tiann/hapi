@@ -1,5 +1,7 @@
+import { join } from 'node:path'
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store } from './store'
+import { GeneratedMediaCache } from './sync/generatedMediaCache'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
@@ -227,7 +229,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
-    syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
+    syncEngine = new SyncEngine(
+        store, socketServer.io, socketServer.rpcRegistry, sseManager,
+        new GeneratedMediaCache(join(config.dataDir, 'media-cache'))
+    )
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
     // #1717: hubs upgraded mid-flight would otherwise show no blocked chrome

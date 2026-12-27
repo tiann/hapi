@@ -48,6 +48,7 @@ import { forgetSessionSteerSentAt, rememberSteerSentAt } from './steerSentAt'
 
 import { isUserInputMessage } from '../store/sessionUserActivity'
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
+import { GeneratedMediaCache, getGeneratedMediaId } from './generatedMediaCache'
 import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
@@ -478,12 +479,15 @@ export class SyncEngine {
      * Heartbeats retry persisted desired state until reconcile succeeds.
      */
     private readonly pendingAutoBridgeReconcile = new Set<string>()
+    /** Media is copied from the CLIs one file at a time, so a burst cannot fill the hub's memory. */
+    private mediaSaveTail: Promise<unknown> = Promise.resolve()
 
     constructor(
         private readonly store: Store,
         private readonly io: Server,
         rpcRegistry: RpcRegistry,
         sseManager: SSEManager,
+        private readonly mediaCache: GeneratedMediaCache | null = null,
     ) {
         this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
         this.sessionCache = new SessionCache(store, this.eventPublisher, {
@@ -533,6 +537,7 @@ export class SyncEngine {
             this.titleSuggestionService
         )
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.mediaCache?.start()
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
@@ -550,6 +555,7 @@ export class SyncEngine {
     }
 
     stop(): void {
+        this.mediaCache?.stop()
         this.receiptService?.dispose()
         this.automaticTitleSuggestionService.stop()
         this.titleTurnCompletedIds.clear()
@@ -1922,6 +1928,15 @@ export class SyncEngine {
         this.eventPublisher.emit(event)
 
         if (event.type === 'message-received' && event.sessionId && 'message' in event && event.message) {
+            const mediaId = this.mediaCache && getGeneratedMediaId(event.message.content)
+            if (mediaId) {
+                const sessionId = event.sessionId
+                // Best effort: a failed copy is fetched again when a client asks for the media.
+                this.mediaSaveTail = this.mediaSaveTail
+                    .then(() => this.readGeneratedImage(sessionId, mediaId))
+                    .catch(() => {})
+            }
+
             if (extractMessageEventType(event) === 'ready') {
                 this.titleTurnCompletedIds.add(event.sessionId)
                 void this.automaticTitleSuggestionService.onTurnCompleted(event.sessionId)
@@ -8152,7 +8167,9 @@ export class SyncEngine {
     }
 
     async readGeneratedImage(sessionId: string, imageId: string): Promise<RpcGeneratedImageResponse> {
-        return await this.rpcGateway.readGeneratedImage(sessionId, imageId)
+        const fetch = () => this.rpcGateway.readGeneratedImage(sessionId, imageId)
+        const namespace = this.getSession(sessionId)?.namespace
+        return this.mediaCache && namespace ? await this.mediaCache.load(namespace, imageId, fetch) : await fetch()
     }
 
     async listDirectory(sessionId: string, path: string): Promise<RpcListDirectoryResponse> {
