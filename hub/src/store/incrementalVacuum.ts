@@ -1,0 +1,97 @@
+import { Database } from 'bun:sqlite'
+import {
+    closeSync, existsSync, fsyncSync, openSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync
+} from 'node:fs'
+import { dirname } from 'node:path'
+
+const AUTO_VACUUM_INCREMENTAL = 2
+
+function pragma(db: Database, name: string): unknown {
+    return Object.values(db.query(`PRAGMA ${name}`).get() as Record<string, unknown>)[0]
+}
+
+function fsyncPath(path: string, flags: string): void {
+    const fd = openSync(path, flags)
+    try {
+        fsyncSync(fd)
+    } finally {
+        closeSync(fd)
+    }
+}
+
+function removeCopy(copyPath: string): void {
+    rmSync(copyPath, { force: true })
+    rmSync(`${copyPath}-journal`, { force: true })
+}
+
+function formatMb(bytes: number): string {
+    return `${Math.round(bytes / 1048576)} MB`
+}
+
+/**
+ * Databases created before `auto_vacuum = INCREMENTAL` can never give free
+ * pages back to the disk, and SQLite can only switch the mode by rewriting the
+ * file. Do that once: copy into a new file, check it, rename it over the old
+ * one. A kill at any point leaves either the old or the new file complete, and
+ * any failure leaves the original in use.
+ *
+ * Only for the hub's own startup, before it opens its `Store`.
+ */
+export function convertToIncrementalVacuum(dbPath: string): void {
+    if (dbPath.startsWith('file:') || !existsSync(dbPath) || statSync(dbPath).size === 0) return
+    let db: Database | null = null
+    let copyPath: string | null = null
+    try {
+        const path = realpathSync(dbPath)
+        db = new Database(path, { readwrite: true })
+        if (pragma(db, 'auto_vacuum') === AUTO_VACUUM_INCREMENTAL) return
+
+        // Leaving WAL mode fails while any other process has the database open.
+        // It also checkpoints and removes -wal and -shm, so that neither can
+        // be applied to the new file. The exclusive lock then keeps others out.
+        pragma(db, 'journal_mode = DELETE')
+        db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT')
+
+        copyPath = `${path}.vacuum`
+        removeCopy(copyPath)
+        const pageSize = Number(pragma(db, 'page_size'))
+        const liveBytes = (Number(pragma(db, 'page_count')) - Number(pragma(db, 'freelist_count'))) * pageSize
+        const disk = statfsSync(dirname(path))
+        if (disk.bavail * disk.bsize < liveBytes * 1.1) {
+            console.warn(`[Store] Not enough free disk to make the database shrinkable (needs ${formatMb(liveBytes * 1.1)}); trying again at the next start.`)
+            return
+        }
+
+        const oldBytes = statSync(path).size
+        const startedAt = Date.now()
+        console.log(`[Store] Rewriting the database once so that deleted data frees disk space (${formatMb(liveBytes)}). This can take a few minutes...`)
+        writeFileSync(copyPath, '', { mode: 0o600 })
+        db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+        db.exec(`VACUUM INTO '${copyPath.replaceAll("'", "''")}'`)
+
+        const copy = new Database(copyPath, { readonly: true })
+        try {
+            const check = pragma(copy, 'quick_check(1)')
+            if (check !== 'ok') throw new Error(`Copy is damaged: ${check}`)
+            if (pragma(copy, 'auto_vacuum') !== AUTO_VACUUM_INCREMENTAL
+                || pragma(copy, 'user_version') !== pragma(db, 'user_version')) {
+                throw new Error('Copy does not match the original')
+            }
+        } finally {
+            copy.close(true)
+        }
+
+        fsyncPath(copyPath, 'r+')
+        // Windows cannot replace a file that is still open.
+        if (process.platform === 'win32') db.close(true)
+        renameSync(copyPath, path)
+        if (process.platform !== 'win32') fsyncPath(dirname(path), 'r')
+        console.log(`[Store] Database rewritten in ${Math.round((Date.now() - startedAt) / 1000)} s: ${formatMb(oldBytes)} -> ${formatMb(statSync(path).size)}`)
+    } catch (error) {
+        console.warn('[Store] Could not make the database shrinkable; continuing:', error)
+    } finally {
+        // Not a lazy close: a connection waiting for GC would keep its lock.
+        db?.close(true)
+        if (copyPath) removeCopy(copyPath)
+    }
+}

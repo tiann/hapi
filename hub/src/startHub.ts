@@ -1,5 +1,6 @@
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store } from './store'
+import { convertToIncrementalVacuum } from './store/incrementalVacuum'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
@@ -191,6 +192,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // drift surfaces on its own rather than only at the next settings visit.
     stopGithubCredentialRecheck = startGithubCredentialRecheckTimer(config.dataDir)
 
+    convertToIncrementalVacuum(config.dbPath)
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()

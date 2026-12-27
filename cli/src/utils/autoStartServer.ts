@@ -9,7 +9,11 @@
  */
 
 import chalk from 'chalk'
+import type { ChildProcess } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { createConnection } from 'node:net'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
@@ -66,19 +70,35 @@ async function checkServerHealth(url: string): Promise<boolean> {
 }
 
 /**
+ * True while the hub rewrites its database, which it does once and before it
+ * listens (hub/src/store/incrementalVacuum.ts). Giving up then would end the
+ * CLI, and the hub with it, so that a large database never gets finished.
+ */
+function isHubRewritingDatabase(): boolean {
+    const dbPath = process.env.DB_PATH?.replace(/^~/, homedir()) ?? join(configuration.happyHomeDir, 'hapi.db')
+    return existsSync(`${dbPath}.vacuum`)
+}
+
+/**
  * Wait for hub to become ready
  */
-async function waitForServerReady(
+export async function waitForServerReady(
     url: string,
+    hub: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
     maxWaitMs: number = SERVER_STARTUP_TIMEOUT_MS,
     pollIntervalMs: number = POLL_INTERVAL_MS
 ): Promise<boolean> {
     const startTime = Date.now()
+    let deadline = startTime + maxWaitMs
 
-    while (Date.now() - startTime < maxWaitMs) {
+    while (Date.now() < deadline) {
         if (await checkServerHealth(url)) {
             logger.debug(`[AUTO-START] Server ready after ${Date.now() - startTime}ms`)
             return true
+        }
+        const hubRunning = hub.exitCode === null && hub.signalCode === null
+        if (hubRunning && isHubRewritingDatabase()) {
+            deadline = Date.now() + maxWaitMs
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs))
     }
@@ -124,7 +144,7 @@ async function shouldAutoStartServer(): Promise<boolean> {
 /**
  * Start hub as a child process (will exit when CLI exits)
  */
-function startServerAsChild(): void {
+function startServerAsChild(): ChildProcess {
     const serverProcess = spawnHappyCLI(['hub'], {
         detached: false,
         stdio: 'ignore',
@@ -137,6 +157,7 @@ function startServerAsChild(): void {
     process.on('exit', () => {
         serverProcess.kill()
     })
+    return serverProcess
 }
 
 /**
@@ -157,13 +178,13 @@ export async function maybeAutoStartServer(options?: {
             console.log(chalk.gray('Starting HAPI hub in background...'))
         }
 
-        startServerAsChild()
+        const hub = startServerAsChild()
 
         if (options?.waitForReady === false) {
             return
         }
 
-        const isReady = await waitForServerReady(configuration.apiUrl)
+        const isReady = await waitForServerReady(configuration.apiUrl, hub)
 
         if (!isReady) {
             if (!options?.quiet) {

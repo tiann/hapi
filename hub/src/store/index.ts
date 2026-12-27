@@ -139,6 +139,8 @@ export class Store {
         }
 
         this.db = new Database(dbPath, { create: true, readwrite: true, strict: true })
+        // Only takes effect on a new database, and only before the first write.
+        this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
         this.db.exec('PRAGMA journal_mode = WAL')
         this.db.exec('PRAGMA synchronous = NORMAL')
         this.db.exec('PRAGMA foreign_keys = ON')
@@ -390,6 +392,22 @@ export class Store {
      */
     runInTransaction<T>(fn: () => T): T {
         return this.db.transaction(fn)()
+    }
+
+    freePageCount(): number {
+        return (this.db.query('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count
+    }
+
+    /** Moves up to `pages` free pages off the end of the file; false when there was nothing to do. */
+    releaseFreePages(pages: number): boolean {
+        const before = this.freePageCount()
+        this.db.exec(`PRAGMA incremental_vacuum(${pages})`)
+        return this.freePageCount() < before
+    }
+
+    /** The file only gets smaller when the WAL is written back to it. */
+    checkpoint(): void {
+        this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
     }
 
     close(): void {
