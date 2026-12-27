@@ -36,6 +36,14 @@ describe('getBuiltinSlashCommands', () => {
         expect(getBuiltinSlashCommands('kimi')).toEqual([])
     })
 
+    it('does not fall back to Claude commands for dsh', () => {
+        expect(getBuiltinSlashCommands('dsh')).toEqual([])
+    })
+
+    it('returns no builtins for an unknown agent id', () => {
+        expect(getBuiltinSlashCommands('not-an-agent')).toEqual([])
+    })
+
     it('includes debug only in Cursor permission modes', () => {
         expect(getPermissionModesForFlavor('cursor')).toContain('debug')
         expect(getPermissionModesForFlavor('claude')).not.toContain('debug')

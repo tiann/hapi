@@ -2005,4 +2005,56 @@ describe('SDKToLogConverter', () => {
             expect((logMessage as any).mode).toBe('plan')
         })
     })
+
+    describe('subagent tool_use_result', () => {
+        const finished = {
+            status: 'completed',
+            prompt: 'Reply with DONE',
+            agentId: 'a1',
+            content: [{ type: 'text', text: 'DONE' }],
+            totalDurationMs: 5600,
+            totalTokens: 41900,
+            totalToolUseCount: 1,
+            usage: { input_tokens: 100, output_tokens: 50 }
+        }
+
+        const userMessage = (toolUseResult: unknown, toolUseIds = ['toolu_1']) => ({
+            type: 'user',
+            message: {
+                role: 'user',
+                content: toolUseIds.map((id) => ({
+                    type: 'tool_result',
+                    tool_use_id: id,
+                    content: [{ type: 'text', text: 'DONE\nagentId: a1\n<usage>total_tokens: 41900</usage>' }]
+                }))
+            },
+            tool_use_result: toolUseResult
+        }) as SDKUserMessage
+
+        it('keeps the answer and totals of a finished subagent', () => {
+            const logMessage = converter.convert(userMessage(finished))
+
+            expect(logMessage).toMatchObject({ type: 'user' })
+            expect((logMessage as { toolUseResult?: unknown }).toolUseResult).toEqual({
+                agentId: 'a1',
+                content: [{ type: 'text', text: 'DONE' }],
+                totalDurationMs: 5600,
+                totalTokens: 41900,
+                totalToolUseCount: 1
+            })
+        })
+
+        it.each([
+            ['another tool', { stdout: 'files', stderr: '' }, ['toolu_1']],
+            ['a background launch', { isAsync: true, status: 'async_launched', agentId: 'a1', outputFile: '/tmp/x' }, ['toolu_1']],
+            ['a failed subagent', 'Error: subagent failed', ['toolu_1']],
+            ['a message with two results', finished, ['toolu_1', 'toolu_2']]
+        ])('leaves the message of %s unchanged', (_name, toolUseResult, toolUseIds) => {
+            const message = userMessage(toolUseResult, toolUseIds)
+            const logMessage = converter.convert(message)
+
+            expect(logMessage).not.toHaveProperty('toolUseResult')
+            expect(logMessage).toMatchObject({ message: message.message })
+        })
+    })
 })

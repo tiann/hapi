@@ -49,3 +49,63 @@ describe('Claude fork-at-message hub integration', () => {
         }
     })
 })
+
+describe('Claude --fork-session child binding', () => {
+    // The fork RPC answers with the source id and forkSession; the child binds
+    // its own id only after it starts, so the hub waits for a distinct id.
+    async function forkWithChildBinding(childClaudeSessionId: string | undefined) {
+        const { store, engine } = createEngine()
+        const source = engine.getOrCreateSession('claude-fork-session-source', {
+            path: '/tmp/project', host: 'localhost', machineId: 'machine-1', flavor: 'claude',
+            claudeSessionId: 'claude-source',
+            capabilities: { conversationHistory: { forkCurrent: true, forkAtMessage: true } },
+        }, null, 'default')
+        engine.handleSessionAlive({ sid: source.id, time: Date.now(), mode: 'remote' })
+        store.messages.addMessage(source.id, { role: 'user', content: 'hello' }, 'local-t1')
+        store.messages.addMessage(source.id, agentText('hi'))
+        store.messages.markMessagesInvoked(source.id, ['local-t1'], Date.now())
+
+        const rpc = (engine as any).rpcGateway
+        rpc.forkConversation = async () => ({ nativeSessionId: 'claude-source', forkSession: true })
+        let claudeSessionIdAtSpawn: unknown
+        rpc.spawnSession = async (...args: unknown[]) => {
+            const childId = args[12] as string
+            const child = store.sessions.getSession(childId)!
+            claudeSessionIdAtSpawn = (child.metadata as Record<string, unknown>).claudeSessionId
+            if (childClaudeSessionId !== undefined) {
+                store.sessions.updateSessionMetadata(
+                    childId,
+                    { ...(child.metadata as Record<string, unknown>), claudeSessionId: childClaudeSessionId },
+                    child.metadataVersion,
+                    'default'
+                )
+            }
+            return { type: 'success', sessionId: childId }
+        }
+        rpc.stopRunnerSession = async () => 'already_gone'
+        // Keep the real wait but shorten its timeout.
+        const wait = (engine as any).waitForDistinctNativeForkBound.bind(engine)
+        ;(engine as any).waitForDistinctNativeForkBound = (childId: string, sourceId: string, metadataKey: string) =>
+            wait(childId, sourceId, metadataKey, 300)
+
+        try {
+            const result = await engine.forkConversation(source.id, 'default')
+            const child = result.type === 'success' ? engine.getSession(result.sessionId) : undefined
+            return { result, claudeSessionIdAtSpawn, childClaudeSessionId: child?.metadata?.claudeSessionId }
+        } finally {
+            engine.stop()
+        }
+    }
+
+    it('succeeds once the child binds a native id distinct from the source', async () => {
+        const { result, claudeSessionIdAtSpawn, childClaudeSessionId } = await forkWithChildBinding('claude-forked')
+        expect(result.type).toBe('success')
+        expect(claudeSessionIdAtSpawn).toBeUndefined()
+        expect(childClaudeSessionId).toBe('claude-forked')
+    })
+
+    it('fails with the timeout error while the child keeps the source id', async () => {
+        const { result } = await forkWithChildBinding('claude-source')
+        expect(result).toEqual({ type: 'error', message: 'Claude fork did not materialize before timeout' })
+    })
+})
