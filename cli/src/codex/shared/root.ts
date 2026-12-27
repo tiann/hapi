@@ -645,7 +645,8 @@ export class SharedCodexRoot {
         if (Object.keys(config).length === 0) return { applied: this.settings };
         if (config.permissionMode) this.yoloChosenHere = config.permissionMode === 'yolo';
         // Already full access: Codex would never confirm a change that changes nothing.
-        if (this.host.attached && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.autoApprove()) return { applied: this.settings };
+        if (this.host.attached && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.autoApprove()
+            && this.settingsNative.approvalsReviewer !== 'auto_review') return { applied: this.settings };
         if (typeof config.modelReasoningEffort === 'string') config.modelReasoningEffort = parseReasoningEffortValue(config.modelReasoningEffort);
         if (config.modelReasoningEffort === null) {
             // Native public null means "leave effort alone", not reset. Resolve
