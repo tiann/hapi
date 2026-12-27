@@ -108,6 +108,11 @@ describe('parseSessionReceiptMessage', () => {
         expect(parse([{ type: 'replied', text: code }])?.replies).toEqual([{ text: code.slice(0, SESSION_RECEIPT_MAX_QUOTE_LENGTH), truncated: true }])
     })
 
+    it('leaves the words of the notice in a short reply that ends on them itself', () => {
+        const text = 'Log so far:\n… (truncated)'
+        expect(parse([{ type: 'replied', text }])?.replies).toEqual([{ text, truncated: false }])
+    })
+
     it('links to the worker when its name holds a link to another session', () => {
         const childName = 'Follow-up to "[other](/sessions/other-1)" today'
         const text = formatSessionReceiptMessage({ ...base, childName, outcomes: [{ type: 'replied', text: 'Done.' }] })

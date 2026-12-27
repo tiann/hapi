@@ -175,7 +175,8 @@ export function parseSessionReceiptMessage(text: string): ParsedSessionReceipt |
             const match = fence.exec(quoted)
             if (!match) return null
             const quote = match[2]!
-            const truncated = quote.endsWith(TRUNCATED_NOTE)
+            // A short reply can end on the same words by itself.
+            const truncated = quote.length === SESSION_RECEIPT_MAX_QUOTE_LENGTH + TRUNCATED_NOTE.length && quote.endsWith(TRUNCATED_NOTE)
             replies.push({ text: truncated ? quote.slice(0, -TRUNCATED_NOTE.length) : quote, truncated })
         }
     }
