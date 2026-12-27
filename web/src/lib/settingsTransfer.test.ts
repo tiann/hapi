@@ -60,11 +60,12 @@ const NOT_SETTINGS_KEYS = new Set([
 ])
 
 /**
- * A `hapi*` literal assigned to a `*KEY*`/`*PREFIX*`/`*STORAGE*` constant or passed
- * to a storage call. Class names and event names in the same files do not match.
+ * A `hapi*` literal assigned to a `*KEY*`/`*PREFIX*`/`*STORAGE*` constant, returned
+ * from a function, or passed to a storage call. Class names and event names in the
+ * same files do not match.
  */
 const STORAGE_KEY_LITERAL =
-    /(?:\b\w*(?:KEY|PREFIX|STORAGE)\w*\s*=\s*|Storage\.(?:get|set|remove)Item\(\s*)['"`](hapi[-._:][\w.:-]*)/g
+    /(?:\b\w*(?:KEY|PREFIX|STORAGE)\w*\s*=\s*|\breturn\s+|Storage\.(?:get|set|remove)Item\(\s*)['"`](hapi[-._:][\w.:-]*)/g
 
 function sourceFiles(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
