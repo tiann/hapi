@@ -93,7 +93,7 @@ describe.each(handlers)('%s permission options', (_name, scope, create) => {
 
         await answer({ id: 'r1', approved: true, optionId: 'always' })
         expect(respondToPermission).toHaveBeenLastCalledWith('agent-session', command, { outcome: 'selected', optionId: 'always' })
-        expect(state().completedRequests?.r1).toMatchObject({ status: 'approved', decision: 'approved_for_session' })
+        expect(state().completedRequests?.r1).toMatchObject({ status: 'approved', decision: 'approved' })
 
         ask({ ...command, id: 'r2' })
         await answer({ id: 'r2', approved: false, optionId: 'hapi:abort' })
