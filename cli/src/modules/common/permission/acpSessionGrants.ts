@@ -1,3 +1,5 @@
+import { lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { isObject } from '@hapi/protocol'
 import type { PermissionOption } from '@hapi/protocol/schemas'
 import type { PermissionRequest } from '@/agent/types'
@@ -11,6 +13,30 @@ function text(input: Record<string, unknown>, keys: string[]): string | undefine
     return keys.map((key) => input[key]).find((value): value is string => typeof value === 'string' && value !== '')
 }
 
+/** Where a file is, or would be created, with links resolved; null when that is unclear. */
+function realLocation(path: string): string | null {
+    try {
+        return realpathSync.native(path)
+    } catch {
+        try {
+            // It exists but cannot be resolved, such as a link to a missing file.
+            if (lstatSync(path, { throwIfNoEntry: false })) return null
+        } catch {
+            return null
+        }
+        const parent = dirname(path)
+        const realParent = parent === path ? null : realLocation(parent)
+        return realParent && join(realParent, basename(path))
+    }
+}
+
+function isInside(path: string, workingDirectory: string): boolean {
+    const directory = realLocation(workingDirectory)
+    // Not path.resolve: it would drop `link/..` before the link is followed.
+    const target = realLocation(isAbsolute(path) ? path : `${workingDirectory}${sep}${path}`)
+    return directory !== null && target !== null && validatePath(target, directory).valid
+}
+
 /** What a session approval of this request would cover; null when that cannot be told reliably. */
 function grantFor(request: PermissionRequest, workingDirectory: string): Grant | null {
     if (isAcpChoiceRequest(request) || !request.options.some((option) => option.kind === 'allow_once')) return null
@@ -19,14 +45,12 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
     if (request.kind === 'edit') {
         // agy writes its plans for review as files with this field.
         if (input.ArtifactMetadata || !request.paths?.length) return null
-        return request.paths.every((path) => validatePath(path, workingDirectory).valid)
+        return request.paths.every((path) => isInside(path, workingDirectory))
             ? { action: 'allow_edits', key: 'edit' }
             : null
     }
     if (request.kind === 'execute') {
         const command = text(input, ['command', 'CommandLine'])
-            // Cursor sends no input; its title is the whole command in backticks.
-            ?? (request.rawInput === undefined ? request.title?.match(/^`[\s\S]+`$/)?.[0] : undefined)
         if (!command) return null
         const cwd = text(input, ['cwd', 'workdir', 'Cwd'])
         // agy asks separately to run a command outside its sandbox.

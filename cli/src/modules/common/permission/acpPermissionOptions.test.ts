@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { PermissionAdapter } from '@/agent/permissionAdapter'
 import type { AgentBackend, PermissionRequest } from '@/agent/types'
@@ -191,11 +194,24 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
     })
 })
 
-it('matches a Cursor command by its title, the whole command in backticks', () => {
-    const sessionGrants = grants()
-    const shell = (title: string): PermissionRequest => ({ ...command, title, rawInput: undefined })
-    expect(sessionGrants.accept(shell('`npm test`'), 'hapi:allow_same_request')).toBe(true)
-    expect(sessionGrants.covers(shell('`npm test`'))).toBe(true)
-    expect(sessionGrants.covers(shell('`npm test && rm x`'))).toBe(false)
-    expect(sessionGrants.option(shell('Run a command'))).toBeNull()
+it('follows links before it decides that an edit is inside the working directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'hapi-session-grants-'))
+    try {
+        const repo = join(root, 'repo')
+        mkdirSync(repo)
+        mkdirSync(join(root, 'outside'))
+        symlinkSync(join(root, 'outside'), join(repo, 'link'))
+        symlinkSync(join(root, 'outside', 'missing.txt'), join(repo, 'dangling.txt'))
+        symlinkSync(repo, join(root, 'repo-link'))
+        const offers = (path: string) =>
+            new AcpSessionGrants(repo).option({ ...command, kind: 'edit', rawInput: undefined, paths: [path] }) !== null
+
+        expect(offers('new-folder/a.txt')).toBe(true)
+        expect(offers(join(root, 'repo-link', 'a.txt'))).toBe(true)
+        expect(offers('link/a.txt')).toBe(false)
+        expect(offers('link/../a.txt')).toBe(false)
+        expect(offers('dangling.txt')).toBe(false)
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
 })
