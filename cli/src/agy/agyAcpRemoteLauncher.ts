@@ -67,7 +67,7 @@ import {
 } from './agyReactiveWakeup';
 import type { AgyMode, PermissionMode } from './types';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
-import { probeAgySignIn } from '@/modules/common/agyModels';
+import { chooseAgyTokenStorage, probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './utils/systemPrompt';
@@ -1270,6 +1270,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async startBackendInner(resumeSessionId: string | null, signal: AbortSignal, freshRetry: boolean): Promise<void> {
+        if (this.shouldExit || signal.aborted) {
+            throw new Error('ACP start aborted');
+        }
+        await chooseAgyTokenStorage(signal).catch((error) => {
+            logger.debug('[agy-acp] Failed to choose the agy token storage', error);
+        });
         if (this.shouldExit || signal.aborted) {
             throw new Error('ACP start aborted');
         }
