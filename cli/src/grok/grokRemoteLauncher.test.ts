@@ -1009,7 +1009,7 @@ describe('grokRemoteLauncher steer', () => {
             await vi.waitFor(() => expect(releaseAck).toBeTypeOf('function'))
             session.queue.reset()
             releaseAck(true)
-            await expect(steering).resolves.toEqual({ steered: false, error: 'Steer cancelled' })
+            await expect(steering).resolves.toEqual({ steered: false, error: 'Steer state is indeterminate' })
             expect(session.client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1'])
             expect(interjectCalls()).toEqual([])
         } finally {
