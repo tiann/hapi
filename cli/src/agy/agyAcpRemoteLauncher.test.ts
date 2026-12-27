@@ -75,6 +75,7 @@ class FakeAgyBackend {
     readonly prompts: PromptContent[][] = [];
     readonly setModeCalls: string[] = [];
     readonly setModelCalls: string[] = [];
+    readonly wireEvents: string[] = [];
     readonly resumeCalls: string[] = [];
     readonly newSessionConfigs: Array<{ cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> }> = [];
     readonly resumeSessionConfigs: Array<{ sessionId: string; cwd: string; mcpServers: unknown[]; meta?: Record<string, unknown> }> = [];
@@ -87,6 +88,8 @@ class FakeAgyBackend {
     disconnected = false;
     supportsSystemPromptAppend = false;
     supportsImages = false;
+    drainStarted = false;
+    drainHook: (() => Promise<void> | void) | null = null;
 
     initializeGate: Promise<void> | null = null;
     async initialize(): Promise<void> {
@@ -149,6 +152,7 @@ class FakeAgyBackend {
     }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         if (this.setModeError) throw this.setModeError;
+        this.wireEvents.push(`mode:${modeId}`);
         this.setModeCalls.push(modeId);
         await this.setModeGate;
     }
@@ -184,9 +188,10 @@ class FakeAgyBackend {
         onUpdate: (message: AgentMessage) => void,
         options?: {
             shouldSend?: () => boolean
+            beforeHandlerSwap?: () => Promise<void>
             timing?: { onSent?: () => void; onAnswered?: () => void }
         }
-    ): Promise<void> {
+    ): Promise<boolean> {
         const timing = options?.timing;
         if (this.preSendDelayMs) await new Promise((resolve) => setTimeout(resolve, this.preSendDelayMs));
         if (this.disconnected) {
@@ -194,6 +199,13 @@ class FakeAgyBackend {
             Object.defineProperty(error, ACP_INDETERMINATE_SYMBOL, { value: true });
             throw error;
         }
+        this.wireEvents.push('prompt:drain-start');
+        this.drainStarted = true;
+        if (this.drainHook) await this.drainHook();
+        this.wireEvents.push('prompt:drain-end');
+        await options?.beforeHandlerSwap?.();
+        if (options?.shouldSend && !options.shouldSend()) return false;
+        this.wireEvents.push('session/prompt');
         this.prompts.push(content);
         this.promptInFlight = true;
         timing?.onSent?.();
@@ -214,6 +226,7 @@ class FakeAgyBackend {
             await new Promise((resolve) => setTimeout(resolve, this.postResponseDrainMs));
             this.draining = false;
         }
+        return true;
     }
     async cancelPrompt(sessionId: string): Promise<void> {
         this.cancelCalls.push(sessionId);
@@ -1169,6 +1182,119 @@ describe('AgyAcpRemoteLauncher', () => {
             [{ type: 'text', text: 'first' }],
             [{ type: 'text', text: 'second' }]
         ]);
+    });
+
+    it('switches Auto only after the prompt drain has finished', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        let sawAutoDuringDrain = false;
+        backend.drainHook = () => {
+            sawAutoDuringDrain = backend.setModeCalls.includes('auto');
+            backend.echo?.('late output from the previous turn');
+        };
+        queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
+
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+
+        expect(sawAutoDuringDrain).toBe(false);
+        expect(backend.wireEvents.slice(0, 4)).toEqual([
+            'prompt:drain-start',
+            'prompt:drain-end',
+            'mode:auto',
+            'session/prompt'
+        ]);
+        queue.close();
+        await run;
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+    });
+
+    it('does not send the prompt or switch Auto when Stop arrives during the prompt drain', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        let releaseDrain!: () => void;
+        backend.drainHook = () => new Promise<void>((resolve) => { releaseDrain = resolve; });
+        queue.push('stop-me', { permissionMode: 'auto' }, 'a');
+        const { run } = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.drainStarted).toBe(true));
+        expect(backend.setModeCalls).toEqual([]);
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+        releaseDrain();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+
+        expect(backend.prompts).toEqual([]);
+        expect(backend.setModeCalls).toEqual([]);
+        queue.close();
+        await run;
+    });
+
+    it('resets Auto when Stop arrives during the Auto switch', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        let releaseSwitch!: () => void;
+        backend.setModeGate = new Promise<void>((resolve) => { releaseSwitch = resolve; });
+        queue.push('stop-during-switch', { permissionMode: 'auto' }, 'a');
+        const { run } = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto']));
+        expect(backend.prompts).toEqual([]);
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+        releaseSwitch();
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+
+        expect(backend.prompts).toEqual([]);
+        queue.close();
+        await run;
+    });
+
+    it('resets Auto when Stop lands between the switch and the prompt', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        const switchMode = backend.setMode.bind(backend);
+        backend.setMode = async (sessionId: string, modeId: string): Promise<void> => {
+            await switchMode(sessionId, modeId);
+            if (modeId === 'auto') {
+                await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+            }
+        };
+        queue.push('stop-after-switch', { permissionMode: 'auto' }, 'a');
+        const { run } = launch(session, [backend]);
+
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'message', message: 'Turn aborted' }));
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['auto', 'default']));
+
+        expect(backend.prompts).toEqual([]);
+        queue.close();
+        await run;
+    });
+
+    it('reports a refused Auto switch and restores the message', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        const switchMode = backend.setMode.bind(backend);
+        backend.setMode = async (sessionId: string, modeId: string): Promise<void> => {
+            await switchMode(sessionId, modeId);
+            if (modeId === 'auto') throw new Error('switch refused');
+        };
+        queue.push('accept', { permissionMode: 'auto' }, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.prompts).toEqual([]);
+        expect(backend.setModeCalls).toEqual(['auto', 'default']);
+        expect(sessionEvents(session.client as never)).toContainEqual({
+            type: 'error',
+            message: 'Failed to switch Antigravity mode: switch refused'
+        });
+        expect(sessionEvents(session.client as never)).toContainEqual({ type: 'abort-restore', text: 'accept' });
     });
 
     it('resets Auto before idle when the Auto turn is stopped', async () => {

@@ -1796,16 +1796,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.reportTurnError(AGY_AUTO_NOT_OFFERED_MESSAGE);
             return false;
         }
-        // Sent every turn: agy can change its mode on its own (current_mode_update),
-        // which HAPI does not track.
+        // Sent for every non-Auto turn: agy can change its mode on its own
+        // (current_mode_update), which HAPI does not track.
         if (this.turn?.aborted) return false;
         const acpMode = agyAcpModeForPermission(mode.permissionMode);
-        this.autoModeArmed = acpMode === 'auto';
-        try {
-            await backend.setMode(acpSessionId, acpMode);
-        } catch (error) {
-            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
-            return false;
+        if (acpMode !== 'auto') {
+            try {
+                await backend.setMode(acpSessionId, acpMode);
+            } catch (error) {
+                this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+                return false;
+            }
         }
 
         const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
@@ -1820,6 +1821,18 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
         }
         return true;
+    }
+
+    /** Runs right before the prompt goes out, so work agy starts by itself until then does not get Auto. */
+    private async enableAutoMode(backend: AcpSdkBackend, acpSessionId: string): Promise<boolean> {
+        this.autoModeArmed = true;
+        try {
+            await backend.setMode(acpSessionId, 'auto');
+            return true;
+        } catch (error) {
+            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+            return false;
+        }
     }
 
     /**
@@ -2064,6 +2077,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             };
+            const autoTurn = mode.permissionMode === 'auto';
+            let autoReady = false;
+            const prepareForPrompt = async (): Promise<void> => {
+                if (live) await beginWindow();
+                if (autoTurn && !turn.aborted) autoReady = await this.enableAutoMode(backend, acpSessionId);
+            };
             const prompt: PromptContent[] = await buildAgyPromptContent(backend, message, mode.imageAttachments, {
                 sessionId: session.client.sessionId,
                 onNotice: (notice) => {
@@ -2085,8 +2104,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // A wakeup reattach has no user input of its own to tie a reply to.
             const stopStallWatch = internalWakeup ? () => {} : this.watchStalledTurn(turn, backend, acpSessionId);
             try {
-                await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
-                    ...(live ? { beforeHandlerSwap: beginWindow } : {}),
+                const promptSent = await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
+                    beforeHandlerSwap: prepareForPrompt,
+                    shouldSend: () => !autoTurn || (autoReady && !turn.aborted),
                     timing: {
                         onSent: () => {
                             turn.sentAt = Date.now();
@@ -2104,6 +2124,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         }
                     }
                 });
+                if (promptSent === false) {
+                    // Stopped, or agy refused Auto.
+                    restoreIfUserTurn();
+                    return;
+                }
                 // agy answers a cancel with a normal `cancelled` result; with no
                 // output yet, the prompt goes back to the composer.
                 if (turn.stopReason === 'cancelled' && !turn.sawActivity && turn.steersTaken === 0) {
