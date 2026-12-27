@@ -2384,8 +2384,11 @@ export function HappyThread(props: {
                 return
             }
 
-            if (props.targetHighlightKind === 'pending-request') {
-                let collapsed = target.closest<HTMLDetailsElement>('details')
+            // A match can sit in a closed disclosure inside the message, a pending request in one around it.
+            const revealed = targetRange?.startContainer.parentElement
+                ?? (props.targetHighlightKind === 'pending-request' ? target : null)
+            if (revealed) {
+                let collapsed = revealed.closest<HTMLDetailsElement>('details')
                 while (collapsed) {
                     collapsed.open = true
                     collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null

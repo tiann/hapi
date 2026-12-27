@@ -156,6 +156,8 @@ export type SessionSummaryMetadata = {
     nativeIdDedup?: NativeIdDedupIdentity
     codexImportedAt?: number | null
     lifecycleState?: string
+    /** A Codex start was never confirmed; the session needs an archive before it can resume. */
+    codexResumePending?: boolean
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
     externalRefs?: ExternalRef[]
     conversationHistory?: ConversationHistoryCapabilities
@@ -506,6 +508,7 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         nativeIdDedup: resolveNativeIdDedupIdentity(metadata) ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
+        codexResumePending: metadata.codexResumePending ? true : undefined,
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,
         hapiMcpUrl: metadata.hapiMcpUrl ?? undefined,

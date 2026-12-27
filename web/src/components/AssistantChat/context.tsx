@@ -159,6 +159,20 @@ export function HappyChatProvider(props: {
     )
 }
 
+/**
+ * Content written by another session: its file links and images belong to that
+ * session's workspace. While that is unknown they render as text.
+ */
+export function OtherSessionContentScope(props: { sessionId: string; workspacePath: string | null; children: ReactNode }) {
+    const chat = useContext(HappyChatContext)
+    const { sessionId, workspacePath } = props
+    const value = useMemo(
+        () => chat && workspacePath ? { ...chat, sessionId, metadata: { path: workspacePath, host: '' } } : null,
+        [chat, sessionId, workspacePath]
+    )
+    return <HappyChatContext.Provider value={value}>{props.children}</HappyChatContext.Provider>
+}
+
 export function useOptionalHappyChatContext(): HappyChatContextValue | null {
     return useContext(HappyChatContext)
 }
