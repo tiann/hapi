@@ -366,10 +366,11 @@ export function getOrCreateSession(
     const id = requestedId ?? randomUUID()
 
     if (requestedId) {
-        const existingById = getSession(db, requestedId)
+        // Unlike getSession, this also finds a deleted session that still occupies the id.
+        const existingById = prepareCached(db, 'SELECT * FROM sessions WHERE id = ?').get(requestedId) as DbSessionRow | undefined
         if (existingById) {
             if (existingById.namespace === namespace && existingById.tag === tag) {
-                return existingById
+                return toStoredSession(existingById)
             }
             throw new SessionIdentityConflictError('Session id is already bound to a different session')
         }
@@ -1350,16 +1351,24 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
  * containing ':', so moving a session here removes it for every client at once.
  */
 export const DELETED_NAMESPACE = ':deleted'
-const DELETE_BATCH_SIZE = 500
+/** 100 messages with full search rows take about 0.2 s to remove on a slow disk. */
+const DELETE_BATCH_SIZE = 100
 
 /**
  * Deletes the session as far as anyone can tell, in one small write. Its rows
  * are removed afterwards by `purgeDeletedSessionBatch`, also after a restart.
+ * The few rows that could still be acted on without looking up the session
+ * (scheduled prompts, job wakes, scratchlist edits) go right away.
  */
 export function markSessionDeleted(db: Database, id: string, namespace: string): boolean {
     return runInTransaction(db, () => {
         if (!canDeleteSession(db, id, namespace)) return false
         prepareCached(db, 'UPDATE sessions SET namespace = ? WHERE id = ?').run(DELETED_NAMESPACE, id)
+        prepareCached(db,
+            'DELETE FROM messages WHERE session_id = ? AND scheduled_at IS NOT NULL AND invoked_at IS NULL'
+        ).run(id)
+        prepareCached(db, 'DELETE FROM session_jobs WHERE session_id = ?').run(id)
+        prepareCached(db, 'DELETE FROM session_scratchlist WHERE session_id = ?').run(id)
         invalidateClaudeToolUseScans(db, id)
         invalidateMessageContentSearchInjectedTurnCache(db, [id])
         bumpSessionDeletionEpoch()

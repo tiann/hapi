@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { getFlavorForNativeIdField, getNativeIdDedupPolicy, getNativeIdentityBinding, getNativeSessionId, getNativeSessionIdField, isMachineScopedNativeIdField, isSameNativeIdDedupIdentity, mergeClaudeSessionIdHistory, mergeReadState, notifyBlockerKey, requestBlockerKey, resolveNativeIdDedupIdentity, resolveNativeIdForDedup, computePendingRequests, getNotifyBlockReason, type NativeIdDedupIdentity, type NativeSessionIdField } from '@hapi/protocol'
 import { SESSION_LIFECYCLE_IDLE, SESSION_LIFECYCLE_RUNNING } from '@hapi/protocol'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
@@ -2839,12 +2839,18 @@ export class SessionCache {
         })
 
         this.publisher.emit({ type: 'session-removed', sessionId, namespace: session.namespace })
+        try {
+            // A session that fits in one batch is gone when this returns.
+            this.store.sessions.purgeDeletedSessionBatch(sessionId)
+        } catch (error) {
+            console.error('[Hub] Failed to purge a deleted session; retrying', error)
+        }
         void this.purgeDeletedSessions()
     }
 
     /**
-     * Empties deleted sessions in small batches so a large one never blocks the
-     * event loop. A session that fits in one batch is gone when this returns.
+     * Empties deleted sessions in small batches, so that a large one does not
+     * block the event loop.
      */
     async purgeDeletedSessions(): Promise<void> {
         if (this.purgingDeletedSessions) return
@@ -2852,10 +2858,12 @@ export class SessionCache {
         try {
             let id = this.store.sessions.getDeletedSessionId()
             while (id) {
+                const startedAt = performance.now()
                 if (this.store.sessions.purgeDeletedSessionBatch(id)) {
                     id = this.store.sessions.getDeletedSessionId()
                 }
-                if (id) await yieldToEventLoop()
+                // Pause for as long as the batch took, so other work gets half the time.
+                if (id) await delay(performance.now() - startedAt)
             }
         } catch (error) {
             console.error('[Hub] Failed to purge deleted sessions; retrying at the next delete or start', error)
