@@ -16,6 +16,7 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
 import { useSyncingState } from '@/hooks/useSyncingState'
 import { pushNotificationsDisabled, usePushNotifications } from '@/hooks/usePushNotifications'
+import { usePageZoomGuard } from '@/hooks/usePageZoomGuard'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
 import { getAppSseResyncQueryKeys } from '@/lib/sseResync'
@@ -177,41 +178,7 @@ function AppInner() {
     // Track visual viewport height for mobile keyboard avoidance (see useViewportHeight.ts)
     useViewportHeight()
 
-    useEffect(() => {
-        const preventDefault = (event: Event) => {
-            event.preventDefault()
-        }
-
-        const onWheel = (event: WheelEvent) => {
-            if (event.ctrlKey) {
-                event.preventDefault()
-            }
-        }
-
-        const onKeyDown = (event: KeyboardEvent) => {
-            const modifier = event.ctrlKey || event.metaKey
-            if (!modifier) return
-            if (event.key === '+' || event.key === '-' || event.key === '=' || event.key === '0') {
-                event.preventDefault()
-            }
-        }
-
-        document.addEventListener('gesturestart', preventDefault as EventListener, { passive: false })
-        document.addEventListener('gesturechange', preventDefault as EventListener, { passive: false })
-        document.addEventListener('gestureend', preventDefault as EventListener, { passive: false })
-
-        window.addEventListener('wheel', onWheel, { passive: false })
-        window.addEventListener('keydown', onKeyDown)
-
-        return () => {
-            document.removeEventListener('gesturestart', preventDefault as EventListener)
-            document.removeEventListener('gesturechange', preventDefault as EventListener)
-            document.removeEventListener('gestureend', preventDefault as EventListener)
-
-            window.removeEventListener('wheel', onWheel)
-            window.removeEventListener('keydown', onKeyDown)
-        }
-    }, [])
+    usePageZoomGuard()
 
     useEffect(() => {
         const tg = getTelegramWebApp()

@@ -300,7 +300,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="pinned-unread"]')).toBeTruthy()
     })
 
-    it('reopens Pinned when a search starts after a date range collapsed it (#1996)', () => {
+    it.each([false, true])('handles Pinned when starting and clearing search within a date range (new match=%s)', (newMatch) => {
         vi.useFakeTimers()
         try {
             vi.setSystemTime(new Date(2026, 5, 15))
@@ -310,6 +310,12 @@ describe('SessionList blocked chrome (#1717)', () => {
                     globalPinned: true,
                     updatedAt: new Date(2026, 5, 10).getTime(),
                     metadata: { path: '/home/ubuntu', name: 'Pinned date session', flavor: 'claude' }
+                }),
+                makeSession({
+                    id: 'second-pin',
+                    globalPinned: true,
+                    updatedAt: new Date(2026, 5, newMatch ? 12 : 25).getTime(),
+                    metadata: { path: '/home/ubuntu', name: 'Another task', flavor: 'unknown' }
                 })
             ])
 
@@ -333,6 +339,13 @@ describe('SessionList blocked chrome (#1717)', () => {
             fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Pinned date session' } })
             expect(header().getAttribute('aria-expanded')).toBe('true')
             expect(document.querySelector('[data-session-id="pinned-date"]')).toBeTruthy()
+
+            fireEvent.click(header())
+            fireEvent.transitionEnd(header().nextElementSibling!)
+            expect(header()).toHaveAttribute('aria-expanded', 'false')
+            fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: '' } })
+            expect(header()).toHaveAttribute('aria-expanded', String(newMatch))
+            if (newMatch) expect(document.querySelector('[data-session-id="second-pin"]')).toBeTruthy()
         } finally {
             vi.useRealTimers()
         }

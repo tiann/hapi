@@ -1,3 +1,4 @@
+import type { AgentFlavor } from './flavors'
 import type { SlashCommand } from './apiTypes'
 
 export const BUILTIN_SLASH_COMMANDS = {
@@ -74,6 +75,9 @@ export const BUILTIN_SLASH_COMMANDS = {
         { name: 'permission', description: 'Alias for /permissions', source: 'builtin' },
         { name: 'usage', description: 'Show session usage metrics', source: 'builtin' },
     ],
+    // Neither HAPI nor dsh handles slash commands here: a listed one would reach
+    // the model as plain text.
+    dsh: [],
     kimi: [],
     // Antigravity (`agy acp`) advertises its full command + skill catalog over
     // ACP `available_commands_update`; keep its core built-ins here as the
@@ -100,12 +104,12 @@ export const BUILTIN_SLASH_COMMANDS = {
         { name: 'session', description: 'Show Pi session stats (tokens, cost, context usage)', source: 'builtin' },
         { name: 'model', description: 'Show or switch the Pi model, e.g. /model gpt-5.2', source: 'builtin' },
     ],
-} as const satisfies Record<string, readonly SlashCommand[]>
+} as const satisfies Record<AgentFlavor, readonly SlashCommand[]>
 
+// metadata.flavor is a free-form string, so an unknown agent can reach this.
 export function getBuiltinSlashCommands(agent: string): SlashCommand[] {
-    const commands = BUILTIN_SLASH_COMMANDS[agent as keyof typeof BUILTIN_SLASH_COMMANDS]
-        ?? BUILTIN_SLASH_COMMANDS.claude
-    return commands.map((command) => ({ ...command }))
+    const commands = BUILTIN_SLASH_COMMANDS[agent as AgentFlavor]
+    return commands?.map((command) => ({ ...command })) ?? []
 }
 
 export function mergeSlashCommands(commands: readonly SlashCommand[]): SlashCommand[] {

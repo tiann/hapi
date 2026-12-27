@@ -295,6 +295,9 @@ export default {
   'session.time.minutesAgo': '{n} мин назад',
   'session.time.hoursAgo': '{n} ч назад',
   'session.time.daysAgo': '{n} дн назад',
+  'session.time.weeksAgo': '{n} нед назад',
+  'session.time.monthsAgo': '{n} мес назад',
+  'session.time.almostOneYearAgo': 'почти 1 год назад',
   'session.time.compact.minutes': '{n} мин',
   'session.time.compact.hours': '{n} ч',
   'session.time.compact.days': '{n} дн',
@@ -981,6 +984,7 @@ export default {
   // Страница настроек
   'common.back': 'Назад',
   'settings.title': 'Настройки',
+  'settings.ownerOnly': 'Эту страницу может просматривать только владелец хаба.',
   'settings.hub.description': 'Выберите категорию, чтобы настроить HAPI под свой рабочий процесс.',
   'settings.hub.voice.summary': 'Голос, язык и поведение',
   'settings.general.title': 'Общие',

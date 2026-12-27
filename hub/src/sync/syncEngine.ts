@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -681,6 +681,13 @@ export class SyncEngine {
         // delivery superseded on the way past. The footer's own timestamp is
         // the runner's clock and is never measured against this.
         this.sessionCache.clearSessionLastNotify(sessionId, deliveredAt)
+    }
+
+    /** The CLI confirmed that the agent received a prompt. */
+    handlePromptDelivered(sessionId: string, deliveredAt: number, steered: boolean): void {
+        this.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt)
+        // A steered prompt joins the running turn instead of starting one.
+        if (!steered) this.sessionCache.noteTurnPromptDelivered(sessionId, deliveredAt)
     }
 
     /** @throws {BlockedAckMissingKeyError} see `SessionCache.setSessionBlockedAck`. */
@@ -2004,7 +2011,7 @@ export class SyncEngine {
 
     handleSessionReady(payload: { sid: string; time: number }): void {
         const session = this.sessionCache.getSession(payload.sid)
-        if (session?.metadata?.flavor === 'opencode' && session.metadata.opencodeForkPending) {
+        if (getForkChild(session?.metadata?.flavor)?.binding === 'opencode-checkpoint' && session?.metadata?.opencodeForkPending) {
             if (session.metadata.conversationHistoryDiverged
                 || session.metadata.opencodeHistoryCheckpoint?.sessionId !== session.metadata.opencodeSessionId
                 || session.metadata.opencodeHistoryCheckpoint?.localMessageIds?.length !== 0
@@ -3241,7 +3248,8 @@ export class SyncEngine {
         // reply yet. Marking it queued would start a thinking turn that nothing
         // ends, and (#1717) clear the blocked footer for a blocker the operator
         // has not actually answered — cancelling the schedule would leave it
-        // erased. The matured-scheduled path marks it queued when it really is.
+        // erased. Its turn starts when the CLI confirms delivery
+        // (`noteTurnPromptDelivered`).
         const futureScheduled = typeof payload.scheduledAt === 'number'
             && payload.scheduledAt > Date.now()
         if (!futureScheduled) {
@@ -3480,19 +3488,21 @@ export class SyncEngine {
     }
 
     /**
-     * Claude `--fork-session` materializes only after the child process starts.
-     * Poll until the child metadata has a native id distinct from the source.
+     * A `--fork-session` fork (Claude) materializes only after the child
+     * process starts. Poll until the child metadata has a native id distinct
+     * from the source.
      */
-    private async waitForClaudeForkBound(
+    private async waitForDistinctNativeForkBound(
         childId: string,
         sourceNativeSessionId: string,
+        metadataKey: NativeSessionIdField,
         timeoutMs: number = 60_000
     ): Promise<boolean> {
         const startedAt = Date.now()
         while (Date.now() - startedAt < timeoutMs) {
             this.sessionCache.refreshSession(childId)
             const child = this.sessionCache.getSession(childId)
-            const boundId = child?.metadata?.claudeSessionId
+            const boundId = child?.metadata?.[metadataKey]
             if (
                 typeof boundId === 'string'
                 && boundId.length > 0
@@ -3988,7 +3998,7 @@ export class SyncEngine {
         if (metadata?.codexRuntime?.kind === 'attached') {
             throw new Error('Fork external threads in the owning desktop, then use hapi attach')
         }
-        if (metadata?.flavor !== 'codex' || !metadata.codexSessionId || !metadata.machineId || !metadata.path) {
+        if (getArchivedFork(metadata?.flavor) !== 'codex-runner' || !metadata?.codexSessionId || !metadata.machineId || !metadata.path) {
             throw new Error('Inactive fork requires a Codex session with native history and a machine binding')
         }
         if (metadata.conversationHistoryDiverged) throw new Error('Conversation history is diverged; refuse further fork/rewind')
@@ -4045,10 +4055,10 @@ export class SyncEngine {
                 if (!boundaryRow || boundaryRow.invokedAt == null) {
                     return 'The boundary message is no longer part of the invoked history'
                 }
-                // A live non-Codex message fork must still be idle at confirm
-                // (Codex message forks legitimately run); without this the
+                // A live message fork must still be idle at confirm unless the
+                // flavor forks completed turns while running; without this the
                 // busy rejection surfaces as an uncoded dead end.
-                if (source.thinking && this.resolveFlavor(source) !== 'codex') {
+                if (source.thinking && getForkWhileRunning(this.resolveFlavor(source)) !== 'codex-shared-turns') {
                     return 'The source session started running since the preview'
                 }
                 break
@@ -4157,17 +4167,19 @@ export class SyncEngine {
             return this.buildForkPreviewResponse(sessionId, source, flavor, intent === 'message' ? 'message' : 'current', messageLocalId)
         }
 
-        // The hub resolves the mode from the live session; a running Codex
-        // with a verified completed turn previews through that turn.
+        // The hub resolves the mode from the live session; a running source
+        // that forks completed turns while running and has a verified
+        // completed turn previews through that turn.
+        const forksCompletedTurnsWhileRunning = getForkWhileRunning(flavor) === 'codex-shared-turns'
         let mode: 'current' | 'message' | 'latestCompleted' = intent === 'message' ? 'message' : 'current'
-        if (intent === 'current' && flavor === 'codex' && source.thinking
+        if (intent === 'current' && forksCompletedTurnsWhileRunning && source.thinking
             && history?.forkLatestCompleted === true) {
             mode = 'latestCompleted'
         }
 
         try {
             this.assertConversationHistoryIdle(source,
-                (Boolean(messageLocalId) || mode === 'latestCompleted') && flavor === 'codex')
+                (Boolean(messageLocalId) || mode === 'latestCompleted') && forksCompletedTurnsWhileRunning)
         } catch (error) {
             return guardError(error)
         }
@@ -4206,7 +4218,7 @@ export class SyncEngine {
         // rows. Every other flavor is hub-decided and answered from rows.
         let nativeCut: { nativeTurnId?: string; cutBeforeLocalId?: string } = {}
         let rows = this.store.messages.getAllMessages(sessionId)
-        if (mode !== 'rewind' && source.active && flavor === 'codex'
+        if (mode !== 'rewind' && source.active && getForkPreviewCut(flavor) === 'runner'
             && source.metadata?.capabilities?.conversationHistory?.forkPreview === true) {
             // The native cut and the hub transcript must describe the same
             // history: fingerprint the transcript before the boundary RPC and
@@ -4276,13 +4288,14 @@ export class SyncEngine {
                 return { type: 'error', message: moved, code: 'boundary_moved' }
             }
         }
-        if (latestCompleted && (messageLocalId || !source.active || this.resolveFlavor(source) !== 'codex'
+        const forksCompletedTurnsWhileRunning = getForkWhileRunning(this.resolveFlavor(source)) === 'codex-shared-turns'
+        if (latestCompleted && (messageLocalId || !source.active || !forksCompletedTurnsWhileRunning
             || source.metadata?.capabilities?.conversationHistory?.forkLatestCompleted !== true)) {
             return { type: 'error', message: 'No verified completed turn is available for this session' }
         }
         if (!source.active) return this.forkArchivedCodexSession(source, namespace, messageLocalId)
         try {
-            this.assertConversationHistoryIdle(source, (Boolean(messageLocalId) || latestCompleted) && this.resolveFlavor(source) === 'codex')
+            this.assertConversationHistoryIdle(source, (Boolean(messageLocalId) || latestCompleted) && forksCompletedTurnsWhileRunning)
         } catch (error) {
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
@@ -4358,7 +4371,8 @@ export class SyncEngine {
         source = refreshedSource
 
         const flavor = this.resolveFlavor(source)
-        if (flavor === 'opencode'
+        const forkChild = getForkChild(flavor)
+        if (forkChild?.binding === 'opencode-checkpoint'
             && (rpcResult.opencodeHistoryCheckpoint?.sessionId !== rpcResult.nativeSessionId
                 || rpcResult.opencodeHistoryCheckpoint.localMessageIds?.length !== 0
                 || rpcResult.opencodeHistoryCheckpoint.localPublicationPending)) {
@@ -4405,25 +4419,23 @@ export class SyncEngine {
             )
         }
         const nativeIdField = getNativeSessionIdField(flavor)
-        if (flavor === 'codex') {
+        if (forkChild?.binding === 'rpc-native-id') {
             childMetadata[nativeIdField] = rpcResult.nativeSessionId
-        } else if (flavor === 'opencode') {
+        } else if (forkChild?.binding === 'opencode-checkpoint') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true
-        } else if (flavor === 'grok') {
-            childMetadata[nativeIdField] = rpcResult.nativeSessionId
-        } else if (flavor === 'pi') {
-            childMetadata[nativeIdField] = rpcResult.nativeSessionId
-        } else if (flavor === 'claude') {
-            // Child will bind the forked Claude id after --fork-session starts.
+        } else if (forkChild?.binding === 'claude-fork-session') {
+            // The child binds its own forked id after --fork-session starts.
             childMetadata[nativeIdField] = rpcResult.forkSession ? undefined : rpcResult.nativeSessionId
         }
 
-        // A Pi native fork already carries the branch's authoritative model and
-        // thinking state. Do not replay the source wrapper's current overrides
-        // onto the child; the resumed child will report its own get_state.
-        const forkModel = flavor === 'pi' ? undefined : source.model ?? undefined
-        const forkEffort = flavor === 'pi' ? undefined : source.effort ?? undefined
+        // A native fork that already carries the branch's authoritative model
+        // and thinking state (Pi) must not get the source wrapper's current
+        // overrides replayed; the resumed child reports its own state.
+        const keepsNativeSettings = forkChild?.nativeSettings === 'model-and-effort'
+        const forkModel = keepsNativeSettings ? undefined : source.model ?? undefined
+        const forkEffort = keepsNativeSettings ? undefined : source.effort ?? undefined
+        const forkReasoningEffort = keepsNativeSettings ? undefined : source.modelReasoningEffort ?? undefined
 
         let childCreated = false
         let spawnAttempted = false
@@ -4435,7 +4447,7 @@ export class SyncEngine {
                 namespace,
                 forkModel,
                 forkEffort,
-                source.modelReasoningEffort ?? undefined,
+                forkReasoningEffort,
                 childId
             )
             childCreated = true
@@ -4469,7 +4481,7 @@ export class SyncEngine {
                 directory,
                 flavor,
                 forkModel,
-                source.modelReasoningEffort ?? undefined,
+                forkReasoningEffort,
                 undefined,
                 'simple',
                 undefined,
@@ -4493,48 +4505,34 @@ export class SyncEngine {
             // when startup left the child without an explicit title or summary.
             this.restoreForkSummaryMetadata(childId, namespace, forkSummary)
 
-            // Claude fork is spawn+flag, not an RPC-time snapshot. Keep the
-            // source history lock (caller holds historyActionsInFlight) until
-            // the child binds a distinct native id — otherwise the source can
-            // advance before --fork-session materializes.
-            if (flavor === 'claude' && rpcResult.forkSession === true) {
-                const bound = await this.waitForClaudeForkBound(childId, rpcResult.nativeSessionId)
+            const readiness = forkChild?.readiness
+            // A --fork-session fork is spawn+flag, not an RPC-time snapshot.
+            // Keep the source history lock (caller holds
+            // historyActionsInFlight) until the child binds a distinct native
+            // id; otherwise the source can advance before the fork
+            // materializes.
+            if (readiness?.await === 'claude-distinct-native-id' && rpcResult.forkSession === true) {
+                const bound = await this.waitForDistinctNativeForkBound(childId, rpcResult.nativeSessionId, nativeIdField)
                 if (!bound) {
-                    throw new Error('Claude fork did not materialize before timeout')
+                    throw new Error(`${getFlavorLabel(flavor)} fork did not materialize before timeout`)
                 }
             }
 
-            // Grok forks at RPC time, but spawn may still fall back to a blank
-            // session if load fails. Do not report success until the child is
-            // bound to the exact forked native id.
-            if (flavor === 'grok') {
+            // A fork made at RPC time can still fall back to a blank session
+            // if the child fails to load it. Do not report success until the
+            // child is bound to the exact forked native id. A child that seeds
+            // its id from the resume id before it loads (OpenCode) also waits
+            // for its validated session-ready event.
+            if (readiness?.await === 'exact-native-id') {
                 const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, nativeIdField, false
+                    childId, rpcResult.nativeSessionId, nativeIdField, readiness.sessionReady
                 )
                 if (!bound) {
-                    throw new Error('Grok fork could not load the forked native session')
+                    throw new Error(`${getFlavorLabel(flavor)} fork could not load the forked native session`)
                 }
             }
 
-            if (flavor === 'pi') {
-                const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, nativeIdField, true
-                )
-                if (!bound) {
-                    throw new Error('Pi fork could not load the exact native session before ready')
-                }
-            }
-
-            if (flavor === 'opencode') {
-                // The CLI seeds opencodeSessionId from the resume id before ACP
-                // initialize, so only the validated session-ready fence proves
-                // the forked native session actually loaded.
-                const bound = await this.waitForExactNativeForkBound(
-                    childId, rpcResult.nativeSessionId, nativeIdField, true
-                )
-                if (!bound) {
-                    throw new Error('OpenCode fork could not load the forked native session')
-                }
+            if (forkChild?.binding === 'opencode-checkpoint') {
                 this.completeOpencodeForkValidation(childId, namespace)
             }
 

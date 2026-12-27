@@ -7,9 +7,11 @@ type FakeChild = {
     stdout: { on: (event: string, cb: (chunk: string) => void) => void };
     on: (event: string, cb: (arg?: unknown) => void) => void;
     kill: () => void;
+    killCount?: number;
 };
 
 let fakeSpawnImpl: ((command: string, args: string[]) => FakeChild) | null = null;
+let lastFakeChild: FakeChild | null = null;
 
 vi.mock('node:child_process', async (importOriginal) => ({
     ...(await importOriginal<typeof import('node:child_process')>()),
@@ -38,8 +40,12 @@ function makeFakeChild(stdoutText: string, opts?: { error?: Error; noClose?: boo
             list.push(cb);
             handlers.set(event, list);
         },
-        kill: () => {}
+        kill: () => {
+            child.killCount = (child.killCount ?? 0) + 1;
+        },
+        killCount: 0
     };
+    lastFakeChild = child;
     queueMicrotask(() => {
         for (const cb of stdoutHandlers.get('data') ?? []) cb(stdoutText);
         if (opts?.error) {
@@ -76,6 +82,7 @@ describe('detectOpencodeFlavorVersion', () => {
     beforeEach(() => {
         spawnCalls.length = 0;
         fakeSpawnImpl = null;
+        lastFakeChild = null;
     });
 
     it('detects v2 from "opencode v2.0.29" stdout', async () => {
@@ -114,6 +121,76 @@ describe('detectOpencodeFlavorVersion', () => {
             Object.defineProperty(process, 'platform', { value: originalPlatform });
         }
         expect(spawnCalls[spawnCalls.length - 1]?.options).toMatchObject({ shell: true, windowsHide: true });
+    });
+
+    it('resolves the version already received when the probe hits the limit', async () => {
+        vi.useFakeTimers();
+        try {
+            fakeSpawnImpl = () => makeFakeChild('opencode 2.6.7\n', { noClose: true });
+            const detection = detectOpencodeFlavorVersion('myopencode');
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expect(detection).resolves.toBe('v2');
+            expect(lastFakeChild?.killCount).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('resolves a v1 partial answer the same way when the probe hits the limit', async () => {
+        vi.useFakeTimers();
+        try {
+            fakeSpawnImpl = () => makeFakeChild('1.19.0\n', { noClose: true });
+            const detection = detectOpencodeFlavorVersion('opencode');
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expect(detection).resolves.toBe('v1');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('rejects with command, limit and retry advice when the limit is reached without a version', async () => {
+        vi.useFakeTimers();
+        try {
+            fakeSpawnImpl = () => makeFakeChild('', { noClose: true });
+            const detection = detectOpencodeFlavorVersion('myopencode');
+            // Handlers attach before the timer fires so the rejection is
+            // never momentarily unhandled.
+            const assertions = Promise.all([
+                expect(detection).rejects.toThrow(/myopencode --version/),
+                expect(detection).rejects.toThrow(/30 seconds/),
+                expect(detection).rejects.toThrow(/less busy/)
+            ]);
+            await vi.advanceTimersByTimeAsync(30_000);
+            await assertions;
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('clears the probe timer when the process closes so the limit never fires afterwards', async () => {
+        vi.useFakeTimers();
+        try {
+            configureSpawn('opencode v2.0.29\n');
+            const detection = detectOpencodeFlavorVersion('opencode');
+            await expect(detection).resolves.toBe('v2');
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(lastFakeChild?.killCount ?? 0).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('clears the probe timer when the spawn errors so the limit never fires afterwards', async () => {
+        vi.useFakeTimers();
+        try {
+            configureSpawn('', { error: new Error('spawn failed') });
+            const detection = detectOpencodeFlavorVersion('opencode');
+            await expect(detection).resolves.toBe('v1');
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(lastFakeChild?.killCount ?? 0).toBe(0);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 

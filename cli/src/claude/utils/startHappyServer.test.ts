@@ -278,7 +278,7 @@ describe('startHappyServer skill_lookup', () => {
                 arguments: { sessionIdPrefix: 'peer-id', message: 'hello', ...(deliveryMode ? { deliveryMode } : {}) }
             }) as ToolResult
             expect(result.isError).toBe(false)
-            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', deliveryMode, wake: false })
+            expect(ping).toHaveBeenCalledWith({ sessionIdPrefix: 'peer-id', message: 'hello', callerSessionId: 'parent-id', deliveryMode, wake: false })
             expect(result.content?.[0]?.text).toBe(delivery === 'accepted'
                 ? 'Accepted for peer-id (Peer) localId=ping-peer-test — delivery shows in the recipient chat when its runtime consumes it'
                 : `${delivery} to peer-id (Peer) localId=ping-peer-test`)
@@ -327,7 +327,7 @@ describe('startHappyServer skill_lookup', () => {
             }) as ToolResult
             expect(result.isError).toBe(false)
             expect(ping).toHaveBeenCalledWith({
-                sessionIdPrefix: 'peer-id', message: 'take over the build', deliveryMode: undefined, wake: true
+                sessionIdPrefix: 'peer-id', message: 'take over the build', callerSessionId: 'parent-id', deliveryMode: undefined, wake: true
             })
             expect(result.content?.[0]?.text).toContain('(resumed)')
         } finally {
@@ -1684,5 +1684,77 @@ describe('startHappyServer display_links', () => {
 
         expect(result.isError).toBe(true)
         expect(sendAgentMessage).not.toHaveBeenCalled()
+    })
+})
+
+describe('startHappyServer default tool budget', () => {
+    let client: Client | null
+    let stopServer: (() => void) | null
+
+    afterEach(async () => {
+        await client?.close()
+        stopServer?.()
+        client = null
+        stopServer = null
+    })
+
+    /**
+     * An MCP tool's schema and description are resident in every turn whether
+     * used or not — unlike a skill, which costs nothing until retrieved. This
+     * test pins the default (no `enabledTools` restriction, no GitHub PR linked,
+     * fresh session) advertised set so a future addition — ours or anyone's —
+     * bumps this deliberately, with a reviewable diff, instead of silently
+     * growing what every caller pays for on every turn.
+     *
+     * Measured via the real MCP `listTools()` response, not a source-text
+     * regex: multi-line description strings (most of these are multi-line)
+     * don't survive a naive single-line pattern, which previously undercounted
+     * this same total by roughly 10x.
+     */
+    it('does not silently grow the default advertised tool set or its description budget', async () => {
+        const sessionClient = {
+            sessionId: 'tool-budget-session',
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        delete process.env.HAPI_DISABLE_PEER_TOOLS
+        // Earlier describe blocks in this file flip the module-level
+        // fetchGithubPrAwarenessEnabled mock to true and don't all reset it —
+        // pin it explicitly rather than depend on suite execution order.
+        mockFetchGithubPrAwarenessEnabled.mockResolvedValue(false)
+        // awarenessPollMs: 0 — no background poll race. With awareness false,
+        // link_pr stays hidden, matching a fresh session with no linked
+        // GitHub PR yet.
+        const server = await startHappyServer(sessionClient, { awarenessPollMs: 0 })
+        stopServer = server.stop
+        client = new Client({ name: 'hapi-tool-budget-test', version: '1.0.0' }, { capabilities: {} })
+        await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+
+        const tools = await client.listTools()
+        const names = tools.tools.map((tool) => tool.name).sort()
+        expect(names).toEqual([
+            'change_title',
+            'display_image',
+            'display_media',
+            'display_video',
+            'inspect_peer',
+            'list_peers',
+            'ping_peer',
+            'search_peers',
+            'session_job',
+            'session_waiting',
+            'spawn_peer'
+        ])
+
+        const totalDescriptionChars = tools.tools.reduce(
+            (sum, tool) => sum + (tool.description?.length ?? 0),
+            0
+        )
+        // Measured 7924 at time of writing. Budget, not a floor: a materially
+        // longer description or a genuine new default tool should raise this
+        // number deliberately — bump the constant in the same commit, with a
+        // comment saying why — rather than let it drift unnoticed.
+        expect(totalDescriptionChars).toBeLessThanOrEqual(8200)
     })
 })

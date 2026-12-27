@@ -185,6 +185,18 @@ describe('ImagePreview gallery navigation', () => {
         expect(screen.getByRole('dialog', { name: 'First image' })).toBeInTheDocument()
     })
 
+    it('leaves modified zoom keys to the browser', () => {
+        renderGallery()
+        fireEvent.click(screen.getByRole('button', { name: /first image/i }))
+        const reset = within(screen.getByRole('dialog')).getByTitle('Reset zoom')
+
+        fireEvent.keyDown(window, { key: '+' })
+        expect(reset).toHaveTextContent('125%')
+        fireEvent.keyDown(window, { key: '+', ctrlKey: true })
+        fireEvent.keyDown(window, { key: '0', metaKey: true })
+        expect(reset).toHaveTextContent('125%')
+    })
+
     it('keeps named galleries separate from ungrouped previews', () => {
         render(
             <>
