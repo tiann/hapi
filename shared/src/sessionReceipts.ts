@@ -118,7 +118,8 @@ export function formatSessionReceiptMessage(options: {
     childName: string
     outcomes: ReadonlyArray<SessionReceiptOutcome & { saidAt?: readonly number[] }>
 }): string {
-    const link = `"[${options.childName}](/sessions/${options.childSessionId})"`
+    // On one line: a rename accepts line breaks, which would break the link.
+    const link = `"[${options.childName.trim().replace(/\s+/g, ' ')}](/sessions/${options.childSessionId})"`
     const { outcomes } = options
     const covers = outcomes.length > 1 ? ` This covers ${outcomes.length} messages you sent it.` : ''
     const replies = outcomes.flatMap((outcome) => outcome.type === 'replied'

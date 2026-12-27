@@ -2,6 +2,8 @@ import { useState } from 'react'
 import type { ParsedSessionReceipt } from '@hapi/protocol'
 import { SessionPathAnchor } from '@/components/assistant-ui/markdown-text'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
+import { OtherSessionContentScope, useOptionalHappyChatContext } from '@/components/AssistantChat/context'
+import { useSessions } from '@/hooks/queries/useSessions'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -13,6 +15,9 @@ function isLongReply(text: string): boolean {
 /** A peer's reply the hub posted into this session (`[hapi receipt]`). */
 export function SessionReceiptCard({ receipt }: { receipt: ParsedSessionReceipt }) {
     const { t } = useTranslation()
+    // The list the chat already keeps; a card scrolling into view must not fetch it again.
+    const { sessions } = useSessions(useOptionalHappyChatContext()?.api ?? null, { enabled: false })
+    const workspacePath = sessions.find((session) => session.id === receipt.childSessionId)?.metadata?.path ?? null
     const [expanded, setExpanded] = useState(false)
     const latest = receipt.replies.at(-1)
     const earlier = receipt.replies.slice(0, -1)
@@ -38,37 +43,39 @@ export function SessionReceiptCard({ receipt }: { receipt: ParsedSessionReceipt 
                         : t(outcome.type === 'canceled' ? 'chat.receipt.canceled' : 'chat.receipt.noReply')}
                 </p>
             ))}
-            {earlier.length > 0 ? (
-                <details className="mt-1.5 text-xs text-[var(--app-hint)]">
-                    <summary className="cursor-pointer">{t('chat.receipt.earlier', { n: earlier.length })}</summary>
-                    {earlier.map((reply, index) => (
-                        <div key={index} className="mt-1.5 min-w-0 border-l-2 border-[var(--app-border)] pl-2 text-sm">
-                            <MarkdownRenderer standalone content={reply} />
-                        </div>
-                    ))}
-                </details>
-            ) : null}
-            {latest !== undefined ? (
-                <>
-                    {/* A search match or a link reached with the keyboard opens the preview, so neither stays hidden. */}
-                    <div
-                        data-hapi-collapsible={collapsible ? 'true' : undefined}
-                        className={`mt-1.5 min-w-0 text-sm ${collapsible && !expanded ? 'max-h-40 overflow-hidden [mask-image:linear-gradient(to_bottom,black_65%,transparent)] has-[[data-hapi-source-search-match],:focus-visible]:max-h-none has-[[data-hapi-source-search-match],:focus-visible]:[mask-image:none]' : ''}`}
-                    >
-                        <MarkdownRenderer standalone content={latest} />
-                    </div>
-                    {collapsible ? (
-                        <button
-                            type="button"
-                            aria-expanded={expanded}
-                            onClick={() => setExpanded((value) => !value)}
-                            className="mt-1 text-xs text-[var(--app-hint)] underline underline-offset-2"
+            <OtherSessionContentScope sessionId={receipt.childSessionId} workspacePath={workspacePath}>
+                {earlier.length > 0 ? (
+                    <details className="mt-1.5 text-xs text-[var(--app-hint)]">
+                        <summary className="cursor-pointer">{t('chat.receipt.earlier', { n: earlier.length })}</summary>
+                        {earlier.map((reply, index) => (
+                            <div key={index} className="mt-1.5 min-w-0 border-l-2 border-[var(--app-border)] pl-2 text-sm">
+                                <MarkdownRenderer standalone content={reply} />
+                            </div>
+                        ))}
+                    </details>
+                ) : null}
+                {latest !== undefined ? (
+                    <>
+                        {/* A search match or a link reached with the keyboard opens the preview, so neither stays hidden. */}
+                        <div
+                            data-hapi-collapsible={collapsible ? 'true' : undefined}
+                            className={`mt-1.5 min-w-0 text-sm ${collapsible && !expanded ? 'max-h-40 overflow-hidden [mask-image:linear-gradient(to_bottom,black_65%,transparent)] has-[[data-hapi-source-search-match],:focus-visible]:max-h-none has-[[data-hapi-source-search-match],:focus-visible]:[mask-image:none]' : ''}`}
                         >
-                            {t(expanded ? 'chat.longMessage.showLess' : 'chat.longMessage.showMore')}
-                        </button>
-                    ) : null}
-                </>
-            ) : null}
+                            <MarkdownRenderer standalone content={latest} />
+                        </div>
+                        {collapsible ? (
+                            <button
+                                type="button"
+                                aria-expanded={expanded}
+                                onClick={() => setExpanded((value) => !value)}
+                                className="mt-1 text-xs text-[var(--app-hint)] underline underline-offset-2"
+                            >
+                                {t(expanded ? 'chat.longMessage.showLess' : 'chat.longMessage.showMore')}
+                            </button>
+                        ) : null}
+                    </>
+                ) : null}
+            </OtherSessionContentScope>
         </section>
     )
 }

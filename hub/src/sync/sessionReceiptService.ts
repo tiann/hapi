@@ -10,7 +10,7 @@ import {
     type SessionReceipt,
     type SessionReceiptOutcome
 } from '@hapi/protocol'
-import { extractAssistantPlainText, stripAgyEchoedTaskResult, stripNotifySummaryFooter } from '@hapi/protocol/messages'
+import { extractAssistantMarkdown } from '@hapi/protocol/messages'
 import { createHash } from 'node:crypto'
 import type { Store, StoredMessage } from '../store'
 import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
@@ -206,23 +206,13 @@ function* rowsInTurnOrder(rows: Iterable<StoredMessage>, taskAt: number): Genera
 }
 
 /**
- * A reply as the child wrote it. The searchable text says which rows are
- * replies, but it is made for an index: Markdown stripped, on one line.
+ * Whether a reply is the one already recorded. An older hub recorded the
+ * searchable text, so the reply is flattened the same way to compare; the
+ * record is not, having been through that once.
  */
-function replyAsWritten(content: unknown): string | null {
-    const inner = unwrapRoleWrappedRecordEnvelope(content)?.content
-    if (typeof inner !== 'object' || inner === null) return typeof inner === 'string' ? inner : null
-    const { type, text, data } = inner as { type?: unknown; text?: unknown; data?: { type?: unknown } | null }
-    const written = type === 'text' && typeof text === 'string' ? text : extractAssistantPlainText(inner)
-    if (written === null) return null
-    return stripNotifySummaryFooter(data?.type === 'agy_message' ? stripAgyEchoedTaskResult(written) : written).trim() || null
-}
-
-/** Whether two replies say the same, formatting aside: receipts sent by an older hub recorded the searchable text. */
-function sameReply(a: string, b: string): boolean {
-    if (a === b) return true
-    const plain = (text: string) => extractSearchableMessageText({ role: 'agent', content: { type: 'text', text } })?.text ?? ''
-    return plain(a) === plain(b)
+function sameReply(recorded: string, reply: string): boolean {
+    return recorded === reply
+        || recorded === extractSearchableMessageText({ role: 'agent', content: { type: 'text', text: reply } })?.text
 }
 
 type ReceiptReplyInput = {
@@ -301,7 +291,7 @@ function findSessionReceiptReply(
             continue
         }
         if (!extracted) continue
-        reply = replyAsWritten(row.content) ?? extracted.text
+        reply = extractAssistantMarkdown(row.content) ?? extracted.text
         replyId = row.id
         replyAt = row.invokedAt ?? row.createdAt
     }
@@ -488,7 +478,7 @@ export class SessionReceiptService {
                 // A reply a `ready` marker closed after the one stored here goes out once this one has.
                 const closed = this.replyNow(receipt).closedReply
                 const stored = receipt.outcome.type === 'replied' ? receipt.outcome.text : ''
-                if (closed && !sameReply(closed.text, stored)) {
+                if (closed && !sameReply(stored, closed.text)) {
                     this.heldTurnEnds.set(receipt.id, { outcome: { type: 'replied', text: closed.text }, replyId: closed.replyId })
                 }
                 this.setTimer(receipt.id, 0, () => this.check(receipt.id), 'retry')

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { createContext, useCallback, useContext, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import { ChatCodeWrapScrollContext, type ChatCodeWrapScroll } from './code-wrap-scroll-context'
 import type { ApiClient } from '@/api/client'
 import type { TerminalToolDisplayMode } from '@/hooks/useToolCardDisplayMode'
@@ -95,6 +95,20 @@ export function HappyChatProvider(props: {
             </ChatCodeWrapScrollContext.Provider>
         </HappyChatContext.Provider>
     )
+}
+
+/**
+ * Content written by another session: its file links and images belong to that
+ * session's workspace. While that is unknown they render as text.
+ */
+export function OtherSessionContentScope(props: { sessionId: string; workspacePath: string | null; children: ReactNode }) {
+    const chat = useContext(HappyChatContext)
+    const { sessionId, workspacePath } = props
+    const value = useMemo(
+        () => chat && workspacePath ? { ...chat, sessionId, metadata: { path: workspacePath, host: '' } } : null,
+        [chat, sessionId, workspacePath]
+    )
+    return <HappyChatContext.Provider value={value}>{props.children}</HappyChatContext.Provider>
 }
 
 export function useOptionalHappyChatContext(): HappyChatContextValue | null {

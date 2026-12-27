@@ -1446,15 +1446,31 @@ describe('computeSessionReceiptOutcome: the reply as written', () => {
             .toEqual({ type: 'replied', text: report })
     })
 
-    it('does not follow up on a reply that only differs from the recorded one in formatting', async () => {
+    it('leaves out the prompt of a delegated task that Claude repeats as text', () => {
+        const h = makeHarness()
+        session(h, 'worker')
+        childTakes(h, 'worker', 'task-1', [])
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'output', data: { type: 'assistant', message: { content: [
+            { type: 'text', text: '**Delegating** the search.' },
+            { type: 'text', text: 'Search the repo for foo.' },
+            { type: 'tool_use', name: 'Task', input: { prompt: 'Search the repo for foo.' } }
+        ] } } } }, undefined, null, 600)
+        expect(computeSessionReceiptOutcome(h.store, { childSessionId: 'worker', taskLocalId: 'task-1', childActive: true }))
+            .toEqual({ type: 'replied', text: '**Delegating** the search.' })
+    })
+
+    it.each([
+        [report, 'Result fixed parse added a test parse(1)'],
+        ['`# Done`', '# Done']
+    ])('does not follow up on a reply that only differs from the recorded one in formatting: %j', async (written, recorded) => {
         const h = makeHarness()
         session(h, 'home')
         session(h, 'worker')
         const receipt = h.service.register('worker', request())
-        childTakes(h, 'worker', 'task-1', [report])
+        childTakes(h, 'worker', 'task-1', [written])
         h.service.onTurnEndMarker('worker')
         await settle()
-        h.store.sessionReceipts.updateDeliveredOutcome(receipt.id, { type: 'replied', text: 'Result fixed parse added a test parse(1)' })
+        h.store.sessionReceipts.updateDeliveredOutcome(receipt.id, { type: 'replied', text: recorded })
         h.service.onTurnEndMarker('worker')
         await settle()
         expect(h.sent).toHaveLength(1)

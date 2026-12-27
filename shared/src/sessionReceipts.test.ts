@@ -98,6 +98,11 @@ describe('parseSessionReceiptMessage', () => {
         expect(parse([outcome])).toEqual({ ...base, covers: 1, replies: [], unanswered: [outcome] })
     })
 
+    it('keeps a name with line breaks on the one line its link needs', () => {
+        const text = formatSessionReceiptMessage({ ...base, childName: 'First line\n\nsecond line', outcomes: [{ type: 'replied', text: 'Done.' }] })
+        expect(parseSessionReceiptMessage(text)).toMatchObject({ childName: 'First line second line', replies: ['Done.'] })
+    })
+
     it('is null for anything it did not write', () => {
         expect(parseSessionReceiptMessage('[hapi job] Attached job "batch" reached status=completed.')).toBeNull()
         expect(parseSessionReceiptMessage('[hapi receipt] something new')).toBeNull()
