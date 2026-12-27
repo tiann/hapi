@@ -213,7 +213,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 }
                 const reserved = reserveQueuedSteer(
                     session.queue, localId, (item) => item.modeHash === active.modeHash,
-                    (message) => parseSpecialCommand(message).type !== null
+                    (message) => parseSpecialCommand(message).type !== null || getClaudeNativeSlashCommand(message) === 'clear'
                 );
                 if ('error' in reserved) return reserved;
                 const { reservation: taken } = reserved;
@@ -784,12 +784,17 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                     return null;
                                 }
                                 const command = msg.isolate ? parseSpecialCommand(msg.message).type : null;
+                                // Claude keeps granted rules across an in-process /clear, /reset or
+                                // /new, so the new conversation starts in a new process.
+                                const dropsGrants = permissionHandler.getGrantedRules().length > 0
+                                    && !spawnArgs?.includes('--disable-slash-commands')
+                                    && getClaudeNativeSlashCommand(msg.message) === 'clear';
+                                if (dropsGrants) permissionHandler.forgetGrants();
                                 const canRunIsolatedInProcess = deliveredMessageThisAttempt
                                     && correlatesResults
                                     && !spawnArgs?.includes('--disable-slash-commands')
-                                    // Claude keeps granted rules across an in-process /clear.
-                                    && (command === 'compact' || (command === 'clear' && permissionHandler.getGrantedRules().length === 0));
-                                const requiresIsolationRestart = msg.isolate && !canRunIsolatedInProcess;
+                                    && (command === 'compact' || command === 'clear');
+                                const requiresIsolationRestart = dropsGrants || (msg.isolate && !canRunIsolatedInProcess);
                                 // An effort-only change is applied to the running process.
                                 // The batch is already dequeued, so park it first: if Claude
                                 // refuses, times out or exits meanwhile, it stays in `pending`

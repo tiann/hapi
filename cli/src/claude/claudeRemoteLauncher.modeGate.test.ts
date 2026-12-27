@@ -19,6 +19,7 @@ const harness = vi.hoisted(() => ({
     // Resolving this ends the current mock process while nextMessage() is pending.
     exitProcess: null as null | (() => void),
     bailouts: 0,
+    grantedRules: [] as string[],
     triggerSwitch: null as (() => void) | null,
     // Message text that, once consumed, ends the test by firing the switch RPC.
     finalMessage: 'three'
@@ -71,8 +72,8 @@ vi.mock('./utils/permissionHandler', () => ({
         onMessage(): void {}
         handleToolCall = async () => ({ behavior: 'allow', updatedInput: {} })
         reset(): void {}
-        forgetGrants() {}
-        getGrantedRules() { return [] }
+        forgetGrants() { harness.grantedRules = [] }
+        getGrantedRules() { return harness.grantedRules }
         isAborted(): boolean { return false }
         handleModeChange(): void {}
     }
@@ -279,5 +280,24 @@ describe('claudeRemoteLauncher live effort changes', () => {
             { permissionMode: 'default', effort: 'high', messages: ['one'] },
             { permissionMode: 'default', effort: 'low', messages: ['two'] }
         ])
+    })
+    it.each(['/clear', '/reset', '/new'])('starts the conversation after %s without the granted rules', async (command) => {
+        const client = createClientStub()
+        const { session, queue } = createSession(client)
+        try {
+            harness.finalMessage = 'one'
+            harness.triggerSwitch = () => {
+                harness.grantedRules = ['Bash(npm run *)']
+                harness.finalMessage = command
+                harness.triggerSwitch = () => { client.rpcHandlers.get(RPC_METHODS.Switch)?.() }
+                queue.push(command, { permissionMode: 'default' }, 'local-2')
+            }
+            queue.push('one', { permissionMode: 'default' }, 'local-1')
+            await claudeRemoteLauncher(session as any)
+        } finally {
+            session.stopKeepAlive()
+        }
+        expect(harness.spawns.map((spawn) => spawn.messages)).toEqual([['one'], [command]])
+        expect(harness.grantedRules).toEqual([])
     })
 })
