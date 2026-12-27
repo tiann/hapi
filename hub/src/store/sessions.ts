@@ -1351,22 +1351,19 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
  * containing ':', so moving a session here removes it for every client at once.
  */
 export const DELETED_NAMESPACE = ':deleted'
-/** 100 messages with full search rows take about 0.2 s to remove on a slow disk. */
+/** Small, because removing the search rows of a long message is slow. */
 const DELETE_BATCH_SIZE = 100
 
 /**
  * Deletes the session as far as anyone can tell, in one small write. Its rows
  * are removed afterwards by `purgeDeletedSessionBatch`, also after a restart.
- * The few rows that could still be acted on without looking up the session
- * (scheduled prompts, job wakes, scratchlist edits) go right away.
+ * Its jobs and scratchlist, a few rows that are used without looking up the
+ * session, go right away.
  */
 export function markSessionDeleted(db: Database, id: string, namespace: string): boolean {
     return runInTransaction(db, () => {
         if (!canDeleteSession(db, id, namespace)) return false
         prepareCached(db, 'UPDATE sessions SET namespace = ? WHERE id = ?').run(DELETED_NAMESPACE, id)
-        prepareCached(db,
-            'DELETE FROM messages WHERE session_id = ? AND scheduled_at IS NOT NULL AND invoked_at IS NULL'
-        ).run(id)
         prepareCached(db, 'DELETE FROM session_jobs WHERE session_id = ?').run(id)
         prepareCached(db, 'DELETE FROM session_scratchlist WHERE session_id = ?').run(id)
         invalidateClaudeToolUseScans(db, id)
@@ -1390,12 +1387,10 @@ export function purgeDeletedSessionBatch(db: Database, id: string): boolean {
         removeMessageContentSearchForMessages(db, messageIds)
         prepareCached(db, 'DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?))')
             .run(JSON.stringify(messageIds))
-        const usage = prepareCached(db, `
-            DELETE FROM usage_events WHERE rowid IN (
-                SELECT rowid FROM usage_events WHERE session_id = ? LIMIT ?
-            )
-        `).run(id, DELETE_BATCH_SIZE)
-        if (messageIds.length === DELETE_BATCH_SIZE || usage.changes === DELETE_BATCH_SIZE) return false
+        const removed = [messageIds.length, ...['usage_events', 'session_turns'].map((table) => prepareCached(db, `
+            DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id = ? LIMIT ?)
+        `).run(id, DELETE_BATCH_SIZE).changes)]
+        if (removed.includes(DELETE_BATCH_SIZE)) return false
         prepareCached(db, 'DELETE FROM sessions WHERE id = ? AND namespace = ?').run(id, DELETED_NAMESPACE)
         return true
     })

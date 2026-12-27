@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { SyncEvent } from '@hapi/protocol/types'
+import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SessionIdentityConflictError } from '../store/sessions'
 import type { EventPublisher } from './eventPublisher'
 import { SessionCache } from './sessionCache'
+import { SyncEngine } from './syncEngine'
 
-function setup() {
-    const store = new Store(':memory:')
+function setup(path = ':memory:') {
+    const store = new Store(path)
     const events: SyncEvent[] = []
     const publisher = { emit: (event: SyncEvent) => events.push(event) } as unknown as EventPublisher
-    const newCache = () => new SessionCache(store, publisher)
-    const cache = newCache()
+    const cache = new SessionCache(store, publisher)
     const addSession = (tag: string, messages: number) => {
         const { id } = cache.getOrCreateSession(tag, { path: '/tmp', host: 'h' }, null, 'default')
         store.runInTransaction(() => {
@@ -23,7 +27,7 @@ function setup() {
     }
     const db = (store as unknown as { db: Database }).db
     const rows = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n
-    return { store, events, cache, newCache, addSession, rows }
+    return { store, events, cache, addSession, rows }
 }
 
 describe('SessionCache.deleteSession', () => {
@@ -58,19 +62,25 @@ describe('SessionCache.deleteSession', () => {
         expect(rows('message_content_search')).toBe(3)
     })
 
-    it('finishes an interrupted delete after a restart', async () => {
-        const { store, newCache, addSession, rows } = setup()
-        const large = addSession('large', 300)
-        store.sessions.markSessionDeleted(large, 'default')
-        store.sessions.purgeDeletedSessionBatch(large)
+    it('finishes an interrupted delete when the hub starts again', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-delete-'))
+        const path = join(dir, 'hapi.db')
+        const before = setup(path)
+        const large = before.addSession('large', 300)
+        before.store.sessions.markSessionDeleted(large, 'default')
+        before.store.sessions.purgeDeletedSessionBatch(large)
+        before.store.close()
 
-        const restarted = newCache()
-        restarted.reloadAll()
-        expect(restarted.getSessions()).toEqual([])
-        await restarted.purgeDeletedSessions()
+        const { store, rows } = setup(path)
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        expect(engine.getSessions()).toEqual([])
+        while (store.sessions.getDeletedSessionId()) await Bun.sleep(1)
+        engine.stop()
 
         expect(rows('sessions')).toBe(0)
         expect(rows('messages')).toBe(0)
         expect(rows('message_content_search_lookup')).toBe(0)
+        store.close()
+        rmSync(dir, { recursive: true, force: true })
     })
 })

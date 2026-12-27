@@ -10,6 +10,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
+import { DELETED_NAMESPACE } from './sessions'
 import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import {
     indexMessageContent,
@@ -1469,9 +1470,12 @@ export function getMatureScheduledMessages(
     db: Database,
     beforeTime: number
 ): StoredMessage[] {
-    const rows = prepareCached(db,
-        "SELECT * FROM messages WHERE scheduled_at IS NOT NULL AND scheduled_at <= ? AND invoked_at IS NULL AND delivery_state = 'queued' ORDER BY scheduled_at ASC"
-    ).all(beforeTime) as DbMessageRow[]
+    const rows = prepareCached(db, `
+        SELECT * FROM messages
+        WHERE scheduled_at IS NOT NULL AND scheduled_at <= ? AND invoked_at IS NULL AND delivery_state = 'queued'
+          AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = messages.session_id AND namespace = ?)
+        ORDER BY scheduled_at ASC
+    `).all(beforeTime, DELETED_NAMESPACE) as DbMessageRow[]
     return rows.map(toStoredMessage)
 }
 

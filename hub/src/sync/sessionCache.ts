@@ -2841,11 +2841,11 @@ export class SessionCache {
         this.publisher.emit({ type: 'session-removed', sessionId, namespace: session.namespace })
         try {
             // A session that fits in one batch is gone when this returns.
-            this.store.sessions.purgeDeletedSessionBatch(sessionId)
+            if (this.store.sessions.purgeDeletedSessionBatch(sessionId)) return
         } catch (error) {
             console.error('[Hub] Failed to purge a deleted session; retrying', error)
         }
-        void this.purgeDeletedSessions()
+        setTimeout(() => void this.purgeDeletedSessions(), 0)
     }
 
     /**

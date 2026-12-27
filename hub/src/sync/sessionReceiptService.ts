@@ -484,6 +484,8 @@ export class SessionReceiptService {
             // Delivered by a hub that quoted what came before a steered prompt as the reply. Its recorded reply
             // differs from the turn's real one without anything having been lost, so there is nothing to recover.
             if (receipt.carrierId === null) continue
+            // Deleted, but a restart came before its transcript was removed.
+            if (!this.store.sessions.getSession(receipt.childSessionId)) continue
             // What a `ready` marker closed counts, whatever the transcript says after it (a newer prompt, more output).
             const closed = this.replyNow(receipt).closedReply
             if (!closed) continue
