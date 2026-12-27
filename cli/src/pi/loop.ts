@@ -36,14 +36,15 @@ export class PiRpcResolver {
     private readonly pending = new Map<number, {
         resolve: (data: unknown) => void;
         reject: (error: Error) => void;
-        timer: ReturnType<typeof setTimeout>;
+        timer: ReturnType<typeof setTimeout> | undefined;
     }>();
 
-    sendAndWait(transport: PiTransport, command: Record<string, unknown>, timeoutMs = 10_000): Promise<unknown> {
+    /** `timeoutMs: null` waits until Pi answers or its process ends. */
+    sendAndWait(transport: PiTransport, command: Record<string, unknown>, timeoutMs: number | null = 10_000): Promise<unknown> {
         if (this.terminalError) return Promise.reject(this.terminalError);
         const id = ++this.idCounter;
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
+            const timer = timeoutMs === null ? undefined : setTimeout(() => {
                 this.pending.delete(id);
                 reject(new PiRpcTimeoutError(String(command.type), id, timeoutMs));
             }, timeoutMs);
@@ -88,7 +89,7 @@ export class PiRpcResolver {
     }
 }
 
-export function sendPiRpcAndWait(session: PiSession, transport: PiTransport, command: Record<string, unknown>, timeoutMs = 10_000): Promise<unknown> {
+export function sendPiRpcAndWait(session: PiSession, transport: PiTransport, command: Record<string, unknown>, timeoutMs: number | null = 10_000): Promise<unknown> {
     if (!session.rpcResolver) throw new Error('Pi RPC resolver not initialized');
     return session.rpcResolver.sendAndWait(transport, command, timeoutMs);
 }

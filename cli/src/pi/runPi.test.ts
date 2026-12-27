@@ -1691,7 +1691,7 @@ describe('Pi built-in slash commands', () => {
 
         // The Abort action must interrupt the compaction via the abort RPC —
         // waiting for the runtime-mutation lease would exceed the 25s abort
-        // deadline while compaction may run for up to 120s.
+        // deadline while compaction may run for minutes.
         const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!;
         const abortPromise = abort({});
         await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
@@ -1791,9 +1791,9 @@ describe('Pi built-in slash commands', () => {
         expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' }));
 
         // The abort RPC never answers: the compaction outcome is
-        // indeterminate (the compact RPC keeps the mutation lease for up to
-        // 120s), so the session must fail closed exactly like the ordinary
-        // Abort path and never release the prompt FIFO.
+        // indeterminate (the compact RPC keeps the mutation lease), so the
+        // session must fail closed exactly like the ordinary Abort path and
+        // never release the prompt FIFO.
         await vi.advanceTimersByTimeAsync(30_000);
         expect(await settled).toBe('failed');
         expect(harness.cleanupCount).toBe(1);
@@ -1803,24 +1803,29 @@ describe('Pi built-in slash commands', () => {
         await running;
     });
 
-    it('fails the session when compaction times out with a queued prompt', async () => {
+    it('keeps a long compaction running and sends the queued prompt after it ends', async () => {
         const { running, onUserMessage } = await startReadySession();
-        // Fake timers must be installed before the compact RPC is issued so
-        // its 120s timeout timer is mocked.
+        // Installed before the compact RPC so that any timer on it is mocked.
         vi.useFakeTimers();
-        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'timeout-id');
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'long-compact-id');
         onUserMessage({ role: 'user', content: { type: 'text', text: 'queued behind compaction' } }, 'queued-id');
         await vi.advanceTimersByTimeAsync(10);
+        const compact = harness.sent.find((command) => (command as { type?: string }).type === 'compact') as { id: string };
 
-        expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'compact' }));
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(harness.cleanupCount).toBe(0);
         expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
 
-        // The compact RPC never answers: the outcome is indeterminate and the
-        // runtime lease stays poisoned, so the session must be torn down and
-        // the prompt FIFO must never be reopened into a possibly-compacting Pi.
-        await vi.advanceTimersByTimeAsync(120_000);
-        expect(harness.cleanupCount).toBe(1);
-        expect(harness.sent).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
+        harness.onEvent!({
+            type: 'response', id: compact.id, command: 'compact', success: true,
+            data: { summary: 'late summary', tokensBefore: 1000, estimatedTokensAfter: 120 },
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(harness.session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'compact-summary', summary: 'late summary', tokensBefore: 1000, estimatedTokensAfter: 120,
+        });
+        expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'queued behind compaction' }));
+        expect(harness.cleanupCount).toBe(0);
         vi.useRealTimers();
 
         harness.onError?.(new Error('finish test'));

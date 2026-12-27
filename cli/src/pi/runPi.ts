@@ -34,9 +34,6 @@ import { isAuthorizedUploadFile, isPathWithinUploadDir, type UploadFileIdentity 
 // but healthy startup still flips ready via get_state first (issue #1143).
 const PI_READY_FALLBACK_MS = 30_000;
 const PI_ABORT_OPERATION_TIMEOUT_MS = 25_000;
-// Manual compaction runs an LLM summarization pass; give it a generous window
-// far above the 10s default Pi RPC timeout.
-const PI_COMPACT_TIMEOUT_MS = 120_000;
 
 const PI_HELP_TEXT = [
     'Supported HAPI Pi commands:',
@@ -1053,14 +1050,16 @@ export async function runPi(opts: {
                         if (state?.cancelled) return null;
                         if (state) state.rpcStarted = true;
                         try {
+                            // Pi answers when the summarization ends, and that has
+                            // no fixed limit. Abort stops it earlier.
                             return await sendPiRpcAndWait(piSession, transport, {
                                 type: 'compact',
                                 ...(command.instructions ? { customInstructions: command.instructions } : {}),
-                            }, PI_COMPACT_TIMEOUT_MS);
+                            }, null);
                         } finally {
                             if (state) state.rpcStarted = false;
                         }
-                    }, { poisonOnError: (error) => error instanceof PiRpcTimeoutError });
+                    });
                     if (data === null) {
                         // Cancelled by Abort before the RPC was issued;
                         // nothing ran, so there is nothing to report.
@@ -1098,15 +1097,6 @@ export async function runPi(opts: {
                     const convertedUsage = usage ? convertAgentMessage(usage, piSession.currentModel) : null;
                     if (convertedUsage) piSession.sendAgentMessage(convertedUsage);
                 } catch (error) {
-                    if (error instanceof PiRpcTimeoutError) {
-                        // The runtime lease is deliberately retained on timeout
-                        // (poisonOnError), so the session is indeterminate: Pi
-                        // may still be compacting while model switches, steers,
-                        // and history mutations can no longer run. Fail the
-                        // session instead of reopening the prompt FIFO.
-                        failNativeStartup(new Error(`Pi compaction outcome is indeterminate: ${error.message}`));
-                        return;
-                    }
                     const detail = errorDetail(error);
                     if (/cancell?ed/i.test(detail)) {
                         // Interrupted by the Abort action: Pi already emitted
@@ -1261,14 +1251,13 @@ export async function runPi(opts: {
     let abortPromise: Promise<{ success: true }> | null = null;
     apiSession.rpcHandlerManager.registerHandler(RPC_METHODS.Abort, async () => {
         if (abortPromise) return await abortPromise;
-        // /compact owns the runtime-mutation lease for up to
-        // PI_COMPACT_TIMEOUT_MS (120s), far beyond the 25s abort deadline —
-        // waiting on the lease would fail closed and tear down the session.
-        // Interrupt the compaction directly: Pi's abort RPC cancels its
-        // compaction AbortController, and Pi reports the cancellation through
-        // the compaction_end lifecycle event. If the compact RPC has not been
-        // issued yet (still queued on the mutation lock), cancel it in place
-        // instead so it never starts.
+        // /compact owns the runtime-mutation lease until Pi answers, which can
+        // take far longer than the 25s abort deadline — waiting on the lease
+        // would fail closed and tear down the session. Interrupt the compaction
+        // directly: Pi's abort RPC cancels its compaction AbortController, and
+        // Pi reports the cancellation through the compaction_end lifecycle
+        // event. If the compact RPC has not been issued yet (still queued on
+        // the mutation lock), cancel it in place instead so it never starts.
         if (piSpecialCommandInFlight && activeCompact) {
             abortInFlight = true;
             const interrupted = activeCompact.rpcStarted
@@ -1281,8 +1270,8 @@ export async function runPi(opts: {
                 .catch((error) => {
                     // Mirror the ordinary Abort path: an unanswered abort RPC
                     // leaves the compaction outcome indeterminate (the compact
-                    // RPC can keep the mutation lease for up to 120s), so fail
-                    // the session instead of presenting the wrapper as live.
+                    // RPC still holds the mutation lease), so fail the session
+                    // instead of presenting the wrapper as live.
                     if (error instanceof PiRpcTimeoutError) {
                         const fatal = new Error(`Pi abort failed closed: ${error.message}`);
                         failNativeStartup(fatal);
