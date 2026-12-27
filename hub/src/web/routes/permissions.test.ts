@@ -88,20 +88,7 @@ describe('permissions routes (tiann/hapi#1735)', () => {
         expect(await res.json()).toEqual({ ok: true })
     })
 
-    it('rejects an approve mode the session does not offer (same gate as the mode route)', async () => {
-        const app = createApp({
-            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy' }
-        })
-        const res = await app.request('/api/sessions/session-1/permissions/request-1/approve', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ mode: 'auto' })
-        })
-        expect(res.status).toBe(400)
-        expect(await res.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
-    })
-
-    it('accepts an approve mode once the session advertises it (agy auto)', async () => {
+    it('rejects agy auto on approve even when the session advertises it', async () => {
         const app = createApp({
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
         })
@@ -110,8 +97,8 @@ describe('permissions routes (tiann/hapi#1735)', () => {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ mode: 'auto' })
         })
-        expect(res.status).toBe(200)
-        expect(await res.json()).toEqual({ ok: true })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toEqual({ error: 'Invalid permission mode for session flavor' })
     })
 
     it('returns 409 when the CLI no longer has the request pending on approve', async () => {

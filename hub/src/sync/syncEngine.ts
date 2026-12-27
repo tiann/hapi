@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getLaunchablePermissionModesForFlavor, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isPermissionModeAllowedForFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -6848,16 +6848,16 @@ export class SyncEngine {
             : opts?.permissionMode
                 ?? session.permissionMode
                 ?? metadataPermissionMode
-        // Resume is a launch: a session-only mode (agy `auto`, kept in
-        // session.permissionMode / preferredPermissionMode for the session's
-        // turns) must resolve onto a launchable mode exactly like the CLI
-        // local resume's storedMode — passing it through makes the runner's
-        // `--permission-mode` parse fail and every resume die with
-        // resume_failed. Auto is not re-applied after resume; re-selecting it
-        // is a session-mode change, not a launch parameter.
-        const preferredPermissionMode = rawPreferredMode === undefined
-            ? undefined
-            : resolvePermissionModeForFlavor(rawPreferredMode, flavor)
+        // Resume is a launch, and the runner rejects a mode that only a running
+        // session offers (agy `auto`), so that one resolves onto a launchable
+        // mode. Any other mode passes through: launch-only presets (dsh
+        // `read-only`) are not in the offered catalog and must be kept.
+        const isSessionOnlyMode = rawPreferredMode !== undefined
+            && isPermissionModeAllowedForFlavor(rawPreferredMode, flavor)
+            && !getLaunchablePermissionModesForFlavor(flavor).includes(rawPreferredMode)
+        const preferredPermissionMode = isSessionOnlyMode
+            ? resolvePermissionModeForFlavor(rawPreferredMode, flavor)
+            : rawPreferredMode
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'

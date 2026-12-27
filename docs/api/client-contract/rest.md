@@ -151,7 +151,7 @@ candidate. `canceled` can instead mean withdrawal after a transport disconnect.
 | `POST /api/sessions/:id/permissions/:requestId/deny` | `{decision?}` | `{ok: true}` |
 
 - `decision`: `'approved' | 'approved_for_session' | 'denied' | 'abort'`.
-- `mode`: optionally switch permission mode while approving; validated against the session flavor (for agy `auto`, also against the session's advertised modes — see below).
+- `mode`: optionally switch permission mode while approving; validated against the session flavor. agy `auto` is rejected here; switch to it with `permission-mode` below.
 - `answers` has **two formats**, matching the requesting tool: flat `Record<string, string[]>` (AskUserQuestion) or nested `Record<string, {answers: string[]}>` (request_user_input). Both routes 404 with `Request not found` if the id is not currently pending, and 409 `session_inactive` when the session is inactive.
 
 ### Session config — mode / model / effort (per flavor)

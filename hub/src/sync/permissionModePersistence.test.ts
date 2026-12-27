@@ -297,4 +297,36 @@ describe('permission mode persistence', () => {
         expect(capturedSpawnPermissionMode).toBe('request-review')
     })
 
+    it('keeps a launch-only mode when resuming (dsh read-only)', async () => {
+        const engine = createEngine()
+        const machine = engine.getOrCreateMachine(
+            'machine-1',
+            { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+            null,
+            'default'
+        )
+        engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+        const session = engine.getOrCreateSession(
+            'resume-dsh-read-only',
+            {
+                path: '/tmp/project',
+                host: 'localhost',
+                machineId: machine.id,
+                flavor: 'dsh',
+                dshSessionId: 'dsh-resume-token',
+                preferredPermissionMode: 'read-only'
+            },
+            { requests: {}, completedRequests: {} },
+            'default'
+        )
+
+        let capturedSpawnPermissionMode: unknown
+        ;(engine as any).rpcGateway.spawnSession = async (...args: unknown[]) => {
+            capturedSpawnPermissionMode = args[10]
+            return { type: 'error', message: 'stop after launch arguments' }
+        }
+        await engine.resumeSession(session.id, 'default')
+
+        expect(capturedSpawnPermissionMode).toBe('read-only')
+    })
 })
