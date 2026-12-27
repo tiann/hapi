@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { startRunnerControlServer } from './controlServer'
 
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     reapOrphans: vi.fn<typeof import('./orphanReap')['reapRunnerSpawnedOrphans']>(),
     kill: vi.fn(),
     prepare: vi.fn(),
+    spawnHappyCLI: vi.fn(),
     alive: vi.fn(() => true),
     marker: vi.fn(() => 'generation'),
 }))
@@ -40,6 +42,11 @@ vi.mock('@/runner/orphanReap', () => ({
     reapRunnerSpawnedOrphans: mocks.reapOrphans,
     findStopSessionOrphanTargets: vi.fn(),
 }))
+vi.mock('@/agent/agentAvailability', async importOriginal => ({
+    ...await importOriginal<typeof import('@/agent/agentAvailability')>(),
+    getAgentAvailability: (agent: string) => ({ agent, available: true, reason: 'ok' }),
+}))
+vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawnHappyCLI }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
@@ -55,6 +62,8 @@ import { startRunner } from './run'
 
 describe('runner stop of recovered persisted sessions while the Hub is unavailable', () => {
     let stopSession: Parameters<typeof startRunnerControlServer>[0]['stopSession']
+    let spawnSession: Parameters<typeof startRunnerControlServer>[0]['spawnSession']
+    let reportSession: Parameters<typeof startRunnerControlServer>[0]['onHappySessionWebhook']
     let home: string
 
     const startWith = async (records: unknown[]) => {
@@ -63,6 +72,8 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         const captured = new Error('control handlers captured before runner networking')
         mocks.controlServer.mockImplementation(async handlers => {
             stopSession = handlers.stopSession
+            spawnSession = handlers.spawnSession
+            reportSession = handlers.onHappySessionWebhook
             throw captured
         })
         vi.spyOn(process, 'on').mockReturnValue(process)
@@ -101,6 +112,33 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await expect(stopSession('claude-session')).resolves.toBe('stopped')
         expect(mocks.prepare).not.toHaveBeenCalled()
         expect(mocks.kill).toHaveBeenCalled()
+    })
+
+    it('starts a new process to resume a recovered Codex root while a fork keeps the wrapper', async () => {
+        await startWith([{
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex',
+        }])
+        mocks.readRuntimes.mockResolvedValue([{
+            id: 'runtime', pid: 4242, marker: 'generation', endpoint: 'unused',
+            command: 'codex', args: [], codexHome: home,
+            hub: configuration.apiUrl, authHash: 'test-auth',
+            sessions: {
+                root: { threadId: 'thread', namespace: 'test', active: false },
+                fork: { threadId: 'fork', namespace: 'test', active: true },
+            },
+        }])
+        mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+            pid: 5252, stdout: new EventEmitter(), stderr: new EventEmitter()
+        }))
+
+        await expect(stopSession('root')).resolves.toBe('stopped')
+        expect(mocks.kill).not.toHaveBeenCalled()
+
+        const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
+        reportSession('root', { hostPid: 5252, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
+        await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
     })
 
     it('keeps the mandatory Hub preparation for a recovered OpenCode process', async () => {

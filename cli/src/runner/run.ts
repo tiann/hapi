@@ -1381,6 +1381,18 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return base;
       };
 
+      // The wrapper lives on for sibling roots, so no process exit clears this
+      // row. Without this, a resume gets the old spawn result and starts nothing.
+      const releaseStoppedSharedRoot = (wrapperPid: number) => {
+        spawnSession.onChildExited(sessionId);
+        if (existingSessionIdByChildPid.get(wrapperPid) === sessionId) existingSessionIdByChildPid.delete(wrapperPid);
+      };
+      const finishStoppedSharedRoot = async (wrapperPid: number) => {
+        const result = await finishWithOrphanSweep('stopped');
+        if (result === 'stopped') releaseStoppedSharedRoot(wrapperPid);
+        return result;
+      };
+
       const { findRuntime } = await import('@/codex/shared/registry');
       const sharedRuntime = await findRuntime(sessionId);
       if (sharedRuntime) {
@@ -1396,7 +1408,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               logger.debug(
                 `[RUNNER RUN] Shared runtime stopped root ${sessionId}; wrapper PID ${sharedRuntime.pid} kept`
               );
-              return await finishWithOrphanSweep('stopped');
+              return await finishStoppedSharedRoot(sharedRuntime.pid);
             }
           }
           // Post-restart: TrackedSession may be gone; registry still lists siblings.
@@ -1406,9 +1418,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             logger.debug(
               `[RUNNER RUN] Shared runtime stopped root ${sessionId}; registry siblings keep PID ${sharedRuntime.pid}`
             );
-            return await finishWithOrphanSweep('stopped');
+            return await finishStoppedSharedRoot(sharedRuntime.pid);
           }
-          return await finishWithOrphanSweep('stopped');
+          return await finishStoppedSharedRoot(sharedRuntime.pid);
         } catch { return 'still_alive'; }
       }
       {
@@ -1487,9 +1499,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // from "no orphans" (which would otherwise echo a stopped base).
         const orphan = await finishWithOrphanSweep('unknown');
         if (orphan === 'still_alive') return 'still_alive';
-        if (orphan === 'stopped') return 'stopped';
+        if (orphan === 'stopped') {
+          releaseStoppedSharedRoot(pid);
+          return 'stopped';
+        }
         const decision = decideKeepWrapperArchive(binding);
         if (decision === 'stopped') {
+          releaseStoppedSharedRoot(pid);
           logger.debug(
             `[RUNNER RUN] Detached shared root ${sessionId}; inactive registry binding confirms stop; PID ${pid} kept`
           );
@@ -1661,8 +1677,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             if (binding === 'active') return 'still_alive';
             const orphan = await finishWithOrphanSweep('unknown');
             if (orphan === 'still_alive') return 'still_alive';
-            if (orphan === 'stopped') return 'stopped';
-            const decision = decideKeepWrapperArchive(binding);
+            const decision = orphan === 'stopped' ? 'stopped' : decideKeepWrapperArchive(binding);
+            if (decision === 'stopped') releaseStoppedSharedRoot(pid);
             logger.debug(
               `[RUNNER RUN] Persisted PID ${pid} hosts active shared siblings for ${sessionId}; archive=${decision}`
             );
