@@ -403,8 +403,8 @@ export default function FilePage() {
         return () => setDisplayMode('diff')
     }, [opensAsFile, filePath])
 
+    // Without a diff the tabs are hidden, so the page must not stay on it.
     useEffect(() => {
-        if (opensAsFile) return
         if (diffSuccess && !diffContent) {
             setDisplayMode('file')
             return
@@ -412,7 +412,7 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, opensAsFile])
+    }, [diffSuccess, diffFailed, diffContent, opensAsFile, filePath])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success

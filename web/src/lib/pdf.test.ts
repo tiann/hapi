@@ -28,6 +28,12 @@ describe('PDF detection', () => {
         }
     })
 
+    it('does not take the end of the header area for the end of the file', async () => {
+        const text = '\n'.repeat(1016) + '%PDF-1.7 is the expected header'
+        expect(await asPdfBlob(new Blob([text]), 'report.pdf')).toBeNull()
+        expect(base64ToPdfBlob(btoa(text))).toBeNull()
+    })
+
     it('accepts a comment or spaces after the version', async () => {
         for (const text of ['%PDF-1.4%\u00e2\u00e3\n1 0 obj', '%PDF-1.4 \r\n1 0 obj']) {
             expect((await asPdfBlob(new Blob([text]), 'Report'))?.type).toBe('application/pdf')

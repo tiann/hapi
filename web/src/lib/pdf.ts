@@ -6,6 +6,9 @@ const PDF_HEADER = '%PDF-\\d\\.\\d(?=[ \\t]*(?:[\\r\\n%]|$))'
 const PDF_AT_START = new RegExp(`^${PDF_HEADER}`)
 const PDF_AT_LINE_START = new RegExp(`(?:^|[\\r\\n])${PDF_HEADER}`)
 
+// Stands for the rest of a longer file, where `$` must not match.
+const CUT = '\0'
+
 // PDF viewers accept other bytes before the header, up to this offset.
 const PDF_HEADER_BYTES = 1024
 
@@ -19,7 +22,7 @@ export function isPdfFileName(fileName: string): boolean {
  * `.pdf` name the header must come first, so text that mentions it stays text.
  */
 export async function asPdfBlob(blob: Blob, fileName: string): Promise<Blob | null> {
-    const start = await blob.slice(0, PDF_HEADER_BYTES).text()
+    const start = await blob.slice(0, PDF_HEADER_BYTES).text() + (blob.size > PDF_HEADER_BYTES ? CUT : '')
     const header = isPdfFileName(fileName) ? PDF_AT_LINE_START : PDF_AT_START
     return header.test(start) ? blob.slice(0, blob.size, PDF_MIME_TYPE) : null
 }
@@ -32,6 +35,7 @@ export function base64ToPdfBlob(base64Content: string): Blob | null {
     } catch {
         return null
     }
-    if (!PDF_AT_LINE_START.test(binary.slice(0, PDF_HEADER_BYTES))) return null
+    const start = binary.slice(0, PDF_HEADER_BYTES) + (binary.length > PDF_HEADER_BYTES ? CUT : '')
+    if (!PDF_AT_LINE_START.test(start)) return null
     return new Blob([Uint8Array.from(binary, (char) => char.charCodeAt(0))], { type: PDF_MIME_TYPE })
 }
