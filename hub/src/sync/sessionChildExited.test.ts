@@ -118,6 +118,24 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('keeps OpenCode input queued that arrived while the machine was down', () => {
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+            })
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('queued')
+            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(1)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('holds remote OpenCode input after expiry', () => {
         const { engine, store } = createEngine(new Map())
         try {
@@ -405,7 +423,7 @@ describe('handleSessionChildExited owner guard', () => {
 })
 
 describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
-    async function restartMachine(options: { thinking: boolean }) {
+    async function restartMachine(options: { thinking: boolean; promptWhileDown?: boolean }) {
         const { engine, store } = createEngine(new Map())
         const resumed: string[] = []
         engine.resumeSession = async (sessionId) => {
@@ -417,6 +435,7 @@ describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
             registerMachine(engine)
             const { id } = createOwnedSession(engine, 'cut-off')
             markActive(engine, id, options.thinking)
+            if (options.promptWhileDown) await engine.sendMessage(id, { text: 'hello', localId: 'while-down' })
             engine.handleSessionChildExited({
                 machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
                 processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
@@ -444,6 +463,14 @@ describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
     it('leaves an idle session closed', async () => {
         process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
         expect(await restartMachine({ thinking: false })).toEqual({ resumed: 0, prompts: [] })
+    })
+
+    it('leaves an idle session closed that was sent a prompt while the machine was down', async () => {
+        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        expect(await restartMachine({ thinking: false, promptWhileDown: true })).toMatchObject({
+            resumed: 0,
+            prompts: [{ content: { text: 'hello' } }]
+        })
     })
 
     it('is off by default', async () => {

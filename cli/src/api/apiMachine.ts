@@ -32,6 +32,7 @@ import { RUNNER_CAPABILITIES } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
 import { RunnerStateSchema, MachineMetadataSchema } from './types'
 import { getInstalledCliMtimeMs } from '@/runner/controlClient'
+import type { ChildExitNotice } from '@/runner/childExitNotice'
 import { backoff } from '@/utils/time'
 import { getInvokedCwd } from '@/utils/invokedCwd'
 import { RpcHandlerManager } from './rpc/RpcHandlerManager'
@@ -150,6 +151,9 @@ export const DEFAULT_FAILOVER_AFTER = 5
 
 /** How long to dwell on a fallback hub entry before retrying the primary entry. */
 export const PRIMARY_ENTRY_RETRY_DELAY_MS = 30 * 60 * 1000
+
+/** Longer than socket.io takes to notice a dead connection (25 s ping interval + 20 s timeout). */
+const EXIT_NOTICE_ACK_TIMEOUT_MS = 60_000
 
 /**
  * Builds the hub entry rotation ring: the primary entry (HAPI_API_URL) first,
@@ -815,7 +819,6 @@ export class ApiMachineClient {
         pid: number
         processStartMarker?: string
         time?: number
-        whileRunnerDown?: boolean
     }): void {
         if (!this.socket) return
         this.socket.emit('session-child-exited', {
@@ -823,8 +826,28 @@ export class ApiMachineClient {
             sid: payload.sid,
             pid: payload.pid,
             ...(payload.processStartMarker ? { processStartMarker: payload.processStartMarker } : {}),
-            ...(payload.whileRunnerDown ? { whileRunnerDown: true } : {}),
             time: payload.time ?? Date.now()
+        })
+    }
+
+    /**
+     * Reports a child that died while no runner was watching. Nothing else
+     * makes the hub continue its turn, so this repeats it until the hub has it.
+     */
+    async reportExitWhileRunnerDown(notice: ChildExitNotice): Promise<void> {
+        await backoff(async () => {
+            const socket = this.socket
+            try {
+                await socket.timeout(EXIT_NOTICE_ACK_TIMEOUT_MS).emitWithAck('session-child-exited', {
+                    ...notice,
+                    machineId: this.machine.id,
+                    time: Date.now(),
+                    whileRunnerDown: true
+                })
+            } catch (error) {
+                // Older hubs don't confirm it, but have it if the connection lasted.
+                if (!socket.connected) throw error
+            }
         })
     }
 

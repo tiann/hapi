@@ -2309,18 +2309,19 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
-        // The CLI may have lost session-end while disconnected from the Hub.
-        if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
-            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
-        }
         if (payload.whileRunnerDown) {
             // The machine went away, the session did not end: let it expire as
             // its silence would have, only without waiting for the timeout.
+            // Prompts queued meanwhile stay queued and are replayed.
             this.expireSessions(session.id)
             if (this.sessionCache.hasInterruptedTurn(session.id)) {
                 this.interruptedTurns?.add(session.id, payload.machineId)
             }
             return true
+        }
+        // The CLI may have lost session-end while disconnected from the Hub.
+        if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
+            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
         }
         if (!session.active && !session.thinking) return false
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })

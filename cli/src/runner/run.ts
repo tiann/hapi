@@ -417,9 +417,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     })();
     // Sessions that died while no runner was watching, usually in a reboot.
-    // They stay on disk until the hub is told: the first start after a boot
-    // can fail because the network is not up yet.
-    const exitedWhileDown: PersistedResumeProcess[] = [];
+    // They stay on disk until the hub has confirmed it: the first start after a
+    // boot can fail because the network is not up yet.
+    const exitedWhileDown = new Set<PersistedResumeProcess>();
     const persistResumeProcesses = () => {
       const tmp = `${resumeProcessFile}.${process.pid}.tmp`;
       try {
@@ -437,7 +437,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
         persistedResumeProcesses.delete(pid);
-        exitedWhileDown.push(record);
+        exitedWhileDown.add(record);
         if (!alive) {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
@@ -1946,12 +1946,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     apiMachine.connect();
     // Route unexpected child exits to the hub on the same machine socket.
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
-    for (const record of exitedWhileDown.splice(0)) {
-      for (const notice of buildChildExitNotices(record, { intentional: false })) {
-        apiMachine.reportSessionChildExited({ ...notice, whileRunnerDown: true });
-      }
+    for (const record of exitedWhileDown) {
+      const notices = buildChildExitNotices(record, { intentional: false });
+      void Promise.all(notices.map((notice) => apiMachine.reportExitWhileRunnerDown(notice))).then(() => {
+        exitedWhileDown.delete(record);
+        persistResumeProcesses();
+      });
     }
-    persistResumeProcesses();
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,

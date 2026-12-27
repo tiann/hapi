@@ -97,11 +97,25 @@ describe('InterruptedTurnContinuer', () => {
         ['is used from a terminal', { agentState: { controlledByUser: true } }],
         ['runs in a terminal', { agentState: { startingMode: 'pty' } }],
         ['waits for an answer', { agentState: { requests: { r1: { tool: 'AskUserQuestion', arguments: {} } } } }],
+        ['reported that it needs somebody', { lastNotify: { status: 'needs_decision', at: 999_000, note: null } }],
         ['was cut off more than a day ago', { activeAt: 1_000_000 - 25 * 60 * 60_000 }]
     ])('leaves a session alone that %s', async (_reason, session) => {
         const h = harness()
         h.cutOff('a', session)
         await h.tick()
         expect(h.woken).toHaveLength(0)
+    })
+
+    it.each<[string, Partial<Session>]>([
+        ['reported progress', { lastNotify: { status: 'in_progress', at: 999_000, note: null } }],
+        ['reported a blocker that was dismissed', {
+            lastNotify: { status: 'blocked', at: 999_000, note: null },
+            blockedAck: { at: 999_500, reason: 'solved', keys: ['notify:999000'] }
+        }]
+    ])('continues a session that %s', async (_reason, session) => {
+        const h = harness()
+        h.cutOff('a', session)
+        await h.tick()
+        expect(h.sent).toEqual(['a'])
     })
 })

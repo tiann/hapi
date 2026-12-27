@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isBlockedNotifyStatus, notifyBlockerKey } from '@hapi/protocol'
 import type { Session } from '@hapi/protocol/types'
 
 export const CONTINUE_MESSAGE_LOCAL_ID_PREFIX = 'hapi-continue:'
@@ -16,9 +17,10 @@ const RETRY_BASE_MS = 15_000
 type PendingTurn = { machineId: string; addedAt: number; attempts: number; retryAt: number }
 
 /**
- * Continues turns that a machine restart cut off: reopens their sessions, one
- * at a time per machine, and tells each agent to carry on. Opt-in through
- * HAPI_CONTINUE_AFTER_MACHINE_RESTART.
+ * Continues turns that a machine restart cut off: reopens their sessions and
+ * tells each agent to carry on. Each machine starts them one after another, to
+ * spread the load; the turns themselves run side by side, as they did before.
+ * Opt-in through HAPI_CONTINUE_AFTER_MACHINE_RESTART.
  */
 export class InterruptedTurnContinuer {
     private readonly pending = new Map<string, PendingTurn>()
@@ -79,6 +81,9 @@ export class InterruptedTurnContinuer {
         // A person works in its terminal, or has to answer something first.
         if (session.agentState?.controlledByUser === true || session.agentState?.startingMode === 'pty') return false
         if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
+        const report = session.lastNotify
+        if (report && isBlockedNotifyStatus(report.status)
+            && !session.blockedAck?.keys?.includes(notifyBlockerKey(report.at))) return false
         if (this.now() - session.activeAt > MAX_AGE_MS) return false
         const prompts = this.deps.getNewestPromptIds(sessionId, MAX_IN_A_ROW)
         return prompts.length < MAX_IN_A_ROW || prompts.some((id) => !id.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))

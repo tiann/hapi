@@ -73,6 +73,11 @@ describe('SessionCache turn recording', () => {
             cache.expireInactive(now + 10 * 60_000)
             expect(cache.hasInterruptedTurn(session.id)).toBe(false)
 
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            cache.markMessageQueued(session.id)
+            cache.expireInactive(now + 10 * 60_000)
+            expect(cache.hasInterruptedTurn(session.id)).toBe(false)
+
             cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
             cache.expireInactive(now + 10 * 60_000)
             expect(cache.hasInterruptedTurn(session.id)).toBe(true)

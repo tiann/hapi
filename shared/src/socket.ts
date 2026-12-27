@@ -281,7 +281,8 @@ export interface ClientToServerEvents {
      * marker still identify the session's current owner.
      *
      * `whileRunnerDown`: the runner found the process gone when it started, so
-     * it usually went down with the machine rather than by itself.
+     * it usually went down with the machine rather than by itself. The runner
+     * repeats such a notice until `cb` confirms that the hub has handled it.
      */
     'session-child-exited': (data: {
         machineId: string
@@ -290,7 +291,7 @@ export interface ClientToServerEvents {
         processStartMarker?: string
         time: number
         whileRunnerDown?: boolean
-    }) => void
+    }, cb?: () => void) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
     'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void
     /** Native shared-engine queue projection. null = positively acknowledged removal. */

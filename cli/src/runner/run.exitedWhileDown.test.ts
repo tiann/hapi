@@ -7,7 +7,7 @@ import type { startRunnerControlServer } from './controlServer'
 const mocks = vi.hoisted(() => ({
     controlServer: vi.fn(),
     getOrCreateMachine: vi.fn(),
-    reportChildExit: vi.fn(),
+    reportExit: vi.fn(),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
@@ -46,7 +46,7 @@ vi.mock('@/api/api', () => ({
                 connect: vi.fn(),
                 shutdown: vi.fn(),
                 updateRunnerState: async () => {},
-                reportSessionChildExited: mocks.reportChildExit,
+                reportExitWhileRunnerDown: mocks.reportExit,
             }),
         }),
     },
@@ -91,21 +91,28 @@ describe('sessions that died while no runner was watching', () => {
         rmSync(home, { recursive: true, force: true })
     })
 
-    it('are reported once the hub is reachable, even if the first start after a boot was not', async () => {
+    it('stay recorded until the hub has confirmed them, also if the first start after a boot does not reach it', async () => {
         mocks.getOrCreateMachine.mockRejectedValueOnce(new Error('getaddrinfo EAI_AGAIN'))
         await expect(startRunner()).rejects.toBe(exited)
-        expect(mocks.reportChildExit).not.toHaveBeenCalled()
+        expect(mocks.reportExit).not.toHaveBeenCalled()
         expect(persistedSessions().sort()).toEqual(['alive', 'gone'])
 
+        const confirm: Array<() => void> = []
+        mocks.reportExit.mockImplementation(() => new Promise<void>((resolve) => confirm.push(resolve)))
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
         const running = startRunner()
-        await vi.waitFor(() => expect(mocks.reportChildExit).toHaveBeenCalled())
-        const notice = { pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true }
-        expect(mocks.reportChildExit.mock.calls.map(([payload]) => payload)).toEqual([
-            { sid: 'reserved', ...notice },
-            { sid: 'gone', ...notice },
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(2))
+        const notice = { pid: PID_GONE, processStartMarker: 'generation' }
+        expect(mocks.reportExit.mock.calls).toEqual([
+            [{ sid: 'reserved', ...notice }],
+            [{ sid: 'gone', ...notice }],
         ])
-        expect(persistedSessions()).toEqual(['alive'])
+
+        confirm[0]!()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(persistedSessions().sort()).toEqual(['alive', 'gone'])
+        confirm[1]!()
+        await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive']))
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)

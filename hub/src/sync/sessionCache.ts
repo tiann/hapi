@@ -1971,7 +1971,8 @@ export class SessionCache {
             session.derivedToolWork = false
             // The last keepalive is the last time the agent was known to be working.
             this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
-            if (wasThinking) this.interruptedTurnSessionIds.add(session.id)
+            // A prompt the hub only queued never started a turn.
+            if (wasThinking && session.thinkingConfirmed !== false) this.interruptedTurnSessionIds.add(session.id)
             this.pendingThinkingUntilBySessionId.delete(session.id)
             this.activeMaintenanceTurnSessionIds.delete(session.id)
             expired.push(session.id)

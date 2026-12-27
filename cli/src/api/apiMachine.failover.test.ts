@@ -107,9 +107,11 @@ describe('resolveFailoverThreshold', () => {
 })
 
 type FakeSocket = {
+    connected: boolean
     on: ReturnType<typeof vi.fn>
     emit: ReturnType<typeof vi.fn>
     emitWithAck: ReturnType<typeof vi.fn>
+    timeout: () => FakeSocket
     removeAllListeners: ReturnType<typeof vi.fn>
     close: ReturnType<typeof vi.fn>
 }
@@ -130,7 +132,9 @@ function trackSockets(): CreatedSocket[] {
     const created: CreatedSocket[] = []
     ioMock.mockImplementation((url: string, options: Record<string, unknown>) => {
         const handlers = new Map<string, (...args: unknown[]) => void>()
-        const socket = {
+        const socket: FakeSocket = {
+            connected: false,
+            timeout: () => socket,
             on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
                 handlers.set(event, handler)
             }),
@@ -278,6 +282,50 @@ describe('ApiMachineClient hub entry failover', () => {
             for (let i = 0; i < 5; i++) fireConnectError(created[2])
             expect(created[3].url).toBe(`${configuration.apiUrl}/cli`)
             expect(ioMock).toHaveBeenCalledTimes(4)
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('repeats an exit found at start on the next entry until a hub confirms it', async () => {
+        process.env.HAPI_API_FALLBACK_URLS = 'https://fallback-a.example'
+        const created = trackSockets()
+        const machine = makeMachine('failover-exit-notice')
+        const client = new ApiMachineClient('cli-token', machine)
+
+        try {
+            client.connect()
+            created[0].socket.emitWithAck.mockRejectedValue(new Error('operation has timed out'))
+            const confirmed = client.reportExitWhileRunnerDown({ sid: 'session-1', pid: 4321, processStartMarker: 'generation' })
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(created[0].socket.emitWithAck.mock.calls.length).toBeGreaterThan(1)
+
+            for (let i = 0; i < 5; i++) fireConnectError(created[0])
+            await vi.advanceTimersByTimeAsync(5_000)
+            await confirmed
+            expect(created[1].socket.emitWithAck.mock.calls).toEqual([['session-child-exited', {
+                machineId: machine.id,
+                sid: 'session-1',
+                pid: 4321,
+                processStartMarker: 'generation',
+                time: expect.any(Number),
+                whileRunnerDown: true
+            }]])
+        } finally {
+            client.shutdown()
+        }
+    })
+
+    it('does not repeat an exit to an older hub, which stays connected but never confirms it', async () => {
+        const created = trackSockets()
+        const client = new ApiMachineClient('cli-token', makeMachine('failover-exit-old-hub'))
+
+        try {
+            client.connect()
+            created[0].socket.connected = true
+            created[0].socket.emitWithAck.mockRejectedValue(new Error('operation has timed out'))
+            await client.reportExitWhileRunnerDown({ sid: 'session-1', pid: 4321 })
+            expect(created[0].socket.emitWithAck).toHaveBeenCalledTimes(1)
         } finally {
             client.shutdown()
         }
