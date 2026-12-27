@@ -71,7 +71,7 @@ export class SharedCodexProjection {
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread?: { id: string | undefined; path: string | undefined };
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
-        private readonly committed: (id: string, content?: unknown) => Promise<void | Array<{ id: string; input: unknown }>>,
+        private readonly committed: (id: string, content?: unknown, turnPrompt?: string) => Promise<void | Array<{ id: string; input: unknown }>>,
         private readonly parentThreadId?: string, private readonly readSummaryThread?: () => Promise<unknown>,
         private readonly observeItem?: (threadId: string, item: unknown) => void) {
         this.compactionSummaries = new CodexCompactionSummaryLookup(threadId);
@@ -263,13 +263,13 @@ export class SharedCodexProjection {
         if (!this.parentThreadId && (method === 'item/started' || method === 'item/completed') && item.type === 'userMessage') {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
             if (id) {
-                const aliases = await this.committed(id, item.content);
+                const prompt = turnId ? this.firstUserByTurn.get(turnId) : undefined;
+                const aliases = await this.committed(id, item.content, prompt);
                 const currentMetadata = this.session.getMetadata();
                 let needsPublish = false;
                 const members = aliases ?? [{ id, input: item.content }];
                 // One item can carry several queued messages; together they are the prompt or a steer.
-                const prompt = turnId ? this.firstUserByTurn.get(turnId) : undefined;
-                const steer = !fromHistory && prompt !== undefined && !members.some((member) => member.id === prompt);
+                const steer = prompt !== undefined && !members.some((member) => member.id === prompt);
                 for (const member of members) {
                     if (turnId) {
                         if (!this.firstUserByTurn.has(turnId)) this.firstUserByTurn.set(turnId, member.id);
@@ -280,12 +280,12 @@ export class SharedCodexProjection {
                             || (isHistoryPoint && currentMetadata?.conversationHistoryPoints?.[member.id] !== true)) {
                             needsPublish = true;
                         }
-                        if (steer) this.generation.noteSteer(turnId, member.id, receivedAt);
+                        if (steer && !fromHistory) this.generation.noteSteer(turnId, member.id, receivedAt);
                     }
                     const text = inputText(member.input);
                     const replies = asyncQuestionReplies(text);
                     const displayText = replies.length ? replies.map(reply => [reply.question, reply.answer].filter(Boolean).join('\n')).join('\n\n') : text;
-                    if (displayText) this.session.sendUserMessage(displayText, undefined, member.id);
+                    if (displayText) this.session.sendUserMessage(displayText, undefined, member.id, ...(steer ? [{ steered: true }] : []));
                 }
                 if (!fromHistory || needsPublish) this.publishHistoryMetadata(needsPublish);
             }
