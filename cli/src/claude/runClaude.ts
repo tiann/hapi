@@ -27,6 +27,7 @@ import { getInvokedCwd } from '@/utils/invokedCwd';
 import { getDefaultClaudeCodePath } from './sdk/utils';
 import { claudeConversationHistoryCapabilities, isSessionMaterialized, nativeRewindApplied, planPendingRewindRestart, readNativeTurns, resolveForkAtMessagePlan, resolveNativeTranscriptTarget, resolveRewindPlan, resumeSessionIdFromClaudeArgs, sliceTurnsToForkBoundary, type ClaudeRewindIntent, type ResolvedTranscriptTarget } from './conversationHistory';
 import { listSkills, type SkillSummary } from '@/modules/common/skills';
+import { getHapiBlobsDir } from '@/constants/uploadPaths';
 
 export interface StartOptions {
     model?: string
@@ -269,7 +270,11 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         filenamePrefix: 'session-hook-local',
         logLabel: 'generateHookSettings',
         trackPermissionMode: true,
-        includeLocalPermissions: true
+        includeLocalPermissions: true,
+        // Uploaded attachments. Not --add-dir: the TUI asks to trust that folder
+        // on every launch unless a parent is trusted (macOS's per-user tmpdir
+        // rarely is), and it would also load skills and agents from it.
+        readableDirectories: [getHapiBlobsDir()]
     });
     logger.debug(`[START] Generated hook settings files: ${hookSettingsPath}, ${localHookSettingsPath}`);
 

@@ -6,7 +6,6 @@ import { appendMcpConfigArg } from "./utils/mcpConfig";
 import { getSystemPrompt } from "./utils/systemPrompt";
 import { withBunRuntimeEnv } from "@/utils/bunRuntime";
 import { spawnWithTerminalGuard } from "@/utils/spawnWithTerminalGuard";
-import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { stripNewlinesForWindowsShellArg } from "@/utils/shellEscape";
 import { getDefaultClaudeCodePath } from "./sdk/utils";
 import type { SessionModel } from "@/api/types";
@@ -100,13 +99,9 @@ export async function claudeLocal(opts: {
         args.push('--permission-mode', opts.permissionMode);
     }
 
-    // Add hook settings for session tracking
+    // Add hook settings for session tracking and read access to uploaded files
     args.push('--settings', opts.hookSettingsPath);
     logger.debug(`[ClaudeLocal] Using hook settings: ${opts.hookSettingsPath}`);
-
-    // Add blobs directory for file upload access
-    args.push('--add-dir', getHapiBlobsDir());
-    logger.debug(`[ClaudeLocal] Adding blobs directory: ${getHapiBlobsDir()}`);
 
     // Prepare environment variables
     // Note: Local mode uses global Claude installation
