@@ -21,10 +21,29 @@ struct RootView: View {
                 PairingFlowView()
             case .paired:
                 if let session = model.session {
-                    // `.id` resets navigation + list state on hub switch —
-                    // each hub gets a fresh HomeView over its own stores.
+                    // Rebuild navigation and list state whenever the hub
+                    // session is replaced, including same-origin re-pairing.
                     HomeView(session: session)
-                        .id(session.hubUrl)
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if session.cloudflareSignInRequired {
+                                HStack {
+                                    CloudflareSignInButton(
+                                        hubOrigin: session.hubUrl,
+                                        title: "Reconnect with Cloudflare",
+                                        allowsManualEntry: true
+                                    ) { credential in
+                                        try await model.applyCloudflareSignIn(for: session, credential: credential)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal)
+                                .padding(.vertical, 9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.regularMaterial)
+                            }
+                        }
+                        .task { await session.watchCloudflareExpiry() }
+                        .id(ObjectIdentifier(session))
                 } else {
                     // Defensive: .paired always carries a session; fall back
                     // to pairing rather than a dead screen.

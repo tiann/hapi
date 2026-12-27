@@ -34,7 +34,12 @@ struct ManualEntryView: View {
             ) {
                 attempt.failure = nil
             } onPair: { submission in
-                attempt.pair(model, hubUrl: submission.hubURL, accessToken: submission.accessToken)
+                attempt.pair(
+                    model,
+                    hubUrl: submission.hubURL,
+                    accessToken: submission.accessToken,
+                    cloudflareAccessToken: submission.cloudflareAccessToken, cloudflareOAuth: submission.cloudflareOAuth
+                )
             } onPasskeySignIn: { hubURL in
                 attempt.signInWithPasskey(model, hubUrl: hubURL)
             }
@@ -56,7 +61,7 @@ struct ManualEntryView: View {
 }
 
 /// The production form also runs without AppModel in app-hosted interaction
-/// tests. Only the explicit submit action can invoke onPair.
+/// tests. Pairing starts from an explicit submit or after Cloudflare sign-in.
 struct ManualPairingFormView: View {
     let isPairing: Bool
     let failure: PairingFailure?
@@ -72,6 +77,8 @@ struct ManualPairingFormView: View {
     @Environment(\.locale) private var locale
     @State private var form = ManualPairingForm()
     @State private var focusedField: ManualPairingForm.Field? = .address
+    @State private var showCloudflareAccess = false
+    @State private var showManualCloudflareToken = false
 
     var body: some View {
         Form {
@@ -124,6 +131,7 @@ struct ManualPairingFormView: View {
 
             if !passkeyOnly {
                 tokenSections
+                cloudflareAccessSection
             }
 
             if let failure {
@@ -136,6 +144,14 @@ struct ManualPairingFormView: View {
 
             if passkeyOnly, onPasskeySignIn != nil {
                 passkeySection
+            }
+        }
+        .onChange(of: form.passkeyHubURL) { _, _ in
+            form.discardCloudflareTokenForOtherHub()
+        }
+        .onChange(of: failure) { _, result in
+            if result == .cloudflareAccessRequired || result == .invalidCloudflareAccessToken {
+                showCloudflareAccess = true
             }
         }
     }
@@ -177,6 +193,61 @@ struct ManualPairingFormView: View {
             }
             .accessibilityIdentifier("pairing.submit")
             .disabled(form.submission == nil || isPairing)
+        }
+    }
+
+    private var cloudflareAccessSection: some View {
+        Section {
+            DisclosureGroup("Cloudflare Access", isExpanded: $showCloudflareAccess) {
+                Text("Using Cloudflare Tunnel to give your HAPI hub a public URL? You can add Cloudflare Access to require sign-in before anyone can reach HAPI through that URL. For added protection, you can require multi-factor authentication (MFA).")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if let guideURL = URL(string: "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/") {
+                    Link(destination: guideURL) {
+                        HStack(spacing: 4) {
+                            Text("Learn how to set up Cloudflare Access")
+                            Image(systemName: "arrow.up.right")
+                                .accessibilityHidden(true)
+                        }
+                        .font(.footnote)
+                    }
+                }
+                let origin = form.submission?.hubURL ?? ""
+                let canSignIn = origin.hasPrefix("https://")
+                CloudflareSignInButton(hubOrigin: origin) { credential in
+                    guard !isPairing, form.submission?.hubURL == origin else {
+                        throw CloudflareSignInFailure.hubChanged
+                    }
+                    switch credential {
+                    case .applicationToken(let token):
+                        form.editCloudflareAccessToken(token)
+                    case .managedOAuth(let access):
+                        form.applyCloudflareOAuth(access)
+                    }
+                    pairNow()
+                }
+                .id(origin)
+                .disabled(!canSignIn || isPairing)
+                if !canSignIn {
+                    Text("Enter an HTTPS hub address and its HAPI access token above.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                DisclosureGroup("Enter token manually", isExpanded: $showManualCloudflareToken) {
+                    SecureField("Cloudflare Access application token", text: Binding(
+                        get: { form.cloudflareAccessToken },
+                        set: { value in
+                            guard !isPairing else { return }
+                            form.editCloudflareAccessToken(value)
+                            onEdit()
+                        }
+                    ))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("pairing.cloudflareAccessToken")
+                        .disabled(isPairing || form.passkeyHubURL == nil)
+                }
+            }
         }
     }
 
@@ -266,10 +337,7 @@ struct ManualPairingFormView: View {
     }
 
     private func pairNow() {
-        guard !isPairing else { return }
-        form.finishEditing(.address)
-        form.finishEditing(.accessToken)
-        guard let submission = form.submission else { return }
+        guard !isPairing, let submission = form.finalizeSubmission() else { return }
         focusedField = nil
         onPair(submission)
     }

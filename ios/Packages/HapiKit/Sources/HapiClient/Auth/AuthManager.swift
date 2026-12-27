@@ -43,6 +43,7 @@ public actor AuthManager {
     public let baseURL: URL
     /// Normalized origin used as the ``CredentialStoring`` key.
     public let storageKey: String
+    public nonisolated let cloudflareAccess: CloudflareAccess?
 
     private let credentialStore: any CredentialStoring
     private let performer: any HTTPPerforming
@@ -59,13 +60,19 @@ public actor AuthManager {
         baseURL: URL,
         credentialStore: any CredentialStoring,
         performer: any HTTPPerforming = URLSessionHTTPPerformer.shared,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        cloudflareAccess: CloudflareAccess? = nil
     ) {
+        let storageKey = HubURLNormalization.normalize(baseURL.absoluteString) ?? baseURL.absoluteString
         self.baseURL = baseURL
-        self.storageKey = HubURLNormalization.normalize(baseURL.absoluteString) ?? baseURL.absoluteString
+        self.storageKey = storageKey
         self.credentialStore = credentialStore
         self.performer = performer
         self.now = now
+        let stored = try? credentialStore.credentials(forHub: storageKey)
+        self.cloudflareAccess = cloudflareAccess
+            ?? stored?.cloudflareOAuth.flatMap { CloudflareAccess(hubURL: baseURL, grant: $0, credentialStore: credentialStore) }
+            ?? stored?.cloudflareAccessToken.flatMap { CloudflareAccess(hubURL: baseURL, token: $0) }
     }
 
     /// `true` once the hub has terminally rejected the credentials
@@ -192,7 +199,9 @@ public actor AuthManager {
         }
         do {
             let request = try makeAuthRequest(credential: credentials.credential)
-            let (data, response) = try await performer.perform(request)
+            let (data, response) = try await CloudflareAccess.perform(
+                request, access: cloudflareAccess, performer: performer
+            )
             switch response.statusCode {
             case 200:
                 let auth = try HapiJSON.decoder.decode(AuthResponse.self, from: data)
@@ -232,6 +241,17 @@ public actor AuthManager {
         updated.jwtObtainedAt = Int(now().timeIntervalSince1970 * 1000)
         // Persisting the JWT is an optimization; failure to write it must
         // not fail the refresh.
-        try? credentialStore.store(updated)
+        if (try? credentialStore.replace(updated, ifCurrent: credentials)) == true { return }
+        // The exchange may have renewed the Cloudflare grant and saved its
+        // rotation. Keep both, unless the pairing or its Cloudflare credential
+        // changed, or another exchange saved a token meanwhile.
+        guard let current = try? credentialStore.credentials(forHub: storageKey),
+              current.credential == credentials.credential, current.jwt == credentials.jwt,
+              current.cloudflareAccessToken == credentials.cloudflareAccessToken,
+              let grant = current.cloudflareOAuth, grant.id == credentials.cloudflareOAuth?.id else { return }
+        var merged = current
+        merged.jwt = updated.jwt
+        merged.jwtObtainedAt = updated.jwtObtainedAt
+        _ = try? credentialStore.replace(merged, ifCurrent: current)
     }
 }
