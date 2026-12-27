@@ -30,5 +30,15 @@ it('finds the todo list of an imported message before it is packed, and sees a c
     const restarted = newCache()
     restarted.reloadAll()
     expect(restarted.getSession(id)?.todos).toMatchObject(todos)
+
+    // Merging an import that was never searched into the packed session.
+    const target = cache.getOrCreateSession('target', { path: '/p', host: 'h' }, null, 'default').id
+    for (let i = 0; i < 20; i++) store.messages.addImportedMessage(target, output({ type: 'text', text: `line ${i} `.repeat(50) }), `t${i}`, 1000 + i)
+    expect((await pack(cache)).messages).toBe(19)
+    const source = cache.getOrCreateSession('source', { path: '/p', host: 'h' }, null, 'default').id
+    store.messages.addImportedMessage(source, output(todoWrite), 'other', 900)
+    await cache.mergeSessions(source, target, 'default')
+    expect(store.messages.endsInPack(target)).toBe(true)
+    expect(store.sessions.getSession(target)?.todos).toMatchObject(todos)
     store.close()
 })

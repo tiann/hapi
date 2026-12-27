@@ -58,9 +58,11 @@ export function isPackReference(content: string): boolean {
     return content.startsWith(PACK_REFERENCE_PREFIX)
 }
 
-/** Sort key that puts the rows of one pack together; 0 for other content. */
-export function packIdOf(content: string | Uint8Array | null): number {
-    return typeof content === 'string' ? Number(PACK_REFERENCE.exec(content)?.[1] ?? 0) : 0
+export type PackReference = { packId: number; offset: number; length: number }
+
+export function parsePackReference(content: string | Uint8Array | null): PackReference | null {
+    const match = typeof content === 'string' ? PACK_REFERENCE.exec(content) : null
+    return match && { packId: Number(match[1]), offset: Number(match[2]), length: Number(match[3]) }
 }
 
 // A page of messages lies in one or two packs, more after merges.
@@ -69,7 +71,8 @@ const MAX_CACHED_PACKS = 4
 // null: otherwise each of its rows would decompress it again just to fail.
 const unpackedByDb = new WeakMap<Database, Map<number, Buffer | null>>()
 
-function readPack(db: Database, packId: number): Buffer | null {
+/** The unpacked data, or null when the pack is damaged or missing. */
+export function readPack(db: Database, packId: number): Buffer | null {
     let cache = unpackedByDb.get(db)
     if (!cache) {
         cache = new Map()
@@ -95,8 +98,7 @@ function readPack(db: Database, packId: number): Buffer | null {
 
 /** Raw JSON behind a pack reference, or null when it cannot be read. */
 export function readPackedJson(db: Database, reference: string): string | null {
-    const match = PACK_REFERENCE.exec(reference)
-    if (!match) return null
-    const offset = Number(match[2])
-    return readPack(db, Number(match[1]))?.toString('utf8', offset, offset + Number(match[3])) ?? null
+    const parsed = parsePackReference(reference)
+    if (!parsed) return null
+    return readPack(db, parsed.packId)?.toString('utf8', parsed.offset, parsed.offset + parsed.length) ?? null
 }

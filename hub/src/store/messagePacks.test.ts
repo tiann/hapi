@@ -169,6 +169,8 @@ describe('message packs', () => {
         expectConsistent(1)
 
         await pack({ done })
+        expectConsistent(1)
+        expect(rows(id)).toEqual(before)
         expect(db.prepare("SELECT 1 FROM messages WHERE substr(content, 1, 5) <> 'pack:' AND seq > 1").get()).toBeNull()
         expect(await pack({ done })).toMatchObject({ messages: 0 })
         // A merge or import adds rows without touching the activity time.
@@ -253,6 +255,7 @@ describe('message packs on disk', () => {
             old.close()
 
             const partlyPacked: number[] = []
+            let packs = 0
             // A child packs and is killed later each time; the last one finishes.
             for (const killAfterCommits of [1, 3, Infinity]) {
                 // close() leaves the connection to the garbage collector, and its
@@ -267,11 +270,14 @@ describe('message packs on disk', () => {
                 expect(rows(id)).toEqual(before)
                 expectConsistent()
                 partlyPacked.push((db.prepare("SELECT COUNT(*) AS n FROM messages WHERE substr(content, 1, 5) = 'pack:'").get() as { n: number }).n)
+                // An interrupted pack is finished, not stored a second time.
+                packs = (db.prepare('SELECT COUNT(*) AS n FROM message_packs').get() as { n: number }).n
                 store.close()
             }
             expect(partlyPacked[0]).toBeGreaterThan(0)
             expect(partlyPacked[0]).toBeLessThan(400)
             expect(partlyPacked.at(-1)).toBe(399)
+            expect(packs).toBe(1)
         } finally {
             log.mockRestore()
             rmSync(dir, { recursive: true, force: true })

@@ -3540,6 +3540,10 @@ export class SessionCache {
                 namespace
             )
         }
+        // An imported todo list may not have been looked up yet, and a packed
+        // newest message would keep the next hub start from doing it.
+        const merged = this.store.sessions.getSessionByNamespace(newSessionId, namespace)
+        if (merged?.todos === null) this.backfillTodos(merged)
 
         // Merge agentState: union requests/completedRequests from both sessions so pending
         // approvals on inactive duplicates are not lost. Active duplicates keep their

@@ -11,7 +11,7 @@ import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
 import { decodeMessageContent, decodeMessageContents, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
-import { packIdOf } from './messagePacks'
+import { isPackReference } from './messagePacks'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -709,7 +709,7 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
     const settledClaudeToolUseIds = new Set<string>()
     for (const row of rows) {
         // Packed when the session was idle for a week: no call this old runs.
-        if (packIdOf(row.content) !== 0) return false
+        if (typeof row.content === 'string' && isPackReference(row.content)) return false
         const decoded = decodeMessageContent(db, row.content)
         // A human turn (web prompt, native user row) starts a new round and
         // closes every tool call older than it — stop, nothing is open.
@@ -1656,7 +1656,7 @@ export function findFirstConversationSeq(db: Database, sessionId: string): numbe
 export function endsInPack(db: Database, sessionId: string): boolean {
     const row = prepareCached(db, 'SELECT content FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1')
         .get(sessionId) as Pick<DbMessageRow, 'content'> | null
-    return row !== null && packIdOf(row.content) !== 0
+    return row !== null && typeof row.content === 'string' && isPackReference(row.content)
 }
 
 /** Lowest seq still stored for the session (null when the session is empty). */

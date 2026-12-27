@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import { constants, zstdCompress, zstdDecompress, zstdDecompressSync } from 'node:zlib'
 
 import { getLiveReasoningStreamId, getTextLiveStreamId } from '@hapi/protocol/messages'
-import { formatPackReference } from './messagePacks'
+import { formatPackReference, parsePackReference, readPack, type PackReference } from './messagePacks'
 import { findFirstConversationSeq } from './messages'
 import { prepareCached } from './statementCache'
 
@@ -38,7 +38,11 @@ type SourceRow = {
     stored: Uint8Array | null
 }
 type PackedRow = { id: string; type: string; stored: Uint8Array; offset: number; length: number }
-type Cursor = { seq: number; rowId: number }
+type Position = { seq: number; rowId: number }
+/** `lastPacked`: where the packed rows before this position end, in their pack. */
+type Cursor = Position & { lastPacked: PackReference | null }
+/** Rows for a new pack, or the rest of the rows of `packId`, which packing left unfinished. */
+type Group = { rows: PackedRow[]; size: number; packId: number | null; atEnd: boolean }
 export type PackTotals = { packs: number; messages: number; bytesBefore: number; bytesAfter: number }
 export type PackHooks = {
     /** Only the hub's memory knows whether an agent is connected; the sessions table does not. */
@@ -121,53 +125,77 @@ function readRawJson(row: SourceRow): Uint8Array | null {
     return raw
 }
 
-/** Fills `buffer` with the next rows of the session and moves `cursor` past them. */
+/** Offset at which an interrupted pack already holds this row, or null. */
+function offsetInUnfinishedPack(db: Database, lastPacked: PackReference | null, raw: Uint8Array): number | null {
+    if (!lastPacked) return null
+    const offset = lastPacked.offset + lastPacked.length + 1
+    const next = readPack(db, lastPacked.packId)?.subarray(offset, offset + raw.length + 1)
+    return next?.length === raw.length + 1 && next.at(-1) === NEWLINE && next.subarray(0, -1).equals(raw) ? offset : null
+}
+
+/** Collects the next rows of the session, in `buffer` when they need a new pack,
+ *  and moves `cursor` past them. */
 async function collectRows(
     db: Database, sessionId: string, cursor: Cursor, buffer: Buffer, pacer: Pacer, isStopped: () => boolean
-): Promise<{ rows: PackedRow[]; size: number; atEnd: boolean }> {
+): Promise<Group> {
     const rows: PackedRow[] = []
     let size = 0
+    let packId: number | null = null
     while (!isStopped()) {
         // Rows not invoked yet are queued or scheduled.
         const batch = prepareCached(db, `
-            SELECT rowid AS rowId, seq,
-                invoked_at IS NOT NULL AND (typeof(content) = 'blob' OR substr(content, 1, 5) <> 'pack:') AS packable
+            SELECT rowid AS rowId, seq, invoked_at IS NOT NULL AS settled,
+                CASE WHEN typeof(content) = 'text' AND substr(content, 1, 5) = 'pack:' THEN content END AS packed
             FROM messages
             WHERE session_id = ? AND (seq, rowid) > (?, ?)
             ORDER BY seq, rowid
             LIMIT ${SCAN_BATCH}
-        `).all(sessionId, cursor.seq, cursor.rowId) as Array<Cursor & { packable: number }>
+        `).all(sessionId, cursor.seq, cursor.rowId) as Array<Position & { settled: number; packed: string | null }>
         if (batch.length === 0) break
-        for (const { rowId, seq, packable } of batch) {
+        for (const { rowId, seq, settled, packed } of batch) {
+            if (packed !== null) cursor.lastPacked = parsePackReference(packed)
             // CAST gives the exact bytes; reading TEXT would repair invalid UTF-8.
-            const row = packable ? prepareCached(db, `
+            const row = settled && packed === null ? prepareCached(db, `
                 SELECT id, typeof(content) AS type, CASE WHEN length(content) < ? THEN CAST(content AS BLOB) END AS stored
                 FROM messages WHERE rowid = ? AND session_id = ? AND invoked_at IS NOT NULL
             `).get(PACK_RAW_BYTES, rowId, sessionId) as SourceRow | null : null
             const raw = row && readRawJson(row)
             if (raw) {
-                if (size + raw.length + 1 > PACK_RAW_BYTES) return { rows, size, atEnd: false }
-                buffer.set(raw, size)
-                buffer[size + raw.length] = NEWLINE
-                rows.push({ id: row.id, type: row.type, stored: row.stored!, offset: size, length: raw.length })
-                size += raw.length + 1
+                const unfinishedOffset = offsetInUnfinishedPack(db, cursor.lastPacked, raw)
+                const target = unfinishedOffset === null ? null : cursor.lastPacked!.packId
+                if (rows.length > 0 && (target !== packId || (target === null && size + raw.length + 1 > PACK_RAW_BYTES))) {
+                    return { rows, size, packId, atEnd: false }
+                }
+                packId = target
+                const offset = unfinishedOffset ?? size
+                rows.push({ id: row.id, type: row.type, stored: row.stored!, offset, length: raw.length })
+                if (target === null) {
+                    buffer.set(raw, size)
+                    buffer[size + raw.length] = NEWLINE
+                    size += raw.length + 1
+                    cursor.lastPacked = null
+                } else {
+                    cursor.lastPacked = { packId: target, offset, length: raw.length }
+                }
             }
             cursor.seq = seq
             cursor.rowId = rowId
             await pacer.restIfDue()
         }
     }
-    return { rows, size, atEnd: true }
+    return { rows, size, packId, atEnd: true }
 }
 
 /**
- * Points unchanged rows at the pack, in batches that are each complete on
- * their own: the count grows in the same transaction as the rows switch, so a
- * hub killed between two batches leaves a smaller but valid pack. `complete` is
- * false when it had to stop before the last batch.
+ * Points unchanged rows at a new pack with `data`, or at an existing one, in
+ * batches that are each complete on their own: the count grows in the same
+ * transaction as the rows switch. A hub killed between two batches leaves a
+ * valid pack, and the next pass switches the remaining rows. `complete` is
+ * false when it stopped before the last batch.
  */
 async function replaceRows(
-    db: Database, sessionId: string, idleState: IdleState, data: Buffer, rows: PackedRow[], pacer: Pacer, isStopped: () => boolean
+    db: Database, sessionId: string, idleState: IdleState, pack: { data: Buffer } | { packId: number },
+    rows: PackedRow[], pacer: Pacer, isStopped: () => boolean
 ): Promise<{ replaced: number; complete: boolean }> {
     const replace = prepareCached(db, `
         UPDATE messages SET content = ?
@@ -178,13 +206,13 @@ async function replaceRows(
     // the row again, unchanged. That rewrites its index entries too, but one row
     // per few neighbouring pages is enough.
     const mergePages = prepareCached(db, 'UPDATE messages SET rowid = rowid WHERE id = ?')
-    let packId = 0
+    let packId = 'packId' in pack ? pack.packId : 0
     let replaced = 0
     for (let start = 0; start < rows.length; start += REPLACE_BATCH) {
         if (isStopped() || idleState(sessionId) === null) return { replaced, complete: false }
         const changed = db.transaction(() => {
-            if (start === 0) {
-                packId = Number(prepareCached(db, 'INSERT INTO message_packs (data) VALUES (?)').run(data).lastInsertRowid)
+            if (packId === 0 && 'data' in pack) {
+                packId = Number(prepareCached(db, 'INSERT INTO message_packs (data) VALUES (?)').run(pack.data).lastInsertRowid)
                 prepareCached(db, 'INSERT INTO message_pack_refs (pack_id, refs) VALUES (?, 0)').run(packId)
             } else if (!prepareCached(db, 'SELECT 1 FROM message_pack_refs WHERE pack_id = ?').get(packId)) {
                 // No row refers to the pack any more, so it is gone.
@@ -212,7 +240,7 @@ async function packSession(
 ): Promise<boolean> {
     const openingSeq = findFirstConversationSeq(db, sessionId)
     if (openingSeq === null) return true
-    const cursor: Cursor = { seq: openingSeq, rowId: Number.MAX_SAFE_INTEGER }
+    const cursor: Cursor = { seq: openingSeq, rowId: Number.MAX_SAFE_INTEGER, lastPacked: null }
     let atEnd = false
     while (!atEnd) {
         if (isStopped() || idleState(sessionId) === null) return false
@@ -221,23 +249,30 @@ async function packSession(
         if (isStopped()) return false
         if (group.rows.length === 0) continue
 
-        const raw = buffer.subarray(0, group.size)
-        const data = await pacer.offThread(compress(raw, PACK_OPTIONS))
-        // References take space too, about 40 bytes per row with the overhead of a pack.
         const bytesBefore = group.rows.reduce((sum, row) => sum + row.stored.byteLength, 0)
-        const bytesAfter = data.length + group.rows.length * 40
-        if (bytesAfter >= bytesBefore) continue
-        const unpacked = await pacer.offThread(decompress(data))
-        if (!unpacked.equals(raw)) throw new Error('compressed pack does not match its messages')
-        if (isStopped()) return false
+        // References take space too, about 40 bytes per row with the overhead of a pack.
+        let bytesAfter = group.rows.length * 40
+        let pack: { data: Buffer } | { packId: number }
+        if (group.packId !== null) {
+            pack = { packId: group.packId }
+        } else {
+            const raw = buffer.subarray(0, group.size)
+            const data = await pacer.offThread(compress(raw, PACK_OPTIONS))
+            bytesAfter += data.length
+            if (bytesAfter >= bytesBefore) continue
+            const unpacked = await pacer.offThread(decompress(data))
+            if (!unpacked.equals(raw)) throw new Error('compressed pack does not match its messages')
+            if (isStopped()) return false
+            pack = { data }
+        }
         if (atEnd) {
             beforePackingNewest(sessionId)
             await pacer.restIfDue()
         }
 
-        const { replaced, complete } = await replaceRows(db, sessionId, idleState, data, group.rows, pacer, isStopped)
+        const { replaced, complete } = await replaceRows(db, sessionId, idleState, pack, group.rows, pacer, isStopped)
         if (replaced > 0) {
-            totals.packs += 1
+            if (group.packId === null) totals.packs += 1
             totals.messages += replaced
             totals.bytesBefore += bytesBefore
             totals.bytesAfter += bytesAfter
@@ -283,8 +318,8 @@ export function startMessagePacker(db: Database, hooks: PackHooks): () => void {
     const schedule = (delay: number) => {
         timer = setTimeout(async () => {
             try {
-                const { packs, messages, bytesBefore, bytesAfter } = await packIdleSessions(db, { ...hooks, isStopped, done })
-                if (packs > 0) {
+                const { messages, bytesBefore, bytesAfter } = await packIdleSessions(db, { ...hooks, isStopped, done })
+                if (messages > 0) {
                     const mb = (bytes: number) => (bytes / 1e6).toFixed(1)
                     console.log(`[Store] Packed ${messages} idle messages: ${mb(bytesBefore)} MB to ${mb(bytesAfter)} MB`)
                 }
