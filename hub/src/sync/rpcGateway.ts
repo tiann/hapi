@@ -330,7 +330,16 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        /**
+         * Explicit override for the runner's auto-create default. Needed for
+         * a resume carrying `existingSessionId` whose prior launch never
+         * actually started (no native thread, no messages) - the runner
+         * otherwise treats any `existingSessionId` as "the workspace must
+         * already exist" (tiann/hapi#2950), which is wrong for a session
+         * that never got far enough to create one.
+         */
+        approvedNewDirectoryCreation?: boolean
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -340,6 +349,8 @@ export class RpcGateway {
             agent?: AgentFlavor
             /** Explicit false = no OS child; stub safe to delete (#1911 B3). */
             childStarted?: boolean
+            /** True = runner observed the OS process's own exit before its startup webhook - confirmed, but a different claim from childStarted (the child DID run here). */
+            childExited?: boolean
         }
     > {
         try {
@@ -368,7 +379,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    approvedNewDirectoryCreation
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
@@ -383,18 +395,26 @@ export class RpcGateway {
                         : undefined
                     const unavailableAgent = typeof obj.agent === 'string' ? obj.agent as AgentFlavor : undefined
                     const childStarted = obj.childStarted === false ? false : undefined
+                    const childExited = obj.childExited === true ? true : undefined
                     return {
                         type: 'error',
                         message: obj.errorMessage,
                         ...(code ? { code } : {}),
                         ...(unavailableAgent ? { agent: unavailableAgent } : {}),
                         ...(childStarted === false ? { childStarted: false } : {}),
+                        ...(childExited === true ? { childExited: true } : {}),
                     }
                 }
                 if (obj.type === 'requestToApproveDirectoryCreation' && typeof obj.directory === 'string') {
+                    // On resume this collapses to a plain string error with no
+                    // follow-up approval flow wired up, so the message must
+                    // not promise an "approve" action the caller cannot take -
+                    // give a recovery step performable on the machine instead.
                     return {
                         type: 'error',
-                        message: `Directory creation requires approval: ${obj.directory}`,
+                        message: obj.isResume === true
+                            ? `The workspace for this session no longer exists: ${obj.directory}. Restore the workspace at that path on the machine (for example, restore the removed Git worktree) rather than creating an empty folder, then retry.`
+                            : `Directory creation requires approval: ${obj.directory}`,
                         childStarted: false,
                     }
                 }
@@ -416,8 +436,15 @@ export class RpcGateway {
                 })()
             return { type: 'error', message: `Unexpected spawn result: ${details}` }
         } catch (error) {
-            // Ambiguous: the machine RPC may have started a child before failing.
-            // Do not claim childStarted: false — hub keeps the stub.
+            // RpcTargetMissingError is thrown before the request is ever sent
+            // (no socket to dispatch to) - no child could have started.
+            // Everything else (timeout, protocol failure after dispatch) is
+            // ambiguous: the machine RPC may have started a child before
+            // failing. Do not claim childStarted: false there — hub keeps
+            // the stub.
+            if (error instanceof RpcTargetMissingError) {
+                return { type: 'error', message: error.message, childStarted: false }
+            }
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
     }
