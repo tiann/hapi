@@ -78,13 +78,13 @@ const OTHER_REWRITE_LIMIT_MS = 5 * 60_000
  * CLI, and the hub with it, so that a large database never gets finished.
  * If our own hub has exited, another one may hold the database.
  */
-function isDatabaseRewriting(ownHubRunning: boolean): boolean {
+function isDatabaseRewriting(ownHubRunning: boolean, waitingSince: number): boolean {
     const dbPath = process.env.DB_PATH
         ? process.env.DB_PATH.replace(/^~/, homedir())
         : join(configuration.happyHomeDir, 'hapi.db')
     try {
         const { mtimeMs } = statSync(`${realpathSync(dbPath)}.vacuum`)
-        return ownHubRunning || Date.now() - mtimeMs < OTHER_REWRITE_LIMIT_MS
+        return (ownHubRunning && mtimeMs >= waitingSince) || Date.now() - mtimeMs < OTHER_REWRITE_LIMIT_MS
     } catch {
         return false
     }
@@ -108,7 +108,7 @@ export async function waitForServerReady(
             return true
         }
         const hubRunning = hub.exitCode === null && hub.signalCode === null
-        if (isDatabaseRewriting(hubRunning)) {
+        if (isDatabaseRewriting(hubRunning, startTime)) {
             deadline = Date.now() + maxWaitMs
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs))

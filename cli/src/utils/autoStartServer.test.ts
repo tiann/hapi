@@ -32,6 +32,8 @@ it('keeps waiting while the database is rewritten, by our hub or another one', a
     healthy = false
     writeFileSync(markerPath, '')
     utimesSync(markerPath, 0, 0)
-    expect(await waitForServerReady('http://hub', exited, 50, 5)).toBe(false)
+    for (const hub of [running, exited]) {
+        expect(await waitForServerReady('http://hub', hub, 50, 5)).toBe(false)
+    }
     rmSync(dir, { recursive: true })
 })
