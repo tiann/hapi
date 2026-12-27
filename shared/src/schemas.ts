@@ -275,6 +275,8 @@ export const MetadataSchema = z.object({
     geminiSessionId: z.string().optional(),
     opencodeSessionId: z.string().optional(),
     grokSessionId: z.string().optional(),
+    /** Set when a new Grok chat was created on a unified Grok Build alias; absent means `grok`. */
+    grokCommand: z.enum(['agent', 'cursor-agent']).optional(),
     agySessionId: z.string().optional(),
     /** Set while an agy session runs on `agy acp`; absent otherwise. */
     agyProtocol: z.literal('acp').optional(),
@@ -507,6 +509,8 @@ export const AgentStateRequestSchema = z.object({
     tool: z.string(),
     // Correlation only; replies use the request map key, never this tool id.
     toolCallId: z.string().optional(),
+    // The same Codex async question can be issued again when native history is replayed.
+    instanceId: z.string().optional(),
     arguments: z.unknown(),
     // The producer matched this input to an observed transcript tool call.
     inputInTranscript: z.boolean().optional(),

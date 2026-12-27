@@ -10,6 +10,8 @@ const stalledAuth = new Set<ServerResponse>()
 let authAttempts = 0
 let closeGlobalOnce = false
 let skewedRunner = false
+let delayedReopen: Promise<string> | undefined
+let reopenRequests = 0
 const now = Date.now()
 // Keep the project group open: inactive-only folders start collapsed and, since
 // #2564, no longer peek unread rows. These cases navigate the rows directly.
@@ -53,6 +55,11 @@ test.beforeAll(async () => {
             const timer = setInterval(() => res.write('data: {"type":"heartbeat"}\n\n'), 1000)
             res.on('close', () => { clearInterval(timer); streams.delete(res) }); return
         }
+        if (path === '/api/sessions/network-chat-B/reopen' && delayedReopen) {
+            reopenRequests++
+            void delayedReopen.then(sessionId => json({ ok: true, resumed: true, sessionId }))
+            return
+        }
         if (path === '/api/sessions') { json({ sessions }); return }
         if (path === '/api/features') { json({ githubPrAwareness: { enabled: false, source: 'default' } }); return }
         if (path === '/api/machines') {
@@ -63,6 +70,13 @@ test.beforeAll(async () => {
         }
         const session = sessions.find(s => path.startsWith('/api/sessions/' + s.id))
         if (session && path.endsWith('/messages')) {
+            if (req.method === 'POST' && session.id === 'network-chat-B' && delayedReopen) {
+                session.active = false
+                const event = { type: 'session-updated', sessionId: session.id, data: session }
+                for (const stream of streams) stream.write('data: ' + JSON.stringify(event) + '\n\n')
+                json({ error: 'Session is inactive', code: 'session_inactive' }, 409)
+                return
+            }
             const text = 'Cached message ' + session.id.slice(-1)
             json({ messages: [{ id: session.id + '-message', seq: 1, createdAt: now, invokedAt: now,
                 content: { role: 'user', content: { type: 'text', text } } }], page: {
@@ -81,6 +95,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { disconnect(); hub.closeAllConnections(); await new Promise<void>(resolve => hub.close(() => resolve())) })
 test.beforeEach(async ({ page }, testInfo) => {
     mode = 'ok'; disconnect()
+    reopenRequests = 0
     for (const response of stalledAuth) response.destroy()
     stalledAuth.clear(); authAttempts = 0; closeGlobalOnce = false; skewedRunner = false
     await page.addInitScript(({ server, passkey }) => {
@@ -268,6 +283,84 @@ test('restored sign-in shows connection recovery, identifies offline, and reconn
     await context.setOffline(false)
     await expect(page.getByText('Offline fixture A', { exact: true })).toBeVisible()
     await expect(page.getByText('Reconnecting to hub', { exact: true })).toHaveCount(0)
+})
+
+test('offline composer reopen fails immediately and stays cancelled on reconnect', async ({ page, context }) => {
+    delayedReopen = Promise.resolve('network-chat-A')
+    try {
+        await page.goto('/sessions/network-chat-B')
+        await page.getByTestId('rich-composer-input').click()
+        await page.keyboard.type('keep this draft')
+        await page.keyboard.press('Enter')
+        const reopen = page.getByTestId('composer-send-error-action')
+        await expect(reopen).toBeVisible()
+        await context.setOffline(true)
+        disconnect()
+        await expect(page.getByText(/Your device is offline/)).toBeVisible()
+        await reopen.click()
+        await expect.soft(page.getByText('Resume failed', { exact: true })).toBeVisible()
+        await context.setOffline(false)
+        await expect.poll(() => streams.size).toBeGreaterThan(0)
+        expect(reopenRequests).toBe(0)
+        await expect(reopen).toBeEnabled()
+    } finally {
+        sessions[1]!.active = true
+        delayedReopen = undefined
+    }
+})
+
+test('composer recovery and sidebar reopen share one request and preserve the draft', async ({ page }) => {
+    let finish!: (sessionId: string) => void
+    delayedReopen = new Promise<string>(resolve => { finish = resolve })
+    const editor = page.getByTestId('rich-composer-input')
+    try {
+        await page.goto('/sessions/network-chat-B')
+        await editor.click()
+        await page.keyboard.type('keep this draft')
+        await expect.poll(() => streams.size).toBeGreaterThan(0)
+        await page.keyboard.press('Enter')
+        await page.getByTestId('composer-send-error-action').click()
+        await expect.poll(() => reopenRequests).toBe(1)
+        await page.locator('[data-session-id="network-chat-B"]').click({ button: 'right' })
+        const reopen = page.getByRole('menuitem', { name: 'Reopen' })
+        await reopen.dispatchEvent('click')
+        await expect(reopen).toBeDisabled()
+    } finally {
+        sessions[1]!.active = true
+        delayedReopen = undefined
+        finish('network-chat-A')
+    }
+    await expect(page).toHaveURL(/\/sessions\/network-chat-A$/)
+    await expect(editor).toContainText('keep this draft')
+    expect(reopenRequests).toBe(1)
+})
+
+test('a pending reopen stays visible when a narrow screen switches to another chat', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    let finish!: (sessionId: string) => void
+    delayedReopen = new Promise<string>(resolve => { finish = resolve })
+    sessions[1]!.active = false
+    const progress = page.getByText('Reopening…', { exact: true }).filter({ visible: true })
+    try {
+        await page.goto('/sessions')
+        await page.getByText('Offline fixture B', { exact: true }).click({ button: 'right' })
+        await page.getByRole('menuitem', { name: 'Reopen' }).click()
+        await expect(progress).toBeVisible()
+        await page.getByText('Offline fixture A', { exact: true }).click()
+        await expect(page.getByText('Cached message A', { exact: true })).toBeVisible()
+        await expect(progress).toBeVisible()
+        await page.setViewportSize({ width: 1200, height: 844 })
+        await expect(progress).toHaveCount(1)
+        await page.setViewportSize({ width: 390, height: 844 })
+        await expect(progress).toBeInViewport()
+    } finally {
+        sessions[1]!.active = true
+        delayedReopen = undefined
+        finish('network-chat-B')
+    }
+    await expect(page.getByRole('button', { name: 'Enter session' })).toBeVisible()
+    await expect(progress).toHaveCount(0)
+    await expect(page).toHaveURL(/\/sessions\/network-chat-A$/)
 })
 
 test('cached chats remain navigable during a server outage and recover without reload', async ({ page, context }) => {
