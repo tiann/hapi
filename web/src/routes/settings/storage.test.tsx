@@ -106,7 +106,7 @@ describe('SettingsStoragePage', () => {
         })
         fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
         await waitFor(() => expect(startStorageCleanup).toHaveBeenCalledWith({
-            sessionIds: ['month', 'old', 'ancient'], lastUsedBefore: expect.any(Number)
+            sessionIds: ['month', 'old', 'ancient'], olderThanDays: 30
         }))
         // The first status request fails; polling still picks up the result.
         expect(await screen.findByText('Deleting sessions: 0 of 3')).toBeInTheDocument()

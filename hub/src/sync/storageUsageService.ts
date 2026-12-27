@@ -9,6 +9,7 @@ import type {
 import type { Store } from '../store'
 import type { Session, SyncEngine } from './syncEngine'
 
+const DAY_MS = 24 * 60 * 60 * 1000
 // Each row can cost a disk read, so a large page would block the hub for seconds.
 const SCAN_PAGE_SIZE = 100
 const SCAN_MAX_AGE_MS = 10 * 60_000
@@ -55,7 +56,7 @@ export class StorageUsageService {
         const confirmed = new Set(request.sessionIds)
         const ids = engine.getSessionsByNamespace(namespace).map(({ id }) => id).filter((id) => confirmed.has(id))
         this.cleanup = { running: true, total: ids.length, deleted: 0, failed: [] }
-        void this.deleteSessions(engine, ids, request.lastUsedBefore, this.cleanup)
+        void this.deleteSessions(engine, ids, Date.now() - request.olderThanDays * DAY_MS, this.cleanup)
         return this.cleanup
     }
 
@@ -75,10 +76,7 @@ export class StorageUsageService {
                     !session
                     || !isDeletable(session, Boolean(engine.getPrimaryAttachedJob(id)))
                     || lastUsedAt(session, this.newestMessageAt(id)) >= lastUsedBefore
-                ) {
-                    status.total -= 1
-                    continue
-                }
+                ) continue
                 title = getSessionTitle(session)
                 await engine.deleteSession(id)
                 status.deleted += 1

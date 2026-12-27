@@ -159,7 +159,7 @@ describe('storage usage and clean-up', () => {
 
         const request = {
             sessionIds: [old, stuck, tenant.id, ...kept.filter((id) => id !== kept[1])],
-            lastUsedBefore: Date.now() - 90 * DAY
+            olderThanDays: 90
         }
         expect((await hub.cleanUp({ ...request, sessionIds: [] })).status).toBe(400)
         const response = await hub.cleanUp(request)
@@ -169,7 +169,7 @@ describe('storage usage and clean-up', () => {
 
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toEqual({
-            running: false, total: 2, deleted: 1, failed: [{ id: stuck, title: 'stuck', error: 'Fork is pending' }]
+            running: false, total: 9, deleted: 1, failed: [{ id: stuck, title: 'stuck', error: 'Fork is pending' }]
         })
         expect(hub.store.sessions.getSession(old)).toBeNull()
         for (const id of [stuck, tenant.id, ...kept]) expect(hub.store.sessions.getSession(id)).not.toBeNull()

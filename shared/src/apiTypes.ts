@@ -1632,6 +1632,7 @@ export type StorageUsageSession = {
 
 export type StorageCleanupStatus = {
     running: boolean
+    /** Confirmed sessions, including any that the hub kept because they were used or pinned since. */
     total: number
     deleted: number
     failed: Array<{ id: string; title: string; error: string }>
@@ -1651,8 +1652,8 @@ export type StorageUsageResponse = {
 export type StorageCleanupRequest = {
     /** The sessions the user confirmed. */
     sessionIds: string[]
-    /** Sessions used since this time are kept. */
-    lastUsedBefore: number
+    /** Sessions used within this many days, by the hub's clock, are kept. */
+    olderThanDays: number
 }
 
 export type UsageSummaryBucket = {

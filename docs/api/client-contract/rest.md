@@ -341,7 +341,7 @@ Source: `hub/src/web/routes/usage.ts`, `hub/src/web/routes/storage.ts`. Both `40
 | `GET /api/usage/quotas` | Query: `refresh=1\|true` (bypass Runner caches) | `UsageQuotasResponse` `{machines: [{machineId, machineName, supported, accounts[], fetchedAt, error?}], updatedAt}`; `Cache-Control: no-store` |
 | `GET /api/storage/sqlite` | — | `{path, databaseBytes, walBytes, shmBytes, totalBytes}` |
 | `GET /api/storage/usage` | — | `StorageUsageResponse` `{path, totalBytes, freeBytes, scan, sessions, cleanup}`; `sessions` lists every session with its message bytes and last use, and is `null` until the first background measurement finishes, so poll while `scan` is `running` |
-| `POST /api/storage/cleanup` | `{sessionIds[], lastUsedBefore}` (epoch ms) | `202` `StorageCleanupStatus` `{running, total, deleted, failed[]}`; `409` if a clean-up is already running. Sessions that are not archived, are pinned, have a running job, or were used since `lastUsedBefore` are kept. Progress is in `cleanup` of `GET /api/storage/usage` |
+| `POST /api/storage/cleanup` | `{sessionIds[], olderThanDays}` | `202` `StorageCleanupStatus` `{running, total, deleted, failed[]}`; `409` if a clean-up is already running. Sessions that are not archived, are pinned, have a running job, or were used within `olderThanDays` are kept, so `deleted` can stay below `total`. Progress is in `cleanup` of `GET /api/storage/usage` |
 
 ### Agent activity
 

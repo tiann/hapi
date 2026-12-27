@@ -150,7 +150,7 @@ function CleanupSection(props: {
     const [days, setDays] = useState(90)
     const [chosenAgent, setAgent] = useState('')
     // Fixed when the dialog opens, so exactly what it shows is deleted.
-    const [confirming, setConfirming] = useState<{ sessions: StorageUsageSession[]; agent: string; lastUsedBefore: number } | null>(null)
+    const [confirming, setConfirming] = useState<{ sessions: StorageUsageSession[]; agent: string } | null>(null)
     const [starting, setStarting] = useState(false)
     const agents = [...new Set(props.sessions.map((session) => session.agent))].sort()
     // The chosen agent is gone once its last session is deleted.
@@ -165,7 +165,7 @@ function CleanupSection(props: {
         try {
             await props.onStarted(await props.api.startStorageCleanup({
                 sessionIds: confirming.sessions.map(({ id }) => id),
-                lastUsedBefore: confirming.lastUsedBefore,
+                olderThanDays: days,
             }))
         } finally {
             setStarting(false)
@@ -203,7 +203,7 @@ function CleanupSection(props: {
                         variant="destructive"
                         size="sm"
                         disabled={matches.length === 0 || props.status?.running}
-                        onClick={() => setConfirming({ sessions: matches, agent, lastUsedBefore })}
+                        onClick={() => setConfirming({ sessions: matches, agent })}
                     >
                         {t('settings.storage.cleanupAction')}
                     </Button>

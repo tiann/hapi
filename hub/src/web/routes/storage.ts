@@ -11,7 +11,7 @@ import { requireSyncEngine } from './guards'
 
 const cleanupSchema = z.object({
     sessionIds: z.array(z.string()).min(1),
-    lastUsedBefore: z.number()
+    olderThanDays: z.number().positive()
 })
 
 async function fileSize(path: string, required = false): Promise<number> {
