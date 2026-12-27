@@ -16,6 +16,14 @@ export function appendTranscript(text: string, transcript: string): string {
     return `${text}${/\s$/.test(text) ? '' : ' '}${addition}`
 }
 
+/** Keep a transcript that finished after its composer unmounted. */
+export function appendTranscriptToDraft(sessionId: string, transcript: string): void {
+    const live = getLiveComposerDraft(sessionId)
+    const merged = appendTranscript(live?.getText() ?? getDraft(sessionId), transcript)
+    saveDraft(sessionId, merged)
+    live?.setText(merged)
+}
+
 export function transferVoiceDraftAfterSend(
     sourceSessionId: string,
     targetSessionId: string,
@@ -169,6 +177,8 @@ export function useDictation(config: {
     const transcribingRef = useRef(false)
     const sendOnFinishRef = useRef<{ sessionId: string; initialText: string; draftAtStart: string; draftRevisionAtStart: number; deliveryMode?: MessageDeliveryMode; options: DictationPendingSendOptions } | null>(null)
 
+    const insertSessionIdRef = useRef<string | null>(null)
+
     const stopTracks = useCallback(() => {
         if (mediaStreamRef.current) {
             mediaStreamRef.current.getTracks().forEach((track) => track.stop())
@@ -188,6 +198,7 @@ export function useDictation(config: {
             setStatus('error')
             return
         }
+        insertSessionIdRef.current = null
         const mimeType = preferredMimeType()
         operationRef.current += 1
         const operation = operationRef.current
@@ -229,7 +240,7 @@ export function useDictation(config: {
                     const pendingSend = sendOnFinishRef.current
                     sendOnFinishRef.current = null
 
-                    if (!mountedRef.current && !pendingSend) return
+                    if (!mountedRef.current && !pendingSend && !insertSessionIdRef.current) return
 
                     const draftUnchanged = (sid: string, baseline: string, baselineRevision: number) => {
                         const cur = getDraft(sid)
@@ -346,6 +357,8 @@ export function useDictation(config: {
                             }
                         } else if (mountedRef.current) {
                             config.onTextChange(appendTranscript(config.getCurrentText(), transcribedText))
+                        } else if (insertSessionIdRef.current) {
+                            appendTranscriptToDraft(insertSessionIdRef.current, transcribedText)
                         }
                         if (mountedRef.current) {
                             setStatus('disconnected')
@@ -408,6 +421,12 @@ export function useDictation(config: {
         await stop()
     }, [config, stop])
 
+    /** Stop and insert the transcript, falling back to the session draft after unmount. */
+    const stopAndInsert = useCallback(async (sessionId: string) => {
+        insertSessionIdRef.current = sessionId
+        await stop()
+    }, [stop])
+
     const toggle = useCallback(async () => {
         if (status === 'connected' || status === 'connecting') await stop()
         else await start()
@@ -426,6 +445,6 @@ export function useDictation(config: {
     }, [stopTracks])
 
     return config.mode === 'realtime'
-        ? { ...realtime, stopAndSend: realtime.stopAndSend }
-        : { supported, status, error, partialTranscript: '', toggle, stopAndSend }
+        ? realtime
+        : { supported, status, error, partialTranscript: '', toggle, stopAndSend, stopAndInsert }
 }

@@ -587,7 +587,16 @@ export function HappyComposer(props: {
     const composerTextRef = useRef(composerText)
     composerTextRef.current = composerText
     const getCurrentComposerText = useCallback(() => composerTextRef.current, [])
-    const setComposerText = useCallback((text: string) => api.composer().setText(text), [api])
+    // The composer store renders asynchronously, so the dictation status can
+    // settle before the transcript is visible in the editor.
+    const transcriptRenderPendingRef = useRef(false)
+    const setComposerText = useCallback((text: string) => {
+        if (text !== composerTextRef.current) transcriptRenderPendingRef.current = true
+        api.composer().setText(text)
+    }, [api])
+    useEffect(() => {
+        transcriptRenderPendingRef.current = false
+    }, [composerText])
     const voiceInput = useVoiceInputPreferences(props.voiceTranscriptionApi ?? null)
     const dictationConfig = useMemo(() => ({
         api: props.voiceTranscriptionApi ?? null,
@@ -772,20 +781,6 @@ export function HappyComposer(props: {
     const hasAnyAttachments = hasAttachments || hasHiddenAttachments
     const blocksScheduling =
         hasAttachments || hasHiddenAttachments || hiddenAttachmentStatePending
-    // Mirrors handleSend's dictation branch (see dictationDirectSendEligible):
-    // the dictation Send button must only appear when clicking it will actually
-    // run the session-bound stopAndSend path. With attachments (visible or
-    // hidden persisted) / a pending schedule / scratchlist mode handleSend
-    // falls back to dictation.toggle() (stop + transcribe), so a visible
-    // "Send" control would be misleading.
-    const dictationCanDirectSend = dictationActive
-        && dictationDirectSendEligible({
-            active,
-            resolveSessionIdAvailable: props.resolveSessionIdForVoice !== undefined,
-            blocksScheduling,
-            pendingSchedule,
-            scratchlistMode: props.scratchlistMode ?? false,
-        })
     const canSend = (hasText || hasAnyAttachments) && attachmentsReady && !controlsDisabled && !isUploadingPaste
 
     useEffect(() => {
@@ -1250,6 +1245,9 @@ export function HappyComposer(props: {
         if (pendingSendIntentRef) pendingSendIntentRef.current = 'default'
     }, [pendingSendIntentRef])
 
+    // Send pressed during dictation, waiting for the transcript to reach the composer.
+    const submitAfterDictationRef = useRef<ComposerSendIntent | null>(null)
+
     const handleSend = useCallback(async (intent: ComposerSendIntent = 'default') => {
         if (pasteUploadRef.current) return
         if (dictationActive && (dictation.status === 'connected' || dictation.status === 'connecting')) {
@@ -1283,6 +1281,11 @@ export function HappyComposer(props: {
                 } else {
                     await dictation.toggle()
                 }
+            } else if (dictation.status === 'connected') {
+                // Attachments, schedules and scratchlist parks need the regular
+                // send path: insert the transcript first, then submit the draft.
+                submitAfterDictationRef.current = intent
+                await dictation.stopAndInsert(props.sessionId ?? '')
             } else {
                 await dictation.toggle()
             }
@@ -1408,6 +1411,7 @@ export function HappyComposer(props: {
         dictation.status,
         dictation.toggle,
         dictation.stopAndSend,
+        dictation.stopAndInsert,
         props.sessionId,
         props.agentFlavor,
         props.thinking,
@@ -1415,6 +1419,16 @@ export function HappyComposer(props: {
         props.resolveSessionIdForVoice,
         props.onVoiceSessionResolved,
     ])
+
+    useEffect(() => {
+        const intent = submitAfterDictationRef.current
+        if (intent === null || dictation.status === 'connected' || dictation.status === 'connecting') return
+        // handleSend reads the editor back, which must already show the transcript.
+        if (transcriptRenderPendingRef.current) return
+        submitAfterDictationRef.current = null
+        // On a dictation error the draft stays put so nothing is sent without the voice text.
+        if (dictation.status === 'disconnected' && canSend) void handleSend(intent)
+    }, [dictation.status, composerText, canSend, handleSend])
 
     // Queue or Steer only differ while a turn is running; scheduled sends always queue.
     const sendMenu = Boolean(props.thinking) && !pendingSchedule
@@ -2805,7 +2819,7 @@ export function HappyComposer(props: {
                                 onSwitch={handleSwitch}
                                 voiceEnabled={voiceEnabled}
                                 dictationEnabled={dictationActive}
-                                dictationCanDirectSend={dictationCanDirectSend}
+                                dictationSendReady={attachmentsReady && !isUploadingPaste}
                                 voiceStatus={effectiveVoiceStatus}
                                 voiceLabel={voiceLabel}
                                 voiceMicMuted={dictationActive ? false : voiceMicMuted}
@@ -2849,7 +2863,7 @@ export function HappyComposer(props: {
                                 voiceStatus={effectiveVoiceStatus}
                                 voiceEnabled={voiceEnabled}
                                 dictationEnabled={dictationActive}
-                                dictationCanDirectSend={dictationCanDirectSend}
+                                dictationSendReady={attachmentsReady && !isUploadingPaste}
                                 controlsDisabled={controlsDisabled}
                                 onSend={handleSend}
                                 sendMenu={sendMenu}

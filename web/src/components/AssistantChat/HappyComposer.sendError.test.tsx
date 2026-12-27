@@ -42,6 +42,7 @@ const runtime = vi.hoisted(() => ({
     composerEnterBehavior: 'send' as 'send' | 'newline',
     pendingHydration: null as Promise<void> | null,
     dictationEnabled: false,
+    onDictatedText: null as null | ((text: string) => void),
     dictation: { status: 'connected', supported: true, partialTranscript: '', error: null, toggle: vi.fn(), stopAndSend: vi.fn(), stopAndInsert: vi.fn() },
 }))
 
@@ -116,7 +117,12 @@ vi.mock('@/hooks/useComposerDraft', () => ({
         return { sessionId, complete, restoredAny: false, hasStoredAttachments: false }
     },
 }))
-vi.mock('@/hooks/useDictation', () => ({ useDictation: () => runtime.dictation }))
+vi.mock('@/hooks/useDictation', () => ({
+    useDictation: (config: { onTextChange: (text: string) => void }) => {
+        runtime.onDictatedText = config.onTextChange
+        return runtime.dictation
+    },
+}))
 vi.mock('@/hooks/useVoiceInputPreferences', () => ({
     useVoiceInputPreferences: () => ({ voiceMode: runtime.dictationEnabled ? 'dictation' : 'conversation', provider: 'openai', transcriptionMode: 'standard' }),
 }))
@@ -929,6 +935,32 @@ it.each([
         runtime.dictation.status = 'disconnected'
         act(() => controls.current!.programmaticSetText('next draft'))
         expect(runtime.sentIntents).toEqual(sent)
+    } finally {
+        cleanup()
+        runtime.dictation.status = 'connected'
+        runtime.dictationEnabled = false
+    }
+})
+
+it('waits for the transcript to render before submitting a draft with attachments', async () => {
+    runtime.dictationEnabled = true
+    try {
+        const controls = renderComposer('typed', null)
+        act(() => controls.current!.addAttachment())
+        send()
+
+        // assistant-ui publishes setText later than React commits the dictation status.
+        type Update = Parameters<NonNullable<typeof runtime.setSnapshot>>[0]
+        const publish = runtime.setSnapshot!
+        let deferred: Update | undefined
+        runtime.setSnapshot = (update) => { deferred = update }
+        runtime.dictation.status = 'disconnected'
+        act(() => runtime.onDictatedText!('typed spoken'))
+        act(() => controls.current!.programmaticSetText('typed'))
+        expect(runtime.sentIntents).toEqual([])
+
+        act(() => publish(deferred!))
+        await waitFor(() => expect(runtime.sentIntents).toEqual(['default']))
     } finally {
         cleanup()
         runtime.dictation.status = 'connected'

@@ -17,10 +17,9 @@ export function sendVoiceMessage(
 }
 
 /**
- * Shared eligibility for a voice dictation direct-send.
- *
- * Mirrors `handleSend`'s dictation branch so the visible Send button
- * (HappyComposer) and the send path itself can never disagree.
+ * Whether a dictation Send can deliver the transcript directly to the session,
+ * which survives navigating away. Otherwise the transcript is inserted into the
+ * composer and submitted through the regular send path.
  *
  * `blocksScheduling` must come from the composer's full attachment
  * accounting (visible + hidden persisted + still-hydrating drafts, see
