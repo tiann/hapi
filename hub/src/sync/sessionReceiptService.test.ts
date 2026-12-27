@@ -1461,7 +1461,8 @@ describe('computeSessionReceiptOutcome: the reply as written', () => {
 
     it.each([
         [report, 'Result fixed parse added a test parse(1)'],
-        ['`# Done`', '# Done']
+        ['`# Done`', '# Done'],
+        ['*Done*', '**Done**']
     ])('does not follow up on a reply that only differs from the recorded one in formatting: %j', async (written, recorded) => {
         const h = makeHarness()
         session(h, 'home')

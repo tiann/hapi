@@ -206,13 +206,13 @@ function* rowsInTurnOrder(rows: Iterable<StoredMessage>, taskAt: number): Genera
 }
 
 /**
- * Whether a reply is the one already recorded. An older hub recorded the
- * searchable text, so the reply is flattened the same way to compare; the
- * record is not, having been through that once.
+ * Whether a reply says what the one already recorded says, formatting aside.
+ * An older hub recorded the searchable text, which must not be flattened a
+ * second time: that can take away characters the reply really has.
  */
 function sameReply(recorded: string, reply: string): boolean {
-    return recorded === reply
-        || recorded === extractSearchableMessageText({ role: 'agent', content: { type: 'text', text: reply } })?.text
+    const plain = (text: string) => extractSearchableMessageText({ role: 'agent', content: { type: 'text', text } })?.text ?? text
+    return recorded === reply || recorded === plain(reply) || plain(recorded) === plain(reply)
 }
 
 type ReceiptReplyInput = {

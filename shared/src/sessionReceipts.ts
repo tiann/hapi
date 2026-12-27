@@ -182,11 +182,12 @@ export type ParsedSessionReceipt = {
  * as more than text. Null for anything else; show the text as it is then.
  */
 export function parseSessionReceiptMessage(text: string): ParsedSessionReceipt | null {
-    if (!text.startsWith('[hapi receipt] ')) return null
-    const headEnd = text.indexOf('\n\n')
+    // The name can have line breaks in receipts from before they were taken out.
+    const opening = /^\[hapi receipt\] (?:Worker|The task sent to worker) ("\[([^]*?)\]\(\/sessions\/([^)\s]+)\)")/.exec(text)
+    if (!opening) return null
+    const [, link, childName, childSessionId] = opening as unknown as [string, string, string, string]
+    const headEnd = text.indexOf('\n\n', opening[0].length)
     const head = headEnd === -1 ? text : text.slice(0, headEnd)
-    const link = /"\[(.*?)\]\(\/sessions\/([^)\s]+)\)"/.exec(head)
-    if (!link) return null
 
     const replies: string[] = []
     if (headEnd !== -1) {
@@ -200,7 +201,7 @@ export function parseSessionReceiptMessage(text: string): ParsedSessionReceipt |
     }
 
     // The name may say anything, these sentences included.
-    const prose = head.replaceAll(link[0], '')
+    const prose = head.replaceAll(link, '')
     const unanswered: ParsedSessionReceipt['unanswered'] = []
     for (const match of prose.matchAll(/got no reply\.|stopped without replying\.|was canceled before it ran\.|ended before finishing(?: one of them)? \((.*?)\)\./g)) {
         if (match[1] !== undefined) unanswered.push({ type: 'died', reason: match[1] })
@@ -208,8 +209,8 @@ export function parseSessionReceiptMessage(text: string): ParsedSessionReceipt |
     }
     if (replies.length === 0 && unanswered.length === 0) return null
     return {
-        childSessionId: link[2]!,
-        childName: link[1]!,
+        childSessionId,
+        childName,
         covers: Number(/This covers (\d+) messages/.exec(prose)?.[1] ?? 1),
         unconfirmed: prose.includes(UNCONFIRMED_NOTE),
         replies,
