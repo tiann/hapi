@@ -45,6 +45,12 @@ export type RichComposerInputHandle = {
      * send so the agent prompt never gets chip-visible `@title` alone.
      */
     flushSerializedText: () => string
+    /**
+     * While an IME composition is open, keep what `next` appends to the current
+     * value and add it when the composition ends. Setting the value now would
+     * rebuild the editor and discard the IME text. Returns false if not needed.
+     */
+    deferAppend: (next: string) => boolean
     insertSessionMention: (
         mention: { id: string; title: string },
         prefixes?: string[]
@@ -703,7 +709,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     // null until first sync/emit so mount-time `value` always paints into the DOM.
     const lastEmittedRef = useRef<string | null>(null)
     const composingRef = useRef(false)
-    // Text appended to `value` from outside while composing, e.g. a dictation transcript.
+    // Text to add once the composition ends; see deferAppend.
     const heldAppendRef = useRef('')
     const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const hoveredChipRef = useRef<HTMLElement | null>(null)
@@ -840,14 +846,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     }, [syncFromValue])
 
     useLayoutEffect(() => {
-        heldAppendRef.current = ''
-        const last = lastEmittedRef.current
-        if (value === last) return
-        // Rebuilding the DOM would discard the IME text, which is not in `value` yet.
-        if (composingRef.current && last !== null && value.startsWith(last)) {
-            heldAppendRef.current = value.slice(last.length)
-            return
-        }
+        if (value === lastEmittedRef.current) return
         applyExternalValue(value)
     }, [value, applyExternalValue])
 
@@ -905,6 +904,12 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
                 selection: getMirrorSelection(root),
             })
             return serialized
+        },
+        deferAppend: (next) => {
+            const last = lastEmittedRef.current
+            if (!composingRef.current || last === null || !next.startsWith(last)) return false
+            heldAppendRef.current = next.slice(last.length)
+            return true
         },
         insertSessionMention: (mention, prefixes = ['@', '/', '$']) => {
             const root = rootRef.current

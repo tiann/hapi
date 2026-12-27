@@ -328,17 +328,17 @@ describe('RichComposerInput controlled synchronization', () => {
     it.each([
         ['typed', '你好', 'typed spoken', 'typed你好 spoken'],
         ['', '你好', 'spoken', '你好 spoken'],
-    ])('keeps IME text when an external append to %j arrives during composition', (base, composed, external, expected) => {
+    ])('adds text deferred while composing on %j after the IME text', (base, composed, appended, expected) => {
         const ref = createRef<RichComposerInputHandle>()
         const onValueChange = vi.fn()
-        const props = { ref, onValueChange, onMirrorChange: () => {} }
-        const { rerender } = render(<RichComposerInput {...props} value={base} />)
+        render(<RichComposerInput ref={ref} value={base} onValueChange={onValueChange} onMirrorChange={() => {}} />)
         const editor = screen.getByTestId('rich-composer-input')
+        expect(ref.current!.deferAppend(appended)).toBe(false)
 
         fireEvent.compositionStart(editor)
         editor.textContent = base + composed
         fireEvent.input(editor)
-        rerender(<RichComposerInput {...props} value={external} />)
+        expect(ref.current!.deferAppend(appended)).toBe(true)
         expect(editor.textContent).toBe(base + composed)
 
         fireEvent.compositionEnd(editor)
@@ -353,8 +353,8 @@ describe('RichComposerInput controlled synchronization', () => {
         const editor = screen.getByTestId('rich-composer-input')
         fireEvent.compositionStart(editor)
         editor.textContent = 'typed你'
-        rerender(<RichComposerInput {...props} value="" />)
-        expect(editor.textContent).toBe('')
+        rerender(<RichComposerInput {...props} value="typed replacement" />)
+        expect(editor.textContent).toBe('typed replacement')
     })
 
     it('does not forward Enter while composition is active', () => {
