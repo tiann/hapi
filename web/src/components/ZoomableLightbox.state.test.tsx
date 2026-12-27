@@ -65,6 +65,14 @@ describe('ZoomableLightbox view state', () => {
         fireEvent.click(screen.getByTitle('Fit to screen', { exact: true }))
         expect(content().style.transform).toBe(initial)
     })
+    it('leaves modified zoom keys to the browser', () => {
+        render(viewer())
+        settleFit()
+        const moved = interact()
+        fireEvent.keyDown(window, { key: '0', ctrlKey: true })
+        fireEvent.keyDown(window, { key: '+', metaKey: true })
+        expect(content().style.transform).toBe(moved)
+    })
     it('fits when asynchronous dimensions arrive and again on reopening', () => {
         const view = render(viewer({ fitContentKey: null, fitContentSize: null }))
         settleFit()
