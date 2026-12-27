@@ -280,6 +280,39 @@ export class RpcGateway {
         throw new Error('Unexpected stop-session response')
     }
 
+    async checkResumeAttempt(
+        machineId: string,
+        attemptId: string,
+        sessionId: string,
+        opts?: { timeoutMs?: number }
+    ): Promise<'running' | 'ended' | 'never_started' | 'unknown' | 'unsupported'> {
+        const timeoutMs = opts?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
+        const started = performance.now()
+        let result: unknown
+        try {
+            result = await this.machineRpc(machineId, RPC_METHODS.CheckResumeAttempt, {
+                attemptId,
+                sessionId,
+            }, timeoutMs)
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                if (
+                    error.code === 'handler-not-registered'
+                    && this.rpcRegistry.getSocketIdForMethod(`${machineId}:${RPC_METHODS.StopSession}`)
+                ) {
+                    return 'unsupported'
+                }
+                throw error
+            }
+            throw new RunnerStopRpcError(performance.now() - started >= timeoutMs, error)
+        }
+        const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
+        if (status === 'running' || status === 'ended' || status === 'never_started' || status === 'unknown') {
+            return status
+        }
+        throw new Error('Unexpected check-resume-attempt response')
+    }
+
     async handoffSessionToLocal(sessionId: string): Promise<void> {
         await this.sessionRpc(sessionId, RPC_METHODS.HandoffLocal, {})
     }
@@ -330,7 +363,9 @@ export class RpcGateway {
         /** Fresh machine-spawn stub — distinct from reopen existingSessionId. */
         reservedSessionId?: string,
         /** Claude: resume the spawned child truncated to this entry uuid. */
-        resumeSessionAt?: string
+        resumeSessionAt?: string,
+        /** Durable attempt id for non-destructive reopen reconciliation & fencing. */
+        resumeAttemptId?: string
     ): Promise<
         | { type: 'success'; sessionId: string }
         | {
@@ -368,7 +403,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    resumeSessionAt
+                    resumeSessionAt,
+                    ...(resumeAttemptId ? { resumeAttemptId } : {}),
                 },
                 agent === 'codex' ? CODEX_SPAWN_RPC_TIMEOUT_MS : DEFAULT_RPC_TIMEOUT_MS
             )
@@ -416,8 +452,17 @@ export class RpcGateway {
                 })()
             return { type: 'error', message: `Unexpected spawn result: ${details}` }
         } catch (error) {
-            // Ambiguous: the machine RPC may have started a child before failing.
-            // Do not claim childStarted: false — hub keeps the stub.
+            if (error instanceof RpcTargetMissingError) {
+                // Pre-dispatch: handler was not registered or socket was already
+                // gone before emitWithAck, so no OS child could have started.
+                return {
+                    type: 'error',
+                    message: error.message,
+                    childStarted: false,
+                }
+            }
+            // Ambiguous: the machine RPC may have started a child before failing
+            // (e.g. acknowledgement timeout). Do not claim childStarted: false.
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
         }
     }

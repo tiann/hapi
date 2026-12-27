@@ -170,6 +170,7 @@ struct GroupDissolvePrompt: Identifiable, Equatable {
     let count: Int
     let impact: GroupDissolveImpact
     let description: String
+    let cleanupOnlySessionIds: Set<String>
 
     var id: String { leaderId }
 }
@@ -177,7 +178,7 @@ struct GroupDissolvePrompt: Identifiable, Equatable {
 /// Injectable network operations for dissolving a group (`APIClient` in production,
 /// store-backed or scripted fakes in tests).
 struct SessionGroupDissolveOperations {
-    let archiveSession: @Sendable (String) async throws -> Void
+    let archiveSession: @Sendable (String, ArchiveGroupExpectation, Bool) async throws -> Void
     let fetchSessions: @Sendable () async throws -> [SessionSummary]
     let refreshSessions: @MainActor @Sendable () async -> Void
 }
@@ -424,9 +425,15 @@ final class SessionListModel {
             orderPrefs: .shared,
             openGroupStore: SessionGroupOpenStore(scope: scope),
             projectCollapseStore: ProjectGroupCollapseStore(scope: scope),
-            dissolveStore: SessionGroupDissolveStore(scope: scope),
+            dissolveStore: SessionGroupDissolveStore.shared(scope: scope),
             dissolveOps: SessionGroupDissolveOperations(
-                archiveSession: { id in try await api.archiveSession(id: id) },
+                archiveSession: { id, expectedGroup, cleanupOnly in
+                    try await api.archiveSession(
+                        id: id,
+                        expectedGroup: expectedGroup,
+                        cleanupOnly: cleanupOnly
+                    )
+                },
                 fetchSessions: { try await api.listSessions() },
                 refreshSessions: { try? await sessionStore.refresh() }
             ),
@@ -461,8 +468,17 @@ final class SessionListModel {
         self.openGroupStore = openGroupStore ?? SessionGroupOpenStore(scope: hubUrl, defaults: nil)
         self.projectCollapseStore = projectCollapseStore ?? ProjectGroupCollapseStore(scope: hubUrl, defaults: nil)
         self.dissolveStore = dissolveStore ?? SessionGroupDissolveStore(scope: hubUrl, defaults: nil)
+        if let listStore = sessionStore as? SessionListStore {
+            listStore.bindDissolveStore(self.dissolveStore)
+        }
         self.dissolveOps = dissolveOps ?? SessionGroupDissolveOperations(
-            archiveSession: { @MainActor id in try await sessionStore.archiveSession(sessionId: id) },
+            archiveSession: { @MainActor id, _, cleanupOnly in
+                if cleanupOnly {
+                    try await sessionStore.retryArchiveCleanup(sessionId: id)
+                } else {
+                    try await sessionStore.archiveSession(sessionId: id)
+                }
+            },
             fetchSessions: { @MainActor in
                 try await sessionStore.refresh()
                 return sessionStore.sessions
@@ -884,6 +900,7 @@ final class SessionListModel {
 
         let layout = SessionGroups.layout(known: statusSessions, visible: visible)
         let allMembersByLeader = SessionGroups.collectMembers(from: allKnown)
+        let reconciledUnconfirmed = dissolveStore.unconfirmedSessionIds(reconciling: allKnown)
 
         let orderedTopLevel: [SessionSummary]
         if let rawSearchIndex {
@@ -919,11 +936,10 @@ final class SessionListModel {
             if allMembers.isEmpty {
                 canDissolve = false
             } else {
-                let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: summary.id)
                 canDissolve = !SessionGroups.dissolveTargets(
                     leader: summary,
                     allMembers: allMembers,
-                    unconfirmed: unconfirmed
+                    unconfirmed: reconciledUnconfirmed
                 ).live.isEmpty
             }
 
@@ -1122,37 +1138,60 @@ final class SessionListModel {
         }
     }
 
+    func hasUnconfirmedArchive(sessionId: String) -> Bool {
+        let sessions = sessionStore.sessions
+        if dissolveStore.isUnconfirmed(sessionId, reconciling: sessions) {
+            return true
+        }
+        return sessions.first { $0.id == sessionId }?.metadata?.archiveCleanupUnconfirmed == true
+    }
+
     func canDissolveGroup(leaderId: String) -> Bool {
-        guard let leader = sessionStore.sessions.first(where: { $0.id == leaderId }) else { return false }
+        let sessions = sessionStore.sessions
+        guard let leader = sessions.first(where: { $0.id == leaderId }) else { return false }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return false }
-        let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
-        return !SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed).live.isEmpty
+        return !SessionGroups.dissolveTargets(
+            leader: leader,
+            allMembers: allMembers,
+            unconfirmed: dissolveStore.unconfirmedSessionIds(reconciling: sessions)
+        ).live.isEmpty
     }
 
     func dissolvePrompt(forLeaderId leaderId: String) -> GroupDissolvePrompt? {
+        let sessions = sessionStore.sessions
         guard !dissolvingLeaderIds.contains(leaderId),
-              let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
+              let leader = sessions.first(where: { $0.id == leaderId })
         else { return nil }
         let allMembers = self.allMembers(ofLeader: leaderId)
         guard !allMembers.isEmpty else { return nil }
-        let unconfirmed = dissolveStore.unconfirmedIds(forLeaderId: leaderId)
-        let targets = SessionGroups.dissolveTargets(leader: leader, allMembers: allMembers, unconfirmed: unconfirmed)
+        let targets = SessionGroups.dissolveTargets(
+            leader: leader,
+            allMembers: allMembers,
+            unconfirmed: dissolveStore.unconfirmedSessionIds(reconciling: sessions)
+        )
         guard !targets.live.isEmpty else { return nil }
         let title = Self.sessionTitle(leader)
         let impact = SessionGroups.summarizeDissolve(targets.live, nowMs: nowMs())
         let description = Self.dissolveDescription(leaderTitle: title, count: targets.live.count, impact: impact)
+        let cleanupOnlyIds = Set(
+            targets.live
+                .filter { !$0.active && !SessionLifecycle.isLive($0.metadata?.lifecycleState) }
+                .map(\.id)
+        )
         return GroupDissolvePrompt(
             leaderId: leaderId,
             leaderTitle: title,
             count: targets.live.count,
             impact: impact,
-            description: description
+            description: description,
+            cleanupOnlySessionIds: cleanupOnlyIds
         )
     }
 
-    func dissolveGroup(leaderId: String) {
+    func dissolveGroup(leaderId: String, cleanupOnlySessionIds: Set<String>? = nil) {
         interactionVersion += 1
+        dissolveStore.reconcileConfirmedCleanups(sessionStore.sessions)
         guard !dissolvingLeaderIds.contains(leaderId),
               let leader = sessionStore.sessions.first(where: { $0.id == leaderId })
         else { return }
@@ -1169,6 +1208,7 @@ final class SessionListModel {
                 leader: leader,
                 allMembers: allMembers,
                 store: dissolveStore,
+                cleanupOnlySessionIds: cleanupOnlySessionIds,
                 archiveSession: ops.archiveSession,
                 fetchSessions: ops.fetchSessions,
                 refreshSessions: ops.refreshSessions,
@@ -1214,6 +1254,8 @@ final class SessionListModel {
                 Int64(failed),
                 Int64(total)
             )
+        case .membershipChanged:
+            return String(localized: "Group membership changed. Review the updated group before dissolving it.")
         case .uncheckedMembers:
             return String(localized: "Could not check the group for new members. The leader is still running.")
         case .membersRunning(let count):
@@ -1221,6 +1263,8 @@ final class SessionListModel {
                 format: String(localized: "%lld members are running. The leader is still running; review the group and dissolve it again."),
                 Int64(count)
             )
+        case .leaderReopened:
+            return String(localized: "The leader was reopened. Review the group before dissolving it again.")
         case .leaderFailed(let total):
             return String(
                 format: String(localized: "%lld of %lld sessions not archived."),
@@ -1251,6 +1295,7 @@ final class SessionListModel {
         defer { isRefreshing = false }
         do {
             try await sessionStore.refresh()
+            dissolveStore.reconcileConfirmedCleanups(sessionStore.sessions)
             reconcileFilters()
             isOffline = false
             lastRefreshedAt = Date()
@@ -1294,15 +1339,36 @@ final class SessionListModel {
         }
     }
 
-    /// `POST /sessions/:id/archive` with store-side optimistic removal;
-    /// failures surface on `actionError`.
-    func archiveSession(sessionId: String) {
+    /// `POST /sessions/:id/archive` with store-side optimistic removal for
+    /// active sessions, or cleanup-only retry without removal when the row is
+    /// already archived with an unconfirmed dissolve attempt.
+    func archiveSession(sessionId: String, cleanupOnly: Bool? = nil) {
         interactionVersion += 1
         let store = sessionStore
+        let dissolveStore = self.dissolveStore
+        dissolveStore.reconcileConfirmedCleanups(store.sessions)
+        let retrySnapshot = dissolveStore.captureSnapshot(sessionId: sessionId)
+        let targetSession = store.sessions.first { $0.id == sessionId }
+        let retryOnly = cleanupOnly ?? (
+            targetSession?.active == false
+            && !SessionLifecycle.isLive(targetSession?.metadata?.lifecycleState)
+            && (targetSession?.metadata?.archiveCleanupUnconfirmed == true || dissolveStore.isUnconfirmed(sessionId))
+        )
         Task {
             do {
-                try await store.archiveSession(sessionId: sessionId)
+                if retryOnly {
+                    try await store.retryArchiveCleanup(sessionId: sessionId)
+                } else {
+                    try await store.archiveSession(sessionId: sessionId)
+                }
+                dissolveStore.clearCaptured(retrySnapshot)
             } catch {
+                if let apiError = error as? APIError,
+                   apiError.status == 409,
+                   apiError.code == "session-reopened" {
+                    dissolveStore.clearCaptured(retrySnapshot)
+                    store.scheduleRefresh()
+                }
                 self.actionErrorTitle = nil
                 self.actionError = String(
                     format: String(localized: "Archive failed: %@"),

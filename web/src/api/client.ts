@@ -1134,10 +1134,20 @@ export class ApiClient {
         )
     }
 
-    async archiveSession(sessionId: string): Promise<void> {
+    async archiveSession(
+        sessionId: string,
+        options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }
+    ): Promise<void> {
+        const body: Record<string, unknown> = {}
+        if (options?.expectedGroupLeaderId !== undefined) {
+            body.expectedGroupLeaderId = options.expectedGroupLeaderId
+        }
+        if (options?.cleanupOnly !== undefined) {
+            body.cleanupOnly = options.cleanupOnly
+        }
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
             method: 'POST',
-            body: JSON.stringify({})
+            body: JSON.stringify(body)
         })
     }
 
@@ -1671,6 +1681,21 @@ export class ApiClient {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
             method: 'PATCH',
             body: JSON.stringify({ name, titleLocked })
+        })
+    }
+
+    /** A group member leaves its group, or takes it over. */
+    async setSessionGroup(
+        sessionId: string,
+        action: 'leave' | 'lead',
+        options?: { expectedGroupLeaderId?: string }
+    ): Promise<void> {
+        await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/group`, {
+            method: 'POST',
+            body: JSON.stringify({
+                action,
+                ...(options?.expectedGroupLeaderId ? { expectedGroupLeaderId: options.expectedGroupLeaderId } : {})
+            })
         })
     }
 

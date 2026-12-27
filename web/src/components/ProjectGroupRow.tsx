@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
 import { isLiveLifecycleState } from '@hapi/protocol'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
 import { useAddToast } from '@/lib/toast-context'
@@ -11,13 +11,15 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { useLongPress } from '@/hooks/useLongPress'
 import { useAnchoredMenu } from '@/hooks/useAnchoredMenu'
 import { sessionArchiveMutationKey } from '@/hooks/mutations/useSessionActions'
+import {
+    captureUnconfirmedArchiveSnapshot,
+    clearCapturedUnconfirmedArchive,
+    isArchivable
+} from '@/components/DissolveGroupDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
-// Same liveness the hub archive route accepts.
-export function isArchivable(session: SessionSummary): boolean {
-    return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
-}
+export { isArchivable }
 
 /**
  * Sidebar project-group header row with a right-click / long-press menu.
@@ -40,9 +42,20 @@ export function ProjectGroupRow(props: {
     const { haptic } = usePlatform()
     const addToast = useAddToast()
     const queryClient = useQueryClient()
+    type ArchiveAllTarget = {
+        id: string
+        options?: { expectedGroupLeaderId: string | null; cleanupOnly: true }
+    }
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
-    const [confirmOpen, setConfirmOpen] = useState(false)
+    const [confirmTargets, setConfirmTargets] = useState<ArchiveAllTarget[] | null>(null)
     const liveSessions = props.sessions.filter(isArchivable)
+    // Revalidate captured targets against the project's current rows so a row
+    // merged into another project while the dialog stays open is skipped, while
+    // keeping each surviving row's captured `cleanupOnly` guard across reopens.
+    const currentArchivableIds = new Set(liveSessions.map((s) => s.id))
+    const activeConfirmTargets = confirmTargets
+        ? confirmTargets.filter((target) => currentArchivableIds.has(target.id))
+        : null
 
     const closeMenu = () => setMenuPoint(null)
     const { menuRef, menuStyle } = useAnchoredMenu({
@@ -60,14 +73,28 @@ export function ProjectGroupRow(props: {
     })
 
     const archiveAll = useMutation({
-        mutationFn: async () => {
-            if (!api) return
+        mutationFn: async (targets: ArchiveAllTarget[]) => {
+            if (!api || targets.length === 0) return
+            const scope = api.getReadStateScope?.() ?? null
             // Per-session archive key so row spinners and the delete dialog's
-            // waiting-for-archive guard see each request.
-            const results = await Promise.allSettled(liveSessions.map((s) => {
+            // waiting-for-archive guard see each request. Snapshot pre-existing
+            // browser retries before each request so a confirmed bulk archive
+            // clears the retry it handled without erasing retries recorded later.
+            const results = await Promise.allSettled(targets.map(({ id, options }) => {
+                const snapshot = captureUnconfirmedArchiveSnapshot(scope, id)
                 const observer = new MutationObserver(queryClient, {
-                    mutationKey: sessionArchiveMutationKey(s.id),
-                    mutationFn: () => api.archiveSession(s.id)
+                    mutationKey: sessionArchiveMutationKey(id),
+                    mutationFn: async () => {
+                        try {
+                            await (options ? api.archiveSession(id, options) : api.archiveSession(id))
+                            clearCapturedUnconfirmedArchive(snapshot)
+                        } catch (error) {
+                            if (error instanceof ApiError && error.status === 409 && error.code === 'session-reopened') {
+                                clearCapturedUnconfirmedArchive(snapshot)
+                            }
+                            throw error
+                        }
+                    }
                 })
                 // Detach once settled so the mutation can be garbage-collected.
                 return observer.mutate().finally(() => observer.reset())
@@ -156,7 +183,17 @@ export function ProjectGroupRow(props: {
                         </button>
                     ) : null}
                     {api && liveSessions.length > 0 ? (
-                        <button type="button" role="menuitem" className={itemClassName} onClick={run(() => setConfirmOpen(true))}>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            className={itemClassName}
+                            onClick={run(() => setConfirmTargets(liveSessions.map((s) => ({
+                                id: s.id,
+                                options: !s.active && !isLiveLifecycleState(s.metadata?.lifecycleState)
+                                    ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null, cleanupOnly: true }
+                                    : undefined
+                            }))))}
+                        >
                             <ArchiveIcon className={iconClassName} />
                             {t('sessions.group.archiveAll')}
                         </button>
@@ -164,15 +201,15 @@ export function ProjectGroupRow(props: {
                 </div>
             ) : null}
 
-            {confirmOpen ? (
+            {activeConfirmTargets ? (
                 <ConfirmDialog
                     isOpen
-                    onClose={() => setConfirmOpen(false)}
+                    onClose={() => setConfirmTargets(null)}
                     title={t('sessions.group.archiveAll')}
-                    description={t('dialog.archiveAll.description', { n: liveSessions.length, name: displayName })}
+                    description={t('dialog.archiveAll.description', { n: activeConfirmTargets.length, name: displayName })}
                     confirmLabel={t('dialog.archive.confirm')}
                     confirmingLabel={t('dialog.archive.confirming')}
-                    onConfirm={archiveAll.mutateAsync}
+                    onConfirm={() => archiveAll.mutateAsync(activeConfirmTargets)}
                     isPending={archiveAll.isPending}
                     destructive
                 />

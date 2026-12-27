@@ -22,6 +22,7 @@ import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reap
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
 import { buildChildExitNotices, type ChildExitNotice } from './childExitNotice';
+import { ResumeAttemptStore } from '@/runner/resumeAttempts';
 import {
     decideKeepWrapperArchive,
     decideRawPidStop,
@@ -443,6 +444,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     }
     persistResumeProcesses();
+
+    const resumeAttempts = new ResumeAttemptStore({
+      filePath: `${configuration.runnerStateFile}.resume-attempts.json`,
+      probeGeneration: probeRecoveredProcessGeneration,
+      isProcessAlive,
+      normalizeBootId,
+    });
 
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
@@ -877,6 +885,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           logger.debug('[RUNNER RUN] Child stderr tail', trimmed);
         };
 
+        if (options.resumeAttemptId && !resumeAttempts.markSpawning(options.resumeAttemptId)) {
+          await cleanupCopiedCodexConfig('attempt-fenced');
+          await maybeCleanupWorktree('attempt-fenced');
+          return {
+            type: 'error',
+            errorMessage: 'Resume attempt was cancelled',
+            childStarted: false,
+          };
+        }
+
         happyProcess = spawnHappyCLI(args, {
           cwd: spawnDirectory,
           detached: true,  // Sessions stay alive when runner stops
@@ -919,11 +937,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               message: errorMessage
             }
           });
+          if (options.resumeAttemptId) {
+            resumeAttempts.markNeverStarted(options.resumeAttemptId);
+          }
           await cleanupCopiedCodexConfig('no-pid');
           await maybeCleanupWorktree('no-pid');
           return {
             type: 'error',
-            errorMessage
+            errorMessage,
+            childStarted: false,
           };
         }
         happyProcess.removeListener('error', captureSpawnErrorBeforePidCheck);
@@ -1002,15 +1024,23 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         };
 
         pidToTrackedSession.set(pid, trackedSession);
+        const processStartMarker = getProcessStartMarker(pid);
+        const currentBootId = getSystemBootId() ?? undefined;
+        if (options.resumeAttemptId) {
+          resumeAttempts.markStarted(options.resumeAttemptId, {
+            pid,
+            processStartMarker: processStartMarker ?? undefined,
+            bootId: currentBootId,
+          });
+        }
         if (trackedSession.requestedHappySessionId) {
           pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
-          const processStartMarker = getProcessStartMarker(pid);
           if (processStartMarker) {
             persistedResumeProcesses.set(pid, {
               requestedSessionId: trackedSession.requestedHappySessionId,
               pid,
               processStartMarker,
-              bootId: getSystemBootId() ?? undefined,
+              bootId: currentBootId,
               flavor: agent,
             });
             persistResumeProcesses();
@@ -1123,6 +1153,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 pidToRequestedSessionId.delete(pid);
                 pidToConfirmedSessionId.delete(pid);
                 webhookTimeoutOrphanPids.delete(pid);
+                resumeAttempts.markEndedByPid(pid);
                 if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
                 releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
               }
@@ -1185,6 +1216,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         logger.debug('[RUNNER RUN] Failed to spawn session:', error);
+        const childStartedFalse = !happyProcess?.pid;
+        if (options.resumeAttemptId && childStartedFalse) {
+          resumeAttempts.markNeverStarted(options.resumeAttemptId);
+        }
         await cleanupCopiedCodexConfig('exception');
         await maybeCleanupWorktree('exception');
         reportSpawnOutcomeToHub?.({
@@ -1195,12 +1230,64 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         });
         return {
           type: 'error',
-          errorMessage: `Failed to spawn session: ${errorMessage}`
+          errorMessage: `Failed to spawn session: ${errorMessage}`,
+          ...(childStartedFalse ? { childStarted: false as const } : {}),
         };
       }
     };
 
     spawnSession = createSpawnDeduplicator(spawnSessionOnce);
+    const findLivePidForSession = (sessionId: string): { pid: number; processStartMarker?: string; bootId?: string } | null => {
+      if (!sessionId) return null;
+      for (const [pid, record] of persistedResumeProcesses) {
+        if ((record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId) && isProcessAlive(pid)) {
+          return { pid, processStartMarker: record.processStartMarker, bootId: record.bootId };
+        }
+      }
+      for (const [pid, requestedId] of pidToRequestedSessionId) {
+        if (requestedId === sessionId && isProcessAlive(pid)) {
+          return { pid, processStartMarker: getProcessStartMarker(pid) ?? undefined, bootId: getSystemBootId() ?? undefined };
+        }
+      }
+      for (const [pid, confirmedId] of pidToConfirmedSessionId) {
+        if (confirmedId === sessionId && isProcessAlive(pid)) {
+          return { pid, processStartMarker: getProcessStartMarker(pid) ?? undefined, bootId: getSystemBootId() ?? undefined };
+        }
+      }
+      return null;
+    };
+    const spawnSessionWithAttemptTracking = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+      const attemptId = options.resumeAttemptId;
+      const targetSessionId = options.existingSessionId ?? options.reservedSessionId ?? options.sessionId ?? '';
+      if (attemptId && !resumeAttempts.beginAttempt(attemptId, targetSessionId)) {
+        return {
+          type: 'error',
+          errorMessage: 'Resume attempt was cancelled',
+          childStarted: false,
+        };
+      }
+      try {
+        const result = await spawnSession(options);
+        if (attemptId) {
+          resumeAttempts.finalizeIfStillStarting(attemptId, {
+            childStartedFalse: (result.type === 'error' || result.type === 'requestToApproveDirectoryCreation')
+              && result.childStarted === false,
+            succeeded: result.type === 'success',
+            findLivePid: () => findLivePidForSession(targetSessionId),
+          });
+        }
+        return result;
+      } catch (error) {
+        if (attemptId) {
+          resumeAttempts.finalizeIfStillStarting(attemptId, {
+            childStartedFalse: false,
+            succeeded: false,
+            findLivePid: () => findLivePidForSession(targetSessionId),
+          });
+        }
+        throw error;
+      }
+    };
     for (const [pid, record] of persistedResumeProcesses) {
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
       existingSessionIdByChildPid.set(pid, record.requestedSessionId);
@@ -1619,6 +1706,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           pidToTrackedSession.delete(pid);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
+          resumeAttempts.markEndedByPid(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
           logger.debug(`[RUNNER RUN] Removed terminated session ${sessionId} from tracking`);
           return await finishWithOrphanSweep('stopped');
@@ -1678,6 +1766,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           rememberVerifiedExit(`PID-${pid}`);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
+          resumeAttempts.markEndedByPid(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
           releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
           return await finishWithOrphanSweep('stopped');
@@ -1687,6 +1776,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         rememberVerifiedExit(`PID-${pid}`);
         pidToRequestedSessionId.delete(pid);
         pidToConfirmedSessionId.delete(pid);
+        resumeAttempts.markEndedByPid(pid);
         if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
         releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
         return await finishWithOrphanSweep('already_gone');
@@ -1779,6 +1869,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       pidToErrorAwaiter.delete(pid);
       pidToRequestedSessionId.delete(pid);
       pidToConfirmedSessionId.delete(pid);
+      resumeAttempts.markEndedByPid(pid);
       if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
       releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
     };
@@ -1819,6 +1910,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       pidToRequestedSessionId.delete(pid);
       pidToConfirmedSessionId.delete(pid);
       webhookTimeoutOrphanPids.delete(pid);
+      resumeAttempts.markEndedByPid(pid);
       if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
     };
 
@@ -1928,8 +2020,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     // Set RPC handlers
     apiMachine.setRPCHandlers({
-      spawnSession,
+      spawnSession: spawnSessionWithAttemptTracking,
       stopSession,
+      checkResumeAttempt: async (attemptId, sessionId) => resumeAttempts.checkAttempt(attemptId, sessionId),
       requestShutdown: () => requestShutdown('hapi-app')
     });
 

@@ -262,6 +262,36 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         expect(error).toBeInstanceOf(RpcTargetMissingError)
         expect((error as RpcTargetMissingError).code).toBe('socket-disconnected')
     })
+
+    it('checkResumeAttempt returns runner status, returns unsupported for older runners, and throws when machine is offline', async () => {
+        const registry = new RpcRegistry()
+        const sock = { id: 'sock-1' } as Socket
+        registry.register(sock, `machine-1:${RPC_METHODS.CheckResumeAttempt}`)
+        registry.register(sock, `machine-1:${RPC_METHODS.StopSession}`)
+        const io = {
+            of: () => ({
+                sockets: new Map([
+                    ['sock-1', {
+                        timeout: () => ({
+                            emitWithAck: async () => JSON.stringify({ status: 'running' })
+                        })
+                    }]
+                ])
+            })
+        } as unknown as Server
+        const gateway = new RpcGateway(io, registry)
+        expect(await gateway.checkResumeAttempt('machine-1', 'attempt-1', 'session-1')).toBe('running')
+
+        // Older runner: StopSession is registered, CheckResumeAttempt is not.
+        const oldRegistry = new RpcRegistry()
+        oldRegistry.register({ id: 'sock-old' } as Socket, `machine-old:${RPC_METHODS.StopSession}`)
+        const oldGateway = new RpcGateway(io, oldRegistry)
+        expect(await oldGateway.checkResumeAttempt('machine-old', 'attempt-1', 'session-1')).toBe('unsupported')
+
+        // Offline runner: neither method registered -> throws RpcTargetMissingError.
+        await expect(oldGateway.checkResumeAttempt('machine-offline', 'attempt-1', 'session-1'))
+            .rejects.toBeInstanceOf(RpcTargetMissingError)
+    })
 })
 
 describe('RpcGateway cancellation', () => {

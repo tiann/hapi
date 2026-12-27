@@ -89,6 +89,9 @@ type SessionActionMenuProps = {
     onArchive: () => void
     /** Present on a group leader whose group still has sessions to archive. */
     onDissolveGroup?: () => void
+    /** Present on a group member: become an ordinary session, or lead the group. */
+    onLeaveGroup?: () => void
+    onLeadGroup?: () => void
     onReopen?: () => void
     reopenDisabledReason?: string
     /** Soft-fail tip when reopen is allowed but chat-store probe could not verify. */
@@ -114,6 +117,27 @@ function EditIcon(props: { className?: string }) {
         >
             <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
             <path d="m15 5 4 4" />
+        </svg>
+    )
+}
+
+function LeadGroupIcon(props: { className?: string }) {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className}>
+            <path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7z" />
+            <path d="M5 20h14" />
+        </svg>
+    )
+}
+
+function LeaveGroupIcon(props: { className?: string }) {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className}>
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <path d="m16 17 5-5-5-5" />
+            <path d="M21 12H9" />
         </svg>
     )
 }
@@ -293,6 +317,8 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         onSyncPi,
         onArchive,
         onDissolveGroup,
+        onLeaveGroup,
+        onLeadGroup,
         onReopen,
         reopenDisabledReason,
         reopenHint,
@@ -333,6 +359,16 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
     const handleArchive = () => {
         onClose()
         onArchive()
+    }
+
+    const handleLeaveGroup = () => {
+        onClose()
+        onLeaveGroup?.()
+    }
+
+    const handleLeadGroup = () => {
+        onClose()
+        onLeadGroup?.()
     }
 
     const handleDissolveGroup = () => {
@@ -594,6 +630,30 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                     >
                         <SyncIcon className="text-[var(--app-hint)]" />
                         {t('session.action.syncPi')}
+                    </button>
+                ) : null}
+
+                {onLeadGroup ? (
+                    <button
+                        type="button"
+                        role="menuitem"
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={handleLeadGroup}
+                    >
+                        <LeadGroupIcon className="text-[var(--app-hint)]" />
+                        {t('session.action.leadGroup')}
+                    </button>
+                ) : null}
+
+                {onLeaveGroup ? (
+                    <button
+                        type="button"
+                        role="menuitem"
+                        className={`${baseItemClassName} hover:bg-[var(--app-subtle-bg)]`}
+                        onClick={handleLeaveGroup}
+                    >
+                        <LeaveGroupIcon className="text-[var(--app-hint)]" />
+                        {t('session.action.leaveGroup')}
                     </button>
                 ) : null}
 

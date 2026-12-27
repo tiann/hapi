@@ -504,6 +504,9 @@ export default {
   'session.action.syncCodex': '同步会话',
   'session.action.syncPi': '同步会话',
   'session.action.archive': '归档',
+  'session.action.leaveGroup': '移出分组',
+  'session.action.leadGroup': '设为组长',
+  'session.group.failed': '分组调整失败',
   'session.archived.title': '会话已归档',
   'session.action.reopen': '重新打开',
   'session.action.reopenCursorChecking': '正在检查记录设备上的 Cursor 聊天数据是否仍然可用。',
@@ -585,6 +588,8 @@ export default {
   'dialog.dissolveGroup.membersFailed': '{total} 个成员中有 {n} 个未能归档。leader 仍在运行。',
   'dialog.dissolveGroup.membersRunning': '还有 {n} 个成员在运行。leader 仍在运行，请检查分组后重新解散。',
   'dialog.dissolveGroup.uncheckedMembers': '无法确认分组是否有新成员。leader 仍在运行。',
+  'dialog.dissolveGroup.membershipChanged': '分组成员已变化，请确认更新后的分组后再重新解散。',
+  'dialog.dissolveGroup.leaderReopened': 'leader 已被重新打开，请检查分组后再重新解散。',
 
   'dialog.reopen.errorTitle': '无法重新打开会话',
   'dialog.sessionFork.title': '分叉会话',

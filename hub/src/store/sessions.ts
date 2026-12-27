@@ -1,4 +1,4 @@
-import { getNativeIdFields, getNativeSessionIdField, type NativeSessionIdField } from '@hapi/protocol'
+import { getNativeIdFields, getNativeSessionIdField, isLiveLifecycleState, type NativeSessionIdField } from '@hapi/protocol'
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
 import { bumpSessionDeletionEpoch } from './sessionInvalidation'
@@ -464,6 +464,7 @@ function preserveHubArchiveOnMerged(prior: unknown, merged: unknown): unknown {
     if (prior.archiveReason !== undefined) next.archiveReason = prior.archiveReason
     else delete next.archiveReason
     if (prior.lifecycleStateSince !== undefined) next.lifecycleStateSince = prior.lifecycleStateSince
+    if (prior.archiveCleanupConfirmed === true) next.archiveCleanupConfirmed = true
     return next
 }
 
@@ -580,6 +581,8 @@ export function updateSessionMetadata(
         allowTitleUpdate?: boolean
         /** Keep machine-spawn stub tag so adoptPreallocatedSession can still bind. */
         preservePreallocation?: boolean
+        /** Hub-authorized clear of `metadata.archiveCleanupUnconfirmed` after Runner confirms exit or on reopen. */
+        allowClearArchiveCleanupUnconfirmed?: boolean
         titleLocked?: boolean
         inheritTitleLockFrom?: string
     }
@@ -620,6 +623,31 @@ export function updateSessionMetadata(
                 && !allowUnarchive
             ) {
                 merged = preserveHubArchiveOnMerged(prior, merged)
+            }
+
+            if (
+                isPlainObject(prior)
+                && prior.archiveCleanupUnconfirmed === true
+                && !options?.allowClearArchiveCleanupUnconfirmed
+                && isPlainObject(merged)
+            ) {
+                merged = { ...merged, archiveCleanupUnconfirmed: true }
+            }
+
+            // Any transition back to a live lifecycle state (e.g. a clean CLI
+            // reopen of a CLI-archived row) invalidates a previous archive's
+            // confirmed-cleanup marker and pending-resume snapshot.
+            if (
+                isPlainObject(merged)
+                && isLiveLifecycleState(typeof merged.lifecycleState === 'string' ? merged.lifecycleState : undefined)
+                && (merged.archiveCleanupConfirmed === true || merged.pendingResumeArchive !== undefined)
+            ) {
+                const {
+                    archiveCleanupConfirmed: _cleared,
+                    pendingResumeArchive: _clearedPending,
+                    ...rest
+                } = merged
+                merged = rest
             }
 
             const result = updateVersionedField({
@@ -682,6 +710,117 @@ export function updateSessionMetadata(
     } catch {
         return { result: 'error' }
     }
+}
+
+function groupLeaderOfMetadata(metadata: unknown): string | undefined {
+    if (!isPlainObject(metadata)) {
+        return undefined
+    }
+    const id = metadata.groupLeaderId
+    return typeof id === 'string' && id.trim().length > 0 ? id.trim() : undefined
+}
+
+/** Thrown when a client attempts to promote a machine-spawn preallocation row before the agent adopts it. */
+export class SessionGroupStartingConflictError extends Error {
+    constructor(message = 'Session is still starting; retry after it connects') {
+        super(message)
+        this.name = 'SessionGroupStartingConflictError'
+    }
+}
+
+/** Thrown when a regroup request's expected leader no longer matches the session's current group leader. */
+export class SessionGroupMembershipConflictError extends Error {
+    constructor(message = 'Session group membership changed') {
+        super(message)
+        this.name = 'SessionGroupMembershipConflictError'
+    }
+}
+
+/**
+ * Atomically updates group membership for a `leave` or `lead` regroup in one
+ * SQLite transaction. Every metadata write must succeed; any error rolls back
+ * the entire regroup so members are never split across leaders.
+ */
+export function setSessionGroup(
+    db: Database,
+    sessionId: string,
+    action: 'leave' | 'lead',
+    namespace: string,
+    options?: {
+        expectedGroupLeaderId?: string
+        beforeUpdate?: (affectedSessionIds: readonly string[]) => void
+    }
+): string[] {
+    return db.transaction((): string[] => {
+        const target = getSessionByNamespace(db, sessionId, namespace)
+        if (!target) {
+            throw new Error('Session not found')
+        }
+        const oldLeader = groupLeaderOfMetadata(target.metadata)
+        if (
+            options?.expectedGroupLeaderId !== undefined
+            && oldLeader !== options.expectedGroupLeaderId
+        ) {
+            throw new SessionGroupMembershipConflictError()
+        }
+        if (!oldLeader) {
+            throw new Error('Session is not in a group')
+        }
+        // A failed pre-exec machine spawn deletes an unadopted stub row; never
+        // let other group members point at a stub the hub may still delete.
+        if (action === 'lead' && isMachineSpawnPreallocatedStub(target)) {
+            throw new SessionGroupStartingConflictError()
+        }
+
+        const updates: Array<{ stored: StoredSession; nextLeaderId: string | null }> = [
+            { stored: target, nextLeaderId: null }
+        ]
+        if (action === 'lead') {
+            for (const other of getSessionsByNamespace(db, namespace)) {
+                if (
+                    other.id !== sessionId
+                    && other.id !== oldLeader
+                    && groupLeaderOfMetadata(other.metadata) === oldLeader
+                ) {
+                    updates.push({ stored: other, nextLeaderId: sessionId })
+                }
+            }
+            const priorLeader = getSessionByNamespace(db, oldLeader, namespace)
+            if (priorLeader && priorLeader.id !== sessionId) {
+                updates.push({ stored: priorLeader, nextLeaderId: sessionId })
+            }
+        }
+
+        if (options?.beforeUpdate) {
+            const affectedIds = updates.map(({ stored }) => stored.id)
+            if (action === 'lead' && oldLeader !== sessionId && !affectedIds.includes(oldLeader)) {
+                affectedIds.push(oldLeader)
+            }
+            options.beforeUpdate(affectedIds)
+        }
+
+        const changed: string[] = []
+        for (const { stored, nextLeaderId } of updates) {
+            if (!isPlainObject(stored.metadata)) {
+                throw new Error(`Cannot update group metadata for session ${stored.id}`)
+            }
+            const result = updateSessionMetadata(
+                db,
+                stored.id,
+                // `null` is the store's explicit-clear sentinel for carried fields.
+                { ...stored.metadata, groupLeaderId: nextLeaderId },
+                stored.metadataVersion,
+                namespace,
+                { touchUpdatedAt: false, preservePreallocation: true }
+            )
+            if (result.result !== 'success') {
+                throw new Error(`Failed to update group membership for session ${stored.id}`)
+            }
+            changed.push(stored.id)
+        }
+
+        return changed
+    })()
 }
 
 export function updateSessionAgentState(

@@ -356,6 +356,14 @@ function ownsSingleWorkerSteerDelivery(flavor: string | null | undefined): boole
     return flavor === 'opencode' || flavor === 'claude' || flavor === 'grok'
 }
 
+/** Thrown when a client attempts to regroup a session while an archive is in flight for it or its group. */
+export class SessionGroupArchiveConflictError extends Error {
+    constructor(message = 'Session archive is in progress; retry after it finishes') {
+        super(message)
+        this.name = 'SessionGroupArchiveConflictError'
+    }
+}
+
 export class SyncEngine {
     private readonly archiveRequests = new Map<string, Promise<void>>()
     // KillSession's beforeKill drain completes before the CLI's async cleanup
@@ -378,6 +386,8 @@ export class SyncEngine {
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
     private readonly ptyResumeInFlightIds = new Set<string>()
+    /** Non-Pi/non-PTY archived rows with a resume spawn currently in flight. */
+    private readonly pendingResumeInFlightIds = new Set<string>()
     /** PTY rows kept fail-closed after a metadata write/clear failure. */
     private readonly ptyResumeQuarantinedIds = new Set<string>()
     /** Original Pi rows with a native resume currently in flight. */
@@ -1981,6 +1991,9 @@ export class SyncEngine {
         // revived after clearSessionArchiveMetadata; self-archived CLIs keep
         // their existing reconnect path. Drop before replaying queued prompts.
         if (before?.metadata?.lifecycleState === 'archived' && before.metadata.archivedBy === 'hub') return
+        if (before?.metadata?.pendingResumeArchive) {
+            this.sessionCache.clearPendingResumeArchive(payload.sid)
+        }
         const wasActive = before?.active === true
         const wasThinking = before?.thinking === true
         if (!wasThinking && payload.thinking === true) {
@@ -2026,6 +2039,9 @@ export class SyncEngine {
         if (session?.active && session.metadata?.codexResumePending
             && session.metadata.codexResumePending.nativeSessionId === session.metadata.codexSessionId) {
             this.writeCodexResumePending(session.id, session.namespace, undefined)
+        }
+        if (session?.metadata?.pendingResumeArchive) {
+            this.sessionCache.clearPendingResumeArchive(payload.sid)
         }
         if (session?.metadata?.piResumeAttempt) {
             void this.writePiResumeAttempt(payload.sid, session.namespace, null)
@@ -3742,6 +3758,80 @@ export class SyncEngine {
         return true
     }
 
+    async reconcilePendingResumeArchive(
+        sessionId: string,
+        namespace: string,
+        options?: { mode?: 'cleanup_only' | 'reopen' }
+    ): Promise<'none' | 'in_flight' | 'running' | 'active' | 'restored' | 'unconfirmed' | 'unavailable' | 'timeout'> {
+        const mode = options?.mode ?? 'reopen'
+        const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
+            ?? this.sessionCache.refreshSession(sessionId)
+        const pending = session?.metadata?.pendingResumeArchive
+        if (!session || !pending) return 'none'
+        if (this.pendingResumeInFlightIds.has(session.id)) {
+            return 'in_flight'
+        }
+        if (session.active) {
+            this.sessionCache.clearPendingResumeArchive(session.id)
+            return 'active'
+        }
+
+        // Prefer non-destructive, attempt-specific status probing + fencing.
+        // For cleanup-only retries this is the only reconciliation path so a
+        // retry can never kill a late-booting reopened child.
+        if (pending.attemptId) {
+            let probe: 'running' | 'ended' | 'never_started' | 'unknown' | 'unsupported'
+            try {
+                probe = await this.rpcGateway.checkResumeAttempt(pending.machineId, pending.attemptId, session.id)
+            } catch (error) {
+                return error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable'
+            }
+
+            if (probe === 'running') {
+                return 'running'
+            }
+
+            if (probe === 'ended' || probe === 'never_started') {
+                const current = this.sessionCache.getSessionByNamespace(session.id, namespace)
+                    ?? this.sessionCache.refreshSession(session.id)
+                if (current?.active) {
+                    this.sessionCache.clearPendingResumeArchive(session.id)
+                    return 'active'
+                }
+                await this.sessionCache.restoreSessionArchiveMetadata(session.id, pending.archiveSnapshot)
+                return 'restored'
+            }
+
+            if (mode === 'cleanup_only') {
+                return 'unconfirmed'
+            }
+        } else if (mode === 'cleanup_only') {
+            return 'unconfirmed'
+        }
+
+        let status: 'stopped' | 'already_gone' | 'still_alive' | 'unknown'
+        try {
+            status = await this.rpcGateway.stopRunnerSession(pending.machineId, session.id)
+        } catch (error) {
+            return error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable'
+        }
+        if (status === 'still_alive' || status === 'unknown') {
+            return 'unconfirmed'
+        }
+        const current = this.sessionCache.getSessionByNamespace(session.id, namespace)
+            ?? this.sessionCache.refreshSession(session.id)
+        if (current?.active) {
+            if (status === 'stopped') {
+                this.handleSessionEnd({ sid: session.id, time: Date.now(), reason: 'error' })
+            } else {
+                this.sessionCache.clearPendingResumeArchive(session.id)
+                return 'active'
+            }
+        }
+        await this.sessionCache.restoreSessionArchiveMetadata(session.id, pending.archiveSnapshot)
+        return 'restored'
+    }
+
     private setArchivedForkAttempt(sessionId: string, namespace: string,
         attempt: NonNullable<Session['metadata']>['codexArchivedFork'], allowActiveClear = false): Session {
         for (let retry = 0; retry < 5; retry++) {
@@ -5104,6 +5194,17 @@ export class SyncEngine {
                 throw new ArchiveCleanupError(error instanceof RunnerStopRpcError && error.timedOut ? 'timeout' : 'unavailable', error)
             }
         }
+        // Persist unconfirmed cleanup state on runner-backed sessions BEFORE
+        // sending KillSession so that even if the CLI disconnects and marks
+        // itself archived while Runner stop fails (or a client crashes/suspends),
+        // every client sees the session still requires cleanup confirmation.
+        const preMeta = this.sessionCache.getSession(sessionId)?.metadata
+        const preMachineId = preMeta?.codexResumePending?.machineId ?? preMeta?.machineId
+        const preRunnerSpawned = Boolean(preMeta?.codexResumePending) || preMeta?.startedBy === 'runner'
+            || preMeta?.startedFromRunner === true
+        if (preMachineId && preRunnerSpawned && !preMeta?.archiveCleanupUnconfirmed) {
+            this.sessionCache.setArchiveCleanupUnconfirmed(sessionId, true)
+        }
         // tiann/hapi#916 / #1910: KillSession is a session-socket RPC. A missing
         // target does not prove the runner child is dead (stale registration,
         // mid-reconnect, id rotation on resume). Always fall through to the
@@ -5194,9 +5295,10 @@ export class SyncEngine {
 
         // KillSession cleanup writes archive metadata asynchronously; StopSession
         // may terminate the CLI mid-flush. If the row is still not archived,
-        // hub-author the metadata so we do not leave lifecycleState=running.
-        const lifecycleState = this.sessionCache.getSession(sessionId)?.metadata?.lifecycleState
-        if (lifecycleState !== 'archived') {
+        // hub-author the metadata so we do not leave lifecycleState=running, and
+        // always clear `archiveCleanupUnconfirmed` and record confirmed cleanup.
+        const latestMeta = this.sessionCache.getSession(sessionId)?.metadata
+        if (latestMeta?.lifecycleState !== 'archived') {
             this.sessionCache.markSessionArchivedFromHub(
                 sessionId,
                 cliUnreachable
@@ -5204,6 +5306,8 @@ export class SyncEngine {
                     : 'Archived from hub (CLI stopped before archive metadata)'
             )
             this.emitCliSessionMetadataUpdate(sessionId)
+        } else {
+            this.sessionCache.setArchiveCleanupUnconfirmed(sessionId, false, { confirmed: true })
         }
         this.releaseSessionEnumerations(sessionId)
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
@@ -5480,6 +5584,24 @@ export class SyncEngine {
             throw new Error('Input translation is not configured on this hub')
         }
         await this.sessionCache.setSessionTranslateInput(sessionId, enabled)
+    }
+
+    /** A group member leaves its group, or takes it over. */
+    setSessionGroup(
+        sessionId: string,
+        action: 'leave' | 'lead',
+        options?: { expectedGroupLeaderId?: string }
+    ): void {
+        this.sessionCache.setSessionGroup(sessionId, action, {
+            expectedGroupLeaderId: options?.expectedGroupLeaderId,
+            beforeUpdate: (affectedIds) => {
+                for (const id of affectedIds) {
+                    if (this.archiveRequests.has(id)) {
+                        throw new SessionGroupArchiveConflictError()
+                    }
+                }
+            }
+        })
     }
 
     async suggestSessionTitle(sessionId: string): Promise<string> {
@@ -6697,6 +6819,13 @@ export class SyncEngine {
             if (!await this.reconcileCodexResume(initialSession)) return { type: 'error', message: 'Codex resume startup is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
+        if (initialSession.metadata?.pendingResumeArchive) {
+            const reconciled = await this.reconcilePendingResumeArchive(initialSession.id, namespace, { mode: 'reopen' })
+            if (reconciled === 'in_flight' || reconciled === 'running' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+                return { type: 'error', message: 'Previous resume attempt is still unconfirmed', code: 'resume_failed', rollbackSafe: false }
+            }
+            initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
+        }
         if (await this.recoverInactiveReservedClear(initialSession, namespace)) {
             initialSession = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? initialSession
         }
@@ -6800,6 +6929,8 @@ export class SyncEngine {
                         lifecycleStateSince: metadata.lifecycleStateSince,
                         archivedBy: metadata.archivedBy,
                         archiveReason: metadata.archiveReason,
+                        ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
+                        ...(metadata.archiveCleanupConfirmed === true ? { archiveCleanupConfirmed: true } : {}),
                     },
                 })
             } catch {
@@ -6868,6 +6999,8 @@ export class SyncEngine {
                         lifecycleStateSince: metadata.lifecycleStateSince,
                         archivedBy: metadata.archivedBy,
                         archiveReason: metadata.archiveReason,
+                        ...(metadata.archiveCleanupUnconfirmed === true ? { archiveCleanupUnconfirmed: true } : {}),
+                        ...(metadata.archiveCleanupConfirmed === true ? { archiveCleanupConfirmed: true } : {}),
                     },
                 })
             } catch {
@@ -6881,6 +7014,21 @@ export class SyncEngine {
         }
         let piResumeSucceeded = false
         let ptyResumeSucceeded = false
+        let clearedArchiveSnapshot: {
+            lifecycleState?: string
+            archivedBy?: string
+            archiveReason?: string
+            lifecycleStateSince?: number
+            archiveCleanupUnconfirmed?: boolean
+            archiveCleanupConfirmed?: boolean
+        } | null = null
+        let outcome: ResumeSessionResult = {
+            type: 'error',
+            message: 'Resume failed',
+            code: 'resume_failed',
+            rollbackSafe: false,
+        }
+        let resumeAttemptId: string | undefined
         try {
             // #1911 M1: clear archived lifecycle immediately before spawn so the
             // CLI is not refused / cannot CAS-resurrect. Pi/PTY attempt rows
@@ -6888,15 +7036,43 @@ export class SyncEngine {
             const liveBeforeSpawn = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
                 ?? this.sessionCache.refreshSession(access.sessionId)
             if (liveBeforeSpawn?.metadata?.lifecycleState === 'archived') {
+                const beforeClear = liveBeforeSpawn.metadata
+                const snapshot = {
+                    lifecycleState: beforeClear.lifecycleState,
+                    archivedBy: beforeClear.archivedBy,
+                    archiveReason: beforeClear.archiveReason,
+                    lifecycleStateSince: beforeClear.lifecycleStateSince,
+                    archiveCleanupUnconfirmed: beforeClear.archiveCleanupUnconfirmed,
+                    archiveCleanupConfirmed: beforeClear.archiveCleanupConfirmed,
+                }
+                const persistPendingResume = resumedStartingMode !== 'pty' && !requiresPiNativeReady
+                if (persistPendingResume) {
+                    resumeAttemptId = randomUUID()
+                    this.pendingResumeInFlightIds.add(access.sessionId)
+                }
                 try {
-                    await this.sessionCache.clearSessionArchiveMetadata(access.sessionId)
+                    await this.sessionCache.clearSessionArchiveMetadata(
+                        access.sessionId,
+                        persistPendingResume && resumeAttemptId
+                            ? {
+                                pendingResumeArchive: {
+                                    attemptId: resumeAttemptId,
+                                    machineId: targetMachine.id,
+                                    startedAt: Date.now(),
+                                    archiveSnapshot: snapshot,
+                                }
+                            }
+                            : undefined
+                    )
                 } catch (error) {
                     const message = error instanceof Error ? error.message : 'Failed to clear archive metadata'
                     return { type: 'error', message, code: 'resume_failed' }
                 }
+                clearedArchiveSnapshot = snapshot
             }
 
-            if (flavor === 'codex' && resumeToken) {
+            outcome = await (async (): Promise<ResumeSessionResult> => {
+                if (flavor === 'codex' && resumeToken) {
                 this.sessionReadyIds.delete(access.sessionId)
                 this.writeCodexResumePending(access.sessionId, namespace, { machineId: targetMachine.id, nativeSessionId: resumeToken })
             }
@@ -6916,7 +7092,11 @@ export class SyncEngine {
                 access.sessionId,
                 session.collaborationMode ?? undefined,
                 session.copilotAgentMode ?? undefined,
-                resumedStartingMode
+                resumedStartingMode,
+                undefined,
+                undefined,
+                undefined,
+                resumeAttemptId
             )
 
             if (spawnResult.type !== 'success') {
@@ -6939,6 +7119,32 @@ export class SyncEngine {
                             rollbackSafe: false,
                         }
                     }
+                    return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                }
+                if (resumedStartingMode === 'pty') {
+                    if (spawnResult.childStarted !== false) {
+                        const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
+                        const stopped = current
+                            ? await this.reconcilePersistedPtyResumeAttempt(current)
+                            : false
+                        if (!stopped) {
+                            this.ptyResumeQuarantinedIds.add(access.sessionId)
+                            return {
+                                type: 'error',
+                                message: spawnResult.message,
+                                code: 'resume_failed',
+                                rollbackSafe: false,
+                            }
+                        }
+                    }
+                    return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
+                }
+                // Only roll back archived metadata when the Runner explicitly
+                // confirmed no child started (`childStarted: false`). Ambiguous
+                // spawn errors or RPC timeouts may still have a child booting
+                // toward `bootstrapExistingSession`, which refuses hub-archived rows.
+                if (spawnResult.childStarted !== false) {
+                    return { type: 'error', message: spawnResult.message, code: 'resume_failed', rollbackSafe: false }
                 }
                 return { type: 'error', message: spawnResult.message, code: 'resume_failed' }
             }
@@ -6985,6 +7191,18 @@ export class SyncEngine {
                     if (!inactive) {
                         await this.quarantinePiResume(access.sessionId, namespace, targetMachine.id)
                         return { type: 'error', message: 'Pi resume failed and the child is still active', code: 'resume_failed', rollbackSafe: false }
+                    }
+                }
+                if (
+                    resumedStartingMode !== 'pty'
+                    && !requiresPiNativeReady
+                    && spawnResult.sessionId === access.sessionId
+                ) {
+                    return {
+                        type: 'error',
+                        message: 'Session failed to become active',
+                        code: 'resume_failed',
+                        rollbackSafe: false,
                     }
                 }
                 return { type: 'error', message: 'Session failed to become active', code: 'resume_failed' }
@@ -7099,6 +7317,9 @@ export class SyncEngine {
             }
 
             this.sessionCache.markSessionActive(spawnResult.sessionId)
+            if (clearedArchiveSnapshot && resumedStartingMode !== 'pty' && !requiresPiNativeReady) {
+                this.sessionCache.clearPendingResumeArchive(spawnResult.sessionId)
+            }
             piResumeSucceeded = true
             if (requiresPiNativeReady) await this.writePiResumeAttempt(access.sessionId, namespace, null)
             if (resumedStartingMode === 'pty') {
@@ -7117,7 +7338,10 @@ export class SyncEngine {
                 }
             }
             return { type: 'success', sessionId: spawnResult.sessionId }
+            })()
+            return outcome
         } finally {
+            this.pendingResumeInFlightIds.delete(access.sessionId)
             if (resumedStartingMode === 'pty') {
                 this.ptyResumeInFlightIds.delete(access.sessionId)
                 // Do not clear a deliberate fail-closed `resuming` marker left
@@ -7139,6 +7363,22 @@ export class SyncEngine {
                 }
                 if (piResumeSucceeded) {
                     this.triggerDedupIfNeeded(access.sessionId)
+                }
+            }
+            if (
+                clearedArchiveSnapshot
+                && outcome.type === 'error'
+                && outcome.rollbackSafe !== false
+                && resumedStartingMode !== 'pty'
+                && !requiresPiNativeReady
+            ) {
+                const current = this.sessionCache.getSessionByNamespace(access.sessionId, namespace)
+                if (current && !current.active) {
+                    try {
+                        await this.sessionCache.restoreSessionArchiveMetadata(access.sessionId, clearedArchiveSnapshot)
+                    } catch {
+                        // Swallow restore failures — the resume error is the primary signal.
+                    }
                 }
             }
         }
@@ -7271,6 +7511,19 @@ export class SyncEngine {
             return { type: 'error', message: 'Pi resume is already in progress', code: 'resume_failed' }
         }
 
+        if (metadata?.pendingResumeArchive) {
+            const reconciled = await this.reconcilePendingResumeArchive(access.sessionId, namespace, { mode: 'reopen' })
+            if (reconciled === 'in_flight' || reconciled === 'running' || reconciled === 'unconfirmed' || reconciled === 'unavailable' || reconciled === 'timeout') {
+                return {
+                    type: 'error',
+                    message: 'Previous resume attempt is still unconfirmed',
+                    code: 'resume_failed',
+                }
+            }
+            session = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? session
+            metadata = session.metadata
+        }
+
         if (session.active) {
             return { type: 'success', sessionId: access.sessionId, resumed: false }
         }
@@ -7293,7 +7546,9 @@ export class SyncEngine {
                 lifecycleState: metadata.lifecycleState,
                 archivedBy: metadata.archivedBy,
                 archiveReason: metadata.archiveReason,
-                lifecycleStateSince: metadata.lifecycleStateSince
+                lifecycleStateSince: metadata.lifecycleStateSince,
+                archiveCleanupUnconfirmed: metadata.archiveCleanupUnconfirmed,
+                archiveCleanupConfirmed: metadata.archiveCleanupConfirmed
             }
 
             // #1911 M1: clear runs inside resumeSession immediately before spawn
@@ -7668,6 +7923,7 @@ export class SyncEngine {
             const current = this.sessionCache.getSessionByNamespace(sessionId, namespace) ?? this.sessionCache.refreshSession(sessionId)
             if (!current?.metadata) return
             const next = { ...current.metadata }
+            let allowClearArchiveCleanupUnconfirmed = false
             if (attempt) next.piResumeAttempt = attempt
             else {
                 const snapshot = current.metadata.piResumeAttempt?.archiveSnapshot
@@ -7681,9 +7937,23 @@ export class SyncEngine {
                     else next.archivedBy = snapshot.archivedBy
                     if (snapshot.archiveReason === undefined) delete next.archiveReason
                     else next.archiveReason = snapshot.archiveReason
+                    if (snapshot.archiveCleanupUnconfirmed === undefined) delete next.archiveCleanupUnconfirmed
+                    else next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
+                    if (snapshot.archiveCleanupConfirmed === undefined) delete next.archiveCleanupConfirmed
+                    else next.archiveCleanupConfirmed = snapshot.archiveCleanupConfirmed
+                    allowClearArchiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed !== true
                 }
             }
-            const result = this.store.sessions.updateSessionMetadata(sessionId, next, current.metadataVersion, namespace, { touchUpdatedAt: false })
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                current.metadataVersion,
+                namespace,
+                {
+                    touchUpdatedAt: false,
+                    allowClearArchiveCleanupUnconfirmed
+                }
+            )
             if (result.result === 'success') {
                 this.sessionCache.refreshSession(sessionId)
                 return
@@ -7718,6 +7988,7 @@ export class SyncEngine {
                 ?? this.sessionCache.refreshSession(sessionId)
             if (!current?.metadata) throw new Error('PTY resume attempt session metadata is unavailable')
             const next = { ...current.metadata }
+            let allowClearArchiveCleanupUnconfirmed = false
             if (attempt) next.ptyResumeAttempt = attempt
             else {
                 const snapshot = current.metadata.ptyResumeAttempt?.archiveSnapshot
@@ -7731,6 +8002,11 @@ export class SyncEngine {
                     else next.archivedBy = snapshot.archivedBy
                     if (snapshot.archiveReason === undefined) delete next.archiveReason
                     else next.archiveReason = snapshot.archiveReason
+                    if (snapshot.archiveCleanupUnconfirmed === undefined) delete next.archiveCleanupUnconfirmed
+                    else next.archiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed
+                    if (snapshot.archiveCleanupConfirmed === undefined) delete next.archiveCleanupConfirmed
+                    else next.archiveCleanupConfirmed = snapshot.archiveCleanupConfirmed
+                    allowClearArchiveCleanupUnconfirmed = snapshot.archiveCleanupUnconfirmed !== true
                 }
             }
             const result = this.store.sessions.updateSessionMetadata(
@@ -7738,7 +8014,10 @@ export class SyncEngine {
                 next,
                 current.metadataVersion,
                 namespace,
-                { touchUpdatedAt: false }
+                {
+                    touchUpdatedAt: false,
+                    allowClearArchiveCleanupUnconfirmed
+                }
             )
             if (result.result === 'success') {
                 this.sessionCache.refreshSession(sessionId)

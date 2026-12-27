@@ -63,6 +63,8 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
     /// Raw native id identity the hub deduplicates this row by; absent for Kimi, DSH and rows without an id.
     public var nativeIdDedup: NativeIdDedupIdentity?
     public var lifecycleState: String?
+    public var archiveCleanupUnconfirmed: Bool?
+    public var archiveCleanupConfirmed: Bool?
     public var hapiMcpUrl: String?
 
     public init(
@@ -77,6 +79,8 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         agentSessionId: String? = nil,
         nativeIdDedup: NativeIdDedupIdentity? = nil,
         lifecycleState: String? = nil,
+        archiveCleanupUnconfirmed: Bool? = nil,
+        archiveCleanupConfirmed: Bool? = nil,
         hapiMcpUrl: String? = nil
     ) {
         self.name = name
@@ -90,6 +94,8 @@ public struct SessionSummaryMetadata: Codable, Equatable, Sendable {
         self.agentSessionId = agentSessionId
         self.nativeIdDedup = nativeIdDedup
         self.lifecycleState = lifecycleState
+        self.archiveCleanupUnconfirmed = archiveCleanupUnconfirmed
+        self.archiveCleanupConfirmed = archiveCleanupConfirmed
         self.hapiMcpUrl = hapiMcpUrl
     }
 }

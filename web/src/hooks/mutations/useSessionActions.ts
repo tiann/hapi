@@ -1,11 +1,12 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { isPermissionModeAllowedForFlavor } from '@hapi/protocol'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, SessionResponse, SessionsResponse } from '@/types/api'
 import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 import { clearMessageWindow } from '@/lib/message-window-store'
+import { clearCapturedUnconfirmedArchive, captureUnconfirmedArchiveSnapshot } from '@/components/DissolveGroupDialog'
 import { isKnownFlavor } from '@hapi/protocol'
 
 export const sessionModelMutationKey = (sessionId: string) => ['session-model', sessionId] as const
@@ -20,7 +21,7 @@ export function useSessionActions(
 ): {
     abortSession: () => Promise<void>
     isAborting: boolean
-    archiveSession: () => Promise<void>
+    archiveSession: (options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => Promise<void>
     reopenSession: () => Promise<ReopenSessionResponse>
     switchSession: () => Promise<void>
     setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -98,13 +99,31 @@ export function useSessionActions(
 
     const archiveMutation = useMutation({
         mutationKey: sessionArchiveMutationKey(sessionId),
-        mutationFn: async () => {
+        mutationFn: async (options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            await api.archiveSession(sessionId)
+            const snapshot = captureUnconfirmedArchiveSnapshot(api.getReadStateScope?.() ?? null, sessionId)
+            try {
+                await (options ? api.archiveSession(sessionId, options) : api.archiveSession(sessionId))
+                clearCapturedUnconfirmedArchive(snapshot)
+            } catch (error) {
+                if (error instanceof ApiError && error.status === 409 && error.code === 'session-reopened') {
+                    clearCapturedUnconfirmedArchive(snapshot)
+                }
+                throw error
+            }
         },
         onSuccess: () => void invalidateSession(),
+        onError: (error) => {
+            if (
+                error instanceof ApiError
+                && error.status === 409
+                && (error.code === 'group-membership-changed' || error.code === 'session-reopened')
+            ) {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+            }
+        },
     })
 
     const reopenMutation = useMutation<ReopenSessionResponse, Error, void>({
@@ -343,7 +362,7 @@ export function useSessionActions(
     return {
         abortSession: abortMutation.mutateAsync,
         isAborting: abortMutation.isPending,
-        archiveSession: archiveMutation.mutateAsync,
+        archiveSession: (options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }) => archiveMutation.mutateAsync(options),
         reopenSession: reopenMutation.mutateAsync,
         switchSession: switchMutation.mutateAsync,
         setPermissionMode: permissionMutation.mutateAsync,

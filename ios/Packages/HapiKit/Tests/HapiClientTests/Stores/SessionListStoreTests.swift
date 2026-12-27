@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import HapiClient
 import HapiProtocol
 import Testing
@@ -50,6 +53,50 @@ struct SessionListStoreTests {
         try await store.refresh()
         #expect(store.sessions.map(\.id) == ["a", "b"])
         #expect(store.sessions.first?.lastUserMessageAt == 300)
+    }
+
+    @Test func delayedRefreshSnapshotDoesNotRestoreOldGroupAfterDetach() async throws {
+        let (performer, store) = try makeStore()
+        var preDetach = storeSummary("m1", active: true, updatedAt: 100, metadataVersion: 1)
+        preDetach.metadata = SessionSummaryMetadata(path: "/repo", groupLeaderId: "leader")
+        let staleSnapshot = try sessionsResponseJSON(preDetach)
+
+        await performer.enqueue(json: staleSnapshot)
+        try await store.refresh()
+        #expect(store.sessions.first?.metadata?.groupLeaderId == "leader")
+
+        var detached = storeSession("m1", updatedAt: 200, active: true, metadataVersion: 2)
+        detached.metadata = SessionMetadata(path: "/repo", host: "test")
+        store.applySessionEvent(try sessionUpdatedEvent("m1", dataJSON: fullSessionJSON(detached)))
+        #expect(store.sessions.first?.metadata?.groupLeaderId == nil)
+        #expect(store.sessions.first?.metadataVersion == 2)
+
+        // A delayed REST refresh captured before detach must keep the newer metadata.
+        await performer.enqueue(json: staleSnapshot)
+        try await store.refresh()
+        #expect(store.sessions.first?.metadata?.groupLeaderId == nil)
+        #expect(store.sessions.first?.metadataVersion == 2)
+    }
+
+    @Test func delayedFullSSESnapshotAndDetailFetchDoNotRestoreOldGroupAfterDetach() async throws {
+        let (performer, store) = try makeStore()
+        var detached = storeSession("m1", updatedAt: 200, active: true, metadataVersion: 2)
+        detached.metadata = SessionMetadata(path: "/repo", host: "test")
+        store.applySessionEvent(try sessionUpdatedEvent("m1", dataJSON: fullSessionJSON(detached)))
+
+        var staleFull = storeSession("m1", updatedAt: 150, active: true, metadataVersion: 1)
+        staleFull.metadata = SessionMetadata(path: "/repo", host: "test", groupLeaderId: "leader")
+        store.applySessionEvent(try sessionUpdatedEvent("m1", dataJSON: fullSessionJSON(staleFull)))
+        #expect(store.sessions.first?.metadata?.groupLeaderId == nil)
+        #expect(store.sessions.first?.metadataVersion == 2)
+        #expect(store.detail(for: "m1")?.metadata?.groupLeaderId == nil)
+        #expect(store.detail(for: "m1")?.metadataVersion == 2)
+
+        await performer.enqueue(json: try sessionResponseJSON(staleFull))
+        let loaded = try await store.loadSessionDetail("m1")
+        #expect(loaded.metadata?.groupLeaderId == nil)
+        #expect(loaded.metadataVersion == 2)
+        #expect(store.detail(for: "m1")?.metadata?.groupLeaderId == nil)
     }
 
     @Test func refreshFailureThrowsAndKeepsPreviousState() async throws {
@@ -373,6 +420,26 @@ struct SessionListStoreTests {
         #expect(store.sessions.map(\.id) == ["s1"], "failed archive restores the row")
     }
 
+    @Test func retryArchiveCleanupKeepsArchivedRowAndSkipsRemovalNotification() async throws {
+        let (performer, store) = try makeStore()
+        var removals: [String] = []
+        store.onSessionRemoved = { removals.append($0) }
+
+        var archived = storeSummary("s1", active: false, updatedAt: 500)
+        archived.metadata = SessionSummaryMetadata(path: "/repo", lifecycleState: SessionLifecycle.archived)
+        await performer.enqueue(json: try sessionsResponseJSON(archived))
+        try await store.refresh()
+
+        await performer.enqueue(json: #"{"ok":true}"#)
+        try await store.retryArchiveCleanup(sessionId: "s1")
+
+        #expect(store.sessions.map(\.id) == ["s1"])
+        #expect(removals.isEmpty)
+        let lastRequest = await performer.requests.last
+        #expect(lastRequest?.httpMethod == "POST")
+        #expect(lastRequest?.url?.path == "/api/sessions/s1/archive")
+    }
+
     // MARK: - Rename / delete / reopen
 
     @Test func renameUpdatesTheNameOptimisticallyAndRollsForwardOnFailure() async throws {
@@ -523,5 +590,92 @@ struct SessionListStoreTests {
         #expect(cold.sessions.first?.pinned == true)
         let file = directory.appendingPathComponent("sessions.json")
         #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func sseConfirmedCleanupPrunesLocalDissolveRetryAcrossReopenAndLaterSelfArchive() async throws {
+        let (performer, store) = try makeStore()
+        let dissolveStore = SessionGroupDissolveStore(scope: "hub:ns", defaults: nil)
+        store.bindDissolveStore(dissolveStore)
+
+        var memberV1 = storeSummary("member-a", active: true, updatedAt: 100, metadataVersion: 1)
+        memberV1.metadata = SessionSummaryMetadata(path: "/repo", groupLeaderId: "leader")
+        await performer.enqueue(json: try sessionsResponseJSON(memberV1))
+        try await store.refresh()
+
+        // Local dissolve attempt fails at metadataVersion 1 and leaves a settled retry.
+        let token = dissolveStore.beginAttempt(
+            sessionId: "member-a",
+            leaderId: "leader",
+            baseMetadataVersion: 1,
+            baseHadConfirmedCleanup: false
+        )
+        dissolveStore.failAttempt(token: token)
+        #expect(dissolveStore.isUnconfirmed("member-a"))
+
+        // 1. SSE delivers hub-confirmed cleanup from another client (no refresh call):
+        // bound dissolveStore prunes the settled retry immediately.
+        var confirmedV3 = storeSession("member-a", updatedAt: 200, active: false, metadataVersion: 3)
+        confirmedV3.metadata = SessionMetadata(
+            path: "/repo",
+            host: "test",
+            lifecycleState: SessionLifecycle.archived,
+            archiveCleanupConfirmed: true,
+            groupLeaderId: "leader"
+        )
+        store.applySessionEvent(try sessionUpdatedEvent("member-a", dataJSON: fullSessionJSON(confirmedV3)))
+        #expect(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+
+        // 2. Another client reopens member-a in place (metadataVersion 4) and later it
+        // self-archives without a hub confirmation marker (metadataVersion 5):
+        // the pruned retry must never reappear.
+        var reopenedV4 = storeSession("member-a", updatedAt: 300, active: true, metadataVersion: 4)
+        reopenedV4.metadata = SessionMetadata(
+            path: "/repo",
+            host: "test",
+            lifecycleState: SessionLifecycle.running,
+            groupLeaderId: "leader"
+        )
+        store.applySessionEvent(try sessionUpdatedEvent("member-a", dataJSON: fullSessionJSON(reopenedV4)))
+        #expect(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+
+        var selfArchivedV5 = storeSession("member-a", updatedAt: 400, active: false, metadataVersion: 5)
+        selfArchivedV5.metadata = SessionMetadata(
+            path: "/repo",
+            host: "test",
+            lifecycleState: SessionLifecycle.archived,
+            groupLeaderId: "leader"
+        )
+        store.applySessionEvent(try sessionUpdatedEvent("member-a", dataJSON: fullSessionJSON(selfArchivedV5)))
+        #expect(dissolveStore.allUnconfirmedSessionIds.isEmpty)
+        #expect(!dissolveStore.isUnconfirmed("member-a"))
+
+        // 3. In-flight and newer failed attempts at metadataVersion 5 are preserved
+        // against any stale earlier confirmation (metadataVersion 3).
+        let inFlightToken = dissolveStore.beginAttempt(
+            sessionId: "member-a",
+            leaderId: "leader",
+            baseMetadataVersion: 5,
+            baseHadConfirmedCleanup: false
+        )
+        dissolveStore.reconcileConfirmedCleanups([SummaryPatching.toSessionSummary(confirmedV3)])
+        #expect(dissolveStore.isUnconfirmed("member-a"))
+        dissolveStore.failAttempt(token: inFlightToken)
+        dissolveStore.reconcileConfirmedCleanups([SummaryPatching.toSessionSummary(confirmedV3)])
+        #expect(dissolveStore.isUnconfirmed("member-a"))
+    }
+
+    @Test func ssePendingResumeArchivePreservesUnconfirmedCleanupSummaryFlag() async throws {
+        let (_, store) = try makeStore()
+        var pendingReopen = storeSession("member-a", updatedAt: 200, active: false, metadataVersion: 2)
+        pendingReopen.metadata = SessionMetadata(
+            path: "/repo",
+            host: "test",
+            groupLeaderId: "leader",
+            pendingResumeArchive: PendingResumeArchive(
+                archiveSnapshot: PendingResumeArchiveSnapshot(archiveCleanupUnconfirmed: true)
+            )
+        )
+        store.applySessionEvent(try sessionUpdatedEvent("member-a", dataJSON: fullSessionJSON(pendingReopen)))
+        #expect(store.sessions.first?.metadata?.archiveCleanupUnconfirmed == true)
     }
 }

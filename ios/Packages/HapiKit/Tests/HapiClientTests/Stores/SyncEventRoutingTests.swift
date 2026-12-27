@@ -35,6 +35,10 @@ private final class FakeSessionListStore: SessionListStoring {
         calls.append("archive:\(sessionId)")
     }
 
+    func retryArchiveCleanup(sessionId: String) async throws {
+        calls.append("retry-archive:\(sessionId)")
+    }
+
     func renameSession(sessionId: String, name: String) async throws {
         calls.append("rename:\(sessionId)")
     }

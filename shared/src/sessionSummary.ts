@@ -142,6 +142,10 @@ export type SessionSummaryMetadata = {
     nativeIdDedup?: NativeIdDedupIdentity
     codexImportedAt?: number | null
     lifecycleState?: string
+    /** Hub-owned: runner-backed archive cleanup has not yet been confirmed. */
+    archiveCleanupUnconfirmed?: boolean
+    /** Hub-owned: runner-backed archive cleanup was confirmed for this archive. */
+    archiveCleanupConfirmed?: boolean
     /** Structured contribution links (GitHub PRs, …). tiann/hapi#1160. */
     externalRefs?: ExternalRef[]
     conversationHistory?: ConversationHistoryCapabilities
@@ -476,6 +480,11 @@ export function toSessionSummaryMetadata(metadata: Metadata | null | undefined):
         nativeIdDedup: resolveNativeIdDedupIdentity(metadata) ?? undefined,
         codexImportedAt: metadata.codexImportedAt,
         lifecycleState: metadata.lifecycleState,
+        ...((metadata.archiveCleanupUnconfirmed === true
+            || metadata.pendingResumeArchive?.archiveSnapshot?.archiveCleanupUnconfirmed === true)
+            ? { archiveCleanupUnconfirmed: true }
+            : {}),
+        ...(metadata.archiveCleanupConfirmed === true ? { archiveCleanupConfirmed: true } : {}),
         externalRefs: metadata.externalRefs,
         conversationHistory: metadata.capabilities?.conversationHistory,
         hapiMcpUrl: metadata.hapiMcpUrl ?? undefined,

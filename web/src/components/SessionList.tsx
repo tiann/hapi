@@ -5,7 +5,12 @@ import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
-import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
+import {
+    DissolveGroupDialog,
+    reconcileConfirmedArchiveCleanups,
+    useCanDissolveGroup,
+    useHasUnconfirmedArchive
+} from '@/components/DissolveGroupDialog'
 import {
     buildSessionSearchScoreIndex,
     compareSessionsBySearchRelevance,
@@ -17,7 +22,8 @@ import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
 import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useMutationState } from '@tanstack/react-query'
+import { queryKeys } from '@/lib/query-keys'
+import { useMutationState, useQueryClient } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -2257,7 +2263,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const [renameOpen, setRenameOpen] = useState(false)
     const [linkPrOpen, setLinkPrOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
-    const [archiveOpen, setArchiveOpen] = useState(false)
+    const [archiveDialog, setArchiveDialog] = useState<{
+        options?: { expectedGroupLeaderId?: string | null; cleanupOnly?: boolean }
+    } | null>(null)
+    const archiveOpen = archiveDialog !== null
     const [dissolveOpen, setDissolveOpen] = useState(false)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const prChipDisplay = features?.prChipDisplay
@@ -2424,19 +2433,37 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     // one that is replying, waiting on approval or running background work
     // still goes through the confirmation, since archiving stops its agent.
     const archiveNeedsConfirmation = s.thinking || s.pendingRequestsCount > 0 || (s.backgroundTaskCount ?? 0) > 0
+    // Subscribe only to this session's cleanup retry boolean so retry updates
+    // for unrelated sessions do not re-render every mounted row.
+    const hasPendingArchiveRetry = useHasUnconfirmedArchive(api?.getReadStateScope?.() ?? null, s.id)
+    const isHubUnconfirmedArchive = s.metadata?.archiveCleanupUnconfirmed === true
+    const isCleanupRetryOnly = !s.active
+        && !isLiveLifecycleState(s.metadata?.lifecycleState)
+        && (isHubUnconfirmedArchive || hasPendingArchiveRetry)
     // The row can turn inactive before the archive request settles (the hub
     // still confirms cleanup); keep the spinner until it does.
-    const canArchive = s.active || isLiveLifecycleState(s.metadata?.lifecycleState)
+    const canArchive = s.active
+        || isLiveLifecycleState(s.metadata?.lifecycleState)
+        || isHubUnconfirmedArchive
+        || hasPendingArchiveRetry
+    const archiveOptions = isCleanupRetryOnly
+        ? { expectedGroupLeaderId: s.metadata?.groupLeaderId ?? null, cleanupOnly: true }
+        : undefined
+    const handleArchiveSession = () => archiveSession(archiveOptions)
+    // Capture cleanup-only mode and expected membership when opening the
+    // confirmation dialog so an SSE in-place reopen before Confirm cannot
+    // downgrade a cleanup retry into an unguarded normal archive.
+    const openArchiveDialog = () => setArchiveDialog({ options: archiveOptions })
     const showQuickArchive = s.active || quickArchivePending
     const quickActionCount = (showQuickUnpin ? 1 : 0) + (showQuickArchive ? 1 : 0)
     const hasQuickAction = quickActionCount > 0
     const handleQuickArchive = async () => {
         if (archiveNeedsConfirmation) {
-            setArchiveOpen(true)
+            openArchiveDialog()
             return
         }
         try {
-            await archiveSession()
+            await handleArchiveSession()
             addToast({
                 title: t('session.archived.title'),
                 body: getSessionTitle(s),
@@ -2500,10 +2527,36 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         onSelect(s.id, undefined, undefined, pendingRequestId)
     }
     const sessionName = getSessionTitle(s)
-    // Read only while the menu is open: it consults the unconfirmed-archive store.
-    const canDissolve = menuOpen && api && groupMembers && groupMembers.length > 0
-        ? canDissolveGroup(s, groupMembers, api.getReadStateScope?.() ?? null, api.hubClock?.now() ?? Date.now())
-        : false
+    // Subscribe to member retry changes only while the leader's menu is open so
+    // cross-tab cleanup reconciliation updates an already-open menu immediately.
+    const canDissolve = useCanDissolveGroup(
+        Boolean(menuOpen && api),
+        s,
+        groupMembers,
+        api?.getReadStateScope?.() ?? null,
+        api?.hubClock?.now() ?? Date.now()
+    )
+    // A member can leave its group or take it over, without archiving anything.
+    const groupLeaderId = s.metadata?.groupLeaderId
+    const queryClient = useQueryClient()
+    const handleSetGroup = async (action: 'leave' | 'lead') => {
+        if (!api) return
+        try {
+            await api.setSessionGroup(
+                s.id,
+                action,
+                groupLeaderId ? { expectedGroupLeaderId: groupLeaderId } : undefined
+            )
+        } catch (error) {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+            addToast({
+                title: t('session.group.failed'),
+                body: error instanceof Error ? error.message : t('dialog.error.default'),
+                sessionId: s.id,
+                url: `/sessions/${s.id}`
+            })
+        }
+    }
     const primaryPrRef = getPrimaryGithubPrRef(s.metadata?.externalRefs)
     const linkedPr = useMemo(() => {
         if (!githubPrAwarenessEnabled || !primaryPrRef) return null
@@ -2726,8 +2779,10 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         })
                     }
                     : undefined}
-                onArchive={() => setArchiveOpen(true)}
+                onArchive={openArchiveDialog}
                 onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
+                onLeaveGroup={api && groupLeaderId ? () => void handleSetGroup('leave') : undefined}
+                onLeadGroup={api && groupLeaderId ? () => void handleSetGroup('lead') : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
@@ -2827,14 +2882,14 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 />
             ) : null}
 
-            {archiveOpen ? (
+            {archiveDialog ? (
                 <ArchiveSessionDialog
                     isOpen={true}
-                    onClose={() => setArchiveOpen(false)}
+                    onClose={() => setArchiveDialog(null)}
                     sessionId={s.id}
                     sessionName={sessionName}
                     active={s.active}
-                    onConfirm={archiveSession}
+                    onConfirm={() => archiveSession(archiveDialog.options)}
                     isPending={isPending}
                 />
             ) : null}
@@ -2931,6 +2986,10 @@ export function SessionList(props: {
         onNewSessionInDirectory
     } = props
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
+    const readStateScope = api?.getReadStateScope?.() ?? null
+    useEffect(() => {
+        reconcileConfirmedArchiveCleanups(readStateScope, props.sessions)
+    }, [readStateScope, props.sessions])
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
     const hasJobs = useMemo(() => props.sessions.some(hasRunningAttachedJob), [props.sessions])
