@@ -22,6 +22,7 @@ import {
     useRef,
     useState
 } from 'react'
+import type { CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import { useNarrowViewport } from '@/hooks/useNarrowViewport'
 import { CloseIcon } from '@/components/icons'
 import { isLongMessage, type LongPaste } from '@/lib/longMessage'
@@ -355,6 +356,7 @@ export function HappyComposer(props: {
     workingLabel?: string | null
     activeTurnStartedAt?: number | null
     agentState?: AgentState | null
+    pendingRequestReceipts?: ReadonlyMap<string, CodexQuestionSubmission['status']>
     onPendingRequestClick?: (requestId: string) => void
     /** Quick toggle for hub input translation; omitted when the hub has no provider. */
     inputTranslation?: StatusBarInputTranslation
@@ -486,6 +488,7 @@ export function HappyComposer(props: {
         workingLabel,
         activeTurnStartedAt,
         agentState,
+        pendingRequestReceipts,
         onPendingRequestClick,
         inputTranslation,
         backgroundTaskCount,
@@ -2579,6 +2582,7 @@ export function HappyComposer(props: {
                         workingLabel={workingLabel}
                         activeTurnStartedAt={activeTurnStartedAt}
                         agentState={agentState}
+                        pendingRequestReceipts={pendingRequestReceipts}
                         onPendingRequestClick={onPendingRequestClick}
                         inputTranslation={inputTranslation}
                         backgroundTaskCount={backgroundTaskCount}
