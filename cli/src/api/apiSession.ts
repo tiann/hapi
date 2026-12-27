@@ -1231,7 +1231,8 @@ if (isReconnect) {
         }
     }
 
-    sendUserMessage(text: string, meta?: MessageMeta, localId?: string): void {
+    /** `steered`: the message went into a turn already running. The row can be new to the hub, so this is its first acknowledgement. */
+    sendUserMessage(text: string, meta?: MessageMeta, localId?: string, options?: { steered?: boolean }): void {
         if (!text) {
             return
         }
@@ -1254,7 +1255,9 @@ if (isReconnect) {
                 message: content,
                 localId
             })
-            if (localId) this.socket.emit('messages-consumed', { sid: this.sessionId, localIds: [localId] })
+            if (localId) this.socket.emit('messages-consumed', {
+                sid: this.sessionId, localIds: [localId], ...(options?.steered ? { steered: true } : {})
+            })
         })
         this.notifyUserActivity()
     }

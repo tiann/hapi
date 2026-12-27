@@ -329,7 +329,7 @@ export class MessageStore {
         sessionId: string,
         localIds: string[],
         invokedAt: number,
-        options?: { agentDelivered?: boolean }
+        options?: { agentDelivered?: boolean; joinedTurn?: boolean }
     ): number {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt, options)
     }

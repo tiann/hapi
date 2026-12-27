@@ -136,6 +136,8 @@ vi.mock('axios', () => ({
 }))
 
 import { ApiSessionClient, isExternalUserMessage, IncomingMessageFilter } from './apiSession'
+import { SharedCodexProjection } from '../codex/shared/projection'
+import { SharedCodexQueue } from '../codex/shared/queue'
 
 function createSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -312,6 +314,29 @@ describe('ApiSessionClient lazy materialization', () => {
             'message',
             'message',
             'session-alive'
+        ])
+        client.close()
+    })
+
+    it('marks a Codex steer as such on the acknowledgement that follows its row, which can be new to the hub', async () => {
+        socketHarness.sockets.length = 0
+        const client = new ApiSessionClient('token', createSession({ namespace: 'default' }))
+        const queue = new SharedCodexQueue({ request: vi.fn() }, 'thread', join(mkdtempSync(join(tmpdir(), 'hapi-steer-')), 'queue.json'),
+            (ids, steered) => client.emitMessagesConsumed(ids, { steered }), vi.fn())
+        const projection = new SharedCodexProjection(client, 'thread', (id, content, turnPrompt) => queue.committed(id, content, turnPrompt))
+        for (const [turnId, clientId] of [['turn-1', 'task'], ['turn-1', 'answer'], ['turn-2', 'next']]) {
+            await projection.notification('item/completed', { threadId: 'thread', turnId,
+                item: { id: `item-${clientId}`, type: 'userMessage', clientId, content: [{ type: 'text', text: clientId }] } })
+        }
+        const wire = socketHarness.sockets[0]!.emitted.flatMap(({ event, args }) => {
+            const payload = args[0] as { localId?: string; localIds?: string[]; steered?: boolean }
+            if (event === 'message') return [['message', payload.localId]]
+            return event === 'messages-consumed' ? [['consumed', ...payload.localIds!, payload.steered]] : []
+        })
+        expect(wire).toEqual([
+            ['consumed', 'task', undefined], ['message', 'task'], ['consumed', 'task', undefined],
+            ['consumed', 'answer', true], ['message', 'answer'], ['consumed', 'answer', true],
+            ['consumed', 'next', undefined], ['message', 'next'], ['consumed', 'next', undefined]
         ])
         client.close()
     })

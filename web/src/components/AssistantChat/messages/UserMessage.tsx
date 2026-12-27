@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { getForkWhileRunning } from '@hapi/protocol'
+import { getForkWhileRunning, parseSessionReceiptMessage } from '@hapi/protocol'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
@@ -12,6 +12,7 @@ import { MessageActions, isConversationHistoryBlocked } from '@/components/Assis
 import { useTranslation } from '@/lib/use-translation'
 import { isLongMessage } from '@/lib/longMessage'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
+import { SessionReceiptCard } from '@/components/AssistantChat/messages/SessionReceiptCard'
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
@@ -78,19 +79,22 @@ export function HappyUserMessage() {
     })
     if (role !== 'user') return null
     if (isSystemNote) {
+        const receipt = parseSessionReceiptMessage(text)
         return (
             <MessagePrimitive.Root
                 id={elementId}
                 data-hapi-message-role="system-note"
                 className="happy-message scroll-mt-4 px-1"
             >
-                <div className="mx-auto w-fit max-w-[92%] px-2 text-center text-xs text-[var(--app-hint)] opacity-80">
-                    <span className="inline-flex items-center gap-1">
-                        <span aria-hidden="true">•</span>
-                        <span className="whitespace-pre-wrap text-left">{text}</span>
-                        <MessageTimestamp className="text-[10px]" />
-                    </span>
-                </div>
+                {receipt ? <SessionReceiptCard receipt={receipt} /> : (
+                    <div className="mx-auto w-fit max-w-[92%] px-2 text-center text-xs text-[var(--app-hint)] opacity-80">
+                        <span className="inline-flex items-center gap-1">
+                            <span aria-hidden="true">•</span>
+                            <span className="whitespace-pre-wrap text-left">{text}</span>
+                            <MessageTimestamp className="text-[10px]" />
+                        </span>
+                    </div>
+                )}
             </MessagePrimitive.Root>
         )
     }
