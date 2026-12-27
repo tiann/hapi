@@ -103,7 +103,7 @@ describe('storage usage and clean-up', () => {
         return { store, db, engine, addSession, poll, cleanUp, [Symbol.dispose]: () => { engine.stop(); store.close() } }
     }
 
-    it('sums message sizes by age and agent and lists the largest sessions', async () => {
+    it('lists the message bytes, last use and agent of every session', async () => {
         using hub = await setUp()
         const big = hub.addSession('big', 100)
         // More than one page of the size query; addMessage() is slow in bulk.
@@ -116,16 +116,16 @@ describe('storage usage and clean-up', () => {
         hub.addSession('recent', 1, { flavor: 'claude' })
 
         const first = await hub.poll(() => true)
-        expect(first).toMatchObject({ scan: 'running', usage: null, cleanup: null })
+        expect(first).toMatchObject({ scan: 'running', sessions: null, cleanup: null })
         expect(first.totalBytes).toBeGreaterThan(0)
 
-        const { usage } = await hub.poll((response) => response.scan === 'done')
-        const old = usage!.groups.find((group) => group.age === 'over90' && group.agent === 'codex')!
-        expect(old).toMatchObject({ sessions: 2, deletableSessions: 1 })
-        expect(usage!.groups.find((group) => group.age === 'under7')).toMatchObject({ agent: 'claude', sessions: 1 })
-        expect(usage!.largest[0]).toMatchObject({ id: big, title: 'big', bytes: old.deletableBytes })
-        expect(old.deletableBytes).toBeGreaterThan(2_500 * 20)
-        expect(usage!.largest).toHaveLength(3)
+        const { sessions } = await hub.poll((response) => response.scan === 'done')
+        const byTitle = new Map(sessions!.map((session) => [session.title, session]))
+        expect(byTitle.size).toBe(3)
+        expect(byTitle.get('big')).toMatchObject({ id: big, agent: 'codex', deletable: true })
+        expect(byTitle.get('big')!.bytes).toBeGreaterThan(2_500 * 20)
+        expect(byTitle.get('kept')).toMatchObject({ deletable: false })
+        expect(byTitle.get('recent')).toMatchObject({ agent: 'claude', deletable: true })
     })
 
     it('deletes only old, archived, idle sessions and reports the ones that fail', async () => {
@@ -134,43 +134,44 @@ describe('storage usage and clean-up', () => {
         const stuck = hub.addSession('stuck', 100)
         const kept = [
             hub.addSession('month', 40),
-            hub.addSession('other agent', 100, { flavor: 'claude' }),
+            hub.addSession('not confirmed', 100),
             hub.addSession('unarchived', 100, { archived: false }),
             hub.addSession('pinned', 100),
             hub.addSession('active', 100),
             hub.addSession('job', 100),
             hub.addSession('ran today', 100),
-            hub.addSession('agent wrote today', 100),
-            hub.addSession('agent writes after the count', 100)
+            hub.addSession('agent wrote today', 100)
         ]
         hub.engine.getSession(kept[6])!.activeAt = Date.now()
         hub.engine.getSession(kept[3])!.globalPinned = true
         hub.engine.getSession(kept[4])!.active = true
         hub.store.sessionJobs.upsert(kept[5], 'import', { label: 'Import', status: 'running' })
-        const agentMessage = { role: 'agent', content: 'still working' }
-        hub.store.messages.addMessage(kept[7], agentMessage)
-        const { usage } = await hub.poll((response) => response.scan === 'done')
-        expect(usage!.groups.find((group) => group.age === 'over90' && group.agent === 'codex')).toMatchObject({ deletableSessions: 3 })
-        expect(usage!.groups.find((group) => group.age === 'under7')).toMatchObject({ sessions: 2 })
-        hub.store.messages.addMessage(kept[8], agentMessage)
+        hub.store.messages.addMessage(kept[7], { role: 'agent', content: 'still working' })
+        const tenant = hub.engine.getOrCreateSession('tenant', {
+            path: '/tmp/project', host: 'localhost', lifecycleState: 'archived'
+        }, null, 'tenant')
+        Object.assign(hub.engine.getSession(tenant.id)!, { updatedAt: 0, activeAt: 0 })
         const deleteSession = hub.engine.deleteSession.bind(hub.engine)
         hub.engine.deleteSession = async (id) => {
             if (id === stuck) throw new Error('Fork is pending')
             await deleteSession(id)
         }
 
-        expect((await hub.cleanUp({ olderThanDays: 1, sessions: 2 })).status).toBe(400)
-        expect((await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 2 })).status).toBe(409)
-        const response = await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 3 })
+        const request = {
+            sessionIds: [old, stuck, tenant.id, ...kept.filter((id) => id !== kept[1])],
+            lastUsedBefore: Date.now() - 90 * DAY
+        }
+        expect((await hub.cleanUp({ ...request, sessionIds: [] })).status).toBe(400)
+        const response = await hub.cleanUp(request)
         expect(response.status).toBe(202)
-        expect(await response.json() as StorageCleanupStatus).toMatchObject({ running: true, total: 3 })
-        expect((await hub.cleanUp({ olderThanDays: 90, sessions: 9 })).status).toBe(409)
+        expect(await response.json() as StorageCleanupStatus).toMatchObject({ running: true })
+        expect((await hub.cleanUp(request)).status).toBe(409)
 
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toEqual({
             running: false, total: 2, deleted: 1, failed: [{ id: stuck, title: 'stuck', error: 'Fork is pending' }]
         })
         expect(hub.store.sessions.getSession(old)).toBeNull()
-        for (const id of [stuck, ...kept]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
+        for (const id of [stuck, tenant.id, ...kept]) expect(hub.store.sessions.getSession(id)).not.toBeNull()
     })
 })

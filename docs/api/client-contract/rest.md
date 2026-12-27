@@ -80,7 +80,7 @@ Source: `hub/src/web/routes/sessions.ts`; request schemas in `shared/src/apiType
 | `POST /api/sessions/:id/reopen` | `{}` | `{ok: true, sessionId, resumed: boolean, cursorSessionProtocol?}` (`ReopenSessionResponseSchema`); `422 {error, missing[]}` if metadata is incomplete |
 | `POST /api/sessions/:id/abort` | `{}` | `{ok: true}` (active sessions only) |
 | `POST /api/sessions/:id/archive` | `{}` | `{ok: true}` or `{ok: true, alreadyArchived: true}`; 409 for a plain inactive session; unconfirmed Runner cleanup returns 409 `archive-cleanup-unconfirmed` or 503 `archive-cleanup-unavailable` / `archive-cleanup-timeout` |
-| `DELETE /api/sessions/:id` | — | `{ok: true}`; 409 while active (archive first) |
+| `DELETE /api/sessions/:id` | — | `{ok: true}`; 409 while active (archive first); 404 for an id merged into another session |
 | `PATCH /api/sessions/:id` | `{name?, titleLocked?}` (at least one; name: 1–255 chars; lock: boolean) | `{ok: true}` (rename) |
 | `PATCH /api/sessions/:id/summary` | `{text, titleLocked?}` (text: 1–255 chars; lock: boolean) | `{ok: true}` |
 | `PUT /api/sessions/:id/pin` | `{mode: 'none'\|'project'\|'global'}` | `{ok: true}` |
@@ -340,8 +340,8 @@ Source: `hub/src/web/routes/usage.ts`, `hub/src/web/routes/storage.ts`. Both `40
 | `GET /api/usage/summary` | Query: `range=7d\|30d\|all` (default 7d), `timeZone` (IANA, validated) | `UsageSummaryResponse` `{range, totals, daily[], byAgent[], byModel[], updatedAt}` |
 | `GET /api/usage/quotas` | Query: `refresh=1\|true` (bypass Runner caches) | `UsageQuotasResponse` `{machines: [{machineId, machineName, supported, accounts[], fetchedAt, error?}], updatedAt}`; `Cache-Control: no-store` |
 | `GET /api/storage/sqlite` | — | `{path, databaseBytes, walBytes, shmBytes, totalBytes}` |
-| `GET /api/storage/usage` | — | `StorageUsageResponse` `{path, totalBytes, freeBytes, scan, usage, cleanup}`; `usage` is `null` until the first background measurement finishes, so poll while `scan` is `running` |
-| `POST /api/storage/cleanup` | `{olderThanDays: 90\|30\|7, agent?, sessions}`; `sessions` is the number the user confirmed | `202` `StorageCleanupStatus` `{running, total, deleted, failed[]}`; `409` if a clean-up is already running or more sessions match than were confirmed. Progress is in `cleanup` of `GET /api/storage/usage` |
+| `GET /api/storage/usage` | — | `StorageUsageResponse` `{path, totalBytes, freeBytes, scan, sessions, cleanup}`; `sessions` lists every session with its message bytes and last use, and is `null` until the first background measurement finishes, so poll while `scan` is `running` |
+| `POST /api/storage/cleanup` | `{sessionIds[], lastUsedBefore}` (epoch ms) | `202` `StorageCleanupStatus` `{running, total, deleted, failed[]}`; `409` if a clean-up is already running. Sessions that are not archived, are pinned, have a running job, or were used since `lastUsedBefore` are kept. Progress is in `cleanup` of `GET /api/storage/usage` |
 
 ### Agent activity
 

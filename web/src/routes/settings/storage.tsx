@@ -2,15 +2,8 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { getFlavorLabel, isKnownFlavor } from '@hapi/protocol'
-import {
-    STORAGE_CLEANUP_DAYS,
-    type StorageAge,
-    type StorageCleanupDays,
-    type StorageCleanupStatus,
-    type StorageUsageGroup,
-    type StorageUsageSession,
-} from '@hapi/protocol/apiTypes'
-import { apiErrorMessage, type ApiClient } from '@/api/client'
+import type { StorageCleanupStatus, StorageUsageSession } from '@hapi/protocol/apiTypes'
+import type { ApiClient } from '@/api/client'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { SettingsChoiceGroup, SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
@@ -24,52 +17,50 @@ import { queryKeys } from '@/lib/query-keys'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
 
-const AGES: StorageAge[] = ['under7', '7to30', '30to90', 'over90']
-const AGES_OLDER_THAN: Record<StorageCleanupDays, StorageAge[]> = {
-    90: ['over90'],
-    30: ['30to90', 'over90'],
-    7: ['7to30', '30to90', 'over90'],
+const DAY_MS = 24 * 60 * 60 * 1000
+/** Start of each age range in days: a day, a week, then 30-day months up to a year. */
+const AGES = [
+    { start: 0, key: 'day' },
+    { start: 1, key: 'week' },
+    { start: 7, key: 'month' },
+    ...Array.from({ length: 11 }, (_, index) => ({ start: (index + 1) * 30, key: 'months' })),
+    { start: 360, key: 'year' },
+]
+const CLEANUP_DAYS = [90, 30, 7]
+const LARGEST_SESSIONS = 20
+
+function sumBytes(sessions: StorageUsageSession[]): number {
+    return sessions.reduce((sum, session) => sum + session.bytes, 0)
 }
 
-type ChartRow = { key: string; label: string; bytes: number; sessions: number }
-
-function sumGroups(groups: StorageUsageGroup[], field: 'bytes' | 'sessions' | 'deletableBytes' | 'deletableSessions'): number {
-    return groups.reduce((sum, group) => sum + group[field], 0)
+function agentLabel(agent: string): string {
+    return isKnownFlavor(agent) ? getFlavorLabel(agent) : agent
 }
 
-function formatPercent(part: number, total: number): string {
-    return `${total > 0 ? Math.round((part / total) * 1000) / 10 : 0}%`
-}
-
-function useAgentLabel(): (agent: string) => string {
+function UsageChart(props: { sessions: StorageUsageSession[] }) {
     const { t } = useTranslation()
-    return (agent) => {
-        if (isKnownFlavor(agent)) return getFlavorLabel(agent)
-        return agent === 'unknown' ? t('settings.storage.unknownAgent') : agent
-    }
-}
-
-function ProgressBar(props: { percent: number }) {
-    return (
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--app-subtle-bg)]">
-            <div className="h-full rounded-full bg-[var(--app-link)]" style={{ width: `${props.percent}%` }} />
-        </div>
-    )
-}
-
-function UsageChart(props: { groups: StorageUsageGroup[] }) {
-    const { t } = useTranslation()
-    const agentLabel = useAgentLabel()
     const [groupBy, setGroupBy] = useState<'age' | 'agent'>('age')
-    const total = sumGroups(props.groups, 'bytes')
-    const row = (key: string, label: string, groups: StorageUsageGroup[]): ChartRow => ({
-        key, label, bytes: sumGroups(groups, 'bytes'), sessions: sumGroups(groups, 'sessions')
-    })
-    const rows = groupBy === 'age'
-        ? AGES.map((age) => row(age, t(`settings.storage.age.${age}`), props.groups.filter((group) => group.age === age)))
-        : [...new Set(props.groups.map((group) => group.agent))]
-            .map((agent) => row(agent, agentLabel(agent), props.groups.filter((group) => group.agent === agent)))
-            .sort((a, b) => b.bytes - a.bytes)
+    const now = Date.now()
+    const ageLabel = (lastUsedAt: number): string => {
+        const days = (now - lastUsedAt) / DAY_MS
+        const { start, key } = AGES.findLast((age) => days >= age.start) ?? AGES[0]
+        return t(`settings.storage.age.${key}`, { from: start / 30, to: start / 30 + 1 })
+    }
+    const groups = new Map<string, { label: string; sessions: number; bytes: number }>()
+    // Newest first, which also puts the age ranges in order.
+    for (const session of [...props.sessions].sort((a, b) => b.lastUsedAt - a.lastUsedAt)) {
+        if (session.bytes === 0) continue
+        const label = groupBy === 'age' ? ageLabel(session.lastUsedAt) : agentLabel(session.agent)
+        const group = groups.get(label) ?? { label, sessions: 0, bytes: 0 }
+        group.sessions += 1
+        group.bytes += session.bytes
+        groups.set(label, group)
+    }
+    const rows = [...groups.values()]
+    if (groupBy === 'agent') rows.sort((a, b) => b.bytes - a.bytes)
+    const total = sumBytes(props.sessions)
+    // From blue through purple to orange, so neighbors differ and old use looks warm.
+    const color = (index: number): string => `hsl(${210 + (180 * index) / Math.max(1, rows.length - 1)} 75% 58%)`
 
     return (
         <>
@@ -83,20 +74,41 @@ function UsageChart(props: { groups: StorageUsageGroup[] }) {
                 ]}
                 onChange={setGroupBy}
             />
-            {total === 0 ? <SettingsRow label={t('settings.storage.empty')} /> : rows.map((item) => (
-                <div key={item.key} data-testid={`storage-row-${item.key}`} className="px-3 py-3">
-                    <div className="flex items-center justify-between gap-3 text-sm">
-                        <span className="min-w-0 truncate font-medium text-[var(--app-fg)]">{item.label}</span>
-                        <span className="shrink-0 tabular-nums text-[var(--app-fg)]">
-                            {formatFileSize(item.bytes)} · {formatPercent(item.bytes, total)}
-                        </span>
+            {total === 0 ? <SettingsRow label={t('settings.storage.empty')} /> : (
+                <div className="px-3 py-3">
+                    <div data-testid="storage-bar" aria-hidden="true" className="flex h-4 gap-0.5 overflow-hidden rounded">
+                        {rows.map((row, index) => (
+                            <div
+                                key={row.label}
+                                className="min-w-0.5 basis-0"
+                                style={{ flexGrow: row.bytes / total, backgroundColor: color(index) }}
+                            />
+                        ))}
                     </div>
-                    <ProgressBar percent={(item.bytes / total) * 100} />
-                    <div className="mt-1 text-xs text-[var(--app-hint)]">
-                        {t('settings.storage.sessionCount', { n: item.sessions.toLocaleString() })}
-                    </div>
+                    <ul className="mt-3 space-y-3">
+                        {rows.map((row, index) => (
+                            <li key={row.label} className="flex gap-2.5 text-sm">
+                                <span
+                                    aria-hidden="true"
+                                    className="mt-1 h-3 w-3 shrink-0 rounded-sm"
+                                    style={{ backgroundColor: color(index) }}
+                                />
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-3 text-[var(--app-fg)]">
+                                        <span className="min-w-0 truncate font-medium">{row.label}</span>
+                                        <span className="shrink-0 tabular-nums">
+                                            {formatFileSize(row.bytes)} · {Math.round((row.bytes / total) * 1000) / 10}%
+                                        </span>
+                                    </div>
+                                    <div className="text-xs text-[var(--app-hint)]">
+                                        {t('settings.storage.sessionCount', { n: row.sessions.toLocaleString() })}
+                                    </div>
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
                 </div>
-            ))}
+            )}
         </>
     )
 }
@@ -104,13 +116,11 @@ function UsageChart(props: { groups: StorageUsageGroup[] }) {
 function CleanupProgress(props: { status: StorageCleanupStatus }) {
     const { t } = useTranslation()
     const { running, total, deleted, failed } = props.status
-    const done = deleted + failed.length
     return (
         <div className="px-3 py-3 text-sm text-[var(--app-fg)]" role="status">
             {running
-                ? t('settings.storage.cleanupRunning', { done, total })
+                ? t('settings.storage.cleanupRunning', { done: deleted + failed.length, total })
                 : t('settings.storage.cleanupDone', { deleted, total })}
-            {running ? <ProgressBar percent={total > 0 ? (done / total) * 100 : 0} /> : null}
             {failed.length > 0 ? (
                 <div className="mt-2">
                     <div>{t('settings.storage.cleanupFailed')}</div>
@@ -132,33 +142,32 @@ function CleanupProgress(props: { status: StorageCleanupStatus }) {
 
 function CleanupSection(props: {
     api: ApiClient | null
-    groups: StorageUsageGroup[]
+    sessions: StorageUsageSession[]
     status: StorageCleanupStatus | null
-    onStarted: (status: StorageCleanupStatus) => void
-    refresh: () => Promise<unknown>
+    onStarted: (status: StorageCleanupStatus) => Promise<void>
 }) {
     const { t } = useTranslation()
-    const agentLabel = useAgentLabel()
-    const [olderThanDays, setOlderThanDays] = useState<StorageCleanupDays>(90)
-    const [agent, setAgent] = useState('')
-    const [confirming, setConfirming] = useState(false)
+    const [days, setDays] = useState(90)
+    const [chosenAgent, setAgent] = useState('')
+    // Fixed when the dialog opens, so exactly what it shows is deleted.
+    const [confirming, setConfirming] = useState<{ sessions: StorageUsageSession[]; lastUsedBefore: number } | null>(null)
     const [starting, setStarting] = useState(false)
-    const matches = props.groups.filter((group) =>
-        AGES_OLDER_THAN[olderThanDays].includes(group.age) && (!agent || group.agent === agent))
-    const sessions = sumGroups(matches, 'deletableSessions')
-    const size = formatFileSize(sumGroups(matches, 'deletableBytes')) ?? ''
-    const ageLabel = (days: StorageCleanupDays): string => t('settings.storage.days', { n: days })
-    const agents = [...new Set([...props.groups.map((group) => group.agent), ...(agent ? [agent] : [])])].sort()
+    const agents = [...new Set(props.sessions.map((session) => session.agent))].sort()
+    // The chosen agent is gone once its last session is deleted.
+    const agent = agents.includes(chosenAgent) ? chosenAgent : ''
+    const lastUsedBefore = Date.now() - days * DAY_MS
+    const matches = props.sessions.filter((session) =>
+        session.deletable && session.lastUsedAt < lastUsedBefore && (!agent || session.agent === agent))
 
     const start = async () => {
-        if (!props.api) return
+        if (!props.api || !confirming) return
         setStarting(true)
         try {
-            props.onStarted(await props.api.startStorageCleanup({ olderThanDays, sessions, ...(agent ? { agent } : {}) }))
-        } catch (error) {
-            throw new Error(apiErrorMessage(error, t('dialog.error.default')))
+            await props.onStarted(await props.api.startStorageCleanup({
+                sessionIds: confirming.sessions.map(({ id }) => id),
+                lastUsedBefore: confirming.lastUsedBefore,
+            }))
         } finally {
-            await props.refresh()
             setStarting(false)
         }
     }
@@ -167,9 +176,9 @@ function CleanupSection(props: {
         <SettingsSection title={t('settings.storage.cleanup')} description={t('settings.storage.cleanupHint')}>
             <SettingsChoiceGroup
                 label={t('settings.storage.unusedFor')}
-                value={olderThanDays}
-                options={STORAGE_CLEANUP_DAYS.map((days) => ({ value: days, label: ageLabel(days) }))}
-                onChange={setOlderThanDays}
+                value={days}
+                options={CLEANUP_DAYS.map((value) => ({ value, label: t('settings.storage.days', { n: value }) }))}
+                onChange={setDays}
                 columns={3}
             />
             <label className="flex min-h-12 items-center justify-between gap-3 px-3 py-3">
@@ -185,19 +194,16 @@ function CleanupSection(props: {
                 </SelectControl>
             </label>
             <SettingsRow
-                label={sessions > 0
-                    ? `${t('settings.storage.sessionCount', { n: sessions.toLocaleString() })} · ${size}`
+                label={matches.length > 0
+                    ? `${t('settings.storage.sessionCount', { n: matches.length.toLocaleString() })} · ${formatFileSize(sumBytes(matches))}`
                     : t('settings.storage.cleanupNone')}
                 trailing={(
                     <Button
                         type="button"
                         variant="destructive"
                         size="sm"
-                        disabled={sessions === 0 || props.status?.running}
-                        onClick={() => {
-                            setConfirming(true)
-                            void props.refresh()
-                        }}
+                        disabled={matches.length === 0 || props.status?.running}
+                        onClick={() => setConfirming({ sessions: matches, lastUsedBefore })}
                     >
                         {t('settings.storage.cleanupAction')}
                     </Button>
@@ -205,20 +211,19 @@ function CleanupSection(props: {
             />
             {props.status ? <CleanupProgress status={props.status} /> : null}
             <ConfirmDialog
-                isOpen={confirming}
-                onClose={() => setConfirming(false)}
+                isOpen={confirming !== null}
+                onClose={() => setConfirming(null)}
                 title={t('settings.storage.confirmTitle')}
                 description={t('settings.storage.confirmDescription', {
-                    age: ageLabel(olderThanDays),
+                    age: t('settings.storage.days', { n: days }),
                     agent: agent ? agentLabel(agent) : t('settings.storage.allAgents'),
-                    n: sessions.toLocaleString(),
-                    size,
+                    n: (confirming?.sessions.length ?? 0).toLocaleString(),
+                    size: formatFileSize(sumBytes(confirming?.sessions ?? [])) ?? '',
                 })}
                 confirmLabel={t('dialog.delete.confirm')}
                 confirmingLabel={t('settings.storage.confirming')}
                 onConfirm={start}
                 isPending={starting}
-                isConfirmDisabled={sessions === 0}
                 destructive
             />
         </SettingsSection>
@@ -254,11 +259,15 @@ function DeleteLargestDialog(props: {
 
 function LargestSessions(props: { api: ApiClient | null; sessions: StorageUsageSession[]; refresh: () => Promise<unknown> }) {
     const { t } = useTranslation()
-    const agentLabel = useAgentLabel()
     const [deleting, setDeleting] = useState<StorageUsageSession | null>(null)
+    const largest = props.sessions
+        .filter(({ bytes }) => bytes > 0)
+        .sort((a, b) => b.bytes - a.bytes)
+        .slice(0, LARGEST_SESSIONS)
+    if (largest.length === 0) return null
     return (
         <SettingsSection title={t('settings.storage.largest')}>
-            {props.sessions.map((session) => (
+            {largest.map((session) => (
                 <div key={session.id} className="flex items-center gap-3 px-3 py-3">
                     <div className="min-w-0 flex-1">
                         <Link
@@ -357,22 +366,25 @@ export default function SettingsStoragePage() {
                     </SettingsSection>
                     <SettingsSection title={t('settings.storage.usage')} description={t('settings.storage.usageHint')}>
                         {data.scan === 'failed' ? <SettingsRow label={t('settings.storage.measureFailed')} /> : null}
-                        {data.usage
-                            ? <UsageChart groups={data.usage.groups} />
+                        {data.sessions
+                            ? <UsageChart sessions={data.sessions} />
                             : data.scan === 'running' ? <SettingsRow label={t('settings.storage.measuring')} /> : null}
                     </SettingsSection>
-                    {data.usage || data.cleanup ? (
-                        <CleanupSection
-                            api={api}
-                            groups={data.usage?.groups ?? []}
-                            status={data.cleanup}
-                            // Shows progress and keeps polling even if the next status request fails.
-                            onStarted={(cleanup) => queryClient.setQueryData(queryKey, { ...data, cleanup })}
-                            refresh={query.refetch}
-                        />
-                    ) : null}
-                    {data.usage && data.usage.largest.length > 0 ? (
-                        <LargestSessions api={api} sessions={data.usage.largest} refresh={query.refetch} />
+                    {data.sessions ? (
+                        <>
+                            <CleanupSection
+                                api={api}
+                                sessions={data.sessions}
+                                status={data.cleanup}
+                                // Shows progress and keeps polling even if the next status request fails.
+                                onStarted={async (cleanup) => {
+                                    // An older response must not overwrite the new status.
+                                    await queryClient.cancelQueries({ queryKey })
+                                    queryClient.setQueryData(queryKey, { ...data, cleanup })
+                                }}
+                            />
+                            <LargestSessions api={api} sessions={data.sessions} refresh={query.refetch} />
+                        </>
                     ) : null}
                 </>
             ) : null}

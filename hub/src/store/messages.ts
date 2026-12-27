@@ -1629,7 +1629,7 @@ export function getContentBytesPage(
     afterSeq: number,
     limit: number
 ): { bytes: number; lastSeq: number } | null {
-    // octet_length() of a plain column reads only the row header, so large messages stay on disk.
+    // octet_length() of a plain column reads only the start of the row, so the rest of a large message stays on disk.
     const row = prepareCached(db, `
         SELECT SUM(size) AS bytes, MAX(seq) AS lastSeq FROM (
             SELECT seq, octet_length(content) AS size FROM messages
