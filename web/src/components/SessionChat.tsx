@@ -29,6 +29,8 @@ import { reconcileChatBlocks } from '@/chat/reconcile'
 import { buildConversationOutline } from '@/chat/outline'
 import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock, type VisibleChatBlock, visibleBlockRole } from '@/chat/toolGroups'
 import { filterConciseChatBlocks } from '@/chat/conciseView'
+import { getWorkingLabel } from '@/chat/workingLabel'
+import { useWorkingTurn } from '@/hooks/useWorkingTurn'
 import { getAssistantResponseGroups, hasUnambiguousResponseOwner, responseBlockKey, responseBlockIdentity, responseGroupIdentity } from '@/chat/responseGroups'
 import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useCodexExplorationCollapse } from '@/hooks/useCodexExplorationCollapse'
@@ -51,6 +53,7 @@ import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePic
 import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
+import { getCodexQuestionSubmission, isHiddenCodexQuestionSubmission, useCodexQuestionSubmission, type CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import { AsyncQuestionsPanel } from '@/components/AssistantChat/AsyncQuestionsPanel'
 import { isAsyncRequestUserInput } from '@/components/ToolCard/requestUserInput'
 import { getPendingRequestNavigationTarget } from '@/lib/pendingRequests'
@@ -775,6 +778,15 @@ export function SessionChat(props: SessionChatProps) {
 }
 
 function SessionChatInner(props: SessionChatProps) {
+    const { submissions } = useCodexQuestionSubmission(props.session.id)
+    const pendingRequestReceipts = useMemo(() => {
+        const receipts = new Map<string, CodexQuestionSubmission['status']>()
+        for (const [id, request] of Object.entries(props.session.agentState?.requests ?? {})) {
+            const submission = getCodexQuestionSubmission(submissions, id, request.instanceId)
+            if (submission) receipts.set(id, submission.status)
+        }
+        return receipts
+    }, [props.session.agentState?.requests, submissions])
     const { haptic } = usePlatform()
     const { t } = useTranslation()
     const { codexExplorationCollapsed } = useCodexExplorationCollapse()
@@ -927,8 +939,8 @@ function SessionChatInner(props: SessionChatProps) {
     useEffect(() => {
         if (!pendingRequestNavigation) return
         const request = props.session.agentState?.requests?.[pendingRequestNavigation.requestId]
-        if (!request) {
-            if (pendingRequestNavigation.focusAnswer && props.checkingSession) return
+        if (!request || isHiddenCodexQuestionSubmission(pendingRequestReceipts.get(pendingRequestNavigation.requestId))) {
+            if (!request && pendingRequestNavigation.focusAnswer && props.checkingSession) return
             consumePendingRequestNavigation(pendingRequestNavigation.fromRoute)
             return
         }
@@ -958,16 +970,18 @@ function SessionChatInner(props: SessionChatProps) {
             fromRoute: pendingRequestNavigation.fromRoute,
             questionFocusId: pendingRequestNavigation.focusAnswer ? pendingRequestNavigation.requestId : undefined,
         })
-    }, [consumePendingRequestNavigation, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests, props.session.id])
+    }, [consumePendingRequestNavigation, pendingRequestReceipts, pendingRequestNavigation, props.checkingSession, props.session.agentState?.requests, props.session.id])
     useEffect(() => {
         if (props.checkingSession) return
         const requests = props.session.agentState?.requests
         setVisitedInlineRequests(previous => {
             if (previous.sessionId !== props.session.id) return previous
-            const pending = [...previous.ids].filter(requestId => requests?.[requestId])
+            const pending = [...previous.ids].filter(requestId =>
+                requests?.[requestId] && !isHiddenCodexQuestionSubmission(pendingRequestReceipts.get(requestId))
+            )
             return pending.length === previous.ids.size ? previous : { ...previous, ids: new Set(pending) }
         })
-    }, [props.checkingSession, props.session.agentState?.requests, props.session.id])
+    }, [pendingRequestReceipts, props.checkingSession, props.session.agentState?.requests, props.session.id])
     const [cursorSelectedBase, setCursorSelectedBase] = useState('auto')
     // Serialize Cursor setModel RPCs so drill-down default apply cannot finish
     // after a later explicit variant click and overwrite it.
@@ -1850,6 +1864,34 @@ function SessionChatInner(props: SessionChatProps) {
         () => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current),
         [reduced.blocks]
     )
+    const hubTurnStartedAt = props.session.activeTurnStartedAt ?? null
+    const workingTurn = useWorkingTurn(props.session.thinking, hubTurnStartedAt)
+    // A history window can end inside an older turn; only the hub's start tells it from this one.
+    const showsWorkingTurn = props.viewMode === 'tail' || hubTurnStartedAt !== null
+    // From the full list: the concise view hides the tool that is running.
+    const workingLabel = useMemo(
+        () => props.session.thinking
+            ? getWorkingLabel({
+                flavor: agentFlavor,
+                model: props.session.model ?? null,
+                blocks: showsWorkingTurn ? reconciled.blocks : [],
+                metadata: props.session.metadata,
+                hubStartedAt: hubTurnStartedAt,
+                startedAt: workingTurn.startedAt,
+                wordSeed: workingTurn.wordSeed
+            })
+            : null,
+        [
+            props.session.thinking,
+            props.session.model,
+            props.session.metadata,
+            hubTurnStartedAt,
+            showsWorkingTurn,
+            workingTurn,
+            agentFlavor,
+            reconciled.blocks
+        ]
+    )
     const sessionStatus = useMemo(
         () => buildSessionStatusData({
             goal: reduced.latestGoal,
@@ -1955,7 +1997,7 @@ function SessionChatInner(props: SessionChatProps) {
     }, [])
     const canBranchConversation = Boolean(props.session.metadata?.machineId)
         && (!props.session.active || !controlledByUser)
-        && ['claude', 'codex'].includes(props.session.metadata?.flavor ?? 'claude')
+        && ['claude', 'codex', 'pi'].includes(props.session.metadata?.flavor ?? 'claude')
     const isLatestCompletedBoundary = useCallback((messageId: string) => {
         return latestCompletedBoundaryId === messageId
     }, [latestCompletedBoundaryId])
@@ -1984,8 +2026,14 @@ function SessionChatInner(props: SessionChatProps) {
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set permission mode:', e)
+            addToast?.({
+                title: t('dialog.error.default'),
+                body: apiErrorMessage(e, t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setPermissionMode, props.onRefresh, haptic])
+    }, [setPermissionMode, props.onRefresh, haptic, addToast, t, props.session.id])
 
     const handleCollaborationModeChange = useCallback(async (mode: CodexCollaborationMode) => {
         try {
@@ -2737,7 +2785,10 @@ function SessionChatInner(props: SessionChatProps) {
                         onVoiceSessionResolved={props.onVoiceSessionResolved}
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
+                        workingLabel={workingLabel}
+                        activeTurnStartedAt={workingTurn.startedAt}
                         agentState={props.session.agentState}
+                        pendingRequestReceipts={pendingRequestReceipts}
                         onPendingRequestClick={locatePendingRequest}
                         backgroundTaskCount={props.session.backgroundTaskCount}
                         contextSize={reduced.latestUsage?.contextSize}
