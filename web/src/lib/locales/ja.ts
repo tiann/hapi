@@ -871,6 +871,7 @@ export default {
   'tool.allowForSession': 'このセッションでは許可',
   'tool.abortLabel': '中止',
   'tool.option.allowRules': '{rules} は今後確認しない',
+  'tool.option.allowRulesSession': 'このセッションでは {rules} を確認しない',
   'tool.option.allowSameRequest': 'このセッションでは同じリクエストを確認しない',
   'tool.option.allowEdits': 'このセッションではすべてのファイル編集を許可',
   'tool.option.permanentHint': '保存され、以降のセッションでも確認しません',

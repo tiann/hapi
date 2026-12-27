@@ -79,12 +79,15 @@ const OPTION_LABEL_KEYS: Record<PermissionOptionAction, string> = {
 
 function optionLabel(option: PermissionOption, t: (key: string, params?: Record<string, string>) => string): string {
     if (!option.action || !Object.hasOwn(OPTION_LABEL_KEYS, option.action)) return option.label
-    return t(OPTION_LABEL_KEYS[option.action as PermissionOptionAction], { rules: option.rules?.join(', ') ?? '' })
+    const key = option.action === 'allow_rules' && option.scope === 'session'
+        ? 'tool.option.allowRulesSession'
+        : OPTION_LABEL_KEYS[option.action as PermissionOptionAction]
+    return t(key, { rules: option.rules?.join(', ') ?? '' })
 }
 
-function optionTone(option: PermissionOption): 'allow' | 'deny' | 'muted' {
+function optionTone(option: PermissionOption): 'allow' | 'deny' | 'neutral' {
     if (option.kind !== 'allow') return 'deny'
-    return option.scope === 'session' || option.scope === 'permanent' ? 'muted' : 'allow'
+    return option.scope === 'session' || option.scope === 'permanent' ? 'neutral' : 'allow'
 }
 
 function PermissionRowButton(props: {

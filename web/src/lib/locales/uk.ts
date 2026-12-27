@@ -977,6 +977,7 @@ export default {
   'tool.allowForSession': 'Дозволити сеанс',
   'tool.abortLabel': 'Перервати',
   'tool.option.allowRules': 'Більше не запитувати для {rules}',
+  'tool.option.allowRulesSession': 'Не запитувати для {rules} у цьому сеансі',
   'tool.option.allowSameRequest': 'Не запитувати про цей самий запит у цьому сеансі',
   'tool.option.allowEdits': 'Дозволити всі зміни файлів у цьому сеансі',
   'tool.option.permanentHint': 'Зберігається: у наступних сеансах запиту теж не буде',
