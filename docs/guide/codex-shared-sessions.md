@@ -272,9 +272,11 @@ endpoints/tokens never go into HAPI session metadata or SSE.
   `yolo`; HAPI's `safe-yolo` is not a native Codex mode. `autoReview` keeps the
   workspace-write sandbox and routes escalations to Codex's native auto-review
   (`approvals_reviewer = "auto_review"`, same as `--approve-for-me`). `yolo` has
-  full access and HAPI approves every request itself, including forced deletes
-  such as `rm -rf`, which Codex refuses under its own `never` policy. Questions
-  still wait for you.
+  full access with the `on-request` policy, and HAPI approves every request
+  itself, including forced deletes such as `rm -rf`, which Codex refuses under
+  its `never` policy. The same settings from `config.toml` count as `yolo`. In
+  an attached session HAPI approves only after you select `yolo` in HAPI.
+  Questions still wait for you.
 - Web-created new/fork roots preserve the standard native sandbox restrictions.
   Named permission profiles and external sandboxes must be created in the
   native TUI; HAPI never converts them silently to workspace-write.

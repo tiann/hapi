@@ -997,6 +997,19 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
         expect((await f.root.applySettings({ permissionMode: 'default' })).applied.permissionMode).toBe('default');
         expect(f.root.client).toMatchObject({ settings: { approvalsReviewer: 'user' } });
     });
+
+    it('answers for an attached thread only after HAPI itself selects YOLO', async () => {
+        const f = await fixture({ attached: true, resumeSettings: { approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } } });
+        await f.root.activate();
+        const command = (id: number) => f.native.serverRequest({ id, method: 'item/commandExecution/requestApproval',
+            params: { threadId: 'thread', turnId: 'turn', itemId: `command-${id}`, command: 'rm -rf build' } });
+        command(1);
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(1));
+        expect(f.native.responses).toEqual([]);
+        await f.root.applySettings({ permissionMode: 'yolo' });
+        command(2);
+        await vi.waitFor(() => expect(f.native.responses).toEqual([{ id: 2, result: { decision: 'accept' } }]));
+    });
 });
 
 describe('shared plan actions', () => {

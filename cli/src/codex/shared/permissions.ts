@@ -3,7 +3,7 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import type { PermissionDecisionResponse } from '@hapi/protocol/apiTypes';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import type { CodexAppServerClient } from '../codexAppServerClient';
-import { registerAppServerPermissionHandlers, IGNORE_SHARED_REQUEST } from '../utils/appServerPermissionAdapter';
+import { registerAppServerPermissionHandlers, isMcpConfirmation, IGNORE_SHARED_REQUEST } from '../utils/appServerPermissionAdapter';
 import { record, string } from './gateway';
 
 const ReplySchema = z.object({
@@ -93,6 +93,9 @@ export class SharedCodexPermissions {
                 return { decision: reply.approved ? (reply.decision === 'approved_for_session' ? 'approved_for_session' : 'approved') : reply.decision === 'denied' ? 'denied' : 'abort' };
             } },
             onUserInputRequest: async ({ input }) => {
+                if (request.method === 'mcpServer/elicitation/request' && isMcpConfirmation(request.params) && this.autoApprove?.()) {
+                    autoApproved = true; return { decision: 'accept', answers: {} };
+                }
                 const reply = await ask('request_user_input', input);
                 return reply.approved && reply.answers ? { decision: 'accept', answers: reply.answers } : { decision: 'cancel' };
             }

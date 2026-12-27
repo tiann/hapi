@@ -24,9 +24,15 @@ describe('shared request arbitration', () => {
             params: { threadId: 'thread', turnId: 'turn', itemId: 'command', command: 'rm -rf build' } });
         await vi.waitFor(() => expect(f.respond).toHaveBeenCalledWith(2, { decision: 'accept' }));
         expect(f.state().requests).toBeUndefined();
+        const form = (id: number, meta: unknown) => ({ id, method: 'mcpServer/elicitation/request', params: { threadId: 'thread', turnId: 'turn',
+            serverName: 'deploy', mode: 'form', message: 'Proceed?', requestedSchema: { type: 'object', properties: {} }, _meta: meta } });
+        f.permissions.receive(form(3, null));
+        await vi.waitFor(() => expect(f.respond).toHaveBeenCalledWith(3, { action: 'accept', content: {}, _meta: null }));
+        expect(f.state().requests).toBeUndefined();
+        f.permissions.receive(form(4, { codex_approval_kind: 'tool_suggestion' }));
         f.permissions.receive(f.request);
-        expect(Object.values(f.state().requests ?? {})).toHaveLength(1);
-        expect(f.respond).toHaveBeenCalledTimes(1);
+        expect(Object.values(f.state().requests ?? {})).toHaveLength(2);
+        expect(f.respond).toHaveBeenCalledTimes(2);
     });
 
     it.each([true, false])('acknowledges an accepted async decision only with an issuance (approved: %s)', async approved => {

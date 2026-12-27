@@ -222,9 +222,11 @@ export class SharedCodexRoot {
         this.projection.seedFreshUsage();
     }
 
-    /** Matches what YOLO sets, so a stricter policy chosen in Codex itself still asks. */
+    private yoloChosenHere = false;
+    /** An attached thread belongs to another app: answer for its user only after HAPI itself chose YOLO. */
     private readonly autoApprove = (): boolean =>
-        this.settings.permissionMode === 'yolo' && this.settingsNative.approvalPolicy === 'on-request';
+        this.settings.permissionMode === 'yolo' && this.settingsNative.approvalPolicy === 'on-request'
+        && (!this.host.attached || this.yoloChosenHere);
 
     async prepare(): Promise<void> {
         // Descendants share this bridge. The projection applies successful
@@ -680,7 +682,9 @@ export class SharedCodexRoot {
             await this.client.request('thread/settings/update', params);
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
-            await accepted; this.alive(); return { applied: this.settings };
+            await accepted; this.alive();
+            if (config.permissionMode) this.yoloChosenHere = config.permissionMode === 'yolo';
+            return { applied: this.settings };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
     async initialSettings(options: SharedLaunchOptions): Promise<void> {

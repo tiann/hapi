@@ -187,6 +187,15 @@ function getMcpToolApprovalMeta(params: unknown): Record<string, unknown> | null
     return meta;
 }
 
+/** A form without fields only asks to confirm. Codex's own kinds, such as plugin installs, need the user. */
+export function isMcpConfirmation(params: unknown): boolean {
+    const request = unwrapElicitationRequest(params);
+    const meta = asRecord(request._meta) ?? asRecord(asRecord(params)?._meta);
+    const properties = asRecord(asRecord(request.requestedSchema)?.properties);
+    return (asString(request.mode) ?? 'form') === 'form' && !meta?.codex_approval_kind
+        && properties !== null && Object.keys(properties).length === 0;
+}
+
 function mcpApprovalSupportsSessionPersistence(meta: Record<string, unknown>): boolean {
     if (meta.persist === 'session') return true;
     return Array.isArray(meta.persist) && meta.persist.includes('session');
