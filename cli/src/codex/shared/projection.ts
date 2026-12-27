@@ -71,7 +71,7 @@ export class SharedCodexProjection {
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread?: { id: string | undefined; path: string | undefined };
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
-        private readonly committed: (id: string, content?: unknown) => Promise<void | Array<{ id: string; input: unknown }>>,
+        private readonly committed: (id: string, content?: unknown, turnPrompt?: string) => Promise<void | Array<{ id: string; input: unknown }>>,
         private readonly parentThreadId?: string, private readonly readSummaryThread?: () => Promise<unknown>,
         private readonly observeItem?: (threadId: string, item: unknown) => void) {
         this.compactionSummaries = new CodexCompactionSummaryLookup(threadId);
@@ -263,12 +263,12 @@ export class SharedCodexProjection {
         if (!this.parentThreadId && (method === 'item/started' || method === 'item/completed') && item.type === 'userMessage') {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
             if (id) {
-                const aliases = await this.committed(id, item.content);
+                const prompt = turnId ? this.firstUserByTurn.get(turnId) : undefined;
+                const aliases = await this.committed(id, item.content, prompt);
                 const currentMetadata = this.session.getMetadata();
                 let needsPublish = false;
                 const members = aliases ?? [{ id, input: item.content }];
                 // One item can carry several queued messages; together they are the prompt or a steer.
-                const prompt = turnId ? this.firstUserByTurn.get(turnId) : undefined;
                 const steer = !fromHistory && prompt !== undefined && !members.some((member) => member.id === prompt);
                 for (const member of members) {
                     if (turnId) {
