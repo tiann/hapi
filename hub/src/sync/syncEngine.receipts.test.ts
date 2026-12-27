@@ -442,3 +442,19 @@ describe('SyncEngine: receipts over the real session cache', () => {
         expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
     })
 })
+
+it('wakes inactive OpenCode before retrying an indeterminate row', async () => {
+    const h = harness()
+    const session = h.addSession('home', { active: false })
+    Object.assign(session, { metadata: { flavor: 'opencode' } })
+    h.store.messages.addMessage('home', { role: 'user' }, 'q')
+    h.store.messages.markMessagesIndeterminate('home', ['q'])
+    Object.assign(h.engine, { io: { of: () => ({ adapter: { rooms: new Set(['session:home']) } }) } })
+    Object.assign(h.engine, { messageService: {
+        retryIndeterminateMessage: async (id: string, localId: string) => ({
+            status: h.sessions.get(id)?.active ? 'retried' : 'retry-unavailable', localId
+        })
+    } })
+    expect(await h.engine.retryIndeterminateMessage('home', 'q')).toEqual({ status: 'retried', localId: 'q' })
+    expect(h.resumes).toEqual(['home'])
+})

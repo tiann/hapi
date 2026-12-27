@@ -9,6 +9,7 @@ import type {
     AgentQuotasResponse
 } from '@hapi/protocol/apiTypes'
 import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
+import { checkAgyTokenStorages } from '@/agy/utils/agyTokenStorage'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import type {
@@ -738,13 +739,17 @@ async function runAgyCommand(
     args: string[],
     label: string,
     env: NodeJS.ProcessEnv,
-    timeoutMs: number
+    timeoutMs: number,
+    useTokenFile?: boolean
 ): Promise<AgyCommandOutput> {
+    if (timeoutMs <= 0) {
+        throw new Error(`Antigravity ${label} timed out`)
+    }
     return new Promise((resolve, reject) => {
         const useProcessGroup = process.platform !== 'win32'
         const child = spawn(command, args, {
             cwd: homedir(),
-            env: buildAgyAcpEnv(env),
+            env: buildAgyAcpEnv(env, useTokenFile),
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: false,
             windowsHide: process.platform === 'win32',
@@ -801,9 +806,31 @@ async function readAgyQuota(command: string, env: NodeJS.ProcessEnv): Promise<Ag
     try {
         // Signed out, `agy usage` exits with a message, while the `-p` commands
         // open an interactive sign-in. Nothing with `-p` may run before this
-        // one has succeeded.
-        const usageOut = await runAgyCommand(command, ['usage', '--json'], 'usage', env, AGY_USAGE_TIMEOUT_MS)
-        const usage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
+        // one has succeeded. Both token storages share one time budget.
+        const usageDeadlineAt = Date.now() + AGY_USAGE_TIMEOUT_MS
+        const { usageOut, usage, useTokenFile } = await checkAgyTokenStorages(
+            env,
+            async (useTokenFile) => {
+                const usageOut = await runAgyCommand(
+                    command,
+                    ['usage', '--json'],
+                    'usage',
+                    env,
+                    Math.max(0, usageDeadlineAt - Date.now()),
+                    useTokenFile
+                )
+                return {
+                    usageOut,
+                    usage: parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`),
+                    useTokenFile
+                }
+            },
+            ({ usageOut, usage }) => {
+                if (usage?.unauthenticated) return 'signed-out'
+                if (usageOut.exitCode === 0 && usage) return 'signed-in'
+                return 'inconclusive'
+            }
+        )
         if (usage?.unauthenticated) {
             agyLastReading = null
             return failed('unauthenticated', 'Not signed in to Antigravity')
@@ -826,7 +853,12 @@ async function readAgyQuota(command: string, env: NodeJS.ProcessEnv): Promise<Ag
         agyLastReading = reading
 
         const creditsOut = await runAgyCommand(
-            command, ['-p', '/credits', '--output-format', 'json'], '/credits', env, AGY_CREDITS_TIMEOUT_MS
+            command,
+            ['-p', '/credits', '--output-format', 'json'],
+            '/credits',
+            env,
+            AGY_CREDITS_TIMEOUT_MS,
+            useTokenFile
         ).catch(() => null)
         const credits = creditsOut ? parseAgyCreditsCommandJson(creditsOut.stdout) : null
         if (credits !== null && credits > 0) {
