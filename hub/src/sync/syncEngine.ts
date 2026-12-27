@@ -455,6 +455,7 @@ export class SyncEngine {
     private onSessionMergedAway(oldSessionId: string, newSessionId: string): void {
         this.releaseSessionEnumerations(oldSessionId)
         this.receiptService?.followMergedSession(oldSessionId, newSessionId)
+        this.interruptedTurns?.followMergedSession(oldSessionId, newSessionId)
     }
 
     /** Drop cached enumeration RPCs for a session leaving the active set
@@ -2314,8 +2315,9 @@ export class SyncEngine {
             // its silence would have, only without waiting for the timeout.
             // Prompts queued meanwhile stay queued and are replayed.
             this.expireSessions(session.id)
-            if (this.sessionCache.hasInterruptedTurn(session.id)) {
-                this.interruptedTurns?.add(session.id, payload.machineId)
+            const interruptedAt = this.sessionCache.getInterruptedAt(session.id)
+            if (interruptedAt !== null) {
+                this.interruptedTurns?.add(session.id, payload.machineId, interruptedAt)
             }
             return true
         }

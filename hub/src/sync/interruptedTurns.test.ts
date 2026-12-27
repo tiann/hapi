@@ -26,10 +26,14 @@ function harness() {
     return {
         state, sessions, prompts, sent, woken,
         setWake: (next: typeof wake) => { wake = next },
-        rename: (from: string, to: string) => { sessions.set(to, { ...sessions.get(from)!, id: to }); sessions.delete(from) },
-        cutOff: (id: string, session: Partial<Session> = {}) => {
-            sessions.set(id, { id, activeAt: state.now, metadata: {}, agentState: null, ...session } as Session)
-            continuer.add(id, MACHINE)
+        merge: (from: string, to: string) => {
+            sessions.set(to, { ...sessions.get(from)!, id: to })
+            sessions.delete(from)
+            continuer.followMergedSession(from, to)
+        },
+        cutOff: (id: string, session: Partial<Session> = {}, interruptedAt = state.now) => {
+            sessions.set(id, { id, metadata: {}, agentState: null, ...session } as Session)
+            continuer.add(id, MACHINE, interruptedAt)
         },
         tick: async () => { continuer.tick(); await settle() }
     }
@@ -52,12 +56,55 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.woken).toEqual(['a', 'b'])
     })
 
-    it('posts into the session a resume merged it into', async () => {
+    it('posts once into the session a resume merged it into', async () => {
         const h = harness()
-        h.setWake(async (id) => { h.rename(id, 'merged'); return 'merged' })
+        h.setWake(async (id) => { h.merge(id, 'merged'); return 'merged' })
         h.cutOff('a')
         await h.tick()
+        await h.tick()
         expect(h.sent).toEqual(['merged'])
+    })
+
+    it('follows a session that is merged into another one', async () => {
+        const h = harness()
+        h.cutOff('a')
+        h.merge('a', 'b')
+        await h.tick()
+        expect(h.woken).toEqual(['b'])
+        expect(h.sent).toEqual(['b'])
+    })
+
+    it('sends one prompt to a session that was reported twice or absorbed another one', async () => {
+        const h = harness()
+        h.cutOff('a')
+        h.cutOff('b')
+        h.cutOff('b')
+        h.merge('a', 'b')
+        await h.tick()
+        await h.tick()
+        expect(h.sent).toEqual(['b'])
+    })
+
+    it('leaves a turn alone that was cut off more than a day ago', async () => {
+        const h = harness()
+        h.state.online = false
+        h.cutOff('a', {}, h.state.now - 22 * 60 * 60_000)
+        h.cutOff('b', {}, h.state.now - 23 * 60 * 60_000)
+        h.state.now += 90 * 60_000
+        h.state.online = true
+        await h.tick()
+        expect(h.sent).toEqual(['a'])
+    })
+
+    it('continues a newer turn that was cut off while the one before was still waiting', async () => {
+        const h = harness()
+        h.state.online = false
+        h.cutOff('a')
+        h.state.now += 60_000
+        h.cutOff('a', { lastUserMessageAt: h.state.now - 1 })
+        h.state.online = true
+        await h.tick()
+        expect(h.sent).toEqual(['a'])
     })
 
     it('stays quiet when somebody sent a prompt while the session was starting', async () => {
@@ -108,8 +155,7 @@ describe('InterruptedTurnContinuer', () => {
         ['is used from a terminal', { agentState: { controlledByUser: true } }],
         ['runs in a terminal', { agentState: { startingMode: 'pty' } }],
         ['waits for an answer', { agentState: { requests: { r1: { tool: 'AskUserQuestion', arguments: {} } } } }],
-        ['reported that it needs somebody', { lastNotify: { status: 'needs_decision', at: 999_000, note: null } }],
-        ['was cut off more than a day ago', { activeAt: 1_000_000 - 25 * 60 * 60_000 }]
+        ['reported that it needs somebody', { lastNotify: { status: 'needs_decision', at: 999_000, note: null } }]
     ])('leaves a session alone that %s', async (_reason, session) => {
         const h = harness()
         h.cutOff('a', session)

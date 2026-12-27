@@ -117,22 +117,25 @@ export function abandonSessionTurnRecovery(db: Database, sessionId: string): voi
     db.prepare('UPDATE session_turns SET recover_until = NULL WHERE session_id = ? AND recover_until IS NOT NULL').run(sessionId)
 }
 
-/** Whether the session's latest turn got as far as the agent. The hub opens one as soon as it queues a prompt. */
-export function latestSessionTurnReachedAgent(db: Database, sessionId: string): boolean {
+/**
+ * When the session's latest turn ended, or null if it never got as far as the
+ * agent. The hub opens a turn as soon as it queues a prompt.
+ */
+export function latestDeliveredSessionTurnEnd(db: Database, sessionId: string): number | null {
     const row = db.prepare(`
-        SELECT t.started_by != 'hub_prompt' OR EXISTS (
+        SELECT t.ended_at, t.started_by != 'hub_prompt' OR EXISTS (
             SELECT 1 FROM messages m
             WHERE m.session_id = t.session_id
               AND m.local_id IS NOT NULL
               AND m.invoked_at >= t.started_at
               AND m.agent_delivered IS NOT 0
-        ) AS reached
+        ) AS delivered
         FROM session_turns t
         WHERE t.session_id = ?
         ORDER BY t.started_at DESC, t.id DESC
         LIMIT 1
-    `).get(sessionId) as { reached: number } | null
-    return row?.reached === 1
+    `).get(sessionId) as { ended_at: number | null; delivered: number } | null
+    return row?.delivered ? row.ended_at : null
 }
 
 /** Turns in `namespace` that overlap [since, until), oldest first. */

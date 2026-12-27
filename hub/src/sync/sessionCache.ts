@@ -361,9 +361,9 @@ export class SessionCache {
         }
     }
 
-    /** Whether the session was mid-turn when it was last heard from, and has been silent since. */
-    hasInterruptedTurn(sessionId: string): boolean {
-        return this.interruptedTurnSessionIds.has(sessionId) && this.store.turns.latestReachedAgent(sessionId)
+    /** When the session was cut off mid-turn, or null if it was idle or has been heard from since. */
+    getInterruptedAt(sessionId: string): number | null {
+        return this.interruptedTurnSessionIds.has(sessionId) ? this.store.turns.latestDeliveredEnd(sessionId) : null
     }
 
     getSessions(): Session[] {

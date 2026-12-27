@@ -71,19 +71,21 @@ describe('SessionCache turn recording', () => {
             const now = Date.now()
             cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
             cache.expireInactive(now + 10 * 60_000)
-            expect(cache.hasInterruptedTurn(session.id)).toBe(false)
+            expect(cache.getInterruptedAt(session.id)).toBeNull()
 
             cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            const lastKeepalive = cache.getSession(session.id)!.activeAt
             cache.expireInactive(now + 10 * 60_000)
-            expect(cache.hasInterruptedTurn(session.id)).toBe(true)
+            expect(cache.getInterruptedAt(session.id)).toBe(lastKeepalive)
 
             cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
-            expect(cache.hasInterruptedTurn(session.id)).toBe(false)
+            expect(cache.getInterruptedAt(session.id)).toBeNull()
 
             cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            const lastMessageAt = store.messages.addMessage(session.id, { role: 'agent', content: 'working' }).createdAt
             const restarted = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher)
-            restarted.closeTurnsLeftOpen()
-            expect(restarted.hasInterruptedTurn(session.id)).toBe(true)
+            restarted.closeTurnsLeftOpen(now + 60_000)
+            expect(restarted.getInterruptedAt(session.id)).toBe(lastMessageAt)
         } finally {
             store.close()
         }
@@ -108,10 +110,10 @@ describe('SessionCache turn recording', () => {
                     cache.expireInactive(now + 10 * 60_000)
                 }
                 store.messages.markMessagesInvoked(session.id, ['command'], now + 1, { agentDelivered: false })
-                expect(current.hasInterruptedTurn(session.id)).toBe(false)
+                expect(current.getInterruptedAt(session.id)).toBeNull()
 
                 store.messages.markMessagesInvoked(session.id, ['prompt'], now + 1)
-                expect(current.hasInterruptedTurn(session.id)).toBe(true)
+                expect(current.getInterruptedAt(session.id)).not.toBeNull()
             } finally {
                 store.close()
             }
