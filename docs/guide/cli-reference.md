@@ -154,7 +154,7 @@ The same actions as in the web session menu. `<session>` may be an id prefix.
 | `hapi archive <session>` | Stops the session and keeps its history. |
 | `hapi delete <session>` | Permanently deletes an inactive session and its history. |
 | `hapi approve <session> <request-id>` | Approves a pending permission request. A question needs an answer in the web app instead. |
-| `hapi deny <session> <request-id>` | Denies a pending permission request. |
+| `hapi deny <session> <request-id>` | Denies a pending permission request. A Codex question is refused, because denying it stops the whole turn. |
 
 `hapi inspect-peer <session>` lists the pending requests and their ids.
 
