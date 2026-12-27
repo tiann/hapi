@@ -1,4 +1,4 @@
-import { getAgentConfigDescriptor, type PiThinkingLevelMap } from '@hapi/protocol'
+import { getAgentConfigDescriptor, isCodexAppServerFlavor, usesModelReasoningEffort, type PiThinkingLevelMap } from '@hapi/protocol'
 import { getPiThinkingLevelOptions } from '@/components/AssistantChat/piThinkingLevelOptions'
 import { getCodexComposerReasoningEffortOptions } from '@/components/AssistantChat/codexReasoningEffortOptions'
 import { useTranslation } from '@/lib/use-translation'
@@ -47,7 +47,7 @@ export function EffortField(props: EffortFieldProps) {
         return null
     }
 
-    const isReasoningEffort = props.agent === 'codex' || props.agent === 'opencode'
+    const isReasoningEffort = usesModelReasoningEffort(props.agent)
 
     let options: Array<{ value: string; label: string }>
     if (props.agent === 'agy') {
@@ -64,7 +64,8 @@ export function EffortField(props: EffortFieldProps) {
             ...getPiThinkingLevelOptions(props.effort, props.piSelectedModel?.thinkingLevelMap)
         ]
     } else if (isReasoningEffort) {
-        const modelOptions = props.agent === 'codex'
+        if (props.agent === 'dcl' && !props.codexReasoningOptions?.length) return null
+        const modelOptions = isCodexAppServerFlavor(props.agent)
             ? (props.codexReasoningOptions?.length
                 ? getCodexComposerReasoningEffortOptions(null, props.agent, props.codexReasoningOptions).map((option) => ({
                     value: option.value ?? 'default',

@@ -57,6 +57,17 @@ describe('applyModelChangeWithReasoningRollback', () => {
 })
 
 describe('shouldClearReasoningEffortForModelChange', () => {
+    it('clears overrides when switching to a DCL model without effort support, not Codex', () => {
+        const args = {
+            previousModelReasoningEffort: 'minimal',
+            codexModels: [{ id: 'plain', displayName: 'Plain', isDefault: true, supportedReasoningEfforts: [] }],
+            model: 'plain'
+        }
+        expect(shouldClearReasoningEffortForModelChange({ ...args, agentFlavor: 'dcl' })).toBe(true)
+        expect(shouldClearReasoningEffortForModelChange({ ...args, agentFlavor: 'codex' })).toBe(false)
+        expect(shouldClearReasoningEffortForModelChange({ ...args, agentFlavor: 'dcl', previousModelReasoningEffort: 'default' })).toBe(false)
+    })
+
     it('preserves an OpenCode effort for backend validation and rollback', () => {
         expect(shouldClearReasoningEffortForModelChange({
             agentFlavor: 'opencode',

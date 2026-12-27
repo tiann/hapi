@@ -221,6 +221,8 @@ internal open class FakeMessagesApi : ChatSessionApi {
     override suspend fun setServiceTier(sessionId: String, serviceTier: String) {}
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         CodexModelsResponse(success = false, error = "not scripted")
+    override suspend fun getSessionDclModels(sessionId: String): CodexModelsResponse =
+        CodexModelsResponse(success = false, error = "not scripted")
     override suspend fun getSessionOpencodeReasoningEffortOptions(sessionId: String): app.hapi.protocol.wire.OpencodeReasoningEffortResponse =
         app.hapi.protocol.wire.OpencodeReasoningEffortResponse(success = false, error = "not scripted")
     override suspend fun getSessionGrokReasoningEffortOptions(sessionId: String): app.hapi.protocol.wire.GrokReasoningEffortResponse =

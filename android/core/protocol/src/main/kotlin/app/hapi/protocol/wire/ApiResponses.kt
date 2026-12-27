@@ -337,6 +337,15 @@ data class CodexModelsResponse(
     val success: Boolean,
     val models: List<CodexModelSummary>? = null,
     val error: String? = null,
+    val permissionModes: List<DclPermissionMode>? = null,
+)
+
+@Serializable
+data class DclPermissionMode(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val isDefault: Boolean,
 )
 
 /** `CodexModelSummary` (`shared/src/apiTypes.ts`). */

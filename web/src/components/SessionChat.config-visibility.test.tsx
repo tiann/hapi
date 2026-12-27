@@ -117,7 +117,7 @@ afterEach(() => {
 })
 
 const FLAVORS = [
-    'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor',
+    'agy', 'claude', 'codex', 'dcl', 'dsh', 'copilot', 'cursor',
     'gemini', 'grok', 'kimi', 'opencode', 'pi', 'unknown', null
 ] as const
 
@@ -132,17 +132,17 @@ const PROP: Record<Op, keyof ComposerProps> = {
 // the composer receives a handler, so the control is offered.
 const HEAD_VISIBLE: Record<Op, Record<string, boolean>> = {
     model: {
-        agy: true, claude: true, codex: true, dsh: true, copilot: true,
+        agy: true, claude: true, codex: true, dcl: true, dsh: true, copilot: true,
         cursor: false, gemini: true, grok: true, kimi: true, opencode: true,
         pi: true, unknown: true, null: true
     },
     effort: {
-        agy: false, claude: true, codex: true, dsh: true, copilot: false,
+        agy: false, claude: true, codex: true, dcl: true, dsh: true, copilot: false,
         cursor: true, gemini: true, grok: false, kimi: false, opencode: true,
         pi: true, unknown: true, null: true
     },
     modelReasoningEffort: {
-        agy: false, claude: false, codex: true, dsh: true, copilot: false,
+        agy: false, claude: false, codex: true, dcl: true, dsh: true, copilot: false,
         cursor: false, gemini: false, grok: false, kimi: false, opencode: false,
         pi: false, unknown: false, null: false
     }
@@ -150,9 +150,9 @@ const HEAD_VISIBLE: Record<Op, Record<string, boolean>> = {
 
 // Flavors that lose the control while a single local client drives the session.
 const HEAD_LOCAL_HIDDEN: Record<Op, ReadonlySet<string>> = {
-    model: new Set(['codex', 'cursor', 'grok', 'copilot', 'claude', 'kimi', 'opencode']),
+    model: new Set(['codex', 'dcl', 'cursor', 'grok', 'copilot', 'claude', 'kimi', 'opencode']),
     effort: new Set(['agy', 'grok', 'copilot', 'kimi', 'claude']),
-    modelReasoningEffort: new Set(['codex', 'opencode', 'dsh'])
+    modelReasoningEffort: new Set(['codex', 'dcl', 'opencode', 'dsh'])
 }
 
 function isVisible(op: Op): boolean {

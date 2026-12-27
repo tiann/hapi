@@ -10,6 +10,7 @@ import app.hapi.protocol.wire.AgentAvailabilityResponse
 import app.hapi.protocol.wire.AgyModelSummary
 import app.hapi.protocol.wire.AgyModelsResponse
 import app.hapi.protocol.wire.CodexModelSummary
+import app.hapi.protocol.wire.DclPermissionMode
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.CopilotModelSummary
 import app.hapi.protocol.wire.CopilotModelsResponse
@@ -63,6 +64,8 @@ private class FakeGateway : NewSessionGateway {
     val pathsExistCalls = mutableListOf<Pair<String, List<String>>>()
     val spawnCalls = mutableListOf<Pair<String, SpawnSessionRequest>>()
     val codexCalls = mutableListOf<String>()
+    val dclCalls = mutableListOf<String>()
+    var dclHandler: suspend (String) -> CodexModelsResponse = { CodexModelsResponse(success = true) }
     val availabilityCalls = mutableListOf<String>()
     val includeHiddenCalls = mutableListOf<Boolean>()
 
@@ -112,6 +115,11 @@ private class FakeGateway : NewSessionGateway {
         codexCalls.add(machineId)
         codexThrows?.let { throw it }
         return codexResult
+    }
+
+    override suspend fun dclModels(machineId: String): CodexModelsResponse {
+        dclCalls.add(machineId)
+        return dclHandler(machineId)
     }
 
     // Flavor catalogs: every call recorded (args included) with a queue of
@@ -1241,6 +1249,164 @@ class NewSessionViewModelTest {
         advanceUntilIdle()
         assertNull(vm2.uiState.value.modelOptions)
         assertNull(vm2.uiState.value.reasoningEffortOptions)
+    }
+
+    @Test
+    fun `DCL auto does not borrow efforts from a non-default first model`() {
+        val models = listOf(CodexModelSummary("pro", "Pro", false, supportedReasoningEfforts = listOf("minimal")))
+        assertNull(NewSessionLogic.codexReasoningEfforts(models, "auto", "dcl"))
+        assertEquals(listOf("minimal"), NewSessionLogic.codexReasoningEfforts(models, "pro", "dcl"))
+    }
+
+    @Test
+    fun `DCL on the same machine uses its own catalog and submits only supported selections`() = runTest {
+        val gateway = FakeGateway().apply {
+            dclHandler = {
+                CodexModelsResponse(
+                    success = true,
+                    models = listOf(
+                        CodexModelSummary("pro", "Pro", true, supportedReasoningEfforts = listOf("default", "minimal", " High ", "high", "max"), serviceTiers = listOf("fast")),
+                        CodexModelSummary("lite", "Lite", false, supportedReasoningEfforts = emptyList()),
+                    ),
+                    permissionModes = listOf(
+                        DclPermissionMode("accept-edits", "Apply edits", "Edit files", false),
+                        DclPermissionMode("autoReview", "Unknown", "", false),
+                        DclPermissionMode("plan", "Plan first", "Review the plan", true),
+                        DclPermissionMode("default", "Legacy", "", false),
+                    ),
+                )
+            }
+        }
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs())
+        advanceUntilIdle()
+        vm.setDirectory("/repo")
+        vm.setAgent("codex")
+        advanceUntilIdle()
+        vm.setPermissionMode("yolo")
+        vm.setAgent("dcl")
+        advanceUntilIdle()
+        assertEquals(listOf("m1"), gateway.codexCalls)
+        assertEquals(listOf("m1"), gateway.dclCalls)
+        val state = vm.uiState.value
+        assertEquals(listOf("auto", "pro", "lite"), state.modelOptions!!.map { it.value })
+        assertEquals(listOf("default", "minimal", "high", "max"), state.reasoningEffortOptions!!.map { it.value })
+        val permissions = state.permission as PermissionUi.NativeSelect
+        assertEquals(listOf("accept-edits", "plan"), permissions.options.map { it.value })
+        assertEquals("Plan first", permissions.options.last().label)
+        assertEquals("Review the plan", permissions.hint)
+        assertEquals("plan", state.form.permissionMode)
+        assertFalse(state.showFastMode)
+        assertFalse(state.showCollaborationMode)
+        vm.setPermissionMode("accept-edits")
+        vm.setPermissionMode("yolo")
+        vm.setModelReasoningEffort("max")
+        vm.setModel("lite")
+        vm.setModelReasoningEffort("high")
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.reasoningEffortOptions)
+        assertEquals("default", vm.uiState.value.form.modelReasoningEffort)
+        vm.setModel("pro")
+        vm.setModelReasoningEffort("minimal")
+        vm.create()
+        advanceUntilIdle()
+        val request = gateway.spawnCalls.single().second
+        assertEquals("dcl", request.agent)
+        assertEquals("pro", request.model)
+        assertEquals("minimal", request.modelReasoningEffort)
+        assertEquals("accept-edits", request.permissionMode)
+        assertNull(request.yolo)
+        assertNull(request.effort)
+        assertNull(request.serviceTier)
+        assertNull(request.collaborationMode)
+    }
+
+    @Test
+    fun `DCL waits for validation and ignores a stale response after switching machines`() = runTest {
+        var pending: Continuation<CodexModelsResponse>? = null
+        val gateway = FakeGateway().apply {
+            dclHandler = { id ->
+                if (id == "m1") suspendCoroutine { pending = it }
+                else CodexModelsResponse(true, listOf(CodexModelSummary("new", "New", true)), permissionModes = listOf(DclPermissionMode("ask", "Ask", "", true)))
+            }
+        }
+        val draft = NewSessionForm(machineId = "m1", directory = "/repo", agent = "dcl", model = "old", modelReasoningEffort = "high")
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"), machine("m2"))), FakePrefs(draft = draft))
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.canCreate)
+        vm.create()
+        advanceUntilIdle()
+        assertTrue(gateway.spawnCalls.isEmpty())
+        vm.setMachine("m2")
+        advanceUntilIdle()
+        pending!!.resumeWith(Result.success(CodexModelsResponse(true, listOf(CodexModelSummary("old", "Old", true)))))
+        advanceUntilIdle()
+        assertEquals(listOf("m1", "m2"), gateway.dclCalls)
+        assertEquals(listOf("auto", "new"), vm.uiState.value.modelOptions!!.map { it.value })
+        assertEquals("ask", vm.uiState.value.form.permissionMode)
+    }
+
+    @Test
+    fun `DCL stale model cannot transfer effort to the default or implicitly enable YOLO`() = runTest {
+        val gateway = FakeGateway().apply {
+            dclHandler = {
+                CodexModelsResponse(
+                    success = true,
+                    models = listOf(CodexModelSummary("new", "New", true, supportedReasoningEfforts = listOf("high"))),
+                    permissionModes = listOf(
+                        DclPermissionMode("yolo", "Legacy", "", false),
+                        DclPermissionMode("bypass", "Bypass", "", false),
+                    ),
+                )
+            }
+        }
+        val draft = NewSessionForm(machineId = "m1", directory = "/repo", agent = "dcl", model = "old", modelReasoningEffort = "high")
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs(draft = draft))
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals("auto", state.form.model)
+        assertEquals("default", state.form.modelReasoningEffort)
+        assertEquals("default", state.form.permissionMode)
+        assertFalse(state.canCreate)
+        vm.create()
+        advanceUntilIdle()
+        assertTrue(gateway.spawnCalls.isEmpty())
+        vm.setPermissionMode("bypass")
+        vm.setModelReasoningEffort("high")
+        vm.setModelReasoningEffort("default")
+        vm.create()
+        advanceUntilIdle()
+        val request = gateway.spawnCalls.single().second
+        assertEquals("bypass", request.permissionMode)
+        assertNull(request.yolo)
+        assertNull(request.model)
+        assertNull(request.modelReasoningEffort)
+    }
+
+    @Test
+    fun `old Hub drops stale DCL fields and retains native permission choices`() = runTest {
+        val gateway = FakeGateway().apply {
+            dclHandler = { throw ApiError(status = 404, code = null, body = null) }
+        }
+        val draft = NewSessionForm(
+            machineId = "m1", directory = "/repo", agent = "dcl", model = "old", modelReasoningEffort = "high",
+            permissionMode = "read-only", yolo = true, serviceTier = "fast", collaborationMode = "plan",
+        )
+        val vm = buildViewModel(gateway, FakeMachineStore(listOf(machine("m1"))), FakePrefs(draft = draft))
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertNull(state.modelOptions)
+        assertNull(state.reasoningEffortOptions)
+        assertEquals(listOf("default", "read-only", "yolo"), (state.permission as PermissionUi.NativeSelect).options.map { it.value })
+        assertTrue(state.canCreate)
+        vm.create()
+        advanceUntilIdle()
+        val request = gateway.spawnCalls.single().second
+        assertEquals("read-only", request.permissionMode)
+        assertNull(request.model)
+        assertNull(request.modelReasoningEffort)
+        assertNull(request.yolo)
+        assertNull(request.serviceTier)
+        assertNull(request.collaborationMode)
     }
 
     @Test

@@ -18,11 +18,12 @@ import app.hapi.protocol.catalog.CopilotAgentMode
 import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
+import app.hapi.protocol.catalog.DclPermissions
 import app.hapi.protocol.wire.AgentAvailabilityEntry
 import app.hapi.protocol.wire.AgyModelSummary
 import app.hapi.protocol.wire.AgyModelsResponse
 import app.hapi.protocol.wire.CodexModelSummary
-import app.hapi.protocol.wire.CodexModelsResponse
+import app.hapi.protocol.wire.DclPermissionMode
 import app.hapi.protocol.wire.CopilotModelSummary
 import app.hapi.protocol.wire.CopilotModelsResponse
 import app.hapi.protocol.wire.CursorModelSummary
@@ -47,6 +48,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -138,11 +140,14 @@ sealed interface PermissionUi {
     data object Managed : PermissionUi
 }
 
-/** Machine codex-models catalog state (web `useCodexModels`). */
+/** Codex and DCL share the response shape, not the catalog or fallback options. */
 sealed interface CodexModelsUi {
     data object Hidden : CodexModelsUi
     data object Loading : CodexModelsUi
-    data class Loaded(val models: List<CodexModelSummary>) : CodexModelsUi
+    data class Loaded(
+        val models: List<CodexModelSummary>,
+        val permissionModes: List<DclPermissionMode>? = null,
+    ) : CodexModelsUi
 
     /** Runner has no machine RPC (`rpc_target_missing`) — hide the picker. */
     data object Unsupported : CodexModelsUi
@@ -347,10 +352,10 @@ class NewSessionViewModel(
     private var codexJob: Job? = null
     private var availabilityJob: Job? = null
     private var defaultDirectoryJob: Job? = null
-    private var codexFetchedForMachine: String? = null
+    private var codexCatalogKey: Pair<String, String>? = null
 
     // Flavor catalog fetch bookkeeping: one job + dedupe key per slot (same
-    // shape as codexFetchedForMachine — same key and a non-idle state skips).
+    // shape as codexCatalogKey — same key and a non-idle state skips).
     private var agyJob: Job? = null
     private var agyKey: String? = null
     private var cursorJob: Job? = null
@@ -597,7 +602,11 @@ class NewSessionViewModel(
     fun setModel(model: String) {
         form.update { current ->
             val next = current.copy(model = model)
-            if (current.agent == "codex") reconcileCodexSelections(next) else next
+            when (current.agent) {
+                "codex" -> reconcileCodexSelections(next)
+                "dcl" -> reconcileDclSelections(next, codexModels.value)
+                else -> next
+            }
         }
         when (form.value.agent) {
             "agy" -> agyModelPickedByUser = model != "auto"
@@ -614,10 +623,16 @@ class NewSessionViewModel(
 
     fun setEffort(effort: String) = form.update { it.copy(effort = effort) }
 
-    fun setModelReasoningEffort(value: String) = form.update { it.copy(modelReasoningEffort = value) }
+    fun setModelReasoningEffort(value: String) = form.update { current ->
+        val next = current.copy(modelReasoningEffort = value)
+        if (current.agent == "dcl") reconcileDclSelections(next, codexModels.value) else next
+    }
 
     fun setPermissionMode(mode: String) {
         form.update { current ->
+            if (current.agent == "dcl" && dclPermissions(codexModels.value).none { it.id == mode }) {
+                return@update current
+            }
             // Grok `auto` is offered only while the machine supports it (web
             // permission reconcile effect applied at click time too).
             val effective = if (
@@ -700,7 +715,7 @@ class NewSessionViewModel(
     fun setCopilotAgentMode(mode: String) = form.update { it.copy(copilotAgentMode = mode) }
 
     fun retryCodexModels() {
-        codexFetchedForMachine = null
+        codexCatalogKey = null
         refreshCodexModelsIfNeeded()
     }
 
@@ -741,6 +756,7 @@ class NewSessionViewModel(
         val current = form.value
         val machineId = current.machineId ?: return
         if (current.trimmedDirectory.isEmpty() || spawnInFlight) return
+        if (current.agent == "dcl" && !dclReady(current, codexModels.value)) return
         if (worktreeNameBlocks(current)) return
         when (val availability = agentAvailability.value) {
             AgentAvailabilityUi.Loading -> return
@@ -808,6 +824,8 @@ class NewSessionViewModel(
                     }
                 }
 
+                // The directory RPC may have suspended across a catalog refresh or agent switch.
+                if (current.agent == "dcl" && (form.value != current || !dclReady(current, codexModels.value))) return@launch
                 val request = buildSpawnRequest(current, codexFastTierVisible(current))
                 val result = gateway.spawn(machineId, request)
                 if (result.type == "success" && result.sessionId != null) {
@@ -1058,42 +1076,45 @@ class NewSessionViewModel(
 
     private fun refreshCodexModelsIfNeeded() {
         val current = form.value
-        if (current.agent != "codex") {
-            codexJob?.cancel()
-            codexFetchedForMachine = null
-            codexModels.value = CodexModelsUi.Hidden
-            return
-        }
         val machineId = current.machineId
-        if (machineId == null) {
+        val dcl = current.agent == "dcl"
+        if (machineId == null || (!dcl && current.agent != "codex")) {
+            codexJob?.cancel()
+            codexCatalogKey = null
             codexModels.value = CodexModelsUi.Hidden
             return
         }
-        if (codexFetchedForMachine == machineId && codexModels.value !is CodexModelsUi.Hidden) return
-        codexFetchedForMachine = machineId
+        val key = machineId to current.agent
+        if (codexCatalogKey == key) return
+        codexCatalogKey = key
         codexJob?.cancel()
         codexModels.value = CodexModelsUi.Loading
         codexJob = scope.launch {
+            val fallback = if (dcl) "DeepSeek Code" else strings.codexModelsFailed
             val state = try {
-                val response = gateway.codexModels(machineId)
+                val response = if (dcl) gateway.dclModels(machineId) else gateway.codexModels(machineId)
                 if (response.success) {
-                    CodexModelsUi.Loaded(response.models.orEmpty())
+                    CodexModelsUi.Loaded(response.models.orEmpty(), response.permissionModes)
                 } else {
-                    CodexModelsUi.Failed(response.error ?: strings.codexModelsFailed)
+                    CodexModelsUi.Failed(response.error ?: fallback)
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: ApiError) {
-                if (error.code == "rpc_target_missing") {
+                if (error.code == "rpc_target_missing" || (dcl && error.status == 404)) {
                     CodexModelsUi.Unsupported
                 } else {
-                    CodexModelsUi.Failed(error.message ?: strings.codexModelsFailed)
+                    CodexModelsUi.Failed(error.message ?: fallback)
                 }
             } catch (error: Exception) {
-                CodexModelsUi.Failed(error.message ?: strings.codexModelsFailed)
+                CodexModelsUi.Failed(error.message ?: fallback)
             }
+            ensureActive()
+            if (codexCatalogKey != key || form.value.machineId != machineId || form.value.agent != current.agent) return@launch
             codexModels.value = state
-            if (state is CodexModelsUi.Loaded) {
+            if (dcl) {
+                form.update { reconcileDclSelections(it, state) }
+            } else if (state is CodexModelsUi.Loaded) {
                 // Reconcile restored selections with the live catalog (web
                 // validation effects): unknown model → auto; unsupported
                 // effort → default; no fast tier → standard.
@@ -1102,7 +1123,30 @@ class NewSessionViewModel(
         }
     }
 
+    private fun dclPermissions(state: CodexModelsUi): List<DclPermissionMode> = when (state) {
+        is CodexModelsUi.Loaded -> DclPermissions.resolve(state.permissionModes)
+        CodexModelsUi.Unsupported -> DclPermissions.legacy
+        else -> emptyList()
+    }
 
+    private fun reconcileDclSelections(current: NewSessionForm, state: CodexModelsUi): NewSessionForm {
+        val models = (state as? CodexModelsUi.Loaded)?.models.orEmpty()
+        val model = current.model.takeIf { id -> models.any { it.id == id } } ?: "auto"
+        val efforts = NewSessionLogic.codexReasoningEfforts(models, model, "dcl").orEmpty()
+        val modes = dclPermissions(state)
+        return current.copy(
+            model = model,
+            modelReasoningEffort = current.modelReasoningEffort.takeIf { model == current.model && it in efforts } ?: "default",
+            // Never select YOLO just because it is the only advertised mode.
+            permissionMode = current.permissionMode.takeIf { id -> modes.any { it.id == id } }
+                ?: DclPermissions.defaultId(modes) ?: "default",
+        )
+    }
+
+    private fun dclReady(current: NewSessionForm, state: CodexModelsUi): Boolean =
+        state !is CodexModelsUi.Loading && state !is CodexModelsUi.Hidden &&
+            dclPermissions(state).any { it.id == current.permissionMode } &&
+            reconcileDclSelections(current, state) == current
 
     private fun reconcileCodexSelections(current: NewSessionForm): NewSessionForm {
         val loaded = codexModels.value as? CodexModelsUi.Loaded ?: return current
@@ -1739,10 +1783,10 @@ class NewSessionViewModel(
 
         val modelOptions: List<OptionItem>? = when {
             agent == "claude" -> NewSessionCatalogs.CLAUDE_MODELS
-            agent == "codex" && codex is CodexModelsUi.Loaded -> {
+            (agent == "codex" || agent == "dcl") && codex is CodexModelsUi.Loaded -> {
                 listOf(OptionItem("auto", "Default")) + codex.models.map { OptionItem(it.id, it.displayName) }
             }
-            agent == "codex" && (codex is CodexModelsUi.Loading || codex is CodexModelsUi.Failed) ->
+            (agent == "codex" || agent == "dcl") && (codex is CodexModelsUi.Loading || codex is CodexModelsUi.Failed) ->
                 listOf(OptionItem("auto", "Default"))
             agent == "grok" ->
                 FlavorModelOptions.grokModelOptions(grokCatalog?.models.orEmpty())
@@ -1758,13 +1802,13 @@ class NewSessionViewModel(
         }
 
         val reasoningEffortOptions: List<OptionItem>? = when {
-            agent == "codex" && codex !is CodexModelsUi.Unsupported -> {
+            (agent == "codex" || agent == "dcl") && codex !is CodexModelsUi.Unsupported -> {
                 val advertised = (codex as? CodexModelsUi.Loaded)
-                    ?.let { NewSessionLogic.codexReasoningEfforts(it.models, currentForm.model) }
-                advertised?.let { efforts ->
+                    ?.let { NewSessionLogic.codexReasoningEfforts(it.models, currentForm.model, agent) }
+                advertised?.filterNot { agent == "dcl" && it == "default" }?.takeIf { it.isNotEmpty() }?.let { efforts ->
                     listOf(OptionItem("default", "Default")) +
                         efforts.map { OptionItem(it, NewSessionCatalogs.effortLabel(it)) }
-                } ?: NewSessionCatalogs.CODEX_REASONING_EFFORTS
+                } ?: NewSessionCatalogs.CODEX_REASONING_EFFORTS.takeIf { agent == "codex" }
             }
             agent == "opencode" -> when (val variants = opencodeVariantOptionsFor(currentForm)) {
                 // Static fallback while the variant catalog resolves (or the
@@ -1784,6 +1828,14 @@ class NewSessionViewModel(
         val grokAutoUnsupported = agent == "grok" && grokCatalog?.autoPermissionSupported == false
         val permission: PermissionUi = when {
             agent == "pi" || agent == "dsh" -> PermissionUi.Managed
+            agent == "dcl" -> {
+                val modes = dclPermissions(codex)
+                PermissionUi.NativeSelect(
+                    options = modes.map { OptionItem(it.id, it.displayName.ifBlank { it.id }) },
+                    hint = if (modes.isEmpty() && codex is CodexModelsUi.Loaded) strings.runnerUpgradeRequired
+                        else modes.find { it.id == currentForm.permissionMode }?.description?.takeIf { it.isNotBlank() },
+                )
+            }
             usesNativePermissionSelect(agent) -> PermissionUi.NativeSelect(
                 options = PermissionModes.forFlavor(agent).map { mode ->
                     if (mode.wireId == "auto" && grokAutoUnsupported) {
@@ -1958,7 +2010,7 @@ class NewSessionViewModel(
             Load.Idle -> CursorUi.Hidden
         }
 
-        val modelsLoading = (agent == "codex" && codex is CodexModelsUi.Loading) ||
+        val modelsLoading = ((agent == "codex" || agent == "dcl") && codex is CodexModelsUi.Loading) ||
             (agent == "grok" && flavors.grok is Load.Loading) ||
             (agent == "copilot" && flavors.copilot is Load.Loading) ||
             (agent == "kimi" && flavors.kimi is Load.Loading) ||
@@ -2021,6 +2073,7 @@ class NewSessionViewModel(
                 currentForm.agent in availableAgentIds &&
                 nameError == null &&
                 !codexValidationPending &&
+                (agent != "dcl" || dclReady(currentForm, codex)) &&
                 !flavorValidationPending,
             confirmCreateDirectory = flags.confirmed && needsCreationWarning,
             agy = agyUi,

@@ -7,6 +7,7 @@ export type NativeSessionIdField =
     | 'agySessionId'
     | 'claudeSessionId'
     | 'codexSessionId'
+    | 'dclSessionId'
     | 'copilotSessionId'
     | 'cursorSessionId'
     | 'dshSessionId'
@@ -363,39 +364,61 @@ const claude = defineFlavor({
     steering: { activeTurnState: 'steeringActive' },
 })
 
-const codex = defineFlavor({
-    label: 'Codex',
+const appServerTraits = {
     supportsModelChange: true,
     nativeIdDedupPolicy: 'native-id',
-    nativeSessionIdField: 'codexSessionId',
     nativeIdentityBinding: 'codex-runtime',
-    nativeTranscriptImport: 'codex',
     nativeChatStore: null,
     machineScopedNativeId: true,
-    nativeIdRecoveryFromMessages: NativeIdRecovery.Codex,
     rewindProtocol: 'native-rpc',
     rewindHistoryRestore: null,
     rewindStopPreparation: null,
-    archivedFork: 'codex-runner',
     forkWhileRunning: 'codex-shared-turns',
     forkPreviewCut: 'runner',
     forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null },
-    sessionListFork: 'current',
     modelField: { kind: 'select', optionSource: 'machine' },
+    effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
+    permissionReplyStyle: 'decision',
+    launchPermissionModes: null,
+    ownPermissionFormState: false,
+    creatable: true,
+    // App-server `turn/steer` (true mid-turn inject).
+    steering: { activeTurnState: 'steeringActive' },
+} as const
+
+const codex = defineFlavor({
+    ...appServerTraits,
+    archivedFork: 'codex-runner',
+    sessionListFork: 'current',
+    label: 'Codex',
+    nativeSessionIdField: 'codexSessionId',
+    nativeTranscriptImport: 'codex',
+    nativeIdRecoveryFromMessages: NativeIdRecovery.Codex,
     settingsFields: [
         { id: 'serviceTier', kind: 'select', optionSource: 'model' },
         { id: 'collaborationMode', kind: 'select', optionSource: 'static' },
     ],
-    effort: { wireField: 'modelReasoningEffort', valueSource: 'runtime-first', field: { kind: 'select', optionSource: 'model' }, displayWireField: 'modelReasoningEffort', defaultWhenUnset: true, withModelChange: false, launchGatedBySelectedModel: false },
-    permissionReplyStyle: 'decision',
     permissionModes: ['default', 'read-only', 'autoReview', 'yolo'],
-    launchPermissionModes: null,
     decisionToolNamePrefix: 'Codex',
-    ownPermissionFormState: false,
     migratesYoloToggle: true,
-    creatable: true,
-    // App-server `turn/steer` (true mid-turn inject).
-    steering: { activeTurnState: 'steeringActive' },
+})
+
+/** Native permissionMode/list IDs, distinct from the three HAPI fallback modes. */
+export const DCL_NATIVE_PERMISSION_MODES = ['ask', 'accept-edits', 'plan', 'auto', 'dont-ask', 'bypass'] as const
+export type DclNativePermissionMode = typeof DCL_NATIVE_PERMISSION_MODES[number]
+
+const dcl = defineFlavor({
+    ...appServerTraits,
+    archivedFork: null,
+    sessionListFork: null,
+    label: 'DeepSeek Code',
+    nativeSessionIdField: 'dclSessionId',
+    nativeTranscriptImport: null,
+    nativeIdRecoveryFromMessages: null,
+    settingsFields: [],
+    permissionModes: ['default', 'read-only', 'yolo', ...DCL_NATIVE_PERMISSION_MODES],
+    decisionToolNamePrefix: null,
+    migratesYoloToggle: false,
 })
 
 const dsh = defineFlavor({
@@ -659,7 +682,7 @@ const pi = defineFlavor({
 
 // One entry per flavor; the key is the flavor id stored in session metadata.
 export const Flavors = {
-    agy, claude, codex, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
+    agy, claude, codex, dcl, dsh, copilot, cursor, gemini, grok, kimi, opencode, pi,
 } satisfies Record<string, FlavorTraits>
 
 export type AgentFlavor = keyof typeof Flavors
@@ -725,6 +748,10 @@ function traitsOf(flavor: string | null | undefined): FlavorTraits {
 // --- Query functions ---
 export function isKnownFlavor(flavor: string | null | undefined): flavor is AgentFlavor {
     return typeof flavor === 'string' && Object.hasOwn(Flavors, flavor)
+}
+
+export function isCodexAppServerFlavor(flavor: string | null | undefined): flavor is 'codex' | 'dcl' {
+    return flavor === 'codex' || flavor === 'dcl'
 }
 
 export function hasCapability(flavor: string | null | undefined, cap: Capability): boolean {

@@ -33,6 +33,7 @@ fun resolveAgentSessionIdFromMetadata(metadata: SessionMetadata?): String? {
     return when (flavor) {
         "agy" -> metadata.agySessionId
         "codex" -> metadata.codexSessionId
+        "dcl" -> metadata.dclSessionId
         "gemini" -> metadata.geminiSessionId
         "opencode" -> metadata.opencodeSessionId
         "grok" -> metadata.grokSessionId

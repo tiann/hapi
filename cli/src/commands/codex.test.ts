@@ -34,7 +34,7 @@ vi.mock('@/codex/runCodex', () => ({
     runCodex: runCodexMock
 }))
 
-import { codexCommand } from './codex'
+import { codexCommand, dclCommand } from './codex'
 
 function createCommandContext(commandArgs: string[]) {
     return {
@@ -51,6 +51,35 @@ describe('codexCommand', () => {
         assertCodexLocalSupportedMock.mockClear()
         runCodexMock.mockClear()
     })
+
+    it.each(['ask', 'accept-edits', 'plan', 'auto', 'dont-ask', 'bypass', 'default', 'read-only', 'yolo'])(
+        'launches DeepSeek Code with permission mode %s', async permissionMode => {
+            const commandArgs = ['resume', 'native-id', '--model', 'deepseek', '--effort', 'MINIMAL', '--permission-mode', permissionMode]
+            await dclCommand.run({ args: ['dcl', ...commandArgs], commandArgs })
+
+            expect(assertCodexLocalSupportedMock).toHaveBeenCalledWith('dcl')
+            expect(runCodexMock).toHaveBeenCalledWith({
+                flavor: 'dcl', resumeSessionId: 'native-id', model: 'deepseek',
+                modelReasoningEffort: 'minimal', permissionMode
+            })
+        }
+    )
+
+    it.each(['--service-tier fast', '--collaboration-mode plan', '--permission-mode autoReview'])(
+        'rejects Codex-only DCL options: %s', async (option) => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+            const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+            try {
+                const commandArgs = option.split(' ')
+                await expect(dclCommand.run({ args: ['dcl', ...commandArgs], commandArgs })).rejects.toThrow('exit')
+                expect(runCodexMock).not.toHaveBeenCalled()
+                expect(error).toHaveBeenCalledWith(expect.any(String), expect.stringContaining(commandArgs[0]))
+            } finally {
+                error.mockRestore()
+                exit.mockRestore()
+            }
+        }
+    )
 
     it('checks Codex version before starting a local session', async () => {
         await codexCommand.run(createCommandContext([]))

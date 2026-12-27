@@ -56,6 +56,23 @@ function createGateway() {
 }
 
 describe('RpcGateway RPC timeouts', () => {
+    it('uses the shared App Server RPCs with isolated DCL model discovery', async () => {
+        const { gateway, calls, timeouts } = createGateway()
+        await gateway.spawnSession('machine-1', '/repo', 'dcl', 'deepseek', 'minimal', true,
+            undefined, undefined, 'native-id', 'high', 'ask', 'fast', 'session-1', 'plan')
+        expect(timeouts[0]).toBe(60_000)
+        const params = JSON.parse(calls[0].params)
+        expect(params).toMatchObject({ agent: 'dcl', model: 'deepseek', modelReasoningEffort: 'minimal',
+            permissionMode: 'ask', resumeSessionId: 'native-id', existingSessionId: 'session-1' })
+        for (const key of ['yolo', 'effort', 'serviceTier', 'collaborationMode']) expect(params).not.toHaveProperty(key)
+        await gateway.listCodexModelsForMachine('machine-1', 'dcl')
+        await gateway.listCodexModelsForMachine('machine-1')
+        expect(calls.slice(1).map(call => [call.method, JSON.parse(call.params)])).toEqual([
+            [`machine-1:${RPC_METHODS.ListCodexModels}`, { flavor: 'dcl' }],
+            [`machine-1:${RPC_METHODS.ListCodexModels}`, {}]
+        ])
+    })
+
     it('allows Codex startup and preflight to finish before the outer RPC expires', async () => {
         const { gateway, timeouts } = createGateway()
         await gateway.spawnSession('machine-1', 'C:\\workspace', 'codex')

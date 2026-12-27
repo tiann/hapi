@@ -133,6 +133,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
     // `SummaryPatching`). Same field list as the Android reference port.
     public var claudeSessionId: String?
     public var codexSessionId: String?
+    public var dclSessionId: String?
     public var geminiSessionId: String?
     public var opencodeSessionId: String?
     public var grokSessionId: String?
@@ -173,6 +174,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         tools: [String]? = nil,
         claudeSessionId: String? = nil,
         codexSessionId: String? = nil,
+        dclSessionId: String? = nil,
         geminiSessionId: String? = nil,
         opencodeSessionId: String? = nil,
         grokSessionId: String? = nil,
@@ -206,6 +208,7 @@ public struct SessionMetadata: Codable, Equatable, Sendable {
         self.tools = tools
         self.claudeSessionId = claudeSessionId
         self.codexSessionId = codexSessionId
+        self.dclSessionId = dclSessionId
         self.geminiSessionId = geminiSessionId
         self.opencodeSessionId = opencodeSessionId
         self.grokSessionId = grokSessionId

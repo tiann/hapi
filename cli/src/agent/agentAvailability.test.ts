@@ -14,6 +14,13 @@ async function makeExecutable(directory: string, name: string): Promise<string> 
 }
 
 describe('agent executable resolution', () => {
+    it.each(['terminal', 'runner'] as const)('checks the DCL binary independently of Codex for %s', (context) => {
+        const env = { PATH: '', HAPI_CODEX_APP_SERVER_BIN: process.execPath }
+        expect(getAgentAvailability('dcl', env, context).available).toBe(false)
+        expect(getAgentAvailability('dcl', { ...env, HAPI_DCL_PATH: process.execPath }, context))
+            .toEqual({ agent: 'dcl', available: true })
+    })
+
     it('resolves commands from PATH and absolute environment overrides', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'hapi-agent-path-'))
         const copilot = await makeExecutable(directory, 'copilot-custom')

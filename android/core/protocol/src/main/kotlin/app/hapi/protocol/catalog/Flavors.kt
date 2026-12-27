@@ -13,6 +13,7 @@ sealed interface AgentFlavor {
     data object Agy : AgentFlavor { override val id = "agy" }
     data object Claude : AgentFlavor { override val id = "claude" }
     data object Codex : AgentFlavor { override val id = "codex" }
+    data object Dcl : AgentFlavor { override val id = "dcl" }
     data object Dsh : AgentFlavor { override val id = "dsh" }
     data object Copilot : AgentFlavor { override val id = "copilot" }
     data object Cursor : AgentFlavor { override val id = "cursor" }
@@ -30,7 +31,7 @@ sealed interface AgentFlavor {
     companion object {
         /** `AGENT_FLAVORS` — declaration order preserved. */
         val KNOWN: List<AgentFlavor> = listOf(
-            Agy, Claude, Codex, Dsh, Copilot, Cursor, Gemini, Grok, Kimi, Opencode, Pi,
+            Agy, Claude, Codex, Dcl, Dsh, Copilot, Cursor, Gemini, Grok, Kimi, Opencode, Pi,
         )
 
         /**
@@ -68,6 +69,7 @@ object Flavors {
         "copilot" to setOf(FlavorCapability.ModelChange),
         "grok" to setOf(FlavorCapability.ModelChange, FlavorCapability.Effort),
         "codex" to setOf(FlavorCapability.ModelChange),
+        "dcl" to setOf(FlavorCapability.ModelChange),
         "dsh" to emptySet(),
         "cursor" to setOf(FlavorCapability.ModelChange),
         "opencode" to setOf(FlavorCapability.ModelChange),
@@ -82,6 +84,7 @@ object Flavors {
         "copilot" to "Copilot",
         "grok" to "Grok Build",
         "codex" to "Codex",
+        "dcl" to "DeepSeek Code",
         "dsh" to "DeepSeek Harness",
         "cursor" to "Cursor",
         "opencode" to "OpenCode",
@@ -100,8 +103,12 @@ object Flavors {
     fun supportsEffort(flavor: String?): Boolean =
         hasCapability(flavor, FlavorCapability.Effort)
 
+    /** Separate from the generic `effort` capability and endpoint. */
+    fun usesModelReasoningEffort(flavor: String?): Boolean =
+        flavor == "codex" || flavor == "dcl" || flavor == "opencode"
+
     /** `isCodexFamilyFlavor`: flavors sharing the codex-style generic envelope UX. */
     fun isCodexFamily(flavor: String?): Boolean =
-        flavor == "codex" || flavor == "gemini" || flavor == "grok"
+        flavor == "codex" || flavor == "dcl" || flavor == "gemini" || flavor == "grok"
             || flavor == "kimi" || flavor == "copilot" || flavor == "opencode"
 }

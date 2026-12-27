@@ -39,6 +39,7 @@ data class SessionMetadata(
     // (`getSummaryAgentSessionId`, `shared/src/sessionSummary.ts`).
     val claudeSessionId: String? = null,
     val codexSessionId: String? = null,
+    val dclSessionId: String? = null,
     val geminiSessionId: String? = null,
     val opencodeSessionId: String? = null,
     val grokSessionId: String? = null,

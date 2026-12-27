@@ -58,6 +58,7 @@ import app.hapi.protocol.catalog.Flavors
 import app.hapi.protocol.catalog.ModelCatalog
 import app.hapi.protocol.catalog.PermissionMode
 import app.hapi.protocol.catalog.PermissionModes
+import app.hapi.protocol.catalog.DclPermissions
 import app.hapi.protocol.chat.ChatBlock
 import app.hapi.protocol.chat.ConversationOutlineItem
 import app.hapi.protocol.chat.NormalizedMessage
@@ -86,6 +87,7 @@ import app.hapi.protocol.wire.AgentState
 import app.hapi.protocol.wire.ApprovePermissionRequest
 import app.hapi.protocol.wire.AttachmentMetadata
 import app.hapi.protocol.wire.CodexModelSummary
+import app.hapi.protocol.wire.DclPermissionMode
 import app.hapi.protocol.wire.GrokReasoningEffortOption
 import app.hapi.protocol.wire.HapiJson
 import app.hapi.protocol.wire.Machine
@@ -331,12 +333,12 @@ data class SessionConfigUi(
     val model: String?,
     /** null → hide the model section (flavor without a known catalog). */
     val modelOptions: List<CatalogOption>?,
-    /** True while the codex/cursor model catalog loads (sheet shows a spinner row). */
+    /** True while the codex/dcl/cursor model catalog loads (sheet shows a spinner row). */
     val modelOptionsLoading: Boolean,
     /** Cursor base → variant rows; rendered instead of [modelOptions]. */
     val cursorModelGroups: List<CursorModelGroup>? = null,
     /**
-     * Claude `effort`, codex/opencode `modelReasoningEffort`, grok/pi `effort`,
+     * Claude `effort`, codex/dcl/opencode `modelReasoningEffort`, grok/pi `effort`,
      * whichever applies.
      */
     val effort: String?,
@@ -351,6 +353,7 @@ data class SessionConfigUi(
     val serviceTier: String? = null,
     /** Fast mode section gate: the active codex model advertises a fast tier. */
     val fastModeAvailable: Boolean = false,
+    val permissionLabels: Map<String, String> = emptyMap(),
 )
 
 /** One-shot side effects for the screen. */
@@ -852,7 +855,8 @@ class ChatViewModel(
         val loading: Boolean = false,
         /** Flavor the catalogs were fetched for; null = not loaded yet / failed. */
         val loadedFlavor: String? = null,
-        val codexModels: List<CodexModelSummary>? = null,
+        val appServerModels: List<CodexModelSummary>? = null,
+        val dclPermissionModes: List<DclPermissionMode> = emptyList(),
         val opencodeEfforts: List<OpencodeReasoningEffortOption>? = null,
         /**
          * Model the [opencodeEfforts] were accepted for (the response's
@@ -3180,7 +3184,9 @@ class ChatViewModel(
      * the switcher (web withholds the callback, SessionChat.tsx:2159-2163).
      */
     fun setPermissionMode(mode: PermissionMode) {
-        if (currentFlavor() == "copilot" && terminalControlled(currentDetail())) return
+        val flavor = currentFlavor()
+        if (flavor == "copilot" && terminalControlled(currentDetail())) return
+        if (flavor == "dcl" && catalogs.value.dclPermissionModes.none { it.id == mode.wireId }) return
         runConfigChange(
             optimistic = { it.copy(permissionMode = mode.wireId) },
             call = { api.setPermissionMode(sessionId, mode.wireId) },
@@ -3189,6 +3195,7 @@ class ChatViewModel(
 
     /** `POST /model` — null clears back to the agent default. */
     fun setModel(model: String?) {
+        if (currentFlavor() == "dcl" && catalogs.value.dclModels().none { it.id == model }) return
         runConfigChange(
             optimistic = { it.copy(model = model) },
             call = { api.setModel(sessionId, model) },
@@ -3196,12 +3203,17 @@ class ChatViewModel(
     }
 
     /**
-     * Effort switch, flavor-routed: claude → `POST /effort`; codex/opencode →
+     * Effort switch, flavor-routed: claude → `POST /effort`; codex/dcl/opencode →
      * `POST /model-reasoning-effort`. Null clears. Pi's rows toggle off by
      * posting null when the clicked row is already selected (web parity).
      */
     fun setEffort(effort: String?) {
-        val usesReasoningEffort = currentFlavor() == "codex" || currentFlavor() == "opencode"
+        val flavor = currentFlavor()
+        if (flavor == "dcl") {
+            val options = SessionConfigSections.dclReasoningEffortOptions(catalogs.value.dclModels(), currentDetail()?.model)
+            if (options.orEmpty().none { it.value == effort }) return
+        }
+        val usesReasoningEffort = Flavors.usesModelReasoningEffort(flavor)
         runConfigChange(
             optimistic = {
                 if (usesReasoningEffort) it.copy(modelReasoningEffort = effort) else it.copy(effort = effort)
@@ -3229,10 +3241,10 @@ class ChatViewModel(
     }
 
     /** Flavors whose config sheet needs a dynamic catalog fetch. */
-    private val configCatalogFlavors = setOf("codex", "opencode", "grok", "pi", "cursor")
+    private val configCatalogFlavors = setOf("codex", "dcl", "opencode", "grok", "pi", "cursor")
 
     /**
-     * Fetch the session flavor's dynamic config catalogs (codex models +
+     * Fetch the session flavor's dynamic config catalogs (codex/dcl models +
      * efforts, opencode/grok reasoning-effort options, pi models, cursor
      * session+machine catalogs). One load per flavor: a failure leaves
      * `loadedFlavor` null so the next sheet open retries. OpenCode is the
@@ -3264,7 +3276,7 @@ class ChatViewModel(
         catalogs.value = ConfigCatalogs(loading = true)
         configLoadJob = scope.launch {
             val loaded = when (flavor) {
-                "codex" -> loadCodexCatalogs()
+                "codex", "dcl" -> loadAppServerCatalogs(flavor)
                 "opencode" -> loadOpencodeCatalogs()
                 "grok" -> loadGrokCatalogs()
                 "pi" -> loadPiCatalogs()
@@ -3290,22 +3302,30 @@ class ChatViewModel(
     private fun opencodeCacheIsCurrent(state: ConfigCatalogs): Boolean =
         state.opencodeEffortsSelection == opencodeSelectionKey()
 
-    private suspend fun loadCodexCatalogs(): ConfigCatalogs {
+    private fun ConfigCatalogs.dclModels(): List<CodexModelSummary> =
+        if (loadedFlavor == "dcl") appServerModels.orEmpty() else emptyList()
+
+    private suspend fun loadAppServerCatalogs(flavor: String): ConfigCatalogs {
         val response = try {
-            api.getSessionCodexModels(sessionId)
+            if (flavor == "dcl") api.getSessionDclModels(sessionId) else api.getSessionCodexModels(sessionId)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
-            _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
-            return ConfigCatalogs()
+            if (flavor == "codex") _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(error.message)))
+            val legacy = flavor == "dcl" && error is ApiError && (error.status == 404 || error.code == "rpc_target_missing")
+            return ConfigCatalogs(dclPermissionModes = if (legacy) DclPermissions.legacy else emptyList())
         }
         val models = response.models
-        return if (response.success && models != null) {
-            ConfigCatalogs(loadedFlavor = "codex", codexModels = models)
-        } else {
-            _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error)))
-            ConfigCatalogs()
+        val modes = if (flavor == "dcl" && response.success) DclPermissions.resolve(response.permissionModes) else emptyList()
+        if (!response.success || models == null) {
+            if (flavor == "codex") _events.tryEmit(ChatEvent.Notice(ChatNotice.ModelsLoadFailed(response.error)))
+            return ConfigCatalogs(dclPermissionModes = modes)
         }
+        return ConfigCatalogs(
+            loadedFlavor = flavor,
+            appServerModels = if (flavor == "dcl") models.filter { it.id.isNotBlank() }.distinctBy { it.id } else models,
+            dclPermissionModes = modes,
+        )
     }
 
     /**
@@ -3492,8 +3512,17 @@ class ChatViewModel(
                 effort = detail?.effort
                 effortOptions = ModelCatalog.claudeEffortOptions(effort)
             }
+            "dcl" -> {
+                val models = catalogs.dclModels()
+                modelOptionsLoading = catalogs.loading
+                modelOptions = models.map { row ->
+                    CatalogOption(row.id, row.displayName.ifBlank { row.id } + if (row.isDefault) " · default" else "")
+                }.ifEmpty { null }
+                effort = detail?.modelReasoningEffort
+                effortOptions = SessionConfigSections.dclReasoningEffortOptions(models, model)
+            }
             "codex" -> {
-                val models = if (catalogs.loadedFlavor == "codex") catalogs.codexModels else null
+                val models = if (catalogs.loadedFlavor == "codex") catalogs.appServerModels else null
                 if (models != null) {
                     modelOptions = models.map { summaryRow ->
                         CatalogOption(
@@ -3567,8 +3596,11 @@ class ChatViewModel(
             flavor = flavor,
             active = detail?.active ?: summary?.active ?: false,
             controlledByUser = terminalControlled(detail),
-            permissionMode = detail?.permissionMode,
-            permissionModes = PermissionModes.forFlavor(flavor),
+            permissionMode = detail?.permissionMode ?: DclPermissions.defaultId(catalogs.dclPermissionModes),
+            permissionModes = if (flavor == "dcl") {
+                catalogs.dclPermissionModes.mapNotNull { PermissionMode.fromWireId(it.id) }
+            } else PermissionModes.forFlavor(flavor),
+            permissionLabels = catalogs.dclPermissionModes.associate { it.id to it.displayName.ifBlank { it.id } },
             model = model,
             modelOptions = modelOptions,
             modelOptionsLoading = modelOptionsLoading,

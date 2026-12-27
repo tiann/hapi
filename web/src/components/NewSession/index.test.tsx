@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
     notification: vi.fn(),
     checkPathsExists: vi.fn(),
     availableAgents: [
-        'agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
+        'agy', 'claude', 'codex', 'dcl', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi'
     ].map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[],
     codexModelsLoading: false,
     agyModelsLoading: false,
@@ -100,8 +100,14 @@ vi.mock('@/hooks/useActiveSuggestions', () => ({
     useActiveSuggestions: () => [[], -1, vi.fn(), vi.fn(), vi.fn()]
 }))
 vi.mock('@/hooks/queries/useCodexModels', () => ({
-    useCodexModels: () => ({
-        models: mocks.codexModelsLoading ? [] : [
+    useCodexModels: ({ flavor }: { flavor?: string }) => ({
+        permissionModes: flavor === 'dcl' ? [
+            { id: 'plan', displayName: 'Plan', description: '', isDefault: false },
+            { id: 'ask', displayName: 'Prompt first', description: '', isDefault: true }
+        ] : undefined,
+        models: mocks.codexModelsLoading ? [] : flavor === 'dcl' ? [
+            { id: 'deepseek', displayName: 'DeepSeek', isDefault: true, serviceTiers: ['fast'], supportedReasoningEfforts: ['max'] }
+        ] : [
             {
                 id: 'gpt-5.6-sol',
                 displayName: 'GPT-5.6 Sol',
@@ -395,7 +401,7 @@ describe('NewSession launch preferences', () => {
         mocks.availableAgents.splice(
             0,
             mocks.availableAgents.length,
-            ...['agy', 'claude', 'codex', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi']
+            ...['agy', 'claude', 'codex', 'dcl', 'dsh', 'copilot', 'cursor', 'grok', 'kimi', 'opencode', 'pi']
                 .map((agent) => ({ agent, available: true })) as AgentAvailabilityEntry[]
         )
         mocks.codexModelsLoading = false
@@ -554,6 +560,23 @@ describe('NewSession launch preferences', () => {
             expect(screen.getByTestId('reasoning')).toHaveTextContent('xhigh')
             expect(screen.getByTestId('permission-mode')).toHaveTextContent('default')
         })
+    })
+
+    it('launches DCL with machine models, reasoning effort and no inherited Codex privileges or settings', async () => {
+        savePreferredAgent('dcl')
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'dcl-session' })
+        renderWithQuery(<NewSession api={api} machines={[machine]} initialMachineId="machine-1"
+            initialDirectory="/repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />,
+            { agent: 'codex', permissionMode: 'yolo', models: { dcl: 'deepseek' } })
+        await waitFor(() => expect(screen.getByTestId('model-options')).toHaveTextContent('DeepSeek'))
+        expect(screen.queryByRole('combobox', { name: 'newSession.fastMode' })).toBeNull()
+        fireEvent.click(screen.getByTestId('reasoning'))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            agent: 'dcl', model: 'deepseek', modelReasoningEffort: 'max', permissionMode: 'ask',
+            yolo: undefined, serviceTier: undefined, collaborationMode: undefined
+        })))
     })
 
     it('remembers fast mode after a successful Codex launch and restores it on the same machine', async () => {

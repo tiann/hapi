@@ -11,6 +11,7 @@ const DEFAULT_COMMANDS: Record<AgentFlavor, string> = {
     codex: 'codex',
     copilot: 'copilot',
     cursor: 'agent',
+    dcl: 'dcl',
     dsh: 'dsh',
     gemini: 'gemini',
     grok: 'grok',
@@ -26,6 +27,7 @@ export function getAgentLaunchCommand(
 ): string {
     if (flavor === 'claude') return env.HAPI_CLAUDE_PATH?.trim() || DEFAULT_COMMANDS.claude
     if (flavor === 'copilot') return env.COPILOT_CLI_PATH?.trim() || DEFAULT_COMMANDS.copilot
+    if (flavor === 'dcl') return env.HAPI_DCL_PATH?.trim() || DEFAULT_COMMANDS.dcl
     if (flavor === 'dsh') return env.HAPI_DSH_ACP_COMMAND?.trim() || DEFAULT_COMMANDS.dsh
     return DEFAULT_COMMANDS[flavor]
 }

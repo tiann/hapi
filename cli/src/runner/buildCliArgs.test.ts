@@ -7,6 +7,17 @@ import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicat
 import { minimalGitEnv } from '@/utils/worktreeEnv'
 
 describe('buildCliArgs', () => {
+    it('reopens DCL with shared runtime arguments but no Codex-only options', () => {
+        expect(buildCliArgs('dcl', {
+            directory: '/tmp', resumeSessionId: 'native-id', existingSessionId: 'hapi-id',
+            model: 'deepseek', modelReasoningEffort: 'minimal', permissionMode: 'accept-edits',
+            serviceTier: 'fast', collaborationMode: 'plan',
+        }, true)).toEqual([
+            'dcl', 'resume', 'native-id', '--started-by', 'runner', '--existing-session-id', 'hapi-id',
+            '--model', 'deepseek', '--model-reasoning-effort', 'minimal', '--permission-mode', 'accept-edits',
+        ])
+    })
+
     it('adds --permission-mode for valid permission mode', () => {
         const args = buildCliArgs('claude', {
             directory: '/tmp',

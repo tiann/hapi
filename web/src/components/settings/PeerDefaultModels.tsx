@@ -56,6 +56,7 @@ export function PeerDefaultModels(props: {
 
     const claude = useClaudeModels(target)
     const codex = useCodexModels(target)
+    const dcl = useCodexModels({ ...target, flavor: 'dcl' })
     const cursor = useCursorModelsForMachine(target)
     const agy = useAgyModels(target)
     const dsh = useDshModelsForMachine(target)
@@ -75,6 +76,7 @@ export function PeerDefaultModels(props: {
             t('misc.otherModels')
         ).filter((option) => option.value !== 'auto') : [],
         codex: codex.models.map((model) => ({ value: model.id, label: model.displayName })),
+        dcl: dcl.models.map((model) => ({ value: model.id, label: model.displayName })),
         cursor: cursorCatalog.baseOptions.flatMap((base) =>
             resolveCursorVariantOptions(base.value, cursorCatalog).map((variant) => ({
                 value: variant.wireId,

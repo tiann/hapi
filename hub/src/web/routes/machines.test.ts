@@ -608,6 +608,33 @@ describe('machines routes', () => {
         })
     })
 
+    it('routes DCL machine models and rejects unsupported DCL launch settings', async () => {
+        const machine = createMachine()
+        const listCodexModelsForMachine = mock(async () => ({ success: true, models: [] }))
+        const spawnSession = mock(async (..._args: unknown[]) => ({ type: 'success' as const, sessionId: 's' }))
+        const engine = { getMachine: () => machine, getMachineByNamespace: () => machine, listCodexModelsForMachine, spawnSession }
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+        app.route('/api', createMachinesRoutes(() => engine as unknown as SyncEngine))
+        expect((await app.request('/api/machines/machine-1/dcl-models')).status).toBe(200)
+        expect(listCodexModelsForMachine).toHaveBeenCalledWith('machine-1', 'dcl')
+        const spawn = (settings: Record<string, unknown>) => app.request('/api/machines/machine-1/spawn', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ directory: '/tmp/project', agent: 'dcl', ...settings })
+        })
+        for (const settings of [{ permissionMode: 'autoReview' }, { serviceTier: 'fast' }, { collaborationMode: 'plan' }]) {
+            expect((await spawn(settings)).status).toBe(400)
+        }
+        expect((await spawn({ modelReasoningEffort: 'high' })).status).toBe(200)
+        expect(spawnSession).toHaveBeenCalledTimes(1)
+        expect(spawnSession.mock.calls[0]?.[2]).toBe('dcl')
+        expect(spawnSession.mock.calls[0]?.[4]).toBe('high')
+        expect(spawnSession.mock.calls[0]?.[10]).toBe('default')
+        expect((await spawn({ model: 'deepseek', modelReasoningEffort: 'minimal', permissionMode: 'dont-ask' })).status).toBe(200)
+        expect(spawnSession.mock.calls[1]?.slice(2, 6)).toEqual(['dcl', 'deepseek', 'minimal', undefined])
+        expect(spawnSession.mock.calls[1]?.[10]).toBe('dont-ask')
+    })
+
     it('returns Codex models for an online machine', async () => {
         const machine = createMachine()
         const engine = {

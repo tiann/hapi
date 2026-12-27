@@ -16,7 +16,7 @@ import { existsSync, statSync } from 'node:fs'
 import { posix, resolve as resolvePath, win32 } from 'node:path'
 import axios, { type AxiosInstance } from 'axios'
 import { RunnerStateSchema } from '@hapi/protocol/schemas'
-import { isObject, resolveHapiYoloPermissionMode, SESSION_NAME_MAX_LENGTH } from '@hapi/protocol'
+import { isObject, resolveHapiYoloPermissionMode, SESSION_NAME_MAX_LENGTH, usesModelReasoningEffort } from '@hapi/protocol'
 import {
     CREATABLE_AGENT_FLAVORS,
     getPermissionModesForFlavor,
@@ -656,7 +656,7 @@ export async function spawnPeer(options: SpawnPeerOptions): Promise<SpawnPeerRes
         spawnBody.model = resolved.model
     }
     if (resolved.effort) {
-        if (resolved.agent === 'codex' || resolved.agent === 'opencode') {
+        if (usesModelReasoningEffort(resolved.agent)) {
             spawnBody.modelReasoningEffort = resolved.effort
         } else {
             spawnBody.effort = resolved.effort

@@ -24,7 +24,7 @@ data class NewSessionForm(
     val cursorSelectedBase: String = "auto",
     /** Claude launch effort; `'auto'` = omit. */
     val effort: String = "auto",
-    /** Codex reasoning effort; `'default'` = omit. */
+    /** Codex, DCL or OpenCode reasoning effort; `'default'` = omit. */
     val modelReasoningEffort: String = "default",
     /** Native permission mode for grok + codex-family flavors. */
     val permissionMode: String = "default",
@@ -53,7 +53,7 @@ object NewSessionLogic {
      * (`web/src/lib/codexFamilyPermissionAgents.ts`). Gemini is listed for
      * completeness though it is not creatable.
      */
-    val CODEX_FAMILY_PERMISSION_AGENTS = setOf("codex", "gemini", "kimi", "copilot", "opencode")
+    val CODEX_FAMILY_PERMISSION_AGENTS = setOf("codex", "dcl", "gemini", "kimi", "copilot", "opencode")
 
     fun usesCodexFamilyPermissionModes(flavor: String?): Boolean =
         flavor in CODEX_FAMILY_PERMISSION_AGENTS
@@ -148,7 +148,7 @@ object NewSessionLogic {
      *   copilot/kimi/pi/agy catalog ids (only when not `'auto'`); cursor always
      *   sends — `'auto'` or the exact wire id;
      * - `effort` for claude/grok/pi when not `'auto'`; `modelReasoningEffort`
-     *   for codex/opencode when not `'default'`;
+     *   for codex/dcl/opencode when not `'default'`;
      * - `yolo` only for flavors still on the YOLO toggle (not
      *   `usesNativePermissionSelect`) — **including `false`**;
      * - `permissionMode` for every `usesNativePermissionSelect` flavor —
@@ -169,7 +169,7 @@ object NewSessionLogic {
         val resolvedModel = when (agent) {
             // Cursor pins Auto explicitly instead of omitting `--model`.
             "cursor" -> form.model.trim().ifEmpty { "auto" }
-            "claude", "codex", "opencode", "agy", "grok", "copilot", "kimi", "pi" ->
+            "claude", "codex", "dcl", "opencode", "agy", "grok", "copilot", "kimi", "pi" ->
                 form.model.trim().takeIf { it.isNotEmpty() && it != "auto" }
             else -> null
         }
@@ -182,7 +182,7 @@ object NewSessionLogic {
             } else {
                 null
             },
-            modelReasoningEffort = if ((agent == "codex" || agent == "opencode") && form.modelReasoningEffort != "default") {
+            modelReasoningEffort = if ((agent == "codex" || agent == "dcl" || agent == "opencode") && form.modelReasoningEffort != "default") {
                 form.modelReasoningEffort
             } else {
                 null
@@ -308,10 +308,10 @@ object NewSessionLogic {
     // ------------------------------------------------------ codex catalog --
 
     /** Active catalog entry for [model] (`'auto'` → the default row). */
-    fun resolveCodexModel(models: List<CodexModelSummary>, model: String): CodexModelSummary? {
+    fun resolveCodexModel(models: List<CodexModelSummary>, model: String, agent: String = "codex"): CodexModelSummary? {
         val normalized = model.trim()
         if (normalized.isEmpty() || normalized == "auto") {
-            return models.firstOrNull { it.isDefault } ?: models.firstOrNull()
+            return models.firstOrNull { it.isDefault } ?: models.firstOrNull().takeUnless { agent == "dcl" }
         }
         return models.firstOrNull { it.id == normalized }
     }
@@ -337,8 +337,8 @@ object NewSessionLogic {
      * (trim/lowercase/dedupe — `getCodexModelReasoningEfforts`); null when the
      * catalog does not advertise any (fall back to the static list).
      */
-    fun codexReasoningEfforts(models: List<CodexModelSummary>, model: String): List<String>? {
-        val efforts = resolveCodexModel(models, model)?.supportedReasoningEfforts ?: return null
+    fun codexReasoningEfforts(models: List<CodexModelSummary>, model: String, agent: String = "codex"): List<String>? {
+        val efforts = resolveCodexModel(models, model, agent)?.supportedReasoningEfforts ?: return null
         val normalized = efforts.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
         return normalized.ifEmpty { null }
     }

@@ -65,6 +65,18 @@ describe('mergePeerSpawnDefaults', () => {
 })
 
 describe('resolvePeerSpawnConfig', () => {
+    it('requires an explicit DCL choice for YOLO', () => {
+        const agent = 'dcl'
+        expect(mergePeerSpawnDefaults({ agent }).permissionMode).toBe('default')
+        expect(resolvePeerSpawnConfig({ agent }).permissionMode).toBe('default')
+        for (const permissionMode of ['safe-yolo', 'yolo', 'autoReview', 'bypassPermissions'] as const) {
+            expect(resolvePeerSpawnConfig({ agent }, { agent: 'codex', permissionMode }).permissionMode).toBe('default')
+        }
+        expect(resolvePeerSpawnConfig({ agent }, { agent: 'codex', permissionMode: 'read-only' }).permissionMode).toBe('read-only')
+        expect(resolvePeerSpawnConfig({ agent }, { agent, permissionMode: 'yolo' }).permissionMode).toBe('yolo')
+        expect(resolvePeerSpawnConfig({ agent, permissionMode: 'yolo' }).permissionMode).toBe('yolo')
+    })
+
     it('prefers explicit args over hub settings over stock', () => {
         expect(resolvePeerSpawnConfig(
             { agent: 'codex', permissionMode: 'read-only', model: 'gpt-5' },

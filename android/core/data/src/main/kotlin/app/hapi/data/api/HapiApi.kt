@@ -809,6 +809,9 @@ class HapiApi internal constructor(
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse =
         request("GET", url("api", "sessions", sessionId, "codex-models").build())
 
+    override suspend fun getSessionDclModels(sessionId: String): CodexModelsResponse =
+        request("GET", url("api", "sessions", sessionId, "dcl-models").build())
+
     /**
      * `GET /api/sessions/:id/opencode-reasoning-effort-options` — dynamic
      * efforts of the active opencode model (empty list ⇒ hide the section).
@@ -904,6 +907,9 @@ class HapiApi internal constructor(
      */
     suspend fun getMachineCodexModels(machineId: String): CodexModelsResponse =
         request("GET", url("api", "machines", machineId, "codex-models").build())
+
+    suspend fun getMachineDclModels(machineId: String): CodexModelsResponse =
+        request("GET", url("api", "machines", machineId, "dcl-models").build())
 
     // -------------------------------------------- flavor model catalogs --
     // Pre-spawn per-flavor model catalogs (web ref: `web/src/api/client.ts`,

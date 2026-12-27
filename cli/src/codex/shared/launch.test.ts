@@ -1,10 +1,37 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkSharedCapabilities, sharedLaunchConfig, takeReservedSessionId } from './launch';
+import { checkSharedCapabilities, dclThreadParams, sharedLaunchConfig, takeReservedSessionId } from './launch';
 import { parseCodexCliOverrides } from '../utils/codexCliOverrides';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
 
 describe('shared launch configuration', () => {
+    it('restores a cold DCL thread without losing restrictions or applying stale native modes', () => {
+        const catalog = {
+            models: [{ id: 'm', displayName: 'Model', isDefault: false, supportedReasoningEfforts: ['none'] }],
+            permissionModes: [{ id: 'ask' as const, displayName: 'Ask', description: '', isDefault: true }]
+        };
+        const saved = { model: 'm', permissionMode: 'read-only' };
+        expect(dclThreadParams(catalog, { threadId: 't', effort: 'off' }, saved))
+            .toEqual({ threadId: 't', effort: 'none', sandbox: 'read-only', approvalPolicy: 'never' });
+        expect(dclThreadParams(catalog, { permissionMode: 'ask' }, saved)).toEqual({ permissionMode: 'ask' });
+        expect(dclThreadParams(catalog, {}, { permissionMode: 'ask' })).toEqual({ permissionMode: 'ask' });
+        expect(() => dclThreadParams(catalog, { effort: 'high' }, saved)).toThrow('effort');
+        expect(() => dclThreadParams(catalog, {}, { permissionMode: 'bypass' })).toThrow('permission');
+    });
+
+    it('passes DCL settings through the protocol without Codex flags or model catalogs', () => {
+        expect(sharedLaunchConfig({ flavor: 'dcl', model: 'local', modelReasoningEffort: 'minimal' }, '.')).toEqual({
+            cwd: resolve('.'), serverArgs: [], tuiArgs: [],
+            threadParams: { model: 'local', effort: 'minimal' }
+        });
+        expect(sharedLaunchConfig({ flavor: 'dcl', permissionMode: 'read-only' }, '.').threadParams)
+            .toEqual({ approvalPolicy: 'never', sandbox: 'read-only' });
+        expect(() => sharedLaunchConfig({ flavor: 'dcl', codexArgs: ['--yolo'] }, '.')).toThrow();
+        expect(() => sharedLaunchConfig({ flavor: 'dcl', permissionMode: 'autoReview' }, '.')).toThrow();
+        expect(sharedLaunchConfig({ flavor: 'dcl', permissionMode: 'plan' }, '.').threadParams).toEqual({ permissionMode: 'plan' });
+        expect(sharedLaunchConfig({ flavor: 'dcl', permissionMode: 'default' }, '.').threadParams).toEqual({});
+        expect(() => sharedLaunchConfig({ permissionMode: 'plan' }, '.')).toThrow('Codex permission mode');
+    });
     it.each(['default', 'read-only', 'yolo'] as const)('keeps explicit %s authoritative over native permission flags', permissionMode => {
         for (const flags of [
             ['--yolo'], ['--dangerously-bypass-approvals-and-sandbox'], ['--full-auto'],

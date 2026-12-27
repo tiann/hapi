@@ -11,6 +11,7 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
     case agy
     case claude
     case codex
+    case dcl
     case dsh
     case copilot
     case cursor
@@ -23,7 +24,7 @@ public enum AgentFlavor: Equatable, Hashable, Sendable {
 
     /// Order matches `AGENT_FLAVORS`.
     public static let knownFlavors: [AgentFlavor] = [
-        .agy, .claude, .codex, .dsh, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi,
+        .agy, .claude, .codex, .dcl, .dsh, .copilot, .cursor, .gemini, .grok, .kimi, .opencode, .pi,
     ]
 
     /// Flavors offered when creating a new session (`CREATABLE_AGENT_FLAVORS`).
@@ -43,6 +44,7 @@ extension AgentFlavor: RawRepresentable {
         case "agy": self = .agy
         case "claude": self = .claude
         case "codex": self = .codex
+        case "dcl": self = .dcl
         case "dsh": self = .dsh
         case "copilot": self = .copilot
         case "cursor": self = .cursor
@@ -60,6 +62,7 @@ extension AgentFlavor: RawRepresentable {
         case .agy: return "agy"
         case .claude: return "claude"
         case .codex: return "codex"
+        case .dcl: return "dcl"
         case .dsh: return "dsh"
         case .copilot: return "copilot"
         case .cursor: return "cursor"
@@ -94,6 +97,7 @@ extension AgentFlavor {
         case .agy: return "Antigravity"
         case .claude: return "Claude"
         case .codex: return "Codex"
+        case .dcl: return "DeepSeek Code"
         case .dsh: return "DeepSeek Harness"
         case .copilot: return "Copilot"
         case .cursor: return "Cursor"
@@ -127,7 +131,7 @@ extension AgentFlavor {
     /// protocol variants.
     public var isCodexFamily: Bool {
         switch self {
-        case .codex, .gemini, .grok, .kimi, .copilot, .opencode: return true
+        case .codex, .dcl, .gemini, .grok, .kimi, .copilot, .opencode: return true
         default: return false
         }
     }

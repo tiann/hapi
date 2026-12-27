@@ -10,14 +10,16 @@ import { getErrorMessage, rpcError } from '../rpcResponses';
 
 export function registerCodexModelHandlers(rpcHandlerManager: RpcHandlerManager): void {
     rpcHandlerManager.registerHandler<ListCodexModelsRequest, ListCodexModelsResponse>(RPC_METHODS.ListCodexModels, async (data) => {
-        logger.debug('List Codex models request');
+        const flavor = data?.flavor === 'dcl' ? 'dcl' : 'codex';
+        const label = flavor === 'dcl' ? 'DeepSeek Code' : 'Codex';
+        logger.debug(`List ${label} models request`);
 
         try {
-            const models = await listCodexModels(data?.includeHidden === true);
-            return { success: true, models };
+            const catalog = await listCodexModels(data?.includeHidden === true, flavor);
+            return { success: true, ...catalog };
         } catch (error) {
-            logger.debug('Failed to list Codex models:', error);
-            return rpcError(getErrorMessage(error, 'Failed to list Codex models'));
+            logger.debug(`Failed to list ${label} models:`, error);
+            return rpcError(getErrorMessage(error, `Failed to list ${label} models`));
         }
     });
 }

@@ -25,7 +25,8 @@ export class SharedCodexPermissions {
         const message = status
             ? { type: 'tool-call-result', callId: request.toolCallId, output: { status }, is_error: false, id }
             : { type: 'tool-call', name: 'request_user_input', callId: request.toolCallId, input: request.input, id };
-        const rootThreadId = this.session.getMetadata()?.codexSessionId;
+        const metadata = this.session.getMetadata();
+        const rootThreadId = metadata?.flavor === 'dcl' ? metadata.dclSessionId : metadata?.codexSessionId;
         this.session.sendAgentMessage(rootThreadId && rootThreadId !== request.threadId ? {
             type: 'agent-run-trace', agentId: request.threadId, cardId: `codex-agent:${request.threadId}`, message, id,
             scope: { role: 'child', threadId: request.threadId, parentThreadId: rootThreadId }, scope_role: 'child'

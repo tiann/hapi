@@ -135,6 +135,53 @@
                 "tone": "danger"
             }
         ],
+        "dcl": [
+            {
+                "label": "Default",
+                "mode": "default",
+                "tone": "neutral"
+            },
+            {
+                "label": "Read Only",
+                "mode": "read-only",
+                "tone": "warning"
+            },
+            {
+                "label": "Yolo",
+                "mode": "yolo",
+                "tone": "danger"
+            },
+            {
+                "label": "Ask Mode",
+                "mode": "ask",
+                "tone": "info"
+            },
+            {
+                "label": "Accept Edits",
+                "mode": "accept-edits",
+                "tone": "warning"
+            },
+            {
+                "label": "Plan Mode",
+                "mode": "plan",
+                "tone": "info"
+            },
+            {
+                "label": "Auto",
+                "mode": "auto",
+                "tone": "warning"
+            },
+            {
+                "label": "Don't Ask",
+                "mode": "dont-ask",
+                "tone": "info"
+            },
+            {
+                "label": "Bypass",
+                "mode": "bypass",
+                "tone": "danger"
+            }
+        ],
         "dsh": [],
         "gemini": [
             {

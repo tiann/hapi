@@ -30,11 +30,16 @@ public enum PermissionMode: String, Codable, CaseIterable, Sendable {
     case yolo
     case requestReview = "request-review"
     case alwaysProceed = "always-proceed"
+    case dclAcceptEdits = "accept-edits"
+    case dontAsk = "dont-ask"
+    case bypass
 
     public var label: String {
         switch self {
         case .default: return "Default"
-        case .acceptEdits: return "Accept Edits"
+        case .acceptEdits, .dclAcceptEdits: return "Accept Edits"
+        case .dontAsk: return "Don't Ask"
+        case .bypass: return "Bypass"
         case .auto: return "Auto"
         case .bypassPermissions: return "Yolo"
         case .plan: return "Plan Mode"
@@ -52,7 +57,9 @@ public enum PermissionMode: String, Codable, CaseIterable, Sendable {
     public var tone: PermissionModeTone {
         switch self {
         case .default: return .neutral
-        case .acceptEdits: return .warning
+        case .acceptEdits, .dclAcceptEdits: return .warning
+        case .dontAsk: return .info
+        case .bypass: return .danger
         case .auto: return .warning
         case .bypassPermissions: return .danger
         case .plan: return .info
@@ -91,6 +98,8 @@ extension AgentFlavor {
         switch self {
         case .codex:
             return [.default, .readOnly, .autoReview, .yolo]
+        case .dcl:
+            return [.default, .readOnly, .yolo, .ask, .dclAcceptEdits, .plan, .auto, .dontAsk, .bypass]
         case .gemini, .kimi, .copilot:
             return [.default, .readOnly, .safeYolo, .yolo]
         case .grok:

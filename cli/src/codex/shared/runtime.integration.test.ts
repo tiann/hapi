@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import type { AgentState, Metadata } from '@/api/types';
 import type { ApiSessionClient } from '@/api/apiSession';
@@ -40,9 +41,9 @@ class MockSession extends EventEmitter {
 }
 vi.mock('@/configuration', () => ({ configuration: { get happyHomeDir() { return state.home; }, apiUrl: 'http://mock-hub', cliApiToken: 'test' } }));
 vi.mock('@/ui/logger', () => ({ logger: { debug: (...args: unknown[]) => { if (process.env.HAPI_DEBUG_SHARED_TEST) console.log(...args); }, warn: vi.fn(), info: vi.fn(), debugLargeJson: vi.fn() } }));
-vi.mock('@/agent/sessionFactory', () => ({ bootstrapSession: async (options: { workingDirectory: string; metadataOverrides: Partial<Metadata> }) => {
+vi.mock('@/agent/sessionFactory', () => ({ bootstrapSession: async (options: { workingDirectory: string; flavor: Metadata['flavor']; metadataOverrides: Partial<Metadata> }) => {
     await state.beforeBootstrap?.();
-    const session = new MockSession(options.workingDirectory); session.metadata = { ...session.metadata, ...options.metadataOverrides };
+    const session = new MockSession(options.workingDirectory); session.metadata = { ...session.metadata, flavor: options.flavor, ...options.metadataOverrides };
     state.sessions.set(session.sessionId, session);
     // session.getMetadata() is the hub's view; a hub without the field strips
     // hostStartMarker, so only the local bootstrap metadata still carries it.
@@ -51,6 +52,83 @@ vi.mock('@/agent/sessionFactory', () => ({ bootstrapSession: async (options: { w
 }, bootstrapExistingSession: vi.fn() }));
 vi.mock('@/runner/controlClient', () => ({ notifyRunnerSessionStarted: vi.fn(async () => ({})) }));
 vi.mock('../utils/buildHapiMcpBridge', () => ({ buildHapiMcpBridge: async () => ({ server: { url: 'http://unused', stop() {} }, mcpServers: {} }) }));
+
+it.skipIf(process.env.HAPI_RUN_SHARED_DCL_TESTS !== '1')('keeps DCL live identities through a cold runtime resume', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'hapi-dcl-'));
+    const data = join(home, 'data'); const cwd = join(home, 'work');
+    const http = createServer((req, res) => {
+        req.resume();
+        if (req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return; }
+        const chunk = { id: randomUUID(), object: 'chat.completion.chunk', model: 'fixture', created: 1 };
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        for (const [delta, finish_reason] of [[{ role: 'assistant', content: 'DCL reply' }, null], [{}, 'stop']]) {
+            res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+        }
+        res.end('data: [DONE]\n\n');
+    });
+    try {
+        await mkdir(join(data, 'config'), { recursive: true }); await mkdir(cwd);
+        await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+        const port = (http.address() as { port: number }).port;
+        await writeFile(join(data, 'config/config.json'), JSON.stringify({ providers: [{
+            id: 'mock', name: 'Mock', provider_type: 'openai', api_key: 'fixture-only', enabled: true, is_default: true,
+            settings: {}, supports_web_search: false, base_url: `http://127.0.0.1:${port}/v1`,
+            models: [{ id: 'fixture', name: 'Fixture', enabled: true, reasoning: true, thinking_level_map: { high: 'high' },
+                supports_text: true, supports_streaming: true, supports_tools: true }]
+        }] }));
+        vi.stubEnv('HOME', home); vi.stubEnv('DEEPSEEK_CODE_DATA_DIR', data);
+        const { runSharedRuntime } = await import('./runtime');
+        const items: Record<string, unknown>[] = [];
+        let turnId: unknown; let resumeSessionId: string | undefined;
+        for (const phase of ['start', 'resume']) {
+            // Use a fresh hub registry on the second start, keeping only DCL's store.
+            state.home = join(home, phase);
+            let ready!: (value: import('./runtime').RuntimeReady) => void;
+            const readiness = new Promise<import('./runtime').RuntimeReady>(resolve => { ready = resolve; });
+            const abort = new AbortController();
+            const running = runSharedRuntime({ flavor: 'dcl', workingDirectory: cwd, resumeSessionId }, ready, abort.signal);
+            let client: CodexAppServerClient | undefined;
+            try {
+                const { runtime, sessionId } = await Promise.race([readiness, running.then(() => { throw new Error('Early stop'); })]);
+                const web = state.sessions.get(sessionId)!;
+                const threadId = runtime.sessions[sessionId].threadId;
+                expect(web.metadata.flavor).toBe('dcl'); expect(web.metadata.dclSessionId).toBe(threadId);
+                expect(web.metadata.codexSessionId).toBeUndefined();
+                client = new CodexAppServerClient({ endpoint: runtime.endpoint, token: runtime.token });
+                client.setNotificationHandler((method, params) => {
+                    const value = record(params);
+                    if (method === 'item/completed') items.push(record(value.item));
+                    if (method === 'turn/completed') turnId = record(value.turn).id;
+                });
+                await initializeSharedClient(client);
+                await client.request('thread/resume', { threadId });
+                if (!resumeSessionId) {
+                    const configure = web.rpc.get(RPC_METHODS.SetSessionConfig)!;
+                    await configure({ permissionMode: 'read-only', modelReasoningEffort: 'high' });
+                    await configure({ permissionMode: 'plan' });
+                    await configure({ modelReasoningEffort: null });
+                    expect(await client.request('thread/resume', { threadId })).toMatchObject({
+                        permissionMode: 'plan', reasoningEffort: null, sandbox: { type: 'workspaceWrite' }
+                    });
+                    web.user?.({ content: { text: 'Hello' } }, 'phone-1');
+                    await vi.waitFor(() => expect(turnId).toBeTruthy(), { timeout: 15_000 });
+                    await vi.waitFor(() => expect(web.consumed).toContain('phone-1'));
+                    expect(items.map(i => i.type)).toEqual(['userMessage', 'agentMessage']);
+                    expect(items[0].clientId).toBeTruthy(); expect(items[1].text).toBe('DCL reply');
+                    resumeSessionId = threadId;
+                }
+                expect(threadId).toBe(resumeSessionId);
+                const history = record(record(await client.request('thread/read', { threadId, includeTurns: true })).thread);
+                expect(history.turns).toMatchObject([{ id: turnId, status: 'completed', items: items.map(i => ({
+                    id: i.id, type: i.type, ...(i.clientId ? { clientId: i.clientId } : {})
+                })) }]);
+            } finally { await client?.disconnect(); abort.abort(); await running; }
+        }
+    } finally {
+        http.closeAllConnections(); http.close(); vi.unstubAllEnvs(); state.sessions.clear();
+        await rm(home, { recursive: true, force: true, maxRetries: 3 });
+    }
+}, 60_000);
 
 // Explicit opt-in: installed official binary, entirely isolated CODEX_HOME, mock Responses API only.
 describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Codex shared runtime', () => {

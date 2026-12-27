@@ -40,6 +40,8 @@ import app.hapi.protocol.wire.CancelMessageResponse
 import app.hapi.protocol.wire.MessageContextResponse
 import app.hapi.protocol.chat.NormalizedMessage
 import app.hapi.protocol.chat.normalizeDecryptedMessage
+import app.hapi.protocol.wire.CodexModelSummary
+import app.hapi.protocol.wire.DclPermissionMode
 import app.hapi.protocol.wire.CodexModelsResponse
 import app.hapi.protocol.wire.CursorModelSummary
 import app.hapi.protocol.wire.CursorModelsResponse
@@ -218,6 +220,7 @@ private class RecordingChatApi : ChatSessionApi {
     var configFailure: Exception? = null
 
     var codexModelsResult: CodexModelsResponse = CodexModelsResponse(success = false, error = "not scripted")
+    var dclModelsResult: CodexModelsResponse = CodexModelsResponse(success = false, error = "not scripted")
 
     override suspend fun getMessages(sessionId: String, query: MessagesQuery): MessagesResponse =
         MessagesResponse(
@@ -360,6 +363,7 @@ private class RecordingChatApi : ChatSessionApi {
     }
 
     override suspend fun getSessionCodexModels(sessionId: String): CodexModelsResponse = codexModelsResult
+    override suspend fun getSessionDclModels(sessionId: String): CodexModelsResponse = dclModelsResult
 
     var opencodeEffortsResult: OpencodeReasoningEffortResponse =
         OpencodeReasoningEffortResponse(success = false, error = "not scripted")
@@ -1926,6 +1930,85 @@ class ChatViewModelInteractionTest {
         val config = harness.viewModel.config.first { it.modelOptions?.isNotEmpty() == true }
         assertEquals("gpt-5.3-codex", config.modelOptions?.single()?.value)
         assertEquals(listOf(null, "low", "medium", "high"), config.effortOptions?.map { it.value })
+    }
+
+    @Test
+    fun `dcl switches only advertised models, native modes and model-specific reasoning efforts`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "dcl", permissionMode = null).copy(modelReasoningEffort = "stale"))
+        harness.api.dclModelsResult = CodexModelsResponse(
+            success = true,
+            models = listOf(
+                CodexModelSummary("plain", "Plain", false, supportedReasoningEfforts = emptyList()),
+                CodexModelSummary(
+                    "pro", "Pro", true,
+                    supportedReasoningEfforts = listOf("minimal", "high", "max", "high", "default", ""),
+                    serviceTiers = listOf("fast"),
+                ),
+            ),
+            permissionModes = listOf(
+                DclPermissionMode("plan", "Plan first", "", false),
+                DclPermissionMode("ask", "Ask first", "", true),
+                DclPermissionMode("read-only", "Legacy", "", false),
+                DclPermissionMode("unknown", "Unknown", "", false),
+            ),
+        )
+        val vm = harness.viewModel
+        vm.start()
+        harness.sessionStore.calls.first { "loadDetail:$IX_SESSION" in it }
+        vm.loadModelOptions()
+        val config = vm.config.first { !it.modelOptions.isNullOrEmpty() }
+        assertEquals(listOf("plain", "pro"), config.modelOptions?.map { it.value })
+        assertEquals(listOf(PermissionMode.Plan, PermissionMode.Ask), config.permissionModes)
+        assertEquals("ask", config.permissionMode)
+        assertEquals("Plan first", config.permissionLabels["plan"])
+        assertEquals(listOf(null, "minimal", "high", "max"), config.effortOptions?.map { it.value })
+        assertFalse(config.fastModeAvailable)
+        vm.setPermissionMode(PermissionMode.Yolo)
+        vm.setModel("unavailable")
+        vm.setEffort("low")
+        testScheduler.advanceUntilIdle()
+        assertTrue(harness.api.configCalls.value.isEmpty())
+
+        vm.setPermissionMode(PermissionMode.Plan)
+        harness.api.configCalls.first { "mode:plan" in it }
+        vm.setEffort("minimal")
+        harness.api.configCalls.first { "modelReasoningEffort:minimal" in it }
+        assertEquals("minimal", harness.sessionStore.currentDetail(IX_SESSION)?.modelReasoningEffort)
+        vm.setEffort(null)
+        harness.api.configCalls.first { "modelReasoningEffort:null" in it }
+        assertNull(harness.sessionStore.currentDetail(IX_SESSION)?.modelReasoningEffort)
+        vm.setModel("plain")
+        val switched = vm.config.first { it.model == "plain" }
+        assertNull(switched.effortOptions)
+        vm.setEffort("max")
+        testScheduler.advanceUntilIdle()
+        // The model POST alone owns reconciliation of incompatible efforts.
+        assertEquals(listOf("mode:plan", "modelReasoningEffort:minimal", "modelReasoningEffort:null", "model:plain"), harness.api.configCalls.value)
+    }
+
+    @Test
+    fun `dcl missing catalog preserves native permissions and retries without static effort fallback`() = runTest {
+        val harness = InteractionHarness(this, detail(flavor = "dcl", model = "unknown", permissionMode = "read-only"))
+        harness.api.dclModelsResult = CodexModelsResponse(success = true)
+        val vm = harness.viewModel
+        vm.start()
+        vm.loadModelOptions()
+        val fallback = vm.config.first { it.flavor == "dcl" && it.permissionModes.isNotEmpty() }
+        assertEquals(listOf(PermissionMode.Default, PermissionMode.ReadOnly, PermissionMode.Yolo), fallback.permissionModes)
+        assertEquals("read-only", fallback.permissionMode)
+        assertNull(fallback.modelOptions)
+        assertNull(fallback.effortOptions)
+
+        harness.api.dclModelsResult = CodexModelsResponse(
+            success = true,
+            models = listOf(CodexModelSummary("pro", "Pro", true, supportedReasoningEfforts = listOf("max"))),
+            permissionModes = emptyList(),
+        )
+        vm.loadModelOptions()
+        val loaded = vm.config.first { !it.modelOptions.isNullOrEmpty() }
+        assertTrue(loaded.permissionModes.isEmpty())
+        assertNull(loaded.effortOptions)
+        assertTrue(harness.api.configCalls.value.isEmpty())
     }
 
     @Test

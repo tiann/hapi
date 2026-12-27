@@ -118,6 +118,7 @@ object SummaryPatching {
             val flavorSessionId = when (flavor) {
                 "claude" -> metadata.claudeSessionId
                 "codex" -> metadata.codexSessionId
+                "dcl" -> metadata.dclSessionId
                 "gemini" -> metadata.geminiSessionId
                 "opencode" -> metadata.opencodeSessionId
                 "grok" -> metadata.grokSessionId

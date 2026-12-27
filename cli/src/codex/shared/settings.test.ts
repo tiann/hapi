@@ -1,5 +1,43 @@
 import { describe, expect, it } from 'vitest';
-import { inheritedSandbox, settingsMatch } from './settings';
+import { dclEffectiveEffort, dclPermissionMode, inheritedSandbox, resolveDclEffort, settingsMatch } from './settings';
+
+describe('DeepSeek Code settings', () => {
+    const catalog = { models: [
+        { id: 'a', displayName: 'A', isDefault: true, supportedReasoningEfforts: ['none', 'minimal', 'high'] },
+        { id: 'b', displayName: 'B', isDefault: false, supportedReasoningEfforts: ['high'] },
+        { id: 'c', displayName: 'C', isDefault: false }
+    ] };
+    it('uses the selected provider model or the reported default and preserves omitted values', () => {
+        expect(resolveDclEffort(catalog, {})).toBeUndefined();
+        expect(resolveDclEffort(catalog, { modelReasoningEffort: 'minimal' })).toBe('minimal');
+        expect(resolveDclEffort(catalog, { modelReasoningEffort: 'off' })).toBe('none');
+        expect(() => resolveDclEffort(catalog, { model: 'stale' })).toThrow('not available');
+        expect(() => resolveDclEffort(catalog, { model: 'b', modelReasoningEffort: 'minimal' })).toThrow('effort');
+        expect(() => resolveDclEffort(catalog, { modelReasoningEffort: 'high' }, { model: 'c' })).toThrow('effort');
+    });
+    it('clears only incompatible overrides on model switch', () => {
+        const current = { model: 'a', modelReasoningEffort: 'high' };
+        expect(resolveDclEffort(catalog, { model: 'b' }, current)).toBeUndefined();
+        expect(resolveDclEffort(catalog, { model: 'c' }, current)).toBeNull();
+        expect(resolveDclEffort(catalog, { modelReasoningEffort: null }, current)).toBeNull();
+    });
+    it('requires live native permission support while keeping old sandbox modes distinct', () => {
+        const restricted = { ...catalog, permissionModes: [{ id: 'plan' as const, isDefault: true, displayName: 'Plan', description: '' }] };
+        expect(resolveDclEffort(catalog, { permissionMode: 'read-only' })).toBeUndefined();
+        expect(resolveDclEffort(restricted, { permissionMode: 'plan' })).toBeUndefined();
+        expect(() => resolveDclEffort(restricted, { permissionMode: 'auto' })).toThrow('permission');
+        expect(() => resolveDclEffort(catalog, { permissionMode: 'bypass' })).toThrow('permission');
+        expect(dclPermissionMode('dont-ask', 'readOnly')).toBe('read-only');
+        expect(dclPermissionMode('bypass', 'workspaceWrite')).toBe('bypass');
+        expect(dclPermissionMode('bypass', 'dangerFullAccess')).toBe('yolo');
+    });
+    it('reports resolved defaults, not unsupported global preferences or the default sentinel', () => {
+        expect(resolveDclEffort(catalog, { modelReasoningEffort: 'default' })).toBeNull();
+        expect(dclEffectiveEffort({ ...catalog.models[1], defaultReasoningEffort: 'high' }, 'medium')).toBe('high');
+        expect(dclEffectiveEffort({ ...catalog.models[2], defaultReasoningEffort: 'default' }, 'medium')).toBeNull();
+        expect(dclEffectiveEffort({ ...catalog.models[0], defaultReasoningEffort: 'high' }, 'minimal')).toBe('minimal');
+    });
+});
 
 describe('native shared settings', () => {
     it('does not acknowledge another client changing an unrelated field', () => {

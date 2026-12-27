@@ -23,6 +23,7 @@ import app.hapi.protocol.wire.PiSelectedModelRef
  * - codex: reasoning effort (dynamic when the model advertises efforts,
  *   presets otherwise) + fast mode (service tier) when the active model
  *   advertises a fast tier;
+ * - dcl: only the active model's advertised reasoning efforts;
  * - opencode: reasoning effort only while the dynamic RPC list is non-empty;
  * - grok: effort only while the dynamic RPC list is non-empty;
  * - pi: thinking levels only while the selected model is resolved and
@@ -123,6 +124,13 @@ object SessionConfigSections {
         val efforts = resolved?.supportedReasoningEfforts ?: return null
         val normalized = efforts.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
         return normalized.ifEmpty { null }
+    }
+
+    /** DCL never injects a stale selection or falls back to Codex presets. */
+    fun dclReasoningEffortOptions(models: List<CodexModelSummary>, model: String?): List<CatalogOption>? {
+        val efforts = codexModelReasoningEfforts(models, model)?.filterNot { it == "default" }
+        if (efforts.isNullOrEmpty()) return null
+        return listOf(CatalogOption(null, "Default")) + efforts.map { CatalogOption(it, effortLabel(it)) }
     }
 
     /**
