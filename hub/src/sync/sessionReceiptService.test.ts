@@ -1460,11 +1460,12 @@ describe('computeSessionReceiptOutcome: the reply as written', () => {
     })
 
     it.each([
-        // What a hub from before replies were quoted as written recorded: no formatting, and not when it settled.
+        // What a hub from before replies were quoted as written recorded: no formatting.
         [report, { text: 'Result fixed parse added a test parse(1)' }, 1],
         ['`# Done`', { text: '# Done' }, 1],
         ['*Done*', { text: '**Done**', settledAt: 1 }, 1],
-        ['`# Done`', { text: '# Done', settledAt: 1 }, 2]
+        ['`# Done`', { text: '# Done', settledAt: 1 }, 1],
+        ['**Done**, and pushed', { text: '**Done**', settledAt: 1 }, 2]
     ])('follows up on %j after recording %j only if more than the formatting changed', async (written, recorded, messages) => {
         const h = makeHarness()
         session(h, 'home')

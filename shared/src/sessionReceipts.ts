@@ -84,9 +84,11 @@ export type SessionReceiptOutcome =
     | { type: 'canceled' }
     | { type: 'died'; reason: string }
 
+const TRUNCATED_NOTE = '\n… (truncated)'
+
 function quoteReply(text: string): string {
     return fenceQuotedText(text.length > SESSION_RECEIPT_MAX_QUOTE_LENGTH
-        ? `${text.slice(0, SESSION_RECEIPT_MAX_QUOTE_LENGTH)}\n… (truncated)`
+        ? `${text.slice(0, SESSION_RECEIPT_MAX_QUOTE_LENGTH)}${TRUNCATED_NOTE}`
         : text)
 }
 
@@ -147,8 +149,8 @@ export type ParsedSessionReceipt = {
     childName: string
     /** How many of the parent's messages this answers. */
     covers: number
-    /** Quoted replies, oldest first. */
-    replies: string[]
+    /** Quoted replies, oldest first. `truncated`: the rest was too long to quote. */
+    replies: Array<{ text: string; truncated: boolean }>
     /** Messages that got no reply, by what became of them. */
     unanswered: Array<Exclude<SessionReceiptOutcome, { type: 'replied' }>>
 }
@@ -165,19 +167,23 @@ export function parseSessionReceiptMessage(text: string): ParsedSessionReceipt |
     const headEnd = text.indexOf('\n\n', opening[0].length)
     const head = headEnd === -1 ? text : text.slice(0, headEnd)
 
-    const replies: string[] = []
+    const replies: ParsedSessionReceipt['replies'] = []
     if (headEnd !== -1) {
         const quoted = text.slice(headEnd + 2)
         const fence = /(>{5,})\n([^]*?)\n\1(?:\n\n|$)/y
         while (fence.lastIndex < quoted.length) {
             const match = fence.exec(quoted)
             if (!match) return null
-            replies.push(match[2]!)
+            const quote = match[2]!
+            const truncated = quote.endsWith(TRUNCATED_NOTE)
+            replies.push({ text: truncated ? quote.slice(0, -TRUNCATED_NOTE.length) : quote, truncated })
         }
     }
 
     // The name may say anything, these sentences included.
     const prose = head.replaceAll(link, '')
+    // A second link means an old name held one that reads like the header: no telling which is the worker.
+    if (prose.includes('](/sessions/')) return null
     const unanswered: ParsedSessionReceipt['unanswered'] = []
     for (const match of prose.matchAll(/got no reply\.|stopped without replying\.|was canceled before it ran\.|ended before finishing(?: one of them)? \((.*?)\)\./g)) {
         if (match[1] !== undefined) unanswered.push({ type: 'died', reason: match[1] })

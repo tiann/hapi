@@ -954,6 +954,7 @@ export default {
   'chat.receipt.noReply': '返信のなかったメッセージがあります。',
   'chat.receipt.canceled': '実行前にキャンセルされたメッセージがあります。',
   'chat.receipt.died': '完了前にセッションが終了しました（{reason}）。',
+  'chat.receipt.truncated': '返信が長いため、残りは省略されています。',
   'composer.attach': 'ファイルを添付',
   'composer.attachmentPicker.title': '添付ファイルを追加',
   'composer.attachmentPicker.description': '添付ファイルの取得元を選択してください。',

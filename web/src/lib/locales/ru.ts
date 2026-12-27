@@ -872,6 +872,7 @@ export default {
   'chat.receipt.noReply': 'Одно сообщение осталось без ответа.',
   'chat.receipt.canceled': 'Одно сообщение отменено до запуска.',
   'chat.receipt.died': 'Сессия завершилась раньше времени ({reason}).',
+  'chat.receipt.truncated': 'Ответ слишком длинный, остальное не приведено.',
   'composer.attach': 'Прикрепить файл',
   'composer.expand': 'Развернуть редактор сообщений',
   'composer.collapse': 'Свернуть редактор сообщений',

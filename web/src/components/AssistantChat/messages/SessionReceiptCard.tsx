@@ -21,7 +21,8 @@ export function SessionReceiptCard({ receipt }: { receipt: ParsedSessionReceipt 
     const [expanded, setExpanded] = useState(false)
     const latest = receipt.replies.at(-1)
     const earlier = receipt.replies.slice(0, -1)
-    const collapsible = latest !== undefined && isLongReply(latest)
+    const collapsible = latest !== undefined && isLongReply(latest.text)
+    const truncatedNote = <p className="mt-1 text-xs text-[var(--app-hint)]">{t('chat.receipt.truncated')}</p>
 
     return (
         <section
@@ -49,7 +50,8 @@ export function SessionReceiptCard({ receipt }: { receipt: ParsedSessionReceipt 
                         <summary className="cursor-pointer">{t('chat.receipt.earlier', { n: earlier.length })}</summary>
                         {earlier.map((reply, index) => (
                             <div key={index} className="mt-1.5 min-w-0 border-l-2 border-[var(--app-border)] pl-2 text-sm">
-                                <MarkdownRenderer standalone content={reply} />
+                                <MarkdownRenderer standalone content={reply.text} />
+                                {reply.truncated ? truncatedNote : null}
                             </div>
                         ))}
                     </details>
@@ -61,7 +63,8 @@ export function SessionReceiptCard({ receipt }: { receipt: ParsedSessionReceipt 
                             data-hapi-collapsible={collapsible ? 'true' : undefined}
                             className={`mt-1.5 min-w-0 text-sm ${collapsible && !expanded ? 'max-h-40 overflow-hidden [mask-image:linear-gradient(to_bottom,black_65%,transparent)] has-[[data-hapi-source-search-match],:focus-visible]:max-h-none has-[[data-hapi-source-search-match],:focus-visible]:[mask-image:none]' : ''}`}
                         >
-                            <MarkdownRenderer standalone content={latest} />
+                            <MarkdownRenderer standalone content={latest.text} />
+                            {latest.truncated ? truncatedNote : null}
                         </div>
                         {collapsible ? (
                             <button

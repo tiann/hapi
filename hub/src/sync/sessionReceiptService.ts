@@ -202,15 +202,15 @@ function* rowsInTurnOrder(rows: Iterable<StoredMessage>, task: StoredMessage): G
 }
 
 /**
- * Whether a receipt already reported this reply, formatting aside. An older hub
- * recorded the reply without its formatting (and not when it settled), so that
- * record is compared as it is: taking formatting off twice can take away
- * characters the reply really has.
+ * Whether a receipt already reported this reply, formatting aside. A hub from
+ * before replies were quoted as written recorded them without formatting, so
+ * the record is also compared as it is: taking formatting off twice can take
+ * away characters the reply really has.
  */
 function alreadyReported(receipt: StoredSessionReceipt, reply: string): boolean {
     const plain = (text: string) => extractSearchableMessageText({ role: 'agent', content: { type: 'text', text } })?.text ?? text
     const reported = receipt.outcome?.type === 'replied' ? receipt.outcome.text : ''
-    return reported === reply || (receipt.settledAt === null ? reported : plain(reported)) === plain(reply)
+    return [reply, plain(reply)].includes(reported) || plain(reported) === plain(reply)
 }
 
 type ReceiptReplyInput = {

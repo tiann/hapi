@@ -268,6 +268,12 @@ describe('HAPI system notes', () => {
         }
     })
 
+    it('says a peer reply was cut off outside the code block it was cut in', () => {
+        mountReceipt([{ type: 'replied', text: `\`\`\`\n${'x = 1\n'.repeat(2000)}\`\`\`` }])
+        expect(screen.getByText('The rest of the reply was too long to quote.').closest('pre')).toBeNull()
+        expect(document.querySelector('pre')?.textContent).not.toContain('truncated')
+    })
+
     it('folds a long peer reply, and keeps earlier replies behind the latest one', () => {
         mountReceipt([{ type: 'replied', text: 'Only progress.' }, { type: 'replied', text: 'A long report. '.repeat(60) }])
         expect(screen.getByText('Only progress.').closest('details')?.open).toBe(false)
