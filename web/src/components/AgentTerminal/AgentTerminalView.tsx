@@ -161,7 +161,7 @@ export function AgentTerminalView(props: AgentTerminalViewProps) {
                 : 'bg-[var(--app-hint)]'
 
     return (
-        <div className={`flex flex-col min-h-0 ${className ?? ''}`}>
+        <div data-agent-terminal className={`flex flex-col min-h-0 ${className ?? ''}`}>
             <div className="flex items-center gap-2 px-3 py-1.5 border-b border-[var(--app-border)] bg-[var(--app-secondary-bg)]">
                 <span className={`h-2 w-2 rounded-full ${statusColor}`} />
                 <span className="text-xs text-[var(--app-hint)]">

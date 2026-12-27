@@ -45,10 +45,10 @@ Steer, effort and history controls apply to sessions under remote control. The w
 | OpenCode | ✓ | ✓ (reasoning effort) | Probed (OpenCode v2) | — | ✓ |
 | DeepSeek Harness | — | — | — | — | — |
 | Antigravity | ✓ (ACP sessions) | ✓ | — | — | — |
-| Pi | ✓ | ✓ | Probed | — | ✓ |
+| Pi | ✓ | ✓ | Probed | ✓ | ✓ |
 
 - **Steer** delivers a queued message into the running turn instead of waiting for it to end. See [Composer](./composer.md).
-- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code or Codex conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
+- **Fork / rewind** use the agent's native history; **Branch** starts a new Claude Code or Codex session from a Claude Code, Codex or Pi conversation's visible history, optionally switching agents. See [Conversation history](./conversation-history.md).
 - **Import local history** brings sessions started outside HAPI into the session list. See [Import local sessions](./import-local-sessions.md).
 
 Source: `STEERING_SUPPORTED_FLAVORS` in `shared/src/modes.ts`, `shared/src/flavors.ts`, and the per-agent history capabilities in `shared/src/conversationHistory.ts`.
@@ -268,6 +268,8 @@ Tracking issue: [tiann/hapi#784](https://github.com/tiann/hapi/issues/784).
 ## Grok Build
 
 HAPI can run the official Grok Build CLI locally and control the same coding session remotely from the Web/PWA.
+
+New sessions prefer unified Grok Build 2.x. If it replaced Cursor in place and is only reachable as `agent` or `cursor-agent`, HAPI uses that command and reopens the session with it. Existing sessions, including `hapi grok --resume <id>`, keep using `grok`.
 
 ### Install
 

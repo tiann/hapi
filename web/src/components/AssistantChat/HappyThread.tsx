@@ -1,3 +1,4 @@
+import { focusQuestionAnswer } from '@/lib/focusQuestionAnswer'
 import { useSelectedSessionSeen } from '@/hooks/useSelectedSessionSeen'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
@@ -187,6 +188,7 @@ const MAX_SEARCH_TARGET_RENDER_RETRIES = 120
 const OUTLINE_JUMP_WAIT_MS = MAX_SEARCH_TARGET_RENDER_RETRIES * SEARCH_TARGET_QUERY_RETRY_DELAY_MS
 // Late layout (markdown, images) moves the target after the first scroll.
 const OUTLINE_JUMP_REALIGN_DELAYS_MS = [250, 600, 1_200] as const
+const MAX_QUESTION_FOCUS_RETRIES = 10
 const SEARCH_TARGET_SCROLL_DELAYS_MS = [
     0, 16, 50, 120, 250, 500, 900, 1400, 2200, 3500, 5000, 7000,
     10_000, 15_000, 22_000, 30_000, 45_000
@@ -949,6 +951,7 @@ export function HappyThread(props: {
     initialTargetMessageId?: string
     initialTargetMessageQuery?: string
     targetHighlightKind?: 'search' | 'pending-request'
+    targetQuestionFocusId?: string
     searchRequestId?: number
     onLoadMessageContext?: (messageId: string, options?: { isCurrent?: () => boolean }) => Promise<boolean>
     onInitialTargetConsumed?: () => void
@@ -1161,6 +1164,7 @@ export function HappyThread(props: {
     const searchTargetQueryRetryCountRef = useRef(0)
     const searchTargetContextRetryCountRef = useRef(0)
     const searchTargetRenderRetryCountRef = useRef(0)
+    const questionFocusRetryCountRef = useRef(0)
     const searchTargetScrollTimersRef = useRef<number[]>([])
     const searchTargetScrollCleanupTimerRef = useRef<number | null>(null)
     const preserveSearchTargetScrollOnReleaseRef = useRef(false)
@@ -2307,6 +2311,7 @@ export function HappyThread(props: {
             searchTargetQueryRetryCountRef.current = 0
             searchTargetContextRetryCountRef.current = 0
             searchTargetRenderRetryCountRef.current = 0
+            questionFocusRetryCountRef.current = 0
             searchTargetJumpRef.current = {
                 messageId: targetMessageId,
                 messageQuery: targetSearchQuery,
@@ -2379,6 +2384,21 @@ export function HappyThread(props: {
                 return
             }
 
+            if (props.targetHighlightKind === 'pending-request') {
+                let collapsed = target.closest<HTMLDetailsElement>('details')
+                while (collapsed) {
+                    collapsed.open = true
+                    collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null
+                }
+            }
+            const answer = props.targetQuestionFocusId ? focusQuestionAnswer(target, props.targetQuestionFocusId) : null
+            if (props.targetQuestionFocusId && !answer && questionFocusRetryCountRef.current < MAX_QUESTION_FOCUS_RETRIES) {
+                // The message anchor can be committed before its live answer form.
+                questionFocusRetryCountRef.current += 1
+                scheduleSearchTargetRetry(SEARCH_TARGET_QUERY_RETRY_DELAY_MS)
+                return
+            }
+
             clearSearchTargetRetryTimer()
             jump.phase = 'complete'
             setIsLocatingSearchTarget(false)
@@ -2396,15 +2416,12 @@ export function HappyThread(props: {
                     targetMessageId
                 )
                 : null
-            if (target instanceof HTMLElement && props.targetHighlightKind === 'pending-request') {
-                let collapsed = target.closest<HTMLDetailsElement>('details')
-                while (collapsed) {
-                    collapsed.open = true
-                    collapsed = collapsed.parentElement?.closest<HTMLDetailsElement>('details') ?? null
-                }
+            if (answer) {
+                answer.scrollIntoView?.({ block: 'center' })
+            } else {
+                scrollSearchTargetIntoView(matchMarker ?? target, viewportRef.current)
+                scheduleSearchTargetScroll(targetMessageId, targetSearchQuery, target)
             }
-            scrollSearchTargetIntoView(matchMarker ?? target, viewportRef.current)
-            scheduleSearchTargetScroll(targetMessageId, targetSearchQuery, target)
             if (!matchMarker) {
                 if (props.targetHighlightKind === 'pending-request') {
                     for (const previous of Array.from(document.querySelectorAll<HTMLElement>(
@@ -2514,6 +2531,7 @@ export function HappyThread(props: {
         props.onLoadMessageContext,
         props.rawMessagesCount,
         props.searchRequestId,
+        props.targetQuestionFocusId,
         searchTargetRetryVersion,
         targetSearchQuery
     ])
