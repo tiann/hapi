@@ -302,9 +302,12 @@ export function windowsProcessTreeCimCommand(pid: number): string {
     // parent links from the same observation, rather than querying each parent.
     '$processes=@(Get-CimInstance Win32_Process)',
     'if($processes.Count -eq 0 -or -not ($processes | Where-Object ProcessId -eq $PID)){ throw "Incomplete process snapshot" }',
+    '$created=@{}',
+    'foreach($process in $processes){ if($null -ne $process.CreationDate){ $created[[long]$process.ProcessId]=$process.CreationDate } }',
     '$children=@{}',
     'foreach($process in $processes){',
     '  $parent=[long]$process.ParentProcessId',
+    '  if($null -ne $created[$parent] -and $null -ne $process.CreationDate -and $created[$parent] -gt $process.CreationDate){ continue }',
     '  if(-not $children.ContainsKey($parent)){ $children[$parent]=[System.Collections.Generic.List[long]]::new() }',
     '  $children[$parent].Add([long]$process.ProcessId)',
     '}',
@@ -438,6 +441,12 @@ function collectProcessTree(pid: number): number[] | 'scan_failed' {
 
   pids.push(pid);
   return pids;
+}
+
+export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
+  const n = typeof pid === 'number' ? pid : Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return 'scan_failed';
+  return isWindows() ? collectWindowsProcessTree(n) : collectProcessTree(n);
 }
 
 /**

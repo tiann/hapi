@@ -159,9 +159,14 @@ final class ToolTranscriptPresentationTests: XCTestCase {
         host.view.layoutIfNeeded()
         let collection = try XCTUnwrap(findCollection(host.view))
         try await eventually { collection.numberOfItems(inSection: 0) == 6 }
-        try await Task.sleep(for: .milliseconds(250))
-        let bottomOffset = max(-collection.adjustedContentInset.top,
-                               collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
+        func bottom() -> CGFloat {
+            max(-collection.adjustedContentInset.top,
+                collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
+        }
+        try await waitAtLeast("tool-transcript-bottom", .milliseconds(250)) {
+            abs(collection.contentOffset.y - bottom()) <= 1
+        }
+        let bottomOffset = bottom()
         XCTAssertEqual(collection.contentOffset.y, bottomOffset, accuracy: 1)
         XCTAssertFalse(model.showsJumpToLatest)
 
@@ -292,12 +297,12 @@ final class ToolTranscriptPresentationTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let collection = view as? UICollectionView { return collection }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func findTranscriptController(_ controller: UIViewController) -> TranscriptCollectionController<TranscriptRow>? {
         if let transcript = controller as? TranscriptCollectionController<TranscriptRow> { return transcript }
-        return controller.children.lazy.compactMap(findTranscriptController).first
+        return controller.children.firstMatchResult(findTranscriptController)
     }
 
     private func capture(_ window: UIWindow, name: String) throws {

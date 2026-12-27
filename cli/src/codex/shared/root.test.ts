@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState, Metadata } from '@/api/types';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
+import { registerSkillsHandlers } from '@/modules/common/handlers/skills';
+import * as skills from '@/modules/common/skills';
 import { SharedCodexRoot, latestCompletedForkCutoff, type RootHost } from './root';
+import { createRootArchive } from './archive';
 import { codexPlanProposalId } from './plan';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { asyncQuestionsForItem } from './asyncQuestions';
@@ -32,6 +35,7 @@ vi.mock('../codexAppServerClient', () => ({
         async connect() {}
         async initialize() { this.initialized = true; }
         isInitialized() { return this.initialized; }
+        listSkills = vi.fn<CodexAppServerClient['listSkills']>();
         async disconnect() { this.initialized = false; }
         async request(method: string, params: Record<string, unknown> = {}) {
             if (method === 'thread/read' || method === 'thread/resume') return { ...this.settings, thread: structuredClone(this.thread) };
@@ -53,6 +57,7 @@ vi.mock('../codexAppServerClient', () => ({
                 this.queue.push(entry);
                 return { queuedSubmission: entry };
             }
+            if (method === 'thread/compact/start') return {};
             throw new Error(`Unexpected request: ${method}`);
         }
     },
@@ -68,7 +73,7 @@ afterEach(async () => {
     finally { vi.useRealTimers(); }
 });
 
-async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; create?: RootHost['create'];
+async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; confirmPendingArchive?: RootHost['confirmPendingArchive']; create?: RootHost['create'];
     attached?: boolean; beforeSubscribe?: RootHost['beforeSubscribe']; validateHistory?: RootHost['validateHistory']; initialState?: AgentState;
     resumeSettings?: Record<string, unknown>; metadata?: Partial<Metadata>; turns?: NativeTurn[]; metadataFlushed?: boolean }) {
     const directory = await mkdtemp(join(tmpdir(), 'hapi-shared-root-'));
@@ -103,12 +108,13 @@ async function fixture(opts?: { hubArchived?: boolean; end?: RootHost['end']; cr
         sendUserMessage() {}, emitMessagesConsumed: consumed, emitSteerIndeterminate: uncertain, syncNativeQueuedMessage() {},
         sendSessionDeath() {}, async flush() {}, async flushMetadata() { return opts?.metadataFlushed ?? true; }, close() {}
     } as unknown as ApiSessionClient;
+    registerSkillsHandlers(session.rpcHandlerManager, directory);
     const end = opts?.end ?? (async () => { throw new Error('Unexpected root archive'); });
     const root = new SharedCodexRoot({ session, sessionInfo: { agentState: state }, workingDirectory: directory } as SessionBootstrapResult, {
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
         create: opts?.create ?? (async () => { throw new Error('Unexpected root creation'); }),
         attached: opts?.attached, beforeSubscribe: opts?.beforeSubscribe, validateHistory: opts?.validateHistory,
-        end
+        end, confirmPendingArchive: opts?.confirmPendingArchive
     } satisfies RootHost);
     cleanups.push(async () => { await root.close(false); await rm(directory, { recursive: true, force: true }); });
     await root.prepare();
@@ -159,6 +165,127 @@ it.each([['completed'], ['completed', 'failed'], ['failed', 'completed']])(
     f.native.notify('turn/started', { threadId: 'child', turn: { id: 'next-turn', status: 'inProgress' } });
     await f.drain();
     expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'agent-run-update', status: 'running' });
+});
+
+describe('shared Codex skills', () => {
+    const plugin = { name: 'tools:review', description: 'Review code', enabled: true, scope: 'user',
+        path: '/plugins/cache/tools/1.0/codex/skills/review/SKILL.md' };
+    const local = { name: 'local-test-skill', description: 'Local' };
+    const summary = { name: plugin.name, description: plugin.description };
+
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('uses the activated directory for both skill sources on an early picker request', async () => {
+        const f = await fixture();
+        const cwd = join(f.metadata().path, 'activated');
+        vi.spyOn(skills, 'listSkills').mockImplementation(async dir => dir === cwd ? [local] : [{ name: 'wrong-dir' }]);
+        const list = vi.mocked(f.root.client.listSkills).mockResolvedValue({ data: [{ cwd, skills: [
+            plugin, { ...plugin, path: '/duplicate/SKILL.md' }, { ...plugin, name: 'tools:disabled', enabled: false }
+        ] }] });
+        // The composer can request skills before the session-ready event.
+        const response = f.rpc.get(RPC_METHODS.ListSkills)!({ flavor: 'codex' });
+        f.root.acceptSettings({ model: 'mock', cwd });
+        await f.root.activate();
+        expect(await response).toEqual({ success: true, skills: [local, summary] });
+        expect(list).toHaveBeenCalledWith(expect.objectContaining({ cwds: [cwd] }));
+        expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps local skills when native listing fails and respects disabled matches after recovery', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.mocked(f.root.client.listSkills).mockRejectedValueOnce(new Error('unavailable'))
+            .mockResolvedValue({ data: [{ cwd, skills: [{ ...plugin, name: 'local-test-skill', enabled: false }] }] });
+        await f.root.activate();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        expect(await list({})).toEqual({ success: true, skills: [local] });
+        expect(await list({})).toEqual({ success: true, skills: [] });
+    });
+
+    it('returns local skills before the Hub deadline if Codex stalls', async () => {
+        const f = await fixture({ attached: true });
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.mocked(f.root.client.listSkills).mockImplementation(() => new Promise(() => {}));
+        await f.root.activate();
+        vi.useFakeTimers();
+        const result = f.rpc.get(RPC_METHODS.ListSkills)!({});
+        await vi.advanceTimersByTimeAsync(7_999);
+        expect(await Promise.race([result, Promise.resolve('pending')])).toEqual({ success: true, skills: [local] });
+    });
+
+    it('retains enabled and disabled names across failures until a successful empty inventory', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.mocked(f.root.client.listSkills)
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [plugin, { ...plugin, name: local.name, enabled: false }] }] })
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [], errors: ['unavailable'] }] })
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [] }] })
+            .mockRejectedValue(new Error('offline'));
+        await f.root.activate();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        const expected = { success: true, skills: [summary] };
+        expect(await list({})).toEqual(expected);
+        expect(await list({})).toEqual(expected);
+        expect(await list({})).toEqual(expected);
+        expect(await list({})).toEqual({ success: true, skills: [local] });
+        expect(await list({})).toEqual({ success: true, skills: [local] });
+    });
+
+    it('isolates local scan errors and never falls back to another working directory', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockRejectedValue(new Error('invalid manifest'));
+        vi.mocked(f.root.client.listSkills).mockResolvedValueOnce({ data: [{ cwd, skills: [plugin] }] })
+            .mockRejectedValue(new Error('offline'));
+        await f.root.activate();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        expect(await list({})).toEqual({ success: true, skills: [summary] });
+        f.root.acceptSettings({ model: 'mock', cwd: join(cwd, 'other') });
+        expect(await list({})).toEqual({ success: false, error: expect.any(String) });
+    });
+
+    it('does not start a native request after the picker timed out waiting for activation', async () => {
+        const f = await fixture();
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([local]);
+        vi.useFakeTimers();
+        const result = f.rpc.get(RPC_METHODS.ListSkills)!({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await result).toEqual({ success: true, skills: [local] });
+        await f.root.activate();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.root.client.listSkills).not.toHaveBeenCalled();
+    });
+
+    it('uses late native results without letting an older response overwrite a newer one', async () => {
+        const f = await fixture();
+        const cwd = f.metadata().path;
+        vi.spyOn(skills, 'listSkills').mockResolvedValue([]);
+        type Response = Awaited<ReturnType<CodexAppServerClient['listSkills']>>;
+        let finish!: (result: Response) => void;
+        const slow = () => new Promise<Response>(resolve => { finish = resolve; });
+        vi.mocked(f.root.client.listSkills).mockImplementationOnce(slow)
+            .mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(slow)
+            .mockResolvedValueOnce({ data: [{ cwd, skills: [] }] }).mockRejectedValue(new Error('offline'));
+        await f.root.activate();
+        vi.useFakeTimers();
+        const list = f.rpc.get(RPC_METHODS.ListSkills)!;
+        const first = list({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await first).toEqual({ success: true, skills: [] });
+        finish({ data: [{ cwd, skills: [plugin] }] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await list({})).toEqual({ success: true, skills: [summary] });
+        const second = list({});
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await second).toEqual({ success: true, skills: [summary] });
+        expect(await list({})).toEqual({ success: true, skills: [] });
+        finish({ data: [{ cwd, skills: [plugin] }] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await list({})).toEqual({ success: true, skills: [] });
+    });
 });
 
 describe('shared root startup collaboration mode', () => {
@@ -658,6 +785,115 @@ describe('compaction delivery confirmation', () => {
     });
 });
 
+describe('/compact while Codex is busy', () => {
+    /** An active turn, plus a spy on every native request the command makes. */
+    async function busyFixture() {
+        const f = await fixture();
+        await f.root.activate();
+        const request = vi.spyOn(f.root.client, 'request');
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'turn', status: 'inProgress' } });
+        return { f, request };
+    }
+    const refusedNotices = (f: Awaited<ReturnType<typeof fixture>>) =>
+        f.events.mock.calls.map(([event]) => event).filter(event => String(event.message ?? '').includes('/compact was not run'));
+
+    it('compacts at once when the thread is idle with an empty queue', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const request = vi.spyOn(f.root.client, 'request');
+        f.submit('/compact', 'compact-idle');
+        await vi.waitFor(() => expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(true));
+        expect(f.consumed).toHaveBeenCalledWith(['compact-idle'], { steered: undefined });
+        expect(refusedNotices(f)).toEqual([]);
+    });
+
+    it('does not compact while a turn is running or submissions are queued', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-turn');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-turn'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(1);
+        // A queued submission blocks the command too, once the turn is gone.
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'completed' } });
+        f.submit('A', 'queued-a');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.submit('/compact', 'compact-queued');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-queued'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(2);
+    });
+
+    it('compacts after an interrupt even though Codex still holds queued input', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('A', 'held-a');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'interrupted' } });
+        f.submit('/compact', 'compact-interrupted');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-interrupted'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(true);
+        expect(f.native.queue).toHaveLength(1);
+        expect(refusedNotices(f)).toEqual([]);
+    });
+
+    it('refuses when a turn starts while the queue is read', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const original = f.root.client.request.bind(f.root.client);
+        const request = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/queue/list') {
+                // The native drainer starts a turn while the queue is read.
+                f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'late', status: 'inProgress' } });
+            }
+            return await original(method, params as Record<string, unknown>);
+        });
+        f.submit('/compact', 'compact-race');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-race'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(1);
+    });
+
+    it('lets a message sent after a refused compaction queue normally', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-busy');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-busy'], { steered: undefined }));
+        f.submit('C', 'later-c');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        // The later message stays an ordinary native queued submission.
+        expect(f.consumed).not.toHaveBeenCalledWith(['later-c'], { steered: undefined });
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+    });
+
+    it('does not replay a refused compaction redelivered after the turn ends', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-redelivered');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-redelivered'], { steered: undefined }));
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'failed' } });
+        const acked = f.consumed.mock.calls.length;
+        // Hub redelivery of the same local id after the turn failed.
+        f.submit('/compact', 'compact-redelivered');
+        await vi.waitFor(() => expect(f.consumed.mock.calls.length).toBeGreaterThan(acked));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+    });
+
+    it('refuses two compaction commands independently without compacting', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-1');
+        f.submit('/compact', 'compact-2');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-2'], { steered: undefined }));
+        expect(f.consumed).toHaveBeenCalledWith(['compact-1'], { steered: undefined });
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(2);
+    });
+
+    it('leaves other slash commands unchanged while a turn is running', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/exit', 'exit-id');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['exit-id'], { steered: undefined }));
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: expect.stringContaining('End session') });
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+    });
+});
+
 async function completePlan(f: Awaited<ReturnType<typeof fixture>>, status = 'completed') {
     await f.root.applySettings({ collaborationMode: 'plan' });
     const turn = { id: 'plan-turn', status: 'inProgress', items: [{ id: 'plan-item', type: 'plan', text: '# Implement me' }] };
@@ -962,6 +1198,66 @@ describe('shared steering availability', () => {
         f.native.thread.turns = [{ id: 'busy', status: 'completed', items: [] }];
         f.reconnect();
         await vi.waitFor(() => expect(f.state().steeringActive).toBe(false));
+    });
+
+    it('confirms a pending stop before a stalled queue projection drains', async () => {
+        const roots = new Map<string, SharedCodexRoot>();
+        const finalize = vi.fn(async () => {});
+        const archive = createRootArchive(roots, new WeakSet(), finalize);
+        const f = await fixture(archive);
+        roots.set(f.root.threadId, f.root);
+        const queue = Promise.withResolvers<{ data: never[] }>();
+        const started = Promise.withResolvers<void>();
+        const reply = Promise.withResolvers<void>();
+        vi.spyOn(f.root.client, 'request').mockImplementation(async method => {
+            if (method === 'thread/queue/list') { started.resolve(); return queue.promise; }
+            if (method === 'thread/archive') return reply.promise;
+            throw new Error('Unexpected ' + method);
+        });
+        try {
+            f.native.notify('thread/queue/changed', { threadId: 'thread' });
+            await started.promise;
+            const answer = { threadId: 'thread', turnId: 'turn', item: { type: 'agentMessage', id: 'answer', text: 'final reply' } };
+            f.native.notify('item/completed', answer);
+            f.native.notify('thread/started', { thread: { id: 'child', parentThreadId: 'thread' } });
+            f.native.notify('item/completed', { ...answer, threadId: 'child', item: { ...answer.item, text: 'child reply' } });
+            f.native.notify('item/completed', { ...answer, threadId: 'unrelated' });
+            const stopping = archive.end(f.root);
+            f.native.notify('thread/archived', { threadId: 'thread' });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(finalize).toHaveBeenCalledExactlyOnceWith(f.root);
+            await stopping;
+
+            // Disconnect cancels outstanding native reads. Already received
+            // transcript events must drain before the session closes.
+            const death = vi.spyOn(f.session, 'sendSessionDeath');
+            const closing = f.root.close(true);
+            f.native.notify('item/completed', { ...answer, item: { ...answer.item, id: 'late' } });
+            queue.reject(new Error('Shared Codex client detached'));
+            await closing;
+            expect(f.send.mock.calls.map(([body]) => body)).toMatchObject([
+                { type: 'message', message: 'final reply' },
+                { type: 'agent-run-trace', agentId: 'child', message: { message: 'child reply' } }
+            ]);
+            expect(f.root.client.request).not.toHaveBeenCalledWith('thread/read', expect.anything());
+            expect(f.send.mock.invocationCallOrder.at(-1)).toBeLessThan(death.mock.invocationCallOrder[0]);
+        } finally {
+            queue.resolve({ data: [] });
+            reply.resolve();
+            await f.drain();
+        }
+    });
+
+    it('only confirms an archive notification for the bound root', async () => {
+        const end = vi.fn<RootHost['end']>(async () => {});
+        const f = await fixture({ end });
+        f.native.notify('thread/archived', {});
+        f.native.notify('thread/archived', { threadId: 'other' });
+        await f.drain();
+        expect(end).not.toHaveBeenCalled();
+        f.native.notify('thread/archived', { threadId: 'thread' });
+        await f.drain();
+        expect(end).toHaveBeenCalledExactlyOnceWith(f.root, false, 'archived');
     });
 
     it('ends the shared root on hub-archived metadata (#1911 C2 / AC6)', async () => {
@@ -1498,4 +1794,51 @@ it('splits queued user messages across a settings-changing slash command', async
     expect(texts[0]).not.toContain('done');
     expect(texts[0]).toContain('hello');
     expect(texts[1]).toContain('done');
+});
+
+describe('prompt hook block', () => {
+    const reason = 'Codex plan allowance at or below 1%. Wait for the limit to reset.';
+    const run = (status: string, eventName = 'userPromptSubmit') => ({
+        id: 'user-prompt-submit:0:/hooks.json', eventName, handlerType: 'command', executionMode: 'sync', scope: 'turn',
+        status, statusMessage: 'Checking Codex quota', entries: status === 'blocked' ? [{ kind: 'feedback', text: reason }] : []
+    });
+    /** The observed Codex 0.177.3 order for a queued prompt its hook discards. */
+    async function blockedTurn(f: Awaited<ReturnType<typeof fixture>>, hook: ReturnType<typeof run>) {
+        f.native.queue = [];
+        f.native.notify('thread/queue/changed', { threadId: 'thread' });
+        const turn = { id: 't1', status: 'inProgress', items: [] };
+        f.native.notify('turn/started', { threadId: 'thread', turn });
+        f.native.notify('hook/completed', { threadId: 'thread', turnId: 't1', run: hook });
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { ...turn, status: 'completed' } });
+        await f.drain();
+    }
+
+    it('shows the hook reason as a session notice and keeps the vanished input unresolved', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        f.submit('A', 'local-a');
+        await vi.waitFor(async () => expect((await f.ledger()).entries['local-a']?.state).toBe('queued'));
+        await blockedTurn(f, run('blocked'));
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+        // No native evidence ties the turn to this submission: never a guessed outcome.
+        expect((await f.ledger()).entries['local-a'].state).toBe('unknown');
+        expect(f.consumed).not.toHaveBeenCalled();
+    });
+
+    it('reports only the feedback entry, not warnings or context that precede it', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        await blockedTurn(f, { ...run('blocked'), entries: [
+            { kind: 'warning', text: 'w'.repeat(2_000) }, { kind: 'context', text: 'extra context' }, { kind: 'feedback', text: reason }
+        ] });
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: `A prompt hook blocked a Codex turn: ${reason}` });
+    });
+
+    it.each([['an allowed prompt', run('completed')], ['a block from another hook event', run('blocked', 'stop')]])(
+        'posts nothing for %s', async (_, hook) => {
+            const f = await fixture();
+            await f.root.activate();
+            await blockedTurn(f, hook);
+            expect(f.events.mock.calls.map(([event]) => event).filter(event => String(event.message ?? '').includes('prompt hook'))).toEqual([]);
+        });
 });

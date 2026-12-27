@@ -6,6 +6,7 @@ import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
 import { readAgentTitlePolicy } from './config/agentTitlePolicy'
+import { startGithubCredentialRecheckTimer } from './config/githubCredential'
 import { clearNameOnceTitleLocks } from './config/clearNameOnceTitleLocks'
 import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
@@ -120,6 +121,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let visibilityTracker: VisibilityTracker | null = null
     let notificationHub: NotificationHub | null = null
     let tunnelManager: TunnelManager | null = null
+    let stopGithubCredentialRecheck: (() => void) | null = null
 
     // Load configuration (async - loads from env/file with persistence)
     const relayApiDomain = process.env.HAPI_RELAY_API || 'relay.hapi.run'
@@ -185,6 +187,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const agentTitlePolicy = await readAgentTitlePolicy(config.dataDir)
     console.log(`[Hub] agentTitlePolicy: ${agentTitlePolicy}`)
 
+    // Re-validate a saved GitHub credential periodically so expiry/scope
+    // drift surfaces on its own rather than only at the next settings visit.
+    stopGithubCredentialRecheck = startGithubCredentialRecheckTimer(config.dataDir)
+
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()
@@ -214,10 +220,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onBackgroundTasks: (sessionId, tasks) => syncEngine?.handleBackgroundTasks(sessionId, tasks),
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
         onAgentProgress: (sessionId, at) => syncEngine?.recordAgentProgress(sessionId, at),
-        onSweepImmediateQueued: (sessionId, now) => syncEngine?.sweepImmediateQueuedOnSessionEnd(sessionId, now),
+        onSweepImmediateQueued: (...args) => syncEngine?.sweepImmediateQueuedOnSessionEnd(...args),
         onMessagesConsumed: (sessionId) => syncEngine?.clearQueuedThinkingGrace(sessionId),
-        onPromptDelivered: (sessionId, deliveredAt) =>
-            syncEngine?.clearSessionLastNotifyOnDelivery(sessionId, deliveredAt),
+        onPromptDelivered: (sessionId, deliveredAt, steered) =>
+            syncEngine?.handlePromptDelivered(sessionId, deliveredAt, steered),
         onMaintenanceTurn: (sessionId) => syncEngine?.markMaintenanceTurn(sessionId)
     })
 
@@ -432,6 +438,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     return {
         stop: async () => {
+            stopGithubCredentialRecheck?.()
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()

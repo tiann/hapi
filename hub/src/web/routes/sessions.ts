@@ -64,7 +64,8 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
-import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { readOptionalJsonBody, requireSessionFromParam, requireSyncEngine } from './guards'
+import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -278,6 +279,96 @@ export function createSessionsRoutes(
 
         return c.json({ sessions, serverTime: Date.now(), hubGeneration: engine.hubGeneration })
     })
+
+    // Keyword inventory search — not recency-bounded like list_peers / GET ?limit=.
+    // Must be registered before /sessions/:id so "search" is not treated as an id.
+    // POST JSON body keeps the query out of Hono's default access log (URL+query).
+    const respondToSessionMetadataSearch = (
+        c: Context<WebAppEnv>,
+        engine: SyncEngine,
+        qRaw: string,
+        limitRaw: unknown
+    ) => {
+        const normalizedQuery = normalizeSessionSearchQuery(qRaw)
+        if (!normalizedQuery) {
+            return c.json({ error: 'query field q is required', code: 'bad_args' }, 400)
+        }
+
+        const parsedLimit = limitRaw === undefined || limitRaw === null || limitRaw === ''
+            ? 30
+            : Number(limitRaw)
+        // Cap matches GET /sessions (500). MCP/CLI public page stays ≤100; clients
+        // request peerListFetchLimit (= page + caller/overflow pad, e.g. 102) so
+        // hasMore stays honest after excluding the caller.
+        const limit = Number.isFinite(parsedLimit)
+            ? Math.min(500, Math.max(1, Math.floor(parsedLimit)))
+            : 30
+
+        const namespace = c.get('namespace')
+        const ranked = engine.getSessionsByNamespace(namespace)
+            .map((session) => ({
+                session,
+                score: scoreSessionSearchMatch(session, normalizedQuery)
+            }))
+            .filter((row) => row.score > 0)
+            .sort((a, b) => {
+                if (b.score !== a.score) {
+                    return b.score - a.score
+                }
+                return b.session.updatedAt - a.session.updatedAt
+            })
+            .slice(0, limit)
+            .map((row) => row.session)
+
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(ranked.map((session) => session.id))
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(ranked.map((session) => session.id))
+        const sessions = ranked.map((session) => {
+            const summary = toSessionSummary(session)
+            return {
+                ...summary,
+                futureScheduledMessageCount: scheduledCounts.get(session.id) ?? 0,
+                nextScheduledAt: nextScheduledAt.get(session.id) ?? null
+            }
+        })
+
+        return c.json({ sessions, q: normalizedQuery })
+    }
+
+    app.post(
+        '/sessions/search',
+        bodyLimit({
+            maxSize: 8 * 1024,
+            onError: (c) => c.json({ error: 'Session search request too large' }, 413)
+        }),
+        async (c) => {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) {
+                return engine
+            }
+
+            let body: { q?: unknown; limit?: unknown } | null
+            try {
+                body = await c.req.json() as { q?: unknown; limit?: unknown }
+            } catch (error) {
+                if (error instanceof Error && error.name === 'BodyLimitError') {
+                    return c.json({ error: 'Session search request too large' }, 413)
+                }
+                body = null
+            }
+            if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+                return c.json({ error: 'Invalid body' }, 400)
+            }
+            if (body.q !== undefined && typeof body.q !== 'string') {
+                return c.json({ error: 'Invalid q' }, 400)
+            }
+            if (body.limit !== undefined && typeof body.limit !== 'number' && typeof body.limit !== 'string') {
+                return c.json({ error: 'Invalid limit' }, 400)
+            }
+
+            const qRaw = typeof body.q === 'string' ? body.q : ''
+            return respondToSessionMetadataSearch(c, engine, qRaw, body.limit)
+        }
+    )
 
     app.get('/sessions/scratchlist-status', (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
@@ -685,8 +776,9 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const body = await c.req.json().catch(() => null)
-        const parsed = body ? ResumeSessionRequestSchema.safeParse(body) : { success: true as const, data: {} }
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ResumeSessionRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
@@ -1035,16 +1127,9 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim()) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = ForkConversationRequestSchema.safeParse(body)
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ForkConversationRequestSchema.safeParse(body.value)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
@@ -1301,24 +1386,10 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        // Codex #34 P2 (round 13): `c.req.json().catch(() => ({}))` silently
-        // converts malformed JSON into an empty object — which then passes
-        // CursorMigrateToAcpRequestSchema (all fields optional) and runs
-        // the migration with DESTRUCTIVE defaults (keepSource defaults to
-        // remove-after-flip). An operator who intended `{"keepSource": true}`
-        // but sent a truncated body would see the legacy store removed
-        // anyway. Distinguish "no body at all" (defaults are fine) from
-        // "malformed JSON" (reject with 400).
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim().length > 0) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body ?? {})
+        // Defaults remove the legacy store, so they must only apply when no body was sent.
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body', issues: parsed.error.issues }, 400)
         }

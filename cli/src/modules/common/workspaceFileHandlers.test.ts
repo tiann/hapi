@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -20,6 +20,22 @@ async function callWorkspaceHandler(
         method: `machine-test:${method}`,
         params: JSON.stringify(params),
     })
+    return JSON.parse(response) as Record<string, unknown>
+}
+
+async function callCancelledWorkspaceHandler(
+    rpc: RpcHandlerManager,
+    method: string,
+    params: unknown,
+): Promise<Record<string, unknown>> {
+    const requestId = `cancel-${method}`
+    const pending = rpc.handleRequest({
+        requestId,
+        method: `machine-test:${method}`,
+        params: JSON.stringify(params),
+    })
+    rpc.cancelRequest(requestId)
+    const response = await pending
     return JSON.parse(response) as Record<string, unknown>
 }
 
@@ -87,6 +103,25 @@ describe('workspace file RPC handlers', () => {
         })
     })
 
+    it('honors cancellation before starting workspace metadata work', async () => {
+        const response = await callCancelledWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
+            cwd: rootDir,
+            paths: Array.from({ length: 64 }, (_, index) => `src/file-${index}.ts`),
+        })
+
+        expect(response).toEqual({ error: 'Request aborted' })
+    })
+
+    it('honors cancellation before spawning a workspace file search', async () => {
+        const response = await callCancelledWorkspaceHandler(rpc, RPC_METHODS.WorkspaceRipgrep, {
+            cwd: rootDir,
+            args: ['--files'],
+            fileSearch: { query: '*.ts', limit: 10 },
+        })
+
+        expect(response).toEqual({ error: 'Request aborted' })
+    })
+
     it('classifies archived-session workspace files and directories for path search', async () => {
         const stats = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceStatFiles, {
             cwd: rootDir,
@@ -112,7 +147,7 @@ describe('workspace file RPC handlers', () => {
             cwd: rootDir,
             path: 'oversized.bin',
         })
-        expect(oversized).toEqual({ success: false, error: 'File is too large to display inline' })
+        expect(oversized).toEqual({ success: false, error: 'File is too large to display inline', reason: 'too-large', size: MAX_WORKSPACE_FILE_BYTES + 1 })
 
         const directoryPath = join(rootDir, 'not-a-file')
         await mkdir(directoryPath)
@@ -120,7 +155,7 @@ describe('workspace file RPC handlers', () => {
             cwd: rootDir,
             path: 'not-a-file',
         })
-        expect(directory).toEqual({ success: false, error: 'Path is not a regular file' })
+        expect(directory).toEqual({ success: false, error: 'Path is not a regular file', reason: 'not-regular-file' })
 
         if (process.platform !== 'win32') {
             const fifoPath = join(rootDir, 'named-pipe')
@@ -129,7 +164,7 @@ describe('workspace file RPC handlers', () => {
                 cwd: rootDir,
                 path: 'named-pipe',
             })
-            expect(fifo).toEqual({ success: false, error: 'Path is not a regular file' })
+            expect(fifo).toEqual({ success: false, error: 'Path is not a regular file', reason: 'not-regular-file' })
         }
     })
 
@@ -179,6 +214,105 @@ describe('workspace file RPC handlers', () => {
         })
     })
 
+    // POSIX keeps such a link dangling because it walks the target literally; Windows normalizes the
+    // `..` before touching the filesystem, so the link resolves there and nothing is substituted.
+    it.skipIf(process.platform === 'win32')('does not serve a different file through a dangling link', async () => {
+        await writeFile(join(rootDir, 'chart.png'), 'real-chart')
+        const link = join(rootDir, 'link.png')
+        try {
+            await symlink('missing/../chart.png', link, 'file')
+        } catch {
+            return
+        }
+
+        const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+            cwd: rootDir,
+            path: 'link.png',
+        })
+        expect(read.success).toBe(false)
+        expect(read.reason).toBe('not-found')
+    })
+
+    it('validates the canonical path it reads', async () => {
+        const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-leak-'))
+        try {
+            await writeFile(join(outsideDir, 'secret.txt'), 'secret')
+            const link = join(rootDir, 'leak.png')
+            try {
+                await symlink(join(outsideDir, 'secret.txt'), link, 'file')
+            } catch {
+                return
+            }
+
+            const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'leak.png',
+            })
+            expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    it('keeps the workspace denial when a path component is a file', async () => {
+        const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-enotdir-'))
+        try {
+            await writeFile(join(outsideDir, 'secret.txt'), 'secret')
+            const link = join(rootDir, 'filelink.png')
+            try {
+                await symlink(join(outsideDir, 'secret.txt'), link, 'file')
+            } catch {
+                return
+            }
+
+            // A child beneath a link to a regular file cannot be traversed, but the link itself
+            // still shows the path belongs outside the workspace.
+            const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'filelink.png/child.png',
+            })
+            expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+        } finally {
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
+    // A prefix the account can see but not traverse fails the whole resolution with EACCES, while
+    // the nearest resolvable ancestor still says where the file would live.
+    const cannotProduceEacces = process.platform === 'win32'
+        || (typeof process.getuid === 'function' && process.getuid() === 0)
+    it.skipIf(cannotProduceEacces)('keeps the workspace denial when a link target cannot be traversed', async () => {
+        const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-eacces-'))
+        const secretDir = join(outsideDir, 'secret')
+        try {
+            await mkdir(secretDir)
+            await writeFile(join(secretDir, 'chart.png'), 'secret')
+            try {
+                await symlink(secretDir, join(rootDir, 'denied'), 'dir')
+            } catch {
+                return
+            }
+            await chmod(secretDir, 0o000)
+
+            const read = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'denied/chart.png',
+            })
+            expect(read).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+
+            // The link itself resolves inside the workspace, but its destination does not.
+            await symlink(join(secretDir, 'chart.png'), join(rootDir, 'linked.png'))
+            const linked = await callWorkspaceHandler(rpc, RPC_METHODS.WorkspaceReadFile, {
+                cwd: rootDir,
+                path: 'linked.png',
+            })
+            expect(linked).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
+        } finally {
+            await chmod(secretDir, 0o755).catch(() => undefined)
+            await rm(outsideDir, { recursive: true, force: true })
+        }
+    })
+
     it('rejects workspace roots outside the runner allowlist', async () => {
         const outsideDir = await mkdtemp(join(tmpdir(), 'hapi-workspace-file-outside-'))
         try {
@@ -187,7 +321,7 @@ describe('workspace file RPC handlers', () => {
                 cwd: outsideDir,
                 path: 'secret.txt',
             })
-            expect(result).toEqual({ success: false, error: 'Path is outside workspace roots' })
+            expect(result).toEqual({ success: false, error: 'Path is outside workspace roots', reason: 'outside-workspace' })
         } finally {
             await rm(outsideDir, { recursive: true, force: true })
         }
@@ -203,7 +337,7 @@ describe('workspace file RPC handlers', () => {
                 cwd: rootDir,
                 path: `../${outsideFile.split(/[\\/]/).pop()}`,
             })
-            expect(result).toEqual({ success: false, error: 'Path is outside the session workspace' })
+            expect(result).toEqual({ success: false, error: 'Path is outside the session workspace', reason: 'outside-workspace' })
         } finally {
             await rm(outsideFile, { force: true })
         }

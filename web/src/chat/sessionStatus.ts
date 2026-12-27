@@ -1,4 +1,5 @@
 import { isObject } from '@hapi/protocol'
+import { hasClaudeBackgroundLaunchId } from '@hapi/protocol/backgroundWork'
 import type { BackgroundTask, ThreadGoal, TodoItem } from '@/types/api'
 import type { ChatBlock, ToolCallBlock } from '@/chat/types'
 import { isSubagentToolName } from '@/chat/subagentTool'
@@ -28,18 +29,6 @@ export type SessionStatusData = {
     terminals: SessionStatusTerminal[]
 }
 
-function matchesText(value: unknown, pattern: RegExp): boolean {
-    if (typeof value === 'string') return pattern.test(value)
-    const values = Array.isArray(value) ? value : isObject(value) ? Object.values(value) : []
-    return values.some((item) => matchesText(item, pattern))
-}
-
-// Matches "running in background with ID: <id>" and "moved to the background (ID: <id>)".
-function backgroundLaunchPattern(taskId: string): RegExp {
-    const id = taskId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    return new RegExp(`background[^\\n]*\\bID: ${id}(?![\\w-])`)
-}
-
 function commandFromInput(input: unknown): string | null {
     const command = getInputStringAny(input, ['command', 'cmd'])
     if (command) return command
@@ -62,12 +51,14 @@ function buildBackgroundTerminals(
     tasks: readonly BackgroundTask[]
 ): SessionStatusTerminal[] {
     return tasks.map((task) => {
-        // Claude's snapshot carries the Bash description, not the command;
-        // the tool result that started the task names its exact ID.
-        const launch = task.type === 'local_bash' && task.id ? backgroundLaunchPattern(task.id) : null
-        const block = launch
-            ? tools.find((tool) => tool.tool.name === 'Bash' && matchesText(tool.tool.result, launch))
-            : undefined
+        // A snapshot with a call id already names its card. Tasks without one
+        // link to the Bash result that carries their native launch id.
+        const linked = task.callId ? tools.find((tool) => tool.tool.id === task.callId) : null
+        const canFallback = !task.callId && task.type === 'local_bash' && Boolean(task.id)
+        const block = linked ?? (canFallback
+            ? tools.find((tool) => tool.tool.name === 'Bash'
+                && hasClaudeBackgroundLaunchId(tool.tool.result, task.id))
+            : undefined)
         return {
             id: task.id,
             command: (block && commandFromInput(block.tool.input)) || task.description || task.type,

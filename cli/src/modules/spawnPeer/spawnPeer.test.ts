@@ -471,7 +471,7 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         await expect(spawnPeer({
             directory: '/tmp/project',
             message: 'do the work',
-            permissionMode: 'yolo',
+            permissionMode: 'read-only',
             machineId: MACHINE_ID,
             accessToken: 'tok',
             apiUrl: 'http://hub.test',
@@ -481,9 +481,43 @@ it('resolves relative directory against cwd (MCP session working directory)', as
                 permissionMode: 'bypassPermissions',
                 models: { claude: 'sonnet' }
             }
-        })).rejects.toMatchObject({ code: 'bad_args' })
+        })).rejects.toMatchObject({
+            code: 'bad_args',
+            message: expect.stringContaining('supported: default, acceptEdits, auto, bypassPermissions, plan')
+        })
 
         expect(http.post).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+        ['grok', 'bypassPermissions'],
+        ['agy', 'always-proceed'],
+        ['codex', 'yolo']
+    ] as const)('sends explicit yolo to %s as %s', async (agent, nativeMode) => {
+        let spawnedBody: Record<string, unknown> | undefined
+        const http = createHttpMock({
+            post: (url, body) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                spawnedBody = body as Record<string, unknown>
+                return { status: 500, data: { error: 'stop after spawn request' } }
+            }
+        })
+
+        await expect(spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            agent,
+            permissionMode: 'yolo',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            hubPeerSpawnDefaults: null
+        })).rejects.toThrow()
+
+        expect(spawnedBody).toMatchObject({ agent, permissionMode: nativeMode })
     })
 
     it('rejects a name longer than the hub rename max before spawn', async () => {
@@ -504,6 +538,150 @@ it('resolves relative directory against cwd (MCP session working directory)', as
         })).rejects.toMatchObject({ code: 'bad_args' })
 
         expect(http.post).not.toHaveBeenCalled()
+    })
+
+    const diagnostic = " (runner's latest spawn error on this machine, may be unrelated to this request: Cannot use this model)"
+
+    it.each([
+        ['fresh', diagnostic],
+        ['stale', diagnostic],
+        ['missing', ''],
+        ['unreadable', '']
+    ] as const)('handles a spawn timeout with %s runner diagnostics', async (scenario, suffix) => {
+        let startedAt = 0
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    nowMs += 100
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                startedAt = nowMs
+                nowMs += 60_000
+                throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' })
+            },
+            get: (url) => {
+                if (!url.endsWith('/api/machines') || scenario === 'unreadable') {
+                    throw new Error('read failed')
+                }
+                const lastSpawnError = scenario === 'missing' ? undefined : {
+                    message: 'Cannot use this model',
+                    exitCode: 1,
+                    signal: 'SIGTERM',
+                    at: startedAt - (scenario === 'stale' ? 1 : 0)
+                }
+                return { status: 200, data: { machines: [
+                    { id: 'other', runnerState: { lastSpawnError: { message: 'unrelated', at: nowMs } } },
+                    { id: MACHINE_ID, runnerState: { lastSpawnError } }
+                ] } }
+            }
+        })
+
+        const error = await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            now: () => nowMs
+        }).catch((error: unknown) => error)
+
+        // The original transport error is preserved (not a SpawnPeerError), so the command's
+        // generic handler keeps its exit status 1.
+        expect(error).toBeInstanceOf(Error)
+        expect(error).not.toBeInstanceOf(SpawnPeerError)
+        expect(error).toMatchObject({ code: 'ECONNABORTED' })
+        expect(http.get).toHaveBeenCalledWith('http://hub.test/api/machines', expect.anything())
+        expect((error as Error).message).toBe(`timeout of 60000ms exceeded${suffix}`)
+    })
+
+    it.each([
+        ['spawn timeout', 'timeout'],
+        ['hub RPC timeout', 'rpc']
+    ] as const)('strips terminal control sequences from the runner diagnostic on a %s', async (_label, kind) => {
+        const hostile = '\u001b[2J\u001b[Hspawn \u001b]52;c;ZXZpbA==\u0007failed\u009b31m\r\nagain\u0000'
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                if (kind === 'rpc') {
+                    return { status: 200, data: { type: 'error', message: 'operation has timed out' } }
+                }
+                throw Object.assign(new Error('timeout of 60000ms exceeded'), { code: 'ECONNABORTED' })
+            },
+            get: (url) => {
+                if (!url.endsWith('/api/machines')) {
+                    throw new Error('not a machine list')
+                }
+                return { status: 200, data: { machines: [
+                    { id: MACHINE_ID, runnerState: { lastSpawnError: { message: hostile, at: nowMs } } }
+                ] } }
+            }
+        })
+
+        const error = await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            now: () => nowMs
+        }).catch((error: unknown) => error)
+
+        const message = (error as Error).message
+        expect(message).toContain("runner's latest spawn error")
+        expect(message).toContain('failed')
+        // eslint-disable-next-line no-control-regex
+        expect(message).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/)
+        expect(message).not.toContain('ZXZpbA')
+        expect(message).not.toContain('[2J')
+    })
+
+    it.each([
+        ['fresh', diagnostic],
+        ['stale', diagnostic],
+        ['missing', '']
+    ] as const)('preserves the hub RPC timeout with %s runner diagnostics', async (scenario, suffix) => {
+        let startedAt = 0
+        const http = createHttpMock({
+            post: (url) => {
+                if (url.endsWith('/api/auth')) {
+                    nowMs += 100
+                    return { status: 200, data: { token: 'jwt' } }
+                }
+                startedAt = nowMs
+                nowMs += 30_000
+                return { status: 200, data: { type: 'error', message: 'operation has timed out' } }
+            },
+            get: (url) => {
+                if (!url.endsWith('/api/machines')) {
+                    throw new Error('not a machine list')
+                }
+                const lastSpawnError = scenario === 'missing' ? undefined : {
+                    message: 'Cannot use this model',
+                    exitCode: 1,
+                    at: startedAt - (scenario === 'stale' ? 1 : 0)
+                }
+                return { status: 200, data: { machines: [{ id: MACHINE_ID, runnerState: { lastSpawnError } }] } }
+            }
+        })
+
+        const error = await spawnPeer({
+            directory: '/tmp/project',
+            message: 'do the work',
+            machineId: MACHINE_ID,
+            accessToken: 'tok',
+            apiUrl: 'http://hub.test',
+            http: http as never,
+            now: () => nowMs
+        }).catch((error: unknown) => error)
+
+        expect(error).toBeInstanceOf(SpawnPeerError)
+        if (!(error instanceof SpawnPeerError)) throw error
+        expect(error.code).toBe('spawn_failed')
+        expect(error.message).toBe(`spawn failed: operation has timed out${suffix}`)
     })
 
     it('maps spawn type=error to spawn_failed', async () => {

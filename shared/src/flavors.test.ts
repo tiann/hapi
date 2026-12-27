@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import {
     Flavors,
+    getArchivedFork,
     getFlavorForNativeIdField,
+    getRewindHistoryRestore,
+    getRewindProtocol,
+    getRewindStopPreparation,
+    getForkChild,
+    getForkPreviewCut,
+    getForkWhileRunning,
+    getSessionListFork,
     getFlavorLabel,
     getLegacyNativeIdFieldsInDisplayOrder,
     getNativeChatStore,
@@ -64,6 +72,23 @@ describe('capability queries', () => {
     test.each(AGENT_FLAVORS)('%s: the convenience queries agree with hasCapability', (flavor) => {
         expect(supportsModelChange(flavor)).toBe(hasCapability(flavor, 'model-change'))
         expect(supportsEffort(flavor)).toBe(hasCapability(flavor, 'effort-change'))
+    })
+})
+
+describe('rewind queries', () => {
+    test.each(UNREGISTERED)('%p declares no stop preparation and dispatches rewind natively', (flavor) => {
+        expect(getRewindProtocol(flavor)).toBe('native-rpc')
+        expect(getRewindStopPreparation(flavor)).toBeNull()
+    })
+
+    test.each(UNREGISTERED.filter((flavor) => flavor !== undefined))(
+        '%p declares no rewind history restore', (flavor) => {
+            expect(getRewindHistoryRestore(flavor)).toBeNull()
+        }
+    )
+
+    test('an absent flavor uses the Claude declaration for rewind history restore', () => {
+        expect(getRewindHistoryRestore(undefined)).toBe(getRewindHistoryRestore('claude'))
     })
 })
 
@@ -133,6 +158,16 @@ describe('unregistered flavors', () => {
         expect(resolveHapiYoloPermissionMode(flavor)).toBeNull()
         expect(isSteeringSupportedForFlavor(flavor)).toBe(false)
         expect(isSteeringSupportedForSession({ flavor })).toBe(false)
+    })
+
+    // Clients pass the raw metadata flavor, so an unregistered value must
+    // offer no fork path; the hub resolves the flavor before it forks a child.
+    test.each(UNREGISTERED)('%p declares no fork behavior', (flavor) => {
+        expect(getArchivedFork(flavor)).toBeNull()
+        expect(getForkWhileRunning(flavor)).toBeNull()
+        expect(getForkPreviewCut(flavor)).toBeNull()
+        expect(getForkChild(flavor)).toBeNull()
+        expect(getSessionListFork(flavor)).toBeNull()
     })
 
     test.each(UNREGISTERED)('%p keeps the Claude permission mode list', (flavor) => {

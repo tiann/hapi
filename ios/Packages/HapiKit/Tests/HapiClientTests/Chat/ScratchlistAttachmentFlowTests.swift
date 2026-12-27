@@ -83,6 +83,9 @@ struct ScratchlistAttachmentFlowTests {
         try await expectEventually { tray.allReady }
         tray.discardAllDetached()
         try await Task.sleep(for: .milliseconds(30))
+        _ = await waitUntil {
+            await http.requests.contains { $0.httpMethod == "DELETE" && $0.url!.path.hasSuffix("/park-2") }
+        }
         #expect(await http.requests.contains { $0.httpMethod == "DELETE" && $0.url!.path.hasSuffix("/park-2") })
     }
 

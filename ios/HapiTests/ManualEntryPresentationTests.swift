@@ -51,11 +51,13 @@ final class ManualEntryPresentationTests: XCTestCase {
         XCTAssertEqual(address.autocapitalizationType, .none)
         XCTAssertEqual(address.autocorrectionType, .no)
         XCTAssertEqual(address.clearButtonMode, .whileEditing)
+        try await waitForFirstResponder(address)
         XCTAssertTrue(address.isFirstResponder)
 
         type("Hub.Example.com", into: address)
         _ = address.delegate?.textFieldShouldReturn?(address)
         try await settle()
+        try await waitForFirstResponder(token)
         XCTAssertTrue(token.isFirstResponder)
         XCTAssertEqual(address.text, "hub.example.com")
         type(" Secret+Value:team ", into: token)
@@ -335,7 +337,7 @@ final class ManualEntryPresentationTests: XCTestCase {
         let identifier = field == .address ? "pairing.address" : "pairing.accessToken"
         func find(_ view: UIView) -> UITextField? {
             if let field = view as? UITextField, field.accessibilityIdentifier == identifier { return field }
-            return view.subviews.lazy.compactMap(find).first
+            return view.subviews.firstMatchResult(find)
         }
         return try XCTUnwrap(find(window), identifier)
     }
@@ -343,6 +345,17 @@ final class ManualEntryPresentationTests: XCTestCase {
     private func type(_ value: String, into field: UITextField) {
         field.text = value
         field.sendActions(for: .editingChanged)
+    }
+
+    /// Focus moves through SwiftUI focus state on a later run loop pass; under
+    /// load that can exceed the fixed settle. Wait (bounded) before asserting.
+    private func waitForFirstResponder(_ field: UITextField) async throws {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let deadline = start.advanced(by: .seconds(3))
+        while !field.isFirstResponder, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     private func waitForText(_ text: String, in field: UITextField, file: StaticString = #filePath, line: UInt = #line) async throws {

@@ -80,6 +80,26 @@ storage for that hub so it can renew its session.
 The official web app at `app.hapi.run` and other separately hosted web apps
 ask for the **Hub URL** before signing in.
 
+### Cloudflare Access
+
+If the hub is published through a Cloudflare Tunnel protected by Cloudflare
+Access, the web app can sign in without the access token. Set these on the hub:
+
+- `CF_ACCESS_TEAM_DOMAIN`: your team domain, for example `myteam.cloudflareaccess.com`
+- `CF_ACCESS_AUD`: the Access application's audience tag
+- `CF_ACCESS_ALLOWED_EMAILS`: comma-separated emails allowed in (exact match, case-insensitive)
+
+The feature is off unless all three are set, and the team domain must be a bare
+hostname such as `myteam.cloudflareaccess.com`. When the web app has no saved
+credential, it asks the hub to verify the `Cf-Access-Jwt-Assertion` header that
+Cloudflare adds. Every allowed email signs in to the owner's `default`
+namespace. The web app tries Access silently and falls back to the token login
+screen if that fails. Signing out lasts until the page is reloaded; a live
+Access session then signs you in again. Revoking a user in Access does not end a
+HAPI web session that was already issued; it stays valid until its normal
+expiry, and a passkey enrolled during that session stays active until you
+remove it in Settings → Passkeys.
+
 ### Passkeys
 
 After the first sign-in with the token, you can register a passkey (Face ID,

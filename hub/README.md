@@ -201,7 +201,7 @@ for request/response shapes and error semantics, and `src/web/routes/` for all e
 - `GET /api/sessions/:id/git-status` - Git status.
 - `GET /api/sessions/:id/git-diff-numstat` - Diff summary.
 - `GET /api/sessions/:id/git-diff-file` - File-specific diff.
-- `GET /api/sessions/:id/file` - Read file content.
+- `GET /api/sessions/:id/file` - Read file content with an optional stable failure `reason`.
 - `GET /api/sessions/:id/files` - File search with ripgrep.
 
 For inactive sessions, including archived sessions, these read-only file and Git operations fall back to
@@ -256,7 +256,7 @@ Ordinary web/native session updates use SSE, not the CLI Socket.IO namespace.
 - `session-ready` - Cursor ACP `session/load` (or `newSession`) succeeded; hub defers merge/dedup until this arrives on reopen.
 - `session-end` - Mark session ended.
 - `machine-alive` - Keep machine online.
-- `rpc-register` - Register RPC handler.
+- `rpc-register` - Register RPC handler for the session or machine in the socket's handshake, if its namespace can access it; others are ignored.
 - `rpc-unregister` - Unregister RPC handler.
 
 ### Terminal events (web to hub, `/terminal`)
@@ -271,7 +271,8 @@ Ordinary web/native session updates use SSE, not the CLI Socket.IO namespace.
 ### Hub events (hub to CLI clients, `/cli`)
 
 - `update` - Broadcast session/message updates.
-- `rpc-request` - Incoming RPC call.
+- `rpc-request` - Incoming RPC call; cancellable requests carry a `requestId`.
+- `rpc-cancel` - Cancel an in-flight RPC by `requestId`.
 
 See `src/socket/rpcRegistry.ts` for RPC routing.
 

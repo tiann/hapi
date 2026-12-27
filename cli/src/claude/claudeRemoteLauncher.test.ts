@@ -296,7 +296,7 @@ describe('claudeRemoteLauncher resume anchor', () => {
             // Simulate the reopen-then-idle-then-/compact repro: an
             // isolate-triggering message is already queued before the very
             // first claudeRemote() attempt ever runs.
-            queue.pushIsolateAndClear('/compact', { permissionMode: 'default' }, 'local-1')
+            queue.pushIsolated('/compact', { permissionMode: 'default' }, 'local-1')
             harness.triggerSwitch = () => {
                 client.rpcHandlers.get(RPC_METHODS.Switch)?.()
             }
@@ -326,7 +326,7 @@ describe('claudeRemoteLauncher resume anchor', () => {
             // it must NOT keep the resume anchor alive: the user asked for the
             // context to be discarded, so the follow-up message has to start a
             // genuinely fresh Claude session rather than resume the cleared one.
-            queue.pushIsolateAndClear('/clear', { permissionMode: 'default' }, 'local-1')
+            queue.pushIsolated('/clear', { permissionMode: 'default' }, 'local-1')
             queue.push('hello', { permissionMode: 'default' }, 'local-2')
             harness.switchAfterCall = 3
             harness.triggerSwitch = () => {
@@ -371,7 +371,7 @@ describe('claudeRemoteLauncher resume anchor', () => {
         }
 
         try {
-            queue.pushIsolateAndClear('/clear', { permissionMode: 'default' }, 'local-1')
+            queue.pushIsolated('/clear', { permissionMode: 'default' }, 'local-1')
             queue.push('hello', { permissionMode: 'default' }, 'local-2')
             harness.switchAfterCall = 3
             harness.triggerSwitch = () => {

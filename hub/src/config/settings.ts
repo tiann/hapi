@@ -25,6 +25,13 @@ export interface Settings {
     corsOrigins?: string[]
     /** Opt-in GitHub PR awareness for sessions (tiann/hapi#1162). Default off. */
     githubPrAwareness?: boolean
+    /**
+     * Hub-owned GitHub credential for PR/issue awareness (tiann/hapi#2969).
+     * Settings-backed only — distinct from the GITHUB_TOKEN/GH_TOKEN env
+     * credential the blocker-resolution sweep reads. See
+     * hub/src/config/githubCredential.ts for validation/recheck logic.
+     */
+    githubCredential?: import('./githubCredential').StoredGithubCredential
     // Push delivery (FCM + iOS/APNs) — persisted from env like the rest of
     // this section; interpreted by fcmConfig.ts / iosPushConfig.ts.
     androidPushMode?: string
@@ -87,14 +94,30 @@ export function getSettingsFile(dataDir: string): string {
 
 /**
  * Read settings from file, preserving all existing fields.
- * Returns null if file exists but cannot be parsed (to avoid data loss).
+ * Returns null if the file cannot be read or parsed (to avoid data loss).
+ *
+ * Reads the file directly rather than `existsSync`-checking first: `existsSync`
+ * swallows EVERY stat failure into a single `false`, not just "genuinely
+ * missing" -- a permission-denied or otherwise-inaccessible settings
+ * directory also reads as `false`, and the old code treated that exactly
+ * like a fresh install (returning `{}`), hiding a real I/O problem behind
+ * an empty, legitimate-looking settings object. Only ENOENT means "never
+ * written yet"; every other read failure (permissions, a directory where
+ * a file should be, etc.) is as unreadable as malformed JSON and must be
+ * surfaced the same way.
  */
 export async function readSettings(settingsFile: string): Promise<Settings | null> {
-    if (!existsSync(settingsFile)) {
-        return {}
+    let content: string
+    try {
+        content = await readFile(settingsFile, 'utf8')
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return {}
+        }
+        console.error(`[WARN] Failed to read ${settingsFile}: ${error}`)
+        return null
     }
     try {
-        const content = await readFile(settingsFile, 'utf8')
         return JSON.parse(content)
     } catch (error) {
         // Return null to signal parse error - caller should not overwrite

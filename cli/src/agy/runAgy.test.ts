@@ -238,6 +238,64 @@ describe('runAgy model and effort config', () => {
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
     })
 
+    it('delivers a bare /compact as its own isolated prompt between queued messages', async () => {
+        mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({ content: { text: 'first prompt' } }, 'm1')
+            send({ content: { text: '/compact' } }, 'm2')
+            send({ content: { text: 'later prompt' } }, 'm3')
+            send({ content: { text: '  /compact  ' } }, 'm4')
+
+            const first = await messageQueue.waitForMessagesAndGetAsString()
+            expect(first?.message).toBe('first prompt')
+            expect(first?.isolate).toBe(false)
+
+            const compact = await messageQueue.waitForMessagesAndGetAsString()
+            expect(compact?.message).toBe('/compact')
+            expect(compact?.isolate).toBe(true)
+
+            const later = await messageQueue.waitForMessagesAndGetAsString()
+            expect(later?.message).toBe('later prompt')
+            expect(later?.isolate).toBe(false)
+
+            const trimmed = await messageQueue.waitForMessagesAndGetAsString()
+            expect(trimmed?.message).toBe('  /compact  ')
+            expect(trimmed?.isolate).toBe(true)
+        })
+        await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
+    })
+
+    it('keeps /compact with arguments, prose, or attachments an ordinary message', async () => {
+        mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
+            const send = mocks.onUserMessage.mock.calls[0]![0]
+            send({ content: { text: '/compact the notes' } }, 'm1')
+            expect(await messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
+                message: '/compact the notes',
+                isolate: false,
+            })
+
+            send({ content: { text: 'explain /compact' } }, 'm2')
+            expect(await messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
+                message: 'explain /compact',
+                isolate: false,
+            })
+
+            send({
+                content: {
+                    text: '/compact',
+                    attachments: [
+                        { id: '1', filename: 'notes.txt', mimeType: 'text/plain', size: 8, path: '/uploads/notes.txt' }
+                    ]
+                }
+            }, 'm3')
+            expect(await messageQueue.waitForMessagesAndGetAsString()).toMatchObject({
+                message: '@/uploads/notes.txt\n\n/compact',
+                isolate: false,
+            })
+        })
+        await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
+    })
+
     it('keeps @path refs in queued message text for stream-json/restore while carrying inline imageAttachments in mode', async () => {
         mocks.loop.mockImplementation(async ({ messageQueue }: { messageQueue: MessageQueue2<AgyMode> }) => {
             const send = mocks.onUserMessage.mock.calls[0]![0]

@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicator, probeRecoveredProcessGeneration, releaseRecoveredSpawnDedupe } from './run'
+import { minimalGitEnv } from '@/utils/worktreeEnv'
 
 describe('buildCliArgs', () => {
     it('adds --permission-mode for valid permission mode', () => {
@@ -229,8 +230,18 @@ describe('buildCliArgs', () => {
         const main = mkdtempSync(join(tmpdir(), 'hapi-cliargs-main-'))
         const linkedParent = mkdtempSync(join(tmpdir(), 'hapi-cliargs-wt-'))
         const linked = join(linkedParent, 'feature')
+        // Deliberately not `...process.env`: an ambient GIT_DIR/GIT_WORK_TREE
+        // would redirect these calls into a real repository instead of the
+        // test's own tempdir. See cli/src/agent/sessionFactory.test.ts's
+        // `git()` helper for the direct repro that motivated this allowlist —
+        // reuses the same exported `minimalGitEnv()` rather than a
+        // hand-rolled subset. GIT_CONFIG_GLOBAL/SYSTEM forced to /dev/null
+        // so this fixture's own setup doesn't depend on the machine's real
+        // git config.
         const gitEnv = {
-            ...process.env,
+            ...minimalGitEnv(),
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_CONFIG_SYSTEM: '/dev/null',
             GIT_AUTHOR_NAME: 'test',
             GIT_AUTHOR_EMAIL: 'test@example.com',
             GIT_COMMITTER_NAME: 'test',
@@ -402,21 +413,21 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--hapi-session-id')
     })
 
-    it('builds a remote DSH ACP runner command with the spawn-time policy flag', () => {
+    it.each(['read-only', 'default'] as const)('builds a remote DSH ACP runner command with the %s spawn-time policy flag', (permissionMode) => {
         // dsh accepts the standard permission flags since the DSH_PERMISSION_MODE
         // spawn mapping: read-only/yolo pin the server's sandbox preset.
         const args = buildCliArgs('dsh', {
             directory: '/tmp',
             existingSessionId: 'existing-hub-id',
             startingMode: 'remote',
-            permissionMode: 'read-only'
+            permissionMode
         }, true)
         expect(args).toEqual([
             'dsh',
             '--hapi-starting-mode', 'remote',
             '--started-by', 'runner',
             '--existing-session-id', 'existing-hub-id',
-            '--permission-mode', 'read-only'
+            '--permission-mode', permissionMode
         ])
     })
 

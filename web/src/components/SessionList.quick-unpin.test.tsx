@@ -1,10 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
-import type { SessionSummary } from '@/types/api'
+import type { SessionsResponse, SessionSummary } from '@/types/api'
+import { useSessions } from '@/hooks/queries/useSessions'
 import { I18nProvider } from '@/lib/i18n-context'
 import { en, ru, zhCN } from '@/lib/locales'
+import { queryKeys } from '@/lib/query-keys'
 import { markSessionSeen } from '@/lib/sessionLastSeen'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import { DEFAULT_SESSION_PREVIEW_LIMIT } from '@/hooks/useSessionPreviewLimit'
@@ -79,6 +81,13 @@ function renderList(
         ...view,
         rerenderSessions: (nextSessions: SessionSummary[]) => view.rerender(renderTree(nextSessions)),
     }
+}
+
+// Lets the unpin request settle and the list re-render before the refreshed
+// sessions arrive, the usual order after the mutation's query invalidation.
+async function settleBeforeRefresh(finishUnpin: () => void) {
+    await act(async () => finishUnpin())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Unpin' })).toBeEnabled())
 }
 
 describe('session row hover unpin', () => {
@@ -379,6 +388,226 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
     })
 
+    it('reveals Blocked and preserves focus when keyboard-unpinning a pinned member whose leader is blocked (#1996)', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('member-pin', now)
+        markSessionSeen('leader', now - 100)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-pin',
+                active: false,
+                globalPinned,
+                updatedAt: now,
+                metadata: { path: '/work/quiet', name: 'Title member-pin', groupLeaderId: 'leader' },
+            }),
+            makeSession({
+                id: 'leader',
+                active: false,
+                updatedAt: now - 100,
+                lastNotify: { status: 'blocked', at: now - 100, note: 'stuck' },
+                metadata: { path: '/work/quiet', name: 'Group leader' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        // The member itself is not blocked — only its leader is — so the
+        // reveal branch must resolve the destination from the leader's ID,
+        // not the unpinned member's own ID.
+        const blockedHeader = screen.getByTitle('Blocked')
+        fireEvent.click(blockedHeader)
+        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
+        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-pin', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(blockedPanel.getAttribute('data-open')).toBe('true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-pin/ })))
+    })
+
+    it('reopens a filtered-collapsed Blocked section and preserves focus on keyboard unpin (#1996)', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('global-pin-blocked-2', now)
+        markSessionSeen('already-blocked-2', now - 100)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'global-pin-blocked-2',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned,
+                updatedAt: now,
+                lastNotify: { status: 'blocked', at: now, note: 'needs a decision' },
+            }),
+            makeSession({
+                id: 'already-blocked-2',
+                // `active && thinking` reads as a live turn, not a report to
+                // trust (sessionAttention's own guard) — backgroundTaskCount
+                // satisfies "Working only" without contradicting "blocked".
+                active: true,
+                backgroundTaskCount: 1,
+                updatedAt: now - 100,
+                lastNotify: { status: 'blocked', at: now - 100, note: 'stuck' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        // Working only puts Blocked's effective collapse behind the
+        // *temporary* filter fold (filterBlockedSectionCollapsed), not the
+        // persistent one the round-25 test above exercises — the layout
+        // effect's own dependency array must track the effective value, not
+        // just the regular (persistent) one, or it never re-runs once the
+        // temporary fold flips.
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.keyDown(screen.getByRole('menu', { name: 'Sort and filter' }), { key: 'Escape' })
+        const blockedHeader = screen.getByTitle('Blocked')
+        fireEvent.click(blockedHeader)
+        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
+        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('global-pin-blocked-2', 'none'))
+
+        await settleBeforeRefresh(finishUnpin)
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(screen.getByTitle('Blocked').nextElementSibling?.getAttribute('data-open')).toBe('true')
+        const movedRowButton = screen.getByRole('button', { name: /Title global-pin-blocked-2/ })
+        expect(document.activeElement).toBe(movedRowButton)
+    })
+
+    it('resolves a blocked member into Blocked directly even when its leader is separately pinned (#1996)', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('member-blocked', now)
+        markSessionSeen('leader-pinned', now - 100)
+        markSessionSeen('already-blocked', now - 200)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-blocked',
+                active: false,
+                globalPinned,
+                updatedAt: now,
+                lastNotify: { status: 'blocked', at: now, note: 'stuck' },
+                metadata: { path: '/work/quiet', name: 'Title member-blocked', groupLeaderId: 'leader-pinned' },
+            }),
+            makeSession({
+                id: 'leader-pinned',
+                active: false,
+                globalPinned: true,
+                updatedAt: now - 100,
+                metadata: { path: '/work/quiet', name: 'Group leader' },
+            }),
+            // Pinned sessions do not populate Blocked until unpinned — this
+            // unrelated, already-unpinned blocker is what makes the Blocked
+            // section exist at all before the keyboard unpin below.
+            makeSession({
+                id: 'already-blocked',
+                active: false,
+                updatedAt: now - 200,
+                lastNotify: { status: 'blocked', at: now - 200, note: 'stuck too' },
+                metadata: { path: '/work/other', name: 'Already blocked' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        // The member is both pinned and blocked; its leader is separately
+        // pinned. The reveal branch must not stop at the leader's own
+        // globally-pinned check — the member floats into Blocked on its own.
+        const blockedHeader = screen.getByTitle('Blocked')
+        fireEvent.click(blockedHeader)
+        const blockedPanel = blockedHeader.nextElementSibling as HTMLElement
+        expect(blockedPanel.getAttribute('data-open')).toBeNull()
+
+        const memberRow = document.querySelector('[data-session-row-id="member-blocked"]') as HTMLElement
+        const unpinButton = within(memberRow).getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-blocked', 'none'))
+
+        await act(async () => finishUnpin())
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryAllByRole('button', { name: 'Unpin' })).toHaveLength(1))
+        expect(blockedPanel.getAttribute('data-open')).toBe('true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-blocked/ })))
+    })
+
+    it('preserves focus when keyboard-unpinning a member into a filtered In progress section (#1996)', async () => {
+        localStorage.setItem('hapi-pin-in-progress-sessions', 'all')
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const now = Date.now()
+        markSessionSeen('member-work', now)
+        markSessionSeen('leader-work', now - 100)
+        const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+        const sessions = (globalPinned: boolean) => [
+            makeSession({
+                id: 'member-work',
+                active: true,
+                backgroundTaskCount: 1,
+                globalPinned,
+                updatedAt: now,
+                metadata: { path: '/work/quiet', name: 'Title member-work', groupLeaderId: 'leader-work' },
+            }),
+            makeSession({
+                id: 'leader-work',
+                active: true,
+                backgroundTaskCount: 1,
+                updatedAt: now - 100,
+                metadata: { path: '/work/quiet', name: 'Working leader' },
+            }),
+        ]
+        const { rerenderSessions } = renderList(sessions(true), { setSessionPinMode }, { client })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Sort and filter' }))
+        fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Working only' }))
+        fireEvent.keyDown(screen.getByRole('menu', { name: 'Sort and filter' }), { key: 'Escape' })
+
+        const runningHeader = screen.getByTitle('In progress')
+        fireEvent.click(runningHeader)
+        const runningPanel = runningHeader.nextElementSibling as HTMLElement
+        expect(runningPanel.getAttribute('data-open')).toBeNull()
+
+        const memberRow = document.querySelector('[data-session-row-id="member-work"]') as HTMLElement
+        const unpinButton = within(memberRow).getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('member-work', 'none'))
+
+        await settleBeforeRefresh(finishUnpin)
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(screen.getByTitle('In progress').nextElementSibling?.getAttribute('data-open')).toBe('true')
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title member-work/ })))
+    })
+
     it('reveals a destination row past the preview limit and preserves focus on keyboard unpin', async () => {
         let finishUnpin: () => void = () => {}
         const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
@@ -431,6 +660,49 @@ describe('session row hover unpin', () => {
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
         const movedRowButton = screen.getByRole('button', { name: /Title global-pin/ })
         expect(document.activeElement).toBe(movedRowButton)
+    })
+
+    it('keeps following a settled project pin while another session updates before the list refreshes', async () => {
+        let finishUnpin: () => void = () => {}
+        const setSessionPinMode = vi.fn(() => new Promise<void>((resolve) => {
+            finishUnpin = resolve
+        }))
+        const newerSessions = Array.from({ length: DEFAULT_SESSION_PREVIEW_LIMIT + 1 }, (_, i) => {
+            const updatedAt = 2000 + i
+            markSessionSeen(`busy-${i}`, updatedAt)
+            return makeSession({
+                id: `busy-${i}`,
+                active: i === 0,
+                updatedAt,
+                metadata: { path: '/work/quiet', name: `Busy ${i}` },
+            })
+        })
+        markSessionSeen('project-pin', 1000)
+        const sessions = (pinned: boolean) => [
+            makeSession({
+                id: 'project-pin',
+                active: false,
+                pinned,
+                updatedAt: 1000,
+                metadata: { path: '/work/quiet', name: 'Title project-pin' },
+            }),
+            ...newerSessions,
+        ]
+        const initial = sessions(true)
+        const { rerenderSessions } = renderList(initial, { setSessionPinMode })
+
+        const unpinButton = screen.getByRole('button', { name: 'Unpin' })
+        unpinButton.focus()
+        fireEvent.click(unpinButton)
+        await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('project-pin', 'none'))
+
+        await settleBeforeRefresh(finishUnpin)
+        // Another session changes first; the pinned row is still the old one.
+        rerenderSessions([initial[0]!, { ...initial[1]!, updatedAt: 3000 }, ...initial.slice(2)])
+        rerenderSessions(sessions(false))
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+        expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title project-pin/ }))
     })
 
     it('keeps a project group open when keyboard-unpinning its sole unselected read inactive project pin', async () => {
@@ -790,9 +1062,8 @@ describe('session row hover unpin', () => {
         fireEvent.click(unpinButton, { detail: 0 })
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('global-pin', 'none'))
 
-        // Mutation settles, but SSE snapshot arrives with globalPinned still true (e.g. another client re-pinned).
-        await act(async () => finishUnpin())
-        rerenderSessions([
+        // Mutation settles, but the refreshed list still has globalPinned true (e.g. another client re-pinned).
+        const repinned = [
             makeSession({
                 id: 'global-pin',
                 active: false,
@@ -806,7 +1077,10 @@ describe('session row hover unpin', () => {
                 updatedAt: 900,
                 metadata: { path: '/work/quiet', name: 'Quiet old' },
             }),
-        ])
+        ]
+        client.setQueryData<SessionsResponse>(queryKeys.sessions, { sessions: repinned })
+        await act(async () => finishUnpin())
+        rerenderSessions(repinned)
 
         // Later, another client unpins the session; collapsed destination must stay collapsed.
         rerenderSessions([
@@ -827,6 +1101,133 @@ describe('session row hover unpin', () => {
 
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
         expect(screen.queryByRole('button', { name: /Quiet old/ })).toBeNull()
+    })
+
+    describe('with the sessions query', () => {
+        const pinnedRow = (globalPinned: boolean) => makeSession({
+            id: 'global-pin',
+            active: false,
+            globalPinned,
+            updatedAt: 1000,
+            metadata: { path: '/work/quiet', name: 'Title global-pin' },
+        })
+        const quietRow = () => makeSession({
+            id: 'quiet-old',
+            active: false,
+            updatedAt: 900,
+            metadata: { path: '/work/quiet', name: 'Quiet old' },
+        })
+
+        // Renders the list from the real query and keyboard-unpins the global
+        // pin, stopping with the request settled and its refetch in flight.
+        async function unpinUntilRefetch() {
+            markSessionSeen('global-pin', 1000)
+            markSessionSeen('quiet-old', 900)
+            const refetch: { resolve: (response: SessionsResponse) => void; reject: (error: Error) => void } = {
+                resolve: () => {},
+                reject: () => {},
+            }
+            const getSessions = vi.fn(() => new Promise<SessionsResponse>((resolve, reject) => {
+                refetch.resolve = resolve
+                refetch.reject = reject
+            })).mockResolvedValueOnce({ sessions: [pinnedRow(true), quietRow()] })
+            const api = {
+                getSessions,
+                setSessionPinMode: vi.fn(async () => {}),
+            } as unknown as ApiClient
+            const client = new QueryClient({
+                defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
+            })
+            function QueriedList() {
+                const { sessions } = useSessions(api)
+                return (
+                    <SessionList
+                        sessions={sessions}
+                        selectedSessionId={null}
+                        onSelect={vi.fn()}
+                        onNewSession={vi.fn()}
+                        onRefresh={vi.fn()}
+                        isLoading={false}
+                        renderHeader={false}
+                        api={api}
+                    />
+                )
+            }
+            render(
+                <QueryClientProvider client={client}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <QueriedList />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            const unpinButton = await screen.findByRole('button', { name: 'Unpin' })
+            unpinButton.focus()
+            fireEvent.click(unpinButton, { detail: 0 })
+            await waitFor(() => expect(getSessions).toHaveBeenCalledTimes(2))
+            await waitFor(() => expect(screen.getByRole('button', { name: 'Unpin' })).toBeEnabled())
+            return {
+                client,
+                refetch,
+                cachedRow: () => client.getQueryData<SessionsResponse>(queryKeys.sessions)
+                    ?.sessions.find((session) => session.id === 'global-pin'),
+            }
+        }
+
+        // Another client unpins the row later: it moves into its collapsed
+        // project, which must stay collapsed.
+        async function expectLaterUnpinIgnored(client: QueryClient) {
+            act(() => {
+                client.setQueryData<SessionsResponse>(queryKeys.sessions, { sessions: [pinnedRow(false), quietRow()] })
+            })
+            await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+            expect(screen.queryByRole('button', { name: /Title global-pin/ })).toBeNull()
+            expect(screen.queryByRole('button', { name: /Quiet old/ })).toBeNull()
+        }
+
+        it('keeps following the row when a live patch replaces its summary before the refetch completes', async () => {
+            const { client, refetch, cachedRow } = await unpinUntilRefetch()
+
+            const before = cachedRow()
+            act(() => {
+                client.setQueryData<SessionsResponse>(queryKeys.sessions, (previous) => previous && ({
+                    ...previous,
+                    sessions: previous.sessions.map((session) =>
+                        session.id === 'global-pin' ? { ...session, model: 'patched-model' } : session),
+                }))
+            })
+            expect(cachedRow()).not.toBe(before)
+            expect(cachedRow()?.globalPinned).toBe(true)
+            // Let the list render the patched, still pinned row.
+            await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+
+            await act(async () => refetch.resolve({ sessions: [pinnedRow(false), quietRow()] }))
+
+            await waitFor(() => expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull())
+            expect(document.activeElement).toBe(screen.getByRole('button', { name: /Title global-pin/ }))
+        })
+
+        it('stops following when the completed refetch reuses the still pinned summary', async () => {
+            const { client, refetch, cachedRow } = await unpinUntilRefetch()
+
+            const before = cachedRow()
+            await act(async () => refetch.resolve({ sessions: [pinnedRow(true), quietRow()] }))
+            await waitFor(() => expect(client.isFetching()).toBe(0))
+            expect(cachedRow()).toBe(before)
+
+            await expectLaterUnpinIgnored(client)
+        })
+
+        it('stops following when the refetch fails', async () => {
+            const { client, refetch } = await unpinUntilRefetch()
+
+            await act(async () => refetch.reject(new Error('offline')))
+            await waitFor(() => expect(client.isFetching()).toBe(0))
+
+            await expectLaterUnpinIgnored(client)
+        })
     })
 
     it('reports a failed unpin in a toast', async () => {

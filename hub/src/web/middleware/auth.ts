@@ -3,6 +3,9 @@ import { z } from 'zod'
 import { jwtVerify } from 'jose'
 
 export type WebAppEnv = {
+    Bindings: {
+        disableRequestIdleTimeout?: (request: Request) => void
+    }
     Variables: {
         userId: number
         namespace: string

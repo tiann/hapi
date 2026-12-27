@@ -376,22 +376,46 @@ function appendToolGroup(
 ): void {
     const startsAtOldestVisibleBoundary = visibleBlocks.length === 0
     const needsOlderHistory = options.hasMoreMessages && startsAtOldestVisibleBoundary
+    const historyState = needsOlderHistory ? 'needs-older-history' : 'complete'
     const previousBlock = visibleBlocks.at(-1)
     const activityTitle = previousBlock?.kind === 'tool-call'
         && previousBlock.tool.name === 'CodexReasoning'
         ? getInputStringAny(previousBlock.tool.input, ['title'])
         : null
+    const id = createToolGroupId(tools, needsOlderHistory, previousGroups, groupingFamily, groupingMode)
+    const defaultOpen = groupingFamily === 'codex-exploration' && options.codexExplorationCollapsed === false
+
+    // Reuse the group object so an unchanged row keeps its converted result.
+    // A run split by a standalone boundary can leave two groups sharing one
+    // inherited id, so the reusable group is selected by the id together
+    // with its tool references and presentation state instead of by the
+    // first id match alone.
+    const previous = previousGroups.find((group) =>
+        group.id === id
+        && group.tools.length === tools.length
+        && group.tools.every((tool, index) => tool === tools[index])
+        && group.needsOlderHistory === needsOlderHistory
+        && group.historyState === historyState
+        && group.activityTitle === activityTitle
+        && group.defaultOpen === defaultOpen
+        && group.presentationMode === groupingFamily
+        && group.roundSummary === tools[0].roundSummary
+    )
+    if (previous) {
+        visibleBlocks.push(previous)
+        return
+    }
 
     visibleBlocks.push({
         kind: 'tool-group',
-        id: createToolGroupId(tools, needsOlderHistory, previousGroups, groupingFamily, groupingMode),
+        id,
         createdAt: tools[0].createdAt,
         invokedAt: tools[0].invokedAt,
         firstToolId: tools[0].id,
         lastToolId: tools[tools.length - 1].id,
         tools,
-        defaultOpen: groupingFamily === 'codex-exploration' && options.codexExplorationCollapsed === false,
-        historyState: needsOlderHistory ? 'needs-older-history' : 'complete',
+        defaultOpen,
+        historyState,
         needsOlderHistory,
         activityTitle,
         presentationMode: groupingFamily,

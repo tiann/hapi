@@ -105,7 +105,7 @@ final class TranscriptRefreshTests: XCTestCase {
         host.view.layoutIfNeeded()
         func find(_ controller: UIViewController) -> TranscriptCollectionController<Row>? {
             if let result = controller as? TranscriptCollectionController<Row> { return result }
-            return controller.children.lazy.compactMap(find).first
+            return controller.children.firstMatchResult(find)
         }
         let controller = try XCTUnwrap(find(host))
         return (window, controller, try XCTUnwrap(controller.view as? UICollectionView))

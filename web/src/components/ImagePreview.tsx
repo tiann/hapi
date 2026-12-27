@@ -55,12 +55,14 @@ export function ImagePreview(props: {
     fileName: string
     label: string
     buttonClassName?: string
+    buttonStyle?: CSSProperties
     imageClassName?: string
     imageStyle?: CSSProperties
     caption?: ReactNode
     galleryId?: string
     fileSize?: number
     disabled?: boolean
+    autoFocusTrigger?: boolean
     loading?: ComponentPropsWithoutRef<'img'>['loading']
     referrerPolicy?: ComponentPropsWithoutRef<'img'>['referrerPolicy']
     thumbnailProps?: ImagePreviewThumbnailProps
@@ -84,6 +86,12 @@ export function ImagePreview(props: {
     const dragRef = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null)
     const pinchRef = useRef<{ startDistance: number; startScale: number; startCenter: ImagePoint; origin: ImagePoint } | null>(null)
     const backdropPressRef = useRef<{ pointerId: number; x: number; y: number } | null>(null)
+
+    // Callers that replace a focused element with this trigger (e.g. an image retry) ask for
+    // focus once the trigger becomes interactive, so keyboard navigation is not lost.
+    useEffect(() => {
+        if (props.autoFocusTrigger) triggerRef.current?.focus({ preventScroll: true })
+    }, [props.autoFocusTrigger])
 
     const stopEvent = useCallback((event: SyntheticEvent) => {
         event.stopPropagation()
@@ -288,6 +296,8 @@ export function ImagePreview(props: {
         if (!viewerOpen) return
 
         const handleKeyDown = (event: KeyboardEvent) => {
+            // Modified keys belong to the browser, such as Ctrl/Cmd +/-/0 page zoom.
+            if (event.ctrlKey || event.metaKey) return
             if (event.key === 'Escape') {
                 closeViewer()
             }
@@ -346,6 +356,7 @@ export function ImagePreview(props: {
                 // Otherwise it can escape the chat viewport and make the app
                 // root scroll when history navigation calls scrollIntoView.
                 className={`relative ${props.buttonClassName ?? 'group flex min-h-[18rem] w-full items-center justify-center overflow-auto rounded-md border border-[var(--app-border)] bg-[var(--app-code-bg)] p-3 text-left'}`}
+                style={props.buttonStyle}
                 title={props.disabled ? 'Loading image' : 'Click to zoom'}
             >
                 <img
@@ -468,6 +479,7 @@ export function ImagePreview(props: {
                     </div>
                     <div
                         className="relative min-h-0 flex-1 cursor-grab touch-none overflow-hidden active:cursor-grabbing"
+                        data-wheel-zoom
                         onWheel={handleWheel}
                         onPointerDown={handlePointerDown}
                         onPointerMove={handlePointerMove}

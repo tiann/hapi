@@ -2,11 +2,13 @@ import { logger } from '@/ui/logger'
 import { readFile, realpath, stat, writeFile } from 'fs/promises'
 import { createHash } from 'crypto'
 import { isAbsolute, relative, resolve, sep } from 'path'
+import { resolveThroughDanglingLinks } from '@/api/machinePathPolicy'
 import type { FileReadResponse, GeneratedImageResponse } from '@hapi/protocol/apiTypes'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager'
 import { validatePath } from '../pathSecurity'
 import { getGeneratedImage, readBoundedRegularFile } from '../generatedImages'
+import { classifyFileReadError, FileReadFailureError } from '../fileReadFailures'
 import { getErrorMessage, rpcError } from '../rpcResponses'
 
 interface ReadFileRequest {
@@ -35,15 +37,48 @@ interface WriteFileResponse {
 }
 
 async function resolveReadablePath(path: string, workingDirectory: string): Promise<string> {
-    const [realWorkingDirectory, realPath] = await Promise.all([
-        realpath(workingDirectory),
-        realpath(path),
-    ])
+    const realWorkingDirectory = await realpath(workingDirectory)
+    let realPath: string
+    try {
+        realPath = await realpath(path)
+    } catch (error) {
+        // A component that cannot be traversed (ENOTDIR, e.g. a child beneath a link to a file) is
+        // part of the missing tail, exactly like an absence. A prefix the account can see but not
+        // traverse (EACCES/EPERM) fails the whole resolution, and its nearest readable ancestor or
+        // the link destination still says where the file would live, so both are classified there.
+        const missingLike = isNotFoundError(error) || isNotDirectoryError(error)
+        if (!missingLike && !isPermissionError(error)) throw error
+        // A missing or blocked target can still sit behind a symlink that leaves the workspace.
+        // Containment is decided by where the file would actually be, so the UI blocks the path
+        // instead of offering a retry that can never succeed.
+        const destination = await resolveThroughDanglingLinks(path).catch(() => null)
+        if (destination) {
+            const relativeDestination = relative(realWorkingDirectory, destination)
+            if (relativeDestination === '..' || relativeDestination.startsWith(`..${sep}`) || isAbsolute(relativeDestination)) {
+                throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
+            }
+        }
+        throw error
+    }
     const relativePath = relative(realWorkingDirectory, realPath)
     if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
-        throw new Error('Access denied: resolved path is outside the working directory')
+        throw new FileReadFailureError('outside-workspace', 'Access denied: resolved path is outside the working directory')
     }
     return realPath
+}
+
+function isNotFoundError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT'
+}
+
+function isNotDirectoryError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOTDIR'
+}
+
+function isPermissionError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false
+    const code = (error as { code?: unknown }).code
+    return code === 'EACCES' || code === 'EPERM'
 }
 
 export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, workingDirectory: string): void {
@@ -52,7 +87,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
 
         const validation = validatePath(data.path, workingDirectory)
         if (!validation.valid) {
-            return rpcError(validation.error ?? 'Invalid file path')
+            return rpcError(validation.error ?? 'Invalid file path', { reason: 'outside-workspace' as const })
         }
 
         try {
@@ -74,7 +109,11 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
             }
         } catch (error) {
             logger.debug('Failed to read file:', error)
-            return rpcError(getErrorMessage(error, 'Failed to read file'))
+            const failure = classifyFileReadError(error)
+            return rpcError(getErrorMessage(error, 'Failed to read file'), {
+                reason: failure.reason,
+                ...(failure.size === undefined ? {} : { size: failure.size }),
+            })
         }
     })
 
@@ -104,7 +143,7 @@ export function registerFileHandlers(rpcHandlerManager: RpcHandlerManager, worki
 
         const validation = validatePath(data.path, workingDirectory)
         if (!validation.valid) {
-            return rpcError(validation.error ?? 'Invalid file path')
+            return rpcError(validation.error ?? 'Invalid file path', { reason: 'outside-workspace' as const })
         }
 
         try {

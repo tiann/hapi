@@ -4,6 +4,7 @@ import { homedir } from 'os';
 import { parse as parseYaml } from 'yaml';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import type { SlashCommand, SlashCommandsResponse } from '@hapi/protocol/apiTypes';
+import { getAgentDirectoryTraits, resolveDirRef } from './agentDirectories';
 
 export type { SlashCommand } from '@hapi/protocol/apiTypes';
 
@@ -52,29 +53,33 @@ function parseFrontmatter(fileContent: string): { description?: string; content:
 }
 
 /**
+ * Get the agent's config home: its override environment variable when set,
+ * otherwise the declared home-relative default.
+ */
+function getAgentConfigHome(agent: string): string {
+    const traits = getAgentDirectoryTraits(agent);
+    // `??` on the raw agent id (no normalization, an empty override stays empty) is this
+    // module's pre-table behavior; skills.ts deliberately reads with `||` instead.
+    const override = traits.configDirEnvVar === null ? undefined : process.env[traits.configDirEnvVar];
+    return override ?? join(homedir(), ...traits.configDirSegments);
+}
+
+/**
  * Get the user commands directory for an agent type.
  * Returns null if the agent doesn't support user commands.
  */
 function getUserCommandsDir(agent: string): string | null {
-    switch (agent) {
-        case 'claude': {
-            const configDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
-            return join(configDir, 'commands');
-        }
-        case 'codex': {
-            const codexHome = process.env.CODEX_HOME ?? join(homedir(), '.codex');
-            return join(codexHome, 'prompts');
-        }
-        case 'opencode': {
-            const xdgConfigHome = process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config');
-            return join(xdgConfigHome, 'opencode', 'command');
-        }
-        case 'grok':
-            return join(homedir(), '.agents', 'commands');
-        default:
-            // Gemini and other agents don't have user commands
-            return null;
+    // opencode follows the XDG base directory spec rather than a per-flavor override, so
+    // its user commands resolve here instead of from the directory table.
+    if (agent === 'opencode') {
+        const xdgConfigHome = process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config');
+        return join(xdgConfigHome, 'opencode', 'command');
     }
+    const dir = getAgentDirectoryTraits(agent).userCommandsDir;
+    if (!dir) {
+        return null;
+    }
+    return resolveDirRef(dir, homedir(), getAgentConfigHome(agent));
 }
 
 /**
@@ -82,19 +87,8 @@ function getUserCommandsDir(agent: string): string | null {
  * Returns null if the agent doesn't support project commands.
  */
 function getProjectCommandsDir(agent: string, projectDir: string): string | null {
-    switch (agent) {
-        case 'claude':
-            return join(projectDir, '.claude', 'commands');
-        case 'codex':
-            return join(projectDir, '.codex', 'prompts');
-        case 'opencode':
-            return join(projectDir, '.opencode', 'command');
-        case 'grok':
-            return join(projectDir, '.grok', 'commands');
-        default:
-            // Gemini and other agents don't have project commands
-            return null;
-    }
+    const segments = getAgentDirectoryTraits(agent).projectCommandsDirSegments;
+    return segments ? join(projectDir, ...segments) : null;
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -224,18 +218,17 @@ async function scanProjectCommands(agent: string, projectDir?: string): Promise<
 }
 
 /**
- * Scan plugin commands from installed Claude plugins.
- * Reads ~/.claude/plugins/installed_plugins.json to find installed plugins,
+ * Scan plugin commands from installed plugins.
+ * Reads the agent's plugins/installed_plugins.json to find installed plugins,
  * then scans each plugin's commands directory.
  */
 async function scanPluginCommands(agent: string): Promise<SlashCommand[]> {
-    // Only Claude supports plugins for now
-    if (agent !== 'claude') {
+    // Only flavors that declare command-plugin support are scanned
+    if (!getAgentDirectoryTraits(agent).supportsCommandPlugins) {
         return [];
     }
 
-    const configDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
-    const installedPluginsPath = join(configDir, 'plugins', 'installed_plugins.json');
+    const installedPluginsPath = join(getAgentConfigHome(agent), 'plugins', 'installed_plugins.json');
 
     try {
         const content = await readFile(installedPluginsPath, 'utf-8');

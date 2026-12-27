@@ -9,6 +9,7 @@ import type {
     AgentQuotasResponse
 } from '@hapi/protocol/apiTypes'
 import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
+import { checkAgyTokenStorages } from '@/agy/utils/agyTokenStorage'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import type {
@@ -23,6 +24,7 @@ import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
 import { getAgentAvailability } from './agentAvailability'
 import { getAgentLaunchCommand } from './agentLaunchCommand'
+import { probeCursorQuota } from './cursorQuota'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
@@ -739,13 +741,14 @@ async function runAgyCommand(
     args: string[],
     label: string,
     env: NodeJS.ProcessEnv,
-    timeoutMs: number = AGY_PROBE_TIMEOUT_MS
+    timeoutMs: number = AGY_PROBE_TIMEOUT_MS,
+    useTokenFile?: boolean
 ): Promise<AgyCommandOutput> {
     return new Promise((resolve, reject) => {
         const useProcessGroup = process.platform !== 'win32'
         const child = spawn(command, args, {
             cwd: homedir(),
-            env: buildAgyAcpEnv(env),
+            env: buildAgyAcpEnv(env, useTokenFile),
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: false,
             windowsHide: process.platform === 'win32',
@@ -838,8 +841,16 @@ async function checkAgyAuthentication(
         if (agyErrorUntil > Date.now() && agyErrorNote) return { outcome: 'error', note: agyErrorNote }
     }
     try {
-        const result = await runAgyCommand(command, ['models'], 'models', env, options?.timeoutMs)
-        const classified = classifyAgyAuthCheck(result)
+        // Both token storages share one time budget.
+        const deadlineAt = Date.now() + (options?.timeoutMs ?? AGY_PROBE_TIMEOUT_MS)
+        const classified = await checkAgyTokenStorages(
+            env,
+            async (useTokenFile) => classifyAgyAuthCheck(await runAgyCommand(
+                command, ['models'], 'models', env, Math.max(0, deadlineAt - Date.now()), useTokenFile
+            )),
+            ({ outcome }) => outcome === 'authenticated' ? 'signed-in'
+                : outcome === 'unauthenticated' ? 'signed-out' : 'inconclusive'
+        )
         if (classified.outcome === 'unauthenticated') clearAgyErrorCache()
         if (classified.outcome === 'error') cacheAgyError(classified.note)
         return classified
@@ -1426,7 +1437,8 @@ export async function getAgentQuotasResponse(options?: {
         const accounts = await Promise.all([
             probeCodexQuota(env, probeTimeoutMs),
             probeAgyQuota(env, { refresh }),
-            probeClaudeQuota(env)
+            probeClaudeQuota(env),
+            probeCursorQuota(env, probeTimeoutMs)
         ])
         const fetchedAt = Date.now()
         const response: AgentQuotasResponse = {

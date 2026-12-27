@@ -7,12 +7,14 @@ import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
 import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
+import { listSkills, type ListSkillsResponse } from '@/modules/common/skills';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { withNativeSessionId } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { ImplementCodexPlanRequestSchema, type ImplementCodexPlanResult } from '@hapi/protocol/apiTypes';
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
+import type { SkillMetadata } from '../appServerTypes';
 import { buildHapiMcpBridge, type HapiMcpBridge } from '../utils/buildHapiMcpBridge';
 import { buildUserInputFromMessage } from '../utils/appServerConfig';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
@@ -36,6 +38,7 @@ export type RootHost = {
     validateHistory?(threadId: string, thread: unknown): Promise<void>;
     settingsFor(threadId: string): Record<string, unknown> | undefined;
     create(method: 'thread/start' | 'thread/fork', params: Record<string, unknown>, parent?: SharedCodexRoot): Promise<SharedCodexRoot>;
+    confirmPendingArchive?(root: SharedCodexRoot): boolean;
     end(root: SharedCodexRoot, nativeArchive?: boolean, reason?: 'unavailable' | 'history-changed' | 'archived'): Promise<void>;
 };
 const SettingsSchema = z.object({
@@ -84,13 +87,18 @@ export class SharedCodexRoot {
     private settingsNative: Record<string, unknown> = {};
     private settingsNotification?: Record<string, unknown>;
     private readonly settingsListeners = new Set<() => void>();
+    private skillRequestId = 0;
+    private readonly nativeSkillsByCwd = new Map<string, { requestId: number; skills: SkillMetadata[] }>();
     private ready!: () => void;
     private readonly bound = new Promise<void>(resolve => { this.ready = resolve; });
 
     constructor(readonly bootstrap: SessionBootstrapResult, private readonly host: RootHost) {
         this.session = bootstrap.session;
         this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory });
+        // The Hub can cache the first picker request before activate() registers controls.
+        this.session.rpcHandlerManager.registerHandler(RPC_METHODS.ListSkills, () => this.listSessionSkills());
         this.client.setNotificationHandler((method, params) => {
+            if (this.closed) return;
             if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
                 && (record(params).threadId === this.threadId || this.children.has(String(record(params).threadId)))) {
                 this.invalidateHistory(); return;
@@ -100,6 +108,9 @@ export class SharedCodexRoot {
             }
             if (method === 'thread/settings/updated' && record(params).threadId === this.threadId) this.acceptSettings(record(record(params).threadSettings));
             if (record(params).threadId === this.threadId) {
+                // An in-flight stop must not wait behind an unrelated projection RPC.
+                // Standalone archives still follow the normal notification order.
+                if (method === 'thread/archived' && this.threadId && this.host.confirmPendingArchive?.(this)) return;
                 if (method === 'turn/started') {
                     this.turnRevision++; this.currentTurn = string(record(record(params).turn).id); this.interrupted = false;
                     if (this.currentTurn) this.latestTurn = { id: this.currentTurn, status: 'inProgress' };
@@ -263,6 +274,8 @@ export class SharedCodexRoot {
             if (candidate === this.threadId) return true;
             visited.add(candidate);
             if (!this.ancestry.has(candidate)) {
+                // During teardown only the cached parent chain can prove ownership.
+                if (this.closed) return false;
                 try {
                     const thread = record(record(await this.client.request('thread/read', { threadId: candidate, includeTurns: false })).thread);
                     this.ancestry.set(candidate, string(thread.parentThreadId) ?? null);
@@ -293,7 +306,7 @@ export class SharedCodexRoot {
             ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
-            undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
+            undefined, async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
         this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: !this.host.attached,
@@ -401,7 +414,7 @@ export class SharedCodexRoot {
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
         // Native broadcasts can arrive while bind() is loading the local
         // ledger, before a projection exists. bind's full read reconciles them.
-        if (!this.threadId || !this.projection || this.closed || this.host.attached && this.stopping) return;
+        if (!this.threadId || !this.projection || this.host.attached && this.stopping) return;
         const p = record(params);
         if (method === 'thread/started') {
             const thread = record(p.thread); const id = string(thread.id);
@@ -415,7 +428,7 @@ export class SharedCodexRoot {
             let projection = this.children.get(eventThread);
             if (!projection) {
                 projection = new SharedCodexProjection(this.session, eventThread, async () => {}, this.threadId,
-                    async () => record(await this.client.request('thread/read', { threadId: eventThread, includeTurns: false })).thread,
+                    async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId: eventThread, includeTurns: false })).thread,
                     (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
                 this.children.set(eventThread, projection);
             }
@@ -426,11 +439,28 @@ export class SharedCodexRoot {
             }
             await projection.notification(method, params); return;
         }
+        // Codex discards a prompt its UserPromptSubmit hook blocks. No native field
+        // ties the turn to a queued submission, so the affected row keeps its
+        // unknown outcome; show the hook's reason for the session instead.
+        if (method === 'hook/completed') {
+            const run = record(p.run);
+            if (run.eventName === 'userPromptSubmit' && run.status === 'blocked') {
+                const reason = hookRunReason(run);
+                const blocked = 'A prompt hook blocked a Codex turn';
+                this.notice(reason ? `${blocked}: ${reason}` : `${blocked}.`);
+            }
+        }
+        // Disconnect cancels pending reads. Drain accepted transcript events
+        // without starting lifecycle or queue work on a closing root.
+        if (this.closed) return this.projection.notification(method, params, modelAtReceipt, receivedAt);
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
             const name = p.threadName ?? undefined; this.session.updateMetadata(metadata => ({ ...metadata, name }));
         }
-        if (method === 'thread/archived') { await this.host.end(this, false, 'archived'); return; }
+        if (method === 'thread/archived') {
+            if (p.threadId === this.threadId) await this.host.end(this, false, 'archived');
+            return;
+        }
         if (this.host.attached && ['thread/closed', 'thread/deleted'].includes(method)) {
             this.stopAccepting(); await this.host.end(this, false, 'unavailable'); return;
         }
@@ -684,6 +714,49 @@ export class SharedCodexRoot {
                 error: `Plan implementation was not confirmed: ${detail}. Check the mode, queue and conversation before retrying.` };
         } finally { this.submittingPlan = false; this.publishPlan(); }
     }
+
+    private async refreshNativeSkills(cwd: string): Promise<void> {
+        const requestId = ++this.skillRequestId;
+        const { data } = await this.client.listSkills({ cwds: [cwd], forceReload: true });
+        const inventory = data?.find(entry => entry.cwd === cwd);
+        if (!inventory || (!inventory.skills.length && inventory.errors?.length)) return;
+        // A dispatched request can finish after the deadline. Keep only the newest success.
+        if (requestId > (this.nativeSkillsByCwd.get(cwd)?.requestId ?? 0)) {
+            this.nativeSkillsByCwd.set(cwd, { requestId, skills: inventory.skills });
+        }
+    }
+
+    private async listSessionSkills(): Promise<ListSkillsResponse> {
+        // Bound startup and discovery together, below the Hub's 8s cold-fetch deadline.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); });
+        const scan = (directory: string) => listSkills(directory, { flavor: 'codex' }).catch(error => {
+            logger.debug('[Codex shared] local skill scan unavailable', error);
+        });
+        // Start the local fallback immediately, but discard it if activation selects another directory.
+        const initialCwd = string(this.settingsNative.cwd) ?? this.bootstrap.workingDirectory;
+        const initialScan = scan(initialCwd);
+        const ready = await Promise.race([this.bound.then(() => true), deadline]);
+        const cwd = string(this.settingsNative.cwd) ?? this.bootstrap.workingDirectory;
+        const localScan = cwd === initialCwd ? initialScan : scan(cwd);
+        const refresh = ready && !this.stopping ? this.refreshNativeSkills(cwd).catch(error => {
+            logger.debug('[Codex shared] skills/list unavailable', error);
+        }) : undefined;
+        const [local] = await Promise.all([
+            Promise.race([localScan, deadline]),
+            Promise.race([refresh, deadline])
+        ]).finally(() => clearTimeout(timer));
+        const native = this.nativeSkillsByCwd.get(cwd)?.skills;
+        if (!local && !native) return { success: false, error: 'Failed to list Codex skills' };
+        // Keep HAPI-only skills, but let Codex decide which native names are enabled.
+        const skills = new Map((local ?? []).map(skill => [skill.name, skill]));
+        for (const skill of native ?? []) skills.delete(skill.name);
+        for (const { name, description, enabled } of native ?? []) {
+            if (enabled && !skills.has(name)) skills.set(name, { name, description });
+        }
+        return { success: true, skills: [...skills.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+
     private registerControls(): void {
         const rpc = { registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => {
             this.session.rpcHandlerManager.registerHandler(method, async (raw: unknown) => {
@@ -895,7 +968,19 @@ export class SharedCodexRoot {
         if (command === '/clear' || command === '/new') {
             const child = await this.newConversation(); this.notice(`New conversation: /sessions/${child.session.sessionId}`); return null;
         }
-        if (command === '/compact') { await this.client.request('thread/compact/start', { threadId: this.threadId }); return null; }
+        if (command === '/compact') {
+            // Codex aborts the running task when compaction starts, so refuse
+            // while it is busy, as its own terminal does. Reading the queue
+            // first also catches a turn that is just starting. After an
+            // interrupt Codex holds the queue, so waiting input is not work.
+            const queued = await this.queue.list();
+            if (this.currentTurn || (queued.length > 0 && !this.interrupted)) {
+                this.notice('Codex is still working; /compact was not run. Send it again when the current turn and queued messages finish.');
+                return null;
+            }
+            await this.client.request('thread/compact/start', { threadId: this.threadId });
+            return null;
+        }
         if (command === '/exit') { this.notice(this.host.attached ? 'Use hapi detach to disconnect HAPI without stopping the external thread.'
             : '/exit closes a native terminal, not this Web view. Use End session to archive this conversation.'); return null; }
         if (!command.startsWith('/')) return text;
@@ -964,4 +1049,14 @@ export function latestCompletedForkCutoff(turns: Record<string, unknown>[]): str
     }
     if (!completed) throw new Error('No completed turn is available to fork');
     return completed;
+}
+
+const HOOK_REASON_LIMIT = 1_000;
+/** The block reason. Codex reports it as a feedback entry, after any warning or context entries. */
+function hookRunReason(run: Record<string, unknown>): string | null {
+    const entries = Array.isArray(run.entries) ? run.entries : [];
+    const text = entries.filter(entry => record(entry).kind === 'feedback')
+        .map(entry => string(record(entry).text)?.trim()).filter(Boolean).join('\n');
+    if (!text) return null;
+    return text.length > HOOK_REASON_LIMIT ? `${text.slice(0, HOOK_REASON_LIMIT)}…` : text;
 }

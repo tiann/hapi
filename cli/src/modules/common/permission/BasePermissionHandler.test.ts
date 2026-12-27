@@ -130,6 +130,35 @@ describe('resolveToolAutoApprovalDecision list_peers', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision search_peers', () => {
+    it.each([
+        'search_peers',
+        'hapi_search_peers',
+        'happy__search_peers',
+        'mcp__hapi__search_peers',
+        'Search Peer Sessions'
+    ])('auto-approves verified HAPI search_peers tool %s only with trusted provenance', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            toolName,
+            'call-1',
+            undefined,
+            { trustedHapiMcp: true }
+        )).toBe('approved')
+    })
+
+    it('does not approve search on display title alone without provenance', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            'Search Peer Sessions',
+            'call-1',
+            undefined,
+            { trustedHapiMcp: false }
+        )).toBeNull()
+    })
+})
+
 describe('resolveToolAutoApprovalDecision display_links', () => {
     const sessionId = '2acd2599-525c-4774-825f-09ce7802549d'
     const sessionTool = 'hapi_2acd2599_525c_4774_825f_09ce7802549d_display_links'
@@ -175,6 +204,7 @@ describe('resolveToolAutoApprovalDecision display_links', () => {
         expect(resolveToolAutoApprovalDecision('default', 'other_server_display_links', 'call-1')).toBeNull()
     })
 })
+
 
 describe('resolveToolAutoApprovalDecision link_pr', () => {
     it.each([

@@ -7,9 +7,10 @@ import { z } from 'zod'
 
 import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -115,7 +116,7 @@ export function addImportedMessage(
             invokedAt: stampedAt
         })
         recordUserMessage(db, sessionId, content, stampedAt)
-        if (previousHead && stampedAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        if (previousHead && stampedAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create imported message')
         invalidateLiveTail(db, sessionId)
@@ -231,17 +232,44 @@ export function addMessage(
         })
 
         if (hasUnreadMessageContent(content)) {
-            prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)
-            prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
+            const snapshotRevision = getReplacedSnapshotRevision(db, sessionId, content, msgSeq)
+            if (snapshotRevision !== null) {
+                prepareCached(db, 'UPDATE messages SET content_revision = ? WHERE id = ?').run(snapshotRevision, id)
+            } else {
+                prepareCached(db, 'UPDATE sessions SET content_revision = content_revision + 1 WHERE id = ?').run(sessionId)
+                prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
+            }
         }
         recordUserMessage(db, sessionId, content, stampedAt)
         const positionAt = invokedAt ?? stampedAt
-        if (previousHead && positionAt < previousHead.at) bumpMessageEpoch(db, sessionId)
+        if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined
         if (!row) throw new Error('Failed to create message')
         updateLiveTailAfterAppend(db, sessionId, row.id, row.seq, canonicalContent)
         return toStoredMessage(row)
     })()
+}
+
+/**
+ * Revision of the live snapshot that `content` replaces, or `null` when it does
+ * not continue a live text stream. Matches the rows deleteLiveTextSnapshots
+ * removes once `content` is stored: same stream, same window of stored rows.
+ *
+ * A growing reply is one new message, not one per snapshot. Counting every
+ * snapshot made each of them patch the session on every client and made every
+ * open chat acknowledge it.
+ */
+function getReplacedSnapshotRevision(db: Database, sessionId: string, content: unknown, beforeSeq: number): number | null {
+    const streamId = getTextLiveStreamId(content)
+    if (streamId === null) return null
+    const rows = prepareCached(db, `
+        SELECT content, content_revision FROM messages
+        WHERE session_id = ? AND seq < ?
+        ORDER BY seq DESC
+        LIMIT ?
+    `).all(sessionId, beforeSeq, REASONING_SNAPSHOT_LOOKBACK - 1) as Array<Pick<DbMessageRow, 'content' | 'content_revision'>>
+    return rows.find((row) => row.content_revision > 0
+        && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)?.content_revision ?? null
 }
 
 /**
@@ -333,6 +361,7 @@ type SessionLiveTail = {
 }
 
 const liveTailByDb = new WeakMap<Database, Map<string, SessionLiveTail>>()
+const claudeToolUseScansByDb = new WeakMap<Database, Map<string, { seq: number; notFound: Set<string> }>>()
 
 function getCurrentTailHead(db: Database, sessionId: string): { id: string | null; seq: number } {
     const row = prepareCached(db,
@@ -343,6 +372,10 @@ function getCurrentTailHead(db: Database, sessionId: string): { id: string | nul
 
 function invalidateLiveTail(db: Database, sessionId: string): void {
     liveTailByDb.get(db)?.delete(sessionId)
+}
+
+export function invalidateClaudeToolUseScans(db: Database, sessionId: string): void {
+    claudeToolUseScansByDb.get(db)?.delete(sessionId)
 }
 
 function classifyTailRow(id: string, seq: number, decoded: unknown): TailRowMeta {
@@ -488,8 +521,9 @@ function updateLiveTailAfterAppend(
  *  independently; a null/absent one keeps the stored value, so a later
  *  status-only tick cannot erase the input or title an earlier tick carried.
  *  `status` merges by progression rank so a re-emitted pending never regresses
- *  a running or terminal call. `progress` follows the web's latest-wins
- *  rendering of that transient (reducerTools.ensureToolBlock). */
+ *  a running or terminal call. `background` follows the shared descriptor
+ *  rank so a re-emitted start never hides a completion. `progress` follows the
+ *  web's latest-wins rendering of that transient (reducerTools.ensureToolBlock). */
 function mergeToolCallContent(stored: unknown, incoming: unknown): unknown {
     const envelope = unwrapRoleWrappedRecordEnvelope(stored)
     const incomingEnvelope = unwrapRoleWrappedRecordEnvelope(incoming)
@@ -505,6 +539,8 @@ function mergeToolCallContent(stored: unknown, incoming: unknown): unknown {
     }
     const mergedStatus = mergeToolCallStatus(storedData.status, incomingData.status)
     if (mergedStatus !== null && mergedStatus !== undefined) mergedData.status = mergedStatus
+    const mergedBackground = mergeBackgroundWorkRef(storedData.background, incomingData.background)
+    if (mergedBackground !== undefined) mergedData.background = mergedBackground
     if (incomingData.progress !== null && incomingData.progress !== undefined) {
         mergedData.progress = incomingData.progress
     }
@@ -564,6 +600,46 @@ function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<str
             found = true
         }
     }
+    return found
+}
+
+/** Return which of `toolCallIds` already appear with untruncated input as
+ *  Claude assistant `tool_use` blocks in this session's stored rows. */
+export function findStoredClaudeToolUseIds(
+    db: Database,
+    sessionId: string,
+    toolCallIds: ReadonlySet<string>
+): Set<string> {
+    const found = new Set<string>()
+    if (toolCallIds.size === 0) return found
+    const sessions = claudeToolUseScansByDb.get(db) ?? new Map<string, { seq: number; notFound: Set<string> }>()
+    claudeToolUseScansByDb.set(db, sessions)
+    const previous = sessions.get(sessionId)
+    let maxScanned = previous && [...toolCallIds].every((id) => previous.notFound.has(id)) ? previous.seq : 0
+    const statement = db.prepare(`
+        SELECT seq, content FROM messages
+        WHERE session_id = ? AND seq > ?
+        ORDER BY seq DESC
+    `)
+    try {
+        for (const row of statement.iterate(sessionId, maxScanned) as Iterable<{ seq: number; content: string | Uint8Array }>) {
+            if (row.seq > maxScanned) maxScanned = row.seq
+            const data = claudeOutputData(decodeMessageContent(row.content))
+            if (data?.type !== 'assistant') continue
+            for (const block of claudeMessageBlocks(data) ?? []) {
+                if (!isRecord(block) || block.type !== 'tool_use') continue
+                if (typeof block.id === 'string'
+                    && toolCallIds.has(block.id)
+                    && !JSON.stringify(block.input ?? null).includes(TRUNCATE_MARKER)) found.add(block.id)
+            }
+            if (found.size === toolCallIds.size) break
+        }
+    } finally {
+        statement.finalize()
+    }
+    const notFound = new Set(toolCallIds)
+    for (const id of found) notFound.delete(id)
+    sessions.set(sessionId, { seq: maxScanned, notFound })
     return found
 }
 
@@ -1070,6 +1146,7 @@ export function deleteLiveReasoningSnapshots(
                 && getLiveReasoningStreamId(decodeMessageContent(row.content)) === streamId)
             .map((row) => row.id)
         if (staleIds.length === 0) return 0
+        invalidateClaudeToolUseScans(db, sessionId)
 
         const placeholders = staleIds.map(() => '?').join(', ')
         const result = prepareCached(db,
@@ -1084,6 +1161,7 @@ export function deleteLiveReasoningSnapshots(
 
     const staleIds = Array.from(streamIds).filter((id) => id !== keepMessageId)
     if (staleIds.length === 0) return 0
+    invalidateClaudeToolUseScans(db, sessionId)
 
     const placeholders = staleIds.map(() => '?').join(', ')
     const result = prepareCached(db,
@@ -1152,6 +1230,7 @@ export function deleteLiveTextSnapshots(
             && getTextLiveStreamId(decodeMessageContent(row.content)) === streamId)
         .map((row) => row.id)
     if (staleIds.length === 0) return 0
+    invalidateClaudeToolUseScans(db, sessionId)
 
     const placeholders = staleIds.map(() => '?').join(', ')
     const result = prepareCached(db,
@@ -1190,12 +1269,20 @@ export function addMessageSweepingLiveSnapshots(
         const message = addMessage(db, sessionId, content, localId, scheduledAt, createdAt)
         let sweptSnapshots = 0
         const reasoningStreamId = getReasoningStreamId(content)
+        const textStreamId = getTextStreamId(content)
+        const headSeq = reasoningStreamId !== null || textStreamId !== null
+            ? getMaxSeq(db, sessionId)
+            : message.seq
         if (reasoningStreamId !== null) {
             sweptSnapshots += deleteLiveReasoningSnapshots(db, sessionId, reasoningStreamId, message.id)
         }
-        const textStreamId = getTextStreamId(content)
         if (textStreamId !== null) {
             sweptSnapshots += deleteLiveTextSnapshots(db, sessionId, textStreamId, message.id)
+        }
+        // A duplicate local ID can return an older row while the sweep
+        // deletes the current head. Invalidate cursors before seq is reused.
+        if (sweptSnapshots > 0 && message.seq < headSeq && getMaxSeq(db, sessionId) < headSeq) {
+            bumpMessageEpoch(db, sessionId)
         }
         return { message, updated: false as const, sweptSnapshots }
     })()
@@ -1289,12 +1376,37 @@ export function getMessageEpoch(db: Database, sessionId: string): number {
 
 export function bumpMessageEpoch(db: Database, sessionId: string): number {
     invalidateLiveTail(db, sessionId)
+    invalidateClaudeToolUseScans(db, sessionId)
     prepareCached(db, `
         INSERT INTO message_epochs (session_id, epoch)
         VALUES (?, 1)
         ON CONFLICT(session_id) DO UPDATE SET epoch = epoch + 1
     `).run(sessionId)
     return getMessageEpoch(db, sessionId)
+}
+
+// The display epoch must change for a backdated append, but usage indexing
+// walks by seq. Retain valid persisted cursors and identify consecutive
+// append epochs so in-flight scans can finish their original sequence range.
+function bumpAppendEpoch(db: Database, sessionId: string): void {
+    const current = bumpMessageEpoch(db, sessionId)
+    const previous = current - 1
+    prepareCached(db, `
+        INSERT INTO usage_append_epochs (session_id, first_epoch, last_epoch)
+        VALUES (?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+            first_epoch = CASE WHEN usage_append_epochs.last_epoch = excluded.first_epoch
+                THEN usage_append_epochs.first_epoch ELSE excluded.first_epoch END,
+            last_epoch = excluded.last_epoch
+    `).run(sessionId, previous, current)
+    prepareCached(db, 'UPDATE usage_scan_state SET message_epoch = ? WHERE session_id = ? AND message_epoch = ?')
+        .run(current, sessionId, previous)
+}
+
+export function getMessageRewriteEpoch(db: Database, sessionId: string, messageEpoch: number): number {
+    const row = prepareCached(db, 'SELECT first_epoch FROM usage_append_epochs WHERE session_id = ? AND last_epoch = ?')
+        .get(sessionId, messageEpoch) as { first_epoch: number } | null
+    return row?.first_epoch ?? messageEpoch
 }
 
 /** Returns user messages that have a localId but no invoked_at.
@@ -1703,6 +1815,7 @@ export function markMessagesInvoked(
 ): number {
     if (localIds.length === 0) return 0
     return runInTransaction(db, () => {
+        const previousHead = getNewestMessagePosition(db, sessionId)
         const placeholders = localIds.map(() => '?').join(', ')
         const changes = prepareCached(db,
             `UPDATE messages
@@ -1724,6 +1837,14 @@ export function markMessagesInvoked(
                 FROM messages
                 WHERE session_id = ? AND local_id IN (${placeholders}) AND invoked_at IS NOT NULL
             `).all(sessionId, ...localIds) as DbMessageRow[]
+            // A confirmation can place a row below the head: an agy steer is
+            // stamped with its send time, behind later rows. Full (position,
+            // seq) order decides ties, and a row confirmed in place is no move.
+            if (previousHead && rows.some((row) => row.invoked_at === invokedAt
+                && (invokedAt < previousHead.at
+                    || (invokedAt === previousHead.at && row.seq < previousHead.seq)))) {
+                bumpMessageEpoch(db, sessionId)
+            }
             for (const row of rows) {
                 indexMessageContent(db, {
                     id: row.id,

@@ -31,6 +31,8 @@ final class SessionListCoveredRefreshTests: XCTestCase {
     @MainActor @Observable
     final class Navigation {
         var path: [String] = []
+        @ObservationIgnored var listVisible = false
+        @ObservationIgnored var visibleSession: String?
     }
 
     private struct Harness: View {
@@ -40,7 +42,13 @@ final class SessionListCoveredRefreshTests: XCTestCase {
         var body: some View {
             NavigationStack(path: $navigation.path) {
                 SessionListView(model: model) { navigation.path.append($0) }
-                    .navigationDestination(for: String.self) { Text($0) }
+                    .onAppear { navigation.listVisible = true }
+                    .onDisappear { navigation.listVisible = false }
+                    .navigationDestination(for: String.self) { id in
+                        Text(id)
+                            .onAppear { navigation.visibleSession = id }
+                            .onDisappear { navigation.visibleSession = nil }
+                    }
             }
             .hapiTheme(.light)
         }
@@ -61,13 +69,21 @@ final class SessionListCoveredRefreshTests: XCTestCase {
         let list = try XCTUnwrap(findCollection(window))
         XCTAssertEqual(itemCount(list), 3)
 
+        // SessionListView freezes its snapshot in onDisappear. A path change
+        // alone does not establish that the chat has covered the list yet.
+        XCTAssertTrue(navigation.listVisible)
         navigation.path = ["s0"]
-        try await settle()
+        try await waitForSessionListNavigation(in: window) {
+            navigation.visibleSession == "s0" && !navigation.listVisible
+        }
         sessions.sessions += (3..<5).map { HomeFilterTestData.summary("s\($0)", machine: "mac") }
         try await settle()
         XCTAssertEqual(itemCount(list), 3, "A covered list must not rebuild for session changes")
 
         navigation.path = []
+        try await waitForSessionListNavigation(in: window) {
+            navigation.visibleSession == nil && navigation.listVisible && self.findCollection(window)?.window === window
+        }
         try await settle()
         XCTAssertEqual(itemCount(try XCTUnwrap(findCollection(window))), 5, "Returning shows the latest rows")
     }
@@ -78,7 +94,7 @@ final class SessionListCoveredRefreshTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let list = view as? UICollectionView { return list }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func settle() async throws {

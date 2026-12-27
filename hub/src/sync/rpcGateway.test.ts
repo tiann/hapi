@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { Server, Socket } from 'socket.io'
 import { getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
-import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
 import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
 
 function createGateway() {
@@ -192,10 +192,10 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         } }) })
         const old = fixture('old', 42)
         const newer = fixture('new', 43)
-        registry.register(old as unknown as Socket, `session-1:${RPC_METHODS.KillSession}`)
-        registry.register(newer as unknown as Socket, `session-1:${RPC_METHODS.KillSession}`)
-        registry.register(old as unknown as Socket, `session-1:${getSessionStopPreparationMethod('machine-1', 42)}`)
-        registry.register(newer as unknown as Socket, `session-1:${getSessionStopPreparationMethod('machine-1', 43)}`)
+        registry.register(old as unknown as Socket, rpcKey('session', 'session-1', `session-1:${RPC_METHODS.KillSession}`), () => true)
+        registry.register(newer as unknown as Socket, rpcKey('session', 'session-1', `session-1:${RPC_METHODS.KillSession}`), () => true)
+        registry.register(old as unknown as Socket, rpcKey('session', 'session-1', `session-1:${getSessionStopPreparationMethod('machine-1', 42)}`), () => true)
+        registry.register(newer as unknown as Socket, rpcKey('session', 'session-1', `session-1:${getSessionStopPreparationMethod('machine-1', 43)}`), () => true)
         const sockets = new Map([['old', old], ['new', newer]])
         const gateway = new RpcGateway({ of: () => ({ sockets }) } as unknown as Server, registry)
         const options = { prepareOnly: true, expectedMachineId: 'machine-1', expectedPid: 42, expectedProcessStartMarker: 'old-generation' }
@@ -209,7 +209,7 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
     it('does not fall back to the newer generic wrapper when an older process alias is unavailable', async () => {
         const registry = new RpcRegistry()
         const newer = { id: 'new' } as Socket
-        registry.register(newer, `session-1:${RPC_METHODS.KillSession}`)
+        registry.register(newer, rpcKey('session', 'session-1', `session-1:${RPC_METHODS.KillSession}`), () => true)
         const gateway = new RpcGateway({ of: () => { throw new Error('must not call generic socket') } } as unknown as Server, registry)
         await expect(gateway.killSession('session-1', { prepareOnly: true, expectedMachineId: 'machine-1',
             expectedPid: 42, expectedProcessStartMarker: 'old-generation' })).rejects.toBeInstanceOf(RpcTargetMissingError)
@@ -261,6 +261,89 @@ describe('RpcGateway no-target diagnostics (tiann/hapi#916)', () => {
         const error = await gateway.killSession('session-1').catch((e: unknown) => e)
         expect(error).toBeInstanceOf(RpcTargetMissingError)
         expect((error as RpcTargetMissingError).code).toBe('socket-disconnected')
+    })
+})
+
+describe('RpcGateway cancellation', () => {
+    function createCancellableGateway() {
+        const emitted: Array<{ event: string; data: unknown }> = []
+        let resolveAck!: (value: string) => void
+        const socket = {
+            emit(event: string, data: unknown) {
+                emitted.push({ event, data })
+            },
+            timeout() {
+                return {
+                    emitWithAck: () => new Promise<string>((resolve) => {
+                        resolveAck = resolve
+                    })
+                }
+            }
+        }
+        const io = {
+            of() {
+                return { sockets: { get: () => socket } }
+            }
+        } as unknown as Server
+        const rpcRegistry = {
+            getSocketIdForMethod() { return 'socket-1' }
+        } as unknown as RpcRegistry
+        return {
+            gateway: new RpcGateway(io, rpcRegistry),
+            emitted,
+            resolveAck: (value: string) => resolveAck(value)
+        }
+    }
+
+    it('sends a cancel event and rejects the aborted session RPC', async () => {
+        const { gateway, emitted, resolveAck } = createCancellableGateway()
+        const controller = new AbortController()
+
+        const pending = gateway.runRipgrep(
+            'session-1',
+            ['--files'],
+            '/workspace',
+            { query: 'src', limit: 200 },
+            controller.signal,
+        )
+        controller.abort()
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        expect(emitted).toHaveLength(1)
+        expect(emitted[0]).toMatchObject({
+            event: 'rpc-cancel',
+            data: { requestId: expect.any(String) },
+        })
+
+        // Let the underlying ack promise settle too; the caller has already
+        // observed the abort, but the socket operation remains in flight until
+        // the CLI finishes handling the cancellation.
+        resolveAck(JSON.stringify({ success: true }))
+    })
+
+    it('cancels an aborted workspace RPC used by inactive-session fallback', async () => {
+        const { gateway, emitted, resolveAck } = createCancellableGateway()
+        const controller = new AbortController()
+
+        const pending = gateway.runWorkspaceRipgrep(
+            'machine-1',
+            {
+                args: ['--files'],
+                cwd: '/workspace',
+                fileSearch: { query: 'src', limit: 200 }
+            },
+            controller.signal,
+        )
+        controller.abort()
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        expect(emitted).toHaveLength(1)
+        expect(emitted[0]).toMatchObject({
+            event: 'rpc-cancel',
+            data: { requestId: expect.any(String) },
+        })
+
+        resolveAck(JSON.stringify({ success: true }))
     })
 })
 

@@ -87,6 +87,24 @@ describe('convertAgentMessage', () => {
         });
     });
 
+    it('forwards a background descriptor on tool result messages', () => {
+        const complete = convertAgentMessage({
+            type: 'tool_result',
+            id: 'call-bg',
+            output: 'done',
+            status: 'completed',
+            background: { moment: 'complete', terminal: { status: 'exited', exitCode: 0 } }
+        });
+
+        expect(complete).toMatchObject({ type: 'tool-call-result', callId: 'call-bg', background: { moment: 'complete', terminal: { exitCode: 0 } } });
+    });
+
+    it('leaves converted messages without a background field untouched', () => {
+        expect(convertAgentMessage({
+            type: 'tool_result', id: 'call-plain', output: 'done', status: 'completed'
+        })).toEqual({ type: 'tool-call-result', callId: 'call-plain', output: 'done', is_error: false });
+    });
+
     it('marks failed tool results as error', () => {
         const converted = convertAgentMessage({
             type: 'tool_result',

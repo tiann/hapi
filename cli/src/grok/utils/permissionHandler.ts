@@ -44,11 +44,10 @@ function mapDecisionToOutcome(
         const optionId = pickOptionId(request, ['allow_once', 'allow_always'])
         return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
     }
-    const optionId = pickOptionId(request, ['reject_once', 'reject_always'])
-    return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
+    return denialOutcome(request)
 }
 
-function planDenial(request: PermissionRequest): PermissionResponse {
+function denialOutcome(request: PermissionRequest): PermissionResponse {
     const optionId = pickOptionId(request, ['reject_once', 'reject_always'], { fallbackToFirst: false })
     return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' }
 }
@@ -124,7 +123,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         toolName: string,
         toolInput: unknown
     ): Promise<void> {
-        const outcome = planDenial(request)
+        const outcome = denialOutcome(request)
         await this.backend.respondToPermission(request.sessionId, request, outcome)
         const status = outcome.outcome === 'selected' ? 'denied' : 'canceled'
         const timestamp = Date.now()
@@ -171,6 +170,10 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
 
     protected handleMissingPendingResponse(response: PermissionResponseMessage): void {
         logger.debug('[Grok] Permission response received for unknown request', response.id)
+    }
+
+    hasPendingRequests(): boolean {
+        return this.pendingRequests.size > 0
     }
 
     async cancelAll(reason: string): Promise<void> {

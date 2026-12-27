@@ -483,6 +483,8 @@ function buildCollabAgentOutput(item: Record<string, unknown>, toolName: string)
 }
 
 export class AppServerEventConverter {
+    private unhandledLogWindowStart = 0;
+    private unhandledLogCount = 0;
     private readonly agentMessageBuffers = new Map<string, string>();
     private readonly reasoningBuffers = new Map<string, string>();
     private readonly commandOutputBuffers = new Map<string, string>();
@@ -1240,7 +1242,16 @@ export class AppServerEventConverter {
             }
         }
 
-        logger.debug('[AppServerEventConverter] Unhandled notification', sanitizeUnhandledNotificationLogValue({ method, params }));
+        // History replay can emit millions of these. The file logger writes synchronously.
+        const now = Date.now();
+        if (now - this.unhandledLogWindowStart >= 60_000) {
+            this.unhandledLogWindowStart = now;
+            this.unhandledLogCount = 0;
+        }
+        if (this.unhandledLogCount < 8) {
+            this.unhandledLogCount++;
+            logger.debug('[AppServerEventConverter] Unhandled notification', sanitizeUnhandledNotificationLogValue({ method, params }));
+        }
         return events;
     }
 

@@ -69,7 +69,7 @@ final class TranscriptLayoutTests: XCTestCase {
         host.view.layoutIfNeeded()
         func find(_ view: UIView) -> UICollectionView? {
             if let collection = view as? UICollectionView { return collection }
-            return view.subviews.lazy.compactMap(find).first
+            return view.subviews.firstMatchResult(find)
         }
         return (window, find(host.view)!)
     }
@@ -258,7 +258,10 @@ final class TranscriptLayoutTests: XCTestCase {
         let id = anchor.id.replacingOccurrences(of: "chat-row-", with: "")
         let index = try XCTUnwrap(driver.rows.firstIndex { $0.id == id })
         driver.rows[index].height += 160
-        await settle()
+        try await waitAtLeast("anchor-row-resize", .milliseconds(100)) {
+            view.visibleCells.first { $0.accessibilityIdentifier == anchor.id }
+                .map { abs($0.frame.height - driver.rows[index].height) <= 1 } == true
+        }
         XCTAssertEqual(try XCTUnwrap(anchorY(anchor.id, in: view)), anchor.y, accuracy: 1)
         let resized = try XCTUnwrap(view.visibleCells.first { $0.accessibilityIdentifier == anchor.id })
         XCTAssertEqual(resized.frame.height, driver.rows[index].height, accuracy: 1)
@@ -273,11 +276,17 @@ final class TranscriptLayoutTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(view.visibleCells.first { $0.accessibilityIdentifier == id }).frame.height,
                        driver.rows[29].height, accuracy: 1)
         driver.rows[29].height += 250
-        await settle()
+        try await waitAtLeast("tail-row-grow", .milliseconds(100)) {
+            abs(view.contentOffset.y - (view.contentSize.height - view.bounds.height)) <= 1
+                && view.visibleCells.first { $0.accessibilityIdentifier == id }
+                    .map { abs($0.frame.height - driver.rows[29].height) <= 1 } == true
+        }
         XCTAssertEqual(view.contentOffset.y, view.contentSize.height - view.bounds.height, accuracy: 1)
         window.frame.size.height -= 250 // composer / keyboard changes viewport
         window.layoutIfNeeded()
-        await settle()
+        try await waitAtLeast("tail-viewport-shrink", .milliseconds(100)) {
+            abs(view.contentOffset.y - (view.contentSize.height - view.bounds.height)) <= 1
+        }
         XCTAssertEqual(view.contentOffset.y, view.contentSize.height - view.bounds.height, accuracy: 1)
         XCTAssertEqual(driver.viewport?.followsTail, true)
         XCTAssertTrue(driver.viewports.allSatisfy { !$0.isAwayFromBottom },

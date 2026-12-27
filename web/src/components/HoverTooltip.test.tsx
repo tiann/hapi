@@ -37,6 +37,22 @@ describe('HoverTooltip keyboard wiring', () => {
         expect(tooltip.className).toContain('group-focus-visible/session-row:visible')
         expect(tooltip.className).not.toContain('group-focus-within')
     })
+
+    it('omits hover reveal classes when revealOnHover is false', () => {
+        render(
+            <HoverTooltip
+                id="combined-tooltip"
+                target={<span>dot</span>}
+                revealOnHover={false}
+                revealOnParentFocusClass={SESSION_ROW_TOOLTIP_FOCUS_CLASS}
+            >
+                Combined copy
+            </HoverTooltip>
+        )
+        const tooltip = screen.getByRole('tooltip', { hidden: true })
+        expect(tooltip.className).not.toContain('group-hover/hover-tooltip:visible')
+        expect(tooltip.className).toContain('group-focus-visible/session-row:visible')
+    })
 })
 
 describe('useSessionRowTooltipIds', () => {

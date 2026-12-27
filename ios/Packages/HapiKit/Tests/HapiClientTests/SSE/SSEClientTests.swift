@@ -380,9 +380,19 @@ struct SSEClientTests {
         #expect(!moved)
         connection.sendEvent("{\"type\":\"messages-invalidated\",\"sessionId\":\"s-2\"}", id: "good-2")
         #expect(await waitUntil { await h.client.lastEventId == "good-2" })
-        #expect(h.box.syncEvents.count == 2)
+        // The cursor advances on yield, before the collector necessarily appends the event.
+        #expect(await waitUntil { h.box.syncEvents.last == .messagesInvalidated(namespace: nil, sessionId: "s-2") })
+        let events = h.box.syncEvents
+        #expect(events.count == 2)
+        #expect(events == [
+            .sessionRemoved(namespace: "ns", sessionId: "s-1"),
+            .messagesInvalidated(namespace: nil, sessionId: "s-2"),
+        ])
         #expect(await h.client.state == .connected)
         await h.client.stop()
+        // The idle transition follows all delivered events on the same consumer stream.
+        #expect(await waitUntil { h.box.states.last == .idle })
+        #expect(h.box.syncEvents == events)
     }
 
     // MARK: - Auth

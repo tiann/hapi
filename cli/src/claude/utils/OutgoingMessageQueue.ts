@@ -10,7 +10,8 @@ import { isClaudeBackgroundTasksSnapshot, isClaudeChatVisibleMessage } from './c
 
 interface QueueItem {
     id: number;                    // Incremental ID for ordering
-    logMessage: any;               
+    logMessage: any;
+    customSend?: () => void;       // Optional non-ClaudeMessage send ordered with the queue
     delayed: boolean;              // Whether this message should be delayed
     delayMs: number;               // Delay duration (e.g., 250ms)
     toolCallIds?: string[];        // Tool calls to track for early release
@@ -57,6 +58,25 @@ export class OutgoingMessageQueue {
         });
         
         // Try to process queue
+        this.scheduleProcessing();
+    }
+
+    /**
+     * Queue a custom send callback strictly ordered behind earlier items
+     */
+    enqueueAction(send: () => void): void {
+        this.lock.inLock(async () => {
+            this.queue.push({
+                id: this.nextId++,
+                logMessage: null,
+                customSend: send,
+                delayed: false,
+                delayMs: 0,
+                released: true,
+                sent: false
+            });
+        });
+
         this.scheduleProcessing();
     }
     
@@ -122,9 +142,13 @@ export class OutgoingMessageQueue {
             
             // Send if not already sent
             if (!item.sent) {
-                const forward = isClaudeChatVisibleMessage(item.logMessage) || isClaudeBackgroundTasksSnapshot(item.logMessage);
-                if (forward && !item.logMessage.isMeta && !item.logMessage.isCompactSummary) {
-                    this.sendFunction(item.logMessage);
+                if (item.customSend) {
+                    item.customSend();
+                } else {
+                    const forward = isClaudeChatVisibleMessage(item.logMessage) || isClaudeBackgroundTasksSnapshot(item.logMessage);
+                    if (forward && !item.logMessage.isMeta && !item.logMessage.isCompactSummary) {
+                        this.sendFunction(item.logMessage);
+                    }
                 }
                 item.sent = true;
             }

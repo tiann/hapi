@@ -535,5 +535,143 @@ export const claudeOutputCases: FixtureCase[] = [
                 }
             })
         ]
+    },
+    {
+        name: 'claude-background-command-lifecycle',
+        description: 'Claude background command start and completion flow: launch tool_result carries background moment=start, and the follow-up tool-call-result with moment=complete replaces the launch notice with the completion summary (completed on exit 0, error on non-zero exit).',
+        messages: [
+            wireMessage({
+                id: 'msg-user-251',
+                seq: 1,
+                createdAt: T0,
+                content: {
+                    role: 'user',
+                    content: { type: 'text', text: 'Run two background checks.' }
+                }
+            }),
+            wireMessage({
+                id: 'msg-agent-252',
+                seq: 2,
+                createdAt: T0 + 1_000,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'assistant',
+                            uuid: 'a1b2c3d4-1111-4222-8333-000000000252',
+                            parentUuid: null,
+                            timestamp: '2025-08-12T11:20:01.000Z',
+                            message: {
+                                role: 'assistant',
+                                model: 'claude-sonnet-4-6',
+                                content: [
+                                    {
+                                        type: 'tool_use',
+                                        id: 'toolu_bg_ok',
+                                        name: 'Bash',
+                                        input: { command: 'bun test', run_in_background: true }
+                                    },
+                                    {
+                                        type: 'tool_use',
+                                        id: 'toolu_bg_fail',
+                                        name: 'Bash',
+                                        input: { command: 'exit 1', run_in_background: true }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }),
+            wireMessage({
+                id: 'msg-agent-253',
+                seq: 3,
+                createdAt: T0 + 2_000,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'output',
+                        data: {
+                            type: 'user',
+                            uuid: 'a1b2c3d4-1111-4222-8333-000000000253',
+                            parentUuid: 'a1b2c3d4-1111-4222-8333-000000000252',
+                            timestamp: '2025-08-12T11:20:02.000Z',
+                            message: {
+                                role: 'user',
+                                content: [
+                                    {
+                                        type: 'tool_result',
+                                        tool_use_id: 'toolu_bg_ok',
+                                        content: 'Command running in background with ID: b9601tdxg',
+                                        is_error: false,
+                                        background: {
+                                            moment: 'start',
+                                            terminal: { status: 'running' },
+                                            nativeId: 'b9601tdxg'
+                                        }
+                                    },
+                                    {
+                                        type: 'tool_result',
+                                        tool_use_id: 'toolu_bg_fail',
+                                        content: 'Command running in background with ID: b7lsdhbt6',
+                                        is_error: false,
+                                        background: {
+                                            moment: 'start',
+                                            terminal: { status: 'running' },
+                                            nativeId: 'b7lsdhbt6'
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }),
+            wireMessage({
+                id: 'msg-agent-254',
+                seq: 4,
+                createdAt: T0 + 10_000,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'tool-call-result',
+                            callId: 'toolu_bg_ok',
+                            output: 'Background command "bun test" completed (exit code 0)',
+                            is_error: false,
+                            background: {
+                                moment: 'complete',
+                                terminal: { status: 'exited', exitCode: 0 },
+                                nativeId: 'b9601tdxg'
+                            }
+                        }
+                    }
+                }
+            }),
+            wireMessage({
+                id: 'msg-agent-255',
+                seq: 5,
+                createdAt: T0 + 12_000,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'tool-call-result',
+                            callId: 'toolu_bg_fail',
+                            output: 'Background command "exit 1" failed with exit code 1',
+                            is_error: true,
+                            background: {
+                                moment: 'complete',
+                                terminal: { status: 'exited', exitCode: 1 },
+                                nativeId: 'b7lsdhbt6'
+                            }
+                        }
+                    }
+                }
+            })
+        ]
     }
 ]

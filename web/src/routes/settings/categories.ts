@@ -4,6 +4,7 @@ export const settingsCategories = [
     { id: 'chat', path: '/settings/chat', titleKey: 'settings.chat.title' },
     { id: 'shortcuts', path: '/settings/shortcuts', titleKey: 'settings.shortcuts.title' },
     { id: 'voice', path: '/settings/voice', titleKey: 'settings.voice.title' },
+    { id: 'github', path: '/settings/github', titleKey: 'settings.github.title' },
     { id: 'machines', path: '/settings/machines', titleKey: 'settings.machines.title' },
     { id: 'storage', path: '/settings/storage', titleKey: 'settings.storage.title' },
     { id: 'usage', path: '/settings/usage', titleKey: 'settings.usage.title' },

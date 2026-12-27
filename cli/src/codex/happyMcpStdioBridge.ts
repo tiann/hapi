@@ -1,7 +1,7 @@
 /**
  * HAPI MCP STDIO Bridge
  *
- * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
+ * Minimal STDIO MCP server exposing HAPI tools such as `change_title`, `display_image`, `display_video`, `display_media`, `list_peers`, `search_peers`, `ping_peer`, `inspect_peer`, and `spawn_peer`.
  * `display_links` is Cursor-only and is registered only when `--tools` includes it.
  * On invocation it forwards the tool call to an existing HAPI HTTP MCP server
  * using the StreamableHTTPClientTransport.
@@ -69,6 +69,7 @@ const DEFAULT_TOOL_NAMES = [
   'display_video',
   'display_media',
   'list_peers',
+  'search_peers',
   'ping_peer',
   'inspect_peer',
   'spawn_peer',
@@ -651,7 +652,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       permissionMode: PermissionModeSchema.optional()
         .describe(
           'Permission mode for the new session. Omit to use hub/stock default (yolo). '
-          + 'Pass only to tighten or when the operator names a mode — do not clone the parent session.'
+          + 'Pass only to tighten or when the operator names a mode — do not clone the parent session. '
+          + 'yolo selects the agent\'s own auto-approve mode; always omit the mode for pi and dsh. '
+          + 'Other modes differ per agent.'
         ),
       waitForReply: z.boolean().optional().describe(PEER_WAIT_FOR_REPLY_PARAM_DESCRIPTION),
       replyVia: z.enum(['caller', 'hub']).optional().describe(PEER_REPLY_VIA_PARAM_DESCRIPTION),
@@ -738,6 +741,40 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
             return {
               content: [
                 { type: 'text' as const, text: `Failed to list peers: ${error instanceof Error ? error.message : String(error)}` },
+              ],
+              isError: true,
+            };
+          }
+        }
+      );
+    }
+
+    const searchPeersInputSchema: z.ZodTypeAny = z.object({
+      query: z.string().trim().min(1).max(256).describe(
+        'Keyword to match against session name, summary/displayed title, path, agentSessionId, or id.'
+      ),
+      limit: z.number().int().min(1).max(100).optional().describe(
+        'Max matches to return (default 30, max 100). Ranked by match field then updatedAt.'
+      ),
+    });
+
+    if (toolNames.has('search_peers')) {
+      server.registerTool<any, any>(
+        'search_peers',
+        {
+          description: 'Search peer HAPI sessions on the same hub/namespace by keyword (name, summary/displayed title, promptTitle, path, agentSessionId, id). Not bounded by list_peers recency — finds quiet/aged sessions. Returns a dense table: legend `# id a=active|i=inactive flavor title` then one row per hit (full UUID; a=active i=inactive — same as list_peers, not "idle"; title truncated). Prefer this over /proc→SQLite archaeology. Then call inspect_peer / ping_peer with a returned id.',
+          title: 'Search Peer Sessions',
+          inputSchema: searchPeersInputSchema,
+        },
+        async (args: Record<string, unknown>) => {
+          try {
+            const client = await ensureHttpClient();
+            const response = await client.callTool({ name: 'search_peers', arguments: args });
+            return response as any;
+          } catch (error) {
+            return {
+              content: [
+                { type: 'text' as const, text: `Failed to search peers: ${error instanceof Error ? error.message : String(error)}` },
               ],
               isError: true,
             };

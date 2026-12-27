@@ -16,7 +16,7 @@ export function createUsageRoutes(
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
-    app.get('/usage/summary', (c) => {
+    app.get('/usage/summary', async (c) => {
         if (c.get('namespace') !== 'default') {
             return c.json({ error: 'Usage summary is only available to the hub owner' }, 403)
         }
@@ -30,7 +30,9 @@ export function createUsageRoutes(
         } catch {
             return c.json({ error: 'Invalid timeZone' }, 400)
         }
-        const response: UsageSummaryResponse = getUsageSummary(store, c.get('namespace'), range, timeZone)
+        // The first summary on an existing Hub may scan the entire history.
+        c.env?.disableRequestIdleTimeout?.(c.req.raw)
+        const response: UsageSummaryResponse = await getUsageSummary(store, c.get('namespace'), range, timeZone)
         c.header('Cache-Control', 'no-store')
         return c.json(response)
     })

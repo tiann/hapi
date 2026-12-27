@@ -291,7 +291,7 @@ final class PermissionActionPresentationTests: XCTestCase {
         let (window, host) = try host(Transcript(driver: driver))
         defer { window.isHidden = true }
         func find(_ view: UIView) -> UICollectionView? {
-            (view as? UICollectionView) ?? view.subviews.lazy.compactMap(find).first
+            (view as? UICollectionView) ?? view.subviews.firstMatchResult(find)
         }
         let list = try XCTUnwrap(find(host.view))
         try await eventually { list.numberOfItems(inSection: 0) == 40 }
@@ -435,7 +435,7 @@ final class PermissionActionPresentationTests: XCTestCase {
     }
 
     private func findScroll(_ view: UIView) -> UIScrollView? {
-        (view as? UIScrollView) ?? view.subviews.lazy.compactMap(findScroll).first
+        (view as? UIScrollView) ?? view.subviews.firstMatchResult(findScroll)
     }
 
     private func eventually(_ condition: () async -> Bool) async throws {

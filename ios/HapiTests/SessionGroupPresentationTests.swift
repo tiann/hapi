@@ -198,7 +198,7 @@ final class SessionGroupPresentationTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let list = view as? UICollectionView { return list }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func settle() async throws {

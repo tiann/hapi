@@ -947,4 +947,17 @@ describe('listSkills', () => {
         expect(names).toContain('shared-skill-7')
         expect(names).toContain('ninth-sibling-skill')
     })
+
+    it('scans only the shared agents roots for an unknown flavor', async () => {
+        const repoRoot = join(sandboxDir, 'unknown-repo')
+        await mkdir(join(repoRoot, '.git'), { recursive: true })
+        await writeSkill(join(homeDir, '.agents', 'skills', 'agents-skill'), 'agents-skill', 'From shared agents root')
+        await writeSkill(join(homeDir, '.unknownagent', 'skills', 'unknown-skill'), 'unknown-skill', 'From unknown config dir')
+        await writeSkill(join(repoRoot, '.agents', 'skills', 'project-agents-skill'), 'project-agents-skill', 'From project agents root')
+        await writeSkill(join(repoRoot, '.unknownagent', 'skills', 'project-unknown-skill'), 'project-unknown-skill', 'From unknown project dir')
+
+        const skills = await listSkills(repoRoot, { flavor: 'unknownagent' })
+
+        expect(skills.map((skill) => skill.name)).toEqual(['agents-skill', 'project-agents-skill'])
+    })
 })

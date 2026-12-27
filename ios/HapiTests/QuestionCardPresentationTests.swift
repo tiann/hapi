@@ -267,12 +267,12 @@ final class QuestionCardPresentationTests: XCTestCase {
 
     private func findCollection(_ view: UIView) -> UICollectionView? {
         if let collection = view as? UICollectionView { return collection }
-        return view.subviews.lazy.compactMap(findCollection).first
+        return view.subviews.firstMatchResult(findCollection)
     }
 
     private func findScroll(_ view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView { return scroll }
-        return view.subviews.lazy.compactMap(findScroll).first
+        return view.subviews.firstMatchResult(findScroll)
     }
 
     private func rowIntersectsViewport(_ index: Int, in collection: UICollectionView) -> Bool {
