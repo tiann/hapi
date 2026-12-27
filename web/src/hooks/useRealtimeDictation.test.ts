@@ -197,6 +197,30 @@ describe('useRealtimeDictation', () => {
         expect(scribe.disconnect).toHaveBeenCalledTimes(1)
     })
 
+    it('inserts the committed and partial text when the provider fails', async () => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn() }
+        })
+        const api = {
+            fetchRealtimeTranscriptionToken: vi.fn(async () => ({ token: 'single-use-token' }))
+        } as unknown as ApiClient
+        const onFinalTranscript = vi.fn()
+        const { result } = renderHook(() => useRealtimeDictation({
+            api, provider: 'elevenlabs', mode: 'realtime',
+            onFinalTranscript, onTextChange: vi.fn()
+        }))
+        await act(() => result.current.toggle())
+        const callbacks = scribe.options as ScribeCallbacks
+        act(() => callbacks.onCommittedTranscript({ text: 'first part' }))
+        act(() => callbacks.onPartialTranscript({ text: 'second' }))
+        act(() => callbacks.onError(new Error('quota exceeded')))
+
+        expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith('first part second')
+        expect(result.current.error).toBe('quota exceeded')
+        expect(result.current.partialTranscript).toBe('')
+    })
+
     it('preserves partial ElevenLabs text on an unexpected disconnect', async () => {
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,

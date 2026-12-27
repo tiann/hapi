@@ -152,6 +152,10 @@ export function useRealtimeDictation(config: {
                 draftAtStart: pendingSend.draftAtStart,
                 draftRevisionAtStart: pendingSend.draftRevisionAtStart,
             })
+        } else if (mountedRef.current && partialRef.current) {
+            // Keep what was heard before the failure.
+            onFinalTranscriptRef.current(partialRef.current)
+            updatePartial('')
         }
         elevenLabsActiveRef.current = false
         resolveElevenLabsCommitRef.current?.()
@@ -161,7 +165,7 @@ export function useRealtimeDictation(config: {
         if (!mountedRef.current) return
         setError(value instanceof Error ? value.message : 'Transcription failed')
         setStatus('error')
-    }, [config.getCurrentText])
+    }, [config.getCurrentText, updatePartial])
 
     const start = useCallback(async () => {
         if (!supported || !config.api || !config.provider || status === 'connecting' || status === 'connected') return
