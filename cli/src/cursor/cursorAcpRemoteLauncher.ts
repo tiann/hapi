@@ -3,7 +3,6 @@ import { settleAcpLauncherShutdown } from '@/modules/common/remote/settleAcpLaun
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { logger } from '@/ui/logger';
-import { emitReadyIfIdle } from '@/agent/readyPolicy';
 import { AsyncLock } from '@/utils/lock';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import { exportCursorOriginSessionEnv } from '@/agent/hapiSessionEnv';
@@ -806,7 +805,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 // Don't clear the error state with a 'ready' — banner stays visible.
                 return;
             }
-            emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit || this.turnHasModelError);
+            session.sendSessionEvent({ type: 'ready' });
         };
 
         try {

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { settleAcpLauncherShutdown } from '@/modules/common/remote/settleAcpLauncherShutdown'
 import React from 'react'
 import { logger } from '@/ui/logger'
-import { emitReadyIfIdle } from '@/agent/readyPolicy'
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge'
 import { convertAgentMessage } from '@/agent/messageConverter'
 import { toAcpMcpServers } from '@/agent/backends/acp/toAcpMcpServers'
@@ -545,7 +544,9 @@ export class GrokRemoteLauncher extends RemoteLauncherBase {
                 // A reserved follow-up is already out of size(). Wait until it is
                 // restored or consumed before telling the user the queue is idle.
                 await this.waitForSteerDrains()
-                emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit)
+                if (session.queue.size() === 0 && !this.shouldExit) {
+                    session.sendSessionEvent({ type: 'ready' })
+                }
             }
             } finally {
                 if (!batchSettled) {

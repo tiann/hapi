@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import type { ApiSessionClient } from '@/api/apiSession';
-import { emitReadyIfIdle } from '@/agent/readyPolicy';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
 import { withRetry } from '@/utils/time';
@@ -42,20 +41,6 @@ export type RootHost = {
     confirmPendingArchive?(root: SharedCodexRoot): boolean;
     end(root: SharedCodexRoot, nativeArchive?: boolean, reason?: 'unavailable' | 'history-changed' | 'archived'): Promise<void>;
 };
-type ReadyCheck = {
-    liveTurnId?: string;
-    revision: number;
-    checking?: boolean;
-    checkAgain?: boolean;
-    retried?: boolean;
-    retryTimer?: ReturnType<typeof setTimeout>;
-};
-/** Why a readiness drain ended: announced, no longer current, queue still holds input, or history unproven. */
-type DrainOutcome = 'announced' | 'stale' | 'holding' | 'inconclusive';
-const READY_HISTORY_RETRY_MS = 250;
-function isTerminalTurnStatus(status: unknown): boolean {
-    return status === 'completed' || status === 'interrupted' || status === 'failed';
-}
 const SettingsSchema = z.object({
     permissionMode: z.enum(['default', 'read-only', 'autoReview', 'yolo']).optional(),
     model: z.string().min(1).optional(), modelReasoningEffort: z.string().nullable().optional(),
@@ -80,16 +65,9 @@ export class SharedCodexRoot {
     private work: Promise<unknown> = Promise.resolve();
     private notifications = Promise.resolve();
     private currentTurn: string | undefined;
-    // Recently completed root turn ids, bounded: a duplicate or late completion
-    // notification must not announce ready twice.
-    private readonly completedTurns = new Set<string>();
-    private readyOwed = false;
-    private readyCheck?: ReadyCheck;
-    // Only live queue changes place input on the compaction wait list.
-    private readonly liveDequeues = new Set<string>();
-    // History can prove delivery before the destination turn's notifications arrive.
-    private readonly pendingDestinations = new Set<string>();
-    private processedActiveTurn?: string;
+    // Ephemeral observations only: dequeue/compaction never prove acceptance.
+    private readonly dequeuedInputs = new Set<string>();
+    private deliveryTurn?: string;
     private compactingTurn?: string;
     private publishedCompactionIds?: string;
     private latestTurn?: { id: string; status: string; planId?: string };
@@ -133,32 +111,26 @@ export class SharedCodexRoot {
                 // An in-flight stop must not wait behind an unrelated projection RPC.
                 // Standalone archives still follow the normal notification order.
                 if (method === 'thread/archived' && this.threadId && this.host.confirmPendingArchive?.(this)) return;
-                const p = record(params);
-                const turn = record(p.turn);
-                const id = string(turn.id);
                 if (method === 'turn/started') {
-                    this.turnRevision++; this.currentTurn = id; this.interrupted = false;
-                    // A new turn invalidates the idle proof while the earlier completion still owes ready.
-                    this.resetReadyCheck();
+                    this.turnRevision++; this.currentTurn = string(record(record(params).turn).id); this.interrupted = false;
                     if (this.currentTurn) this.latestTurn = { id: this.currentTurn, status: 'inProgress' };
                     this.publishSteering();
                 }
-                if (method === 'turn/completed' && (!this.currentTurn || id === this.currentTurn)) {
-                    // A duplicate completion carries no new turn boundary for a pending ready check.
-                    if (!id || (!this.completedTurns.has(id) && (this.latestTurn?.id !== id || this.latestTurn.status !== turn.status))) {
-                        this.turnRevision++;
-                    }
-                    this.currentTurn = undefined; this.interrupted = turn.status === 'interrupted';
-                    if (!this.host.attached && turn.status === 'completed') this.session.updateMetadata(metadata => ({ ...metadata,
+                if (method === 'turn/completed' && (!this.currentTurn || record(record(params).turn).id === this.currentTurn)) {
+                    this.turnRevision++; this.currentTurn = undefined; this.interrupted = record(record(params).turn).status === 'interrupted';
+                    if (!this.host.attached && record(record(params).turn).status === 'completed') this.session.updateMetadata(metadata => ({ ...metadata,
                         capabilities: { ...metadata.capabilities, conversationHistory: { ...metadata.capabilities?.conversationHistory,
                             forkLatestCompleted: true } } }));
                     this.publishSteering();
                 }
+                const p = record(params);
                 if (method === 'item/completed' && this.latestTurn && this.latestTurn.id === p.turnId) {
                     const planId = planProposalForItem(this.threadId, this.latestTurn.id, p.item);
                     if (planId) { this.turnRevision++; this.latestTurn.planId = planId; }
                 }
                 if (method === 'turn/completed') {
+                    const turn = record(p.turn);
+                    const id = string(turn.id);
                     if (id && (!this.latestTurn || this.latestTurn.id === id)) {
                         this.latestTurn = { id, status: string(turn.status) ?? 'unknown',
                             planId: planProposalForTurn(this.threadId, turn) ?? this.latestTurn?.planId };
@@ -206,13 +178,7 @@ export class SharedCodexRoot {
                     text.trim().startsWith('/') || message.meta?.isNativeQueuedMessage ? undefined : batchKey);
             }).catch(error => this.notice(`Message not confirmed: ${error instanceof Error ? error.message : error}. Inspect the queue before retrying.`));
         });
-        this.session.onCancelQueuedMessage(async id => {
-            await this.bound;
-            if (this.stopping) return 'indeterminate';
-            const result = await this.queue.cancel(id);
-            if (result === true) this.checkDeferredCompletion();
-            return result;
-        });
+        this.session.onCancelQueuedMessage(async id => { await this.bound; return this.stopping ? 'indeterminate' : this.queue.cancel(id); });
         // Absence from history is NOT proof an uncertain mutation failed.
         this.session.onRetryQueuedMessage(async id => {
             await this.bound;
@@ -333,24 +299,13 @@ export class SharedCodexRoot {
         this.queue = new SharedCodexQueue(this.client, threadId, join(this.host.directory, `${this.session.sessionId}.queue.json`),
             (ids, steered) => {
                 this.session.emitMessagesConsumed(ids, { steered });
+                for (const id of ids) this.dequeuedInputs.delete(id);
                 this.publishCompaction();
-                this.checkDeferredCompletion();
             }, ids => this.session.emitSteerIndeterminate(ids),
             (id, input) => this.session.syncNativeQueuedMessage(id, input === null ? null : inputText(input)),
-            ids => this.session.setSteerDeliveryState(ids, 'queued'),
-            ({ id, state, confirmed, live, turnId }) => {
-                if (state === 'unknown') {
-                    if (live) this.liveDequeues.add(id);
-                    return;
-                }
-                this.liveDequeues.delete(id);
-                // Bind and native reconnect replay turns that already finished offline.
-                // In-progress input recovered on reconnect can let an earlier completion emit ready early, as on main.
-                if (state === 'consumed' && confirmed && turnId && this.heartbeat && !this.reconnecting
-                    && !this.completedTurns.has(turnId)) this.pendingDestinations.add(turnId);
-            });
+            ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
-        this.projection = new SharedCodexProjection(this.session, threadId, (id, content, turnId) => this.queue.committed(id, content, turnId),
+        this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
             undefined, async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
         this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {
@@ -416,7 +371,7 @@ export class SharedCodexRoot {
     private publishCompaction(): void {
         const active = this.compactingTurn && this.compactingTurn === this.currentTurn
             && !this.closed && !this.stopping && !this.reconnecting && this.client.isInitialized();
-        const ids = active ? [...this.liveDequeues].sort() : [];
+        const ids = active ? [...this.dequeuedInputs].filter(id => this.queue?.state(id) === 'unknown').sort() : [];
         const key = JSON.stringify(ids);
         if (key === this.publishedCompactionIds) return;
         this.publishedCompactionIds = key;
@@ -456,139 +411,6 @@ export class SharedCodexRoot {
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
-    private hasUnsettledInput(): boolean {
-        return this.queue.hasPendingInput() || this.pendingDestinations.size > 0;
-    }
-
-    private resetReadyCheck(): void {
-        clearTimeout(this.readyCheck?.retryTimer);
-        this.readyCheck = undefined;
-    }
-
-    private rememberCompletedTurn(turnId: string): void {
-        this.completedTurns.add(turnId);
-        if (this.completedTurns.size > 64) this.completedTurns.delete(this.completedTurns.keys().next().value!);
-    }
-
-    private announceReady(): void {
-        this.readyOwed = false;
-        this.resetReadyCheck();
-        emitReadyIfIdle(this.session, () => false);
-    }
-
-    private beginReadyCheck(liveTurnId?: string): void {
-        this.resetReadyCheck();
-        this.readyCheck = { liveTurnId, revision: this.turnRevision };
-        this.checkDeferredCompletion();
-    }
-
-    private isReadyCheckCurrent(check: ReadyCheck): boolean {
-        return this.readyOwed && this.readyCheck === check && this.turnRevision === check.revision
-            && (!this.currentTurn || this.currentTurn === check.liveTurnId)
-            && !this.reconnecting && !this.stopping && !this.closed && this.client.isInitialized();
-    }
-
-    private checkDeferredCompletion(): void {
-        const check = this.readyCheck;
-        if (!check || !this.isReadyCheckCurrent(check)) return;
-        // A live completion supplies its own terminal evidence. Recovery needs a fresh idle proof.
-        if (check.liveTurnId && !this.hasUnsettledInput()) {
-            this.announceReady();
-            return;
-        }
-        if (check.checking) {
-            check.checkAgain = true;
-            return;
-        }
-        clearTimeout(check.retryTimer);
-        check.checking = true;
-        void this.checkReadinessDrain(check).then(outcome => {
-            check.checking = false;
-            if (!this.isReadyCheckCurrent(check)) return;
-            if (check.checkAgain) {
-                check.checkAgain = false;
-                this.checkDeferredCompletion();
-            } else if (outcome === 'inconclusive' && !check.retried) {
-                // The terminal notification can precede the native history flush.
-                check.retried = true;
-                check.retryTimer = setTimeout(() => this.checkDeferredCompletion(), READY_HISTORY_RETRY_MS);
-                check.retryTimer.unref();
-            } else if (outcome === 'inconclusive') {
-                // The retry budget is spent: fail open, because a missing push is worse than
-                // an early one, and an early one matches main's push on every completion.
-                void this.failOpenReady(check);
-            }
-        });
-    }
-
-    /** Fail open for the owed push after the drain stayed inconclusive: announce
-     * unless the check went stale, a destination turn is pending, the native
-     * queue read proves it still holds input, or the ledger still holds queued
-     * input. An unreadable queue counts as an unconfirmed history and fails open
-     * the same way. */
-    private async failOpenReady(check: ReadyCheck): Promise<void> {
-        try {
-            if (!this.isReadyCheckCurrent(check) || this.pendingDestinations.size > 0
-                || this.queue.hasQueuedInput()) return;
-            if (!await this.queue.nativeQueueEmpty()) return;
-            if (!this.isReadyCheckCurrent(check) || this.pendingDestinations.size > 0
-                || this.queue.hasQueuedInput()) return;
-            this.announceReady();
-        } catch (error) {
-            logger.debug('[Codex shared] readiness fail-open unavailable', error);
-            if (this.isReadyCheckCurrent(check) && this.pendingDestinations.size === 0
-                && !this.queue.hasQueuedInput()) this.announceReady();
-        }
-    }
-
-    private async checkReadinessDrain(check: ReadyCheck): Promise<DrainOutcome> {
-        try {
-            for (;;) {
-                const releaseQueueHolds = await this.queue.sampleReadinessDrain();
-                if (!releaseQueueHolds) return 'holding';
-                if (!this.isReadyCheckCurrent(check)) return 'stale';
-                const settledTurn = await this.readIdleHistoryTurn();
-                if (!settledTurn || (check.liveTurnId && settledTurn !== check.liveTurnId)) return 'inconclusive';
-                if (!this.isReadyCheckCurrent(check)) return 'stale';
-                // A terminal turn found by the idle check is no longer a pending destination.
-                if (this.pendingDestinations.has(settledTurn)) {
-                    this.pendingDestinations.delete(settledTurn);
-                    if (this.processedActiveTurn === settledTurn) this.processedActiveTurn = undefined;
-                }
-                // A destination still owns the ready boundary until its turn completes.
-                if (this.pendingDestinations.size > 0) return 'holding';
-                // A queue operation after the sample means the queue was never
-                // observed for this history read. Resample rather than spend the
-                // single history-lag retry on a changed queue.
-                if (!releaseQueueHolds()) continue;
-                this.pendingDestinations.clear();
-                this.rememberCompletedTurn(settledTurn);
-                this.announceReady();
-                return 'announced';
-            }
-        } catch (error) {
-            logger.debug('[Codex shared] readiness drain unavailable', error);
-            return 'inconclusive';
-        }
-    }
-
-    private async readIdleHistoryTurn(): Promise<string | undefined> {
-        const threadId = this.threadId;
-        let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
-        let latest: Record<string, unknown>;
-        if (thread.historyMode === 'paginated') {
-            const page = record(await this.client.request('thread/turns/list', {
-                threadId, sortDirection: 'desc', itemsView: 'notLoaded', limit: 1
-            }));
-            latest = record(Array.isArray(page.data) ? page.data[0] : undefined);
-        } else {
-            thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread);
-            latest = record(Array.isArray(thread.turns) ? thread.turns.at(-1) : undefined);
-        }
-        // An empty queue can include a dequeue into a later turn that is still running.
-        return record(thread.status).type !== 'active' && isTerminalTurnStatus(latest.status) ? string(latest.id) : undefined;
-    }
-
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
         // Native broadcasts can arrive while bind() is loading the local
         // ledger, before a projection exists. bind's full read reconciles them.
@@ -631,44 +453,7 @@ export class SharedCodexRoot {
         // Disconnect cancels pending reads. Drain accepted transcript events
         // without starting lifecycle or queue work on a closing root.
         if (this.closed) return this.projection.notification(method, params, modelAtReceipt, receivedAt);
-        // Decide once per completed turn: hold ready only when this turn completed
-        // successfully while input may still run next: the native queue holds an
-        // entry, or a reconciliation saw the drainer take a confirmed queued
-        // entry whose outcome is not yet known. Failed and interrupted turns
-        // tell the user now, whether or not the engine pauses its queue, and a
-        // duplicate or late completion never announces twice.
-        if (method === 'turn/completed') {
-            const turn = record(p.turn);
-            const reportedTurnId = string(turn.id);
-            // The transport can already have received a later start.
-            const turnId = reportedTurnId || this.processedActiveTurn;
-            if (turnId) this.pendingDestinations.delete(turnId);
-            // A buffered completion older than the recovered turn, including one
-            // lazy history did not read, can still emit ready once more, as on
-            // main; if it reaches the hub past the ready push cooldown, one batch
-            // pushes twice. Suppressing it would track which completions a
-            // recovered batch covered, and history proves a turn terminal without
-            // proving its notification arrived, so a buffered interrupted turn
-            // would lose its immediate notification.
-            if (!reportedTurnId || !this.completedTurns.has(reportedTurnId)) {
-                if (turnId) this.rememberCompletedTurn(turnId);
-                if (reportedTurnId && turn.status === 'completed' && this.hasUnsettledInput()) {
-                    this.readyOwed = true;
-                    if (this.latestTurn?.id === reportedTurnId) {
-                        this.beginReadyCheck(reportedTurnId);
-                    } else if (!this.currentTurn && (!this.readyCheck || !this.isReadyCheckCurrent(this.readyCheck))) {
-                        // Reconnect may recover a later idle boundary before a buffered completion is projected.
-                        this.beginReadyCheck();
-                    }
-                } else {
-                    // An add whose response has not arrived is not yet counted, so completion can emit early, as on main.
-                    this.announceReady();
-                }
-            }
-            if (turnId === this.processedActiveTurn) {
-                this.liveDequeues.clear(); this.processedActiveTurn = undefined; this.compactingTurn = undefined;
-            }
-        }
+        if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
             const name = p.threadName ?? undefined; this.session.updateMetadata(metadata => ({ ...metadata, name }));
         }
@@ -683,23 +468,19 @@ export class SharedCodexRoot {
         // Older unknown input must not acquire a later turn's compaction status.
         if (method === 'turn/started') {
             const id = string(record(p.turn).id);
-            if (this.processedActiveTurn && this.processedActiveTurn !== id) this.liveDequeues.clear();
-            if (id) {
-                for (const pendingId of [...this.pendingDestinations]) {
-                    // A later live turn proves an earlier pending destination no longer owns the boundary.
-                    if (pendingId !== id) this.pendingDestinations.delete(pendingId);
-                }
-            }
-            this.processedActiveTurn = id;
+            if (this.deliveryTurn && this.deliveryTurn !== id) this.dequeuedInputs.clear();
+            this.deliveryTurn = id;
             this.compactingTurn = undefined;
+        }
+        if (method === 'turn/completed' && record(p.turn).id === this.deliveryTurn) {
+            this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         }
         if (p.turnId === this.currentTurn && record(p.item).type === 'contextCompaction') {
             if (method === 'item/started') this.compactingTurn = string(p.turnId);
-            if (method === 'item/completed') { this.compactingTurn = undefined; this.liveDequeues.clear(); }
+            if (method === 'item/completed') { this.compactingTurn = undefined; this.dequeuedInputs.clear(); }
         }
         if (method === 'thread/queue/changed') {
-            await this.queue.reconcile('live');
-            this.checkDeferredCompletion();
+            for (const id of await this.queue.reconcile()) this.dequeuedInputs.add(id);
         }
         if (this.host.attached && method === 'turn/started' && !this.stopping) await this.refresh();
         await this.projection.notification(method, params, modelAtReceipt, receivedAt);
@@ -754,59 +535,6 @@ export class SharedCodexRoot {
         const revision = this.turnRevision;
         const thread = await this.readThread();
         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
-        if (this.reconnecting) {
-            // A destination may have finished while its notifications were unavailable.
-            for (const [index, turn] of turns.entries()) {
-                const id = string(turn.id);
-                if (!id || !this.pendingDestinations.has(id)) continue;
-                if (isTerminalTurnStatus(turn.status) || index < turns.length - 1) {
-                    // Terminal history, or a later thread turn, proves this destination no longer owns the boundary.
-                    this.pendingDestinations.delete(id);
-                    if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
-                }
-            }
-            const activeTurnId = string(turns.find(turn => turn.status === 'inProgress')?.id);
-            if (activeTurnId) {
-                for (const id of [...this.pendingDestinations]) {
-                    if (id === activeTurnId) continue;
-                    // A visible in-progress turn owns the running boundary, so an absent pending destination does not.
-                    this.pendingDestinations.delete(id);
-                    if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
-                }
-            }
-            // Only a paginated lazy read is truncated; a legacy thread/read already returned every turn.
-            if (this.lazyHistory() && thread.historyMode === 'paginated') {
-                const absent = new Set([...this.pendingDestinations].filter(id => !turns.some(turn => string(turn.id) === id)));
-                if (absent.size > 0) {
-                    // The lazy page holds only the newest turn, so a destination found in older
-                    // history has a later turn and no longer owns the boundary. One that appears
-                    // nowhere has yet to start and stays held; its own turn events release it.
-                    try {
-                        let cursor: string | undefined;
-                        do {
-                            const page = record(await this.client.request('thread/turns/list', {
-                                threadId: this.threadId, cursor, sortDirection: 'desc', itemsView: 'notLoaded'
-                            }));
-                            for (const turn of Array.isArray(page.data) ? page.data : []) {
-                                const id = string(record(turn).id);
-                                if (!id || !absent.delete(id)) continue;
-                                this.pendingDestinations.delete(id);
-                                if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
-                            }
-                            cursor = string(page.nextCursor);
-                        } while (cursor && absent.size > 0);
-                    } catch (error) {
-                        // Nothing retries a hold after reconnect, so fail open: an early push
-                        // matches main, while a kept hold could suppress the push indefinitely.
-                        logger.debug('[Codex shared] destination history walk unavailable', error);
-                        for (const id of absent) {
-                            this.pendingDestinations.delete(id);
-                            if (id === this.processedActiveTurn) this.processedActiveTurn = undefined;
-                        }
-                    }
-                }
-            }
-        }
         if (revision === this.turnRevision) {
             this.currentTurn = string(turns.find(turn => turn.status === 'inProgress')?.id);
             this.interrupted = turns.at(-1)?.status === 'interrupted';
@@ -825,9 +553,7 @@ export class SharedCodexRoot {
                     conversationHistory: { ...metadata.capabilities?.conversationHistory, forkLatestCompleted: canForkLatest } }
             }));
         }
-        await this.projectHistory(this.projection, thread);
-        await this.queue.reconcile('refresh');
-        this.alive();
+        await this.projectHistory(this.projection, thread); await this.queue.reconcile(); this.alive();
     }
     private async discoverChildren(): Promise<void> {
         let cursor: string | undefined;
@@ -871,16 +597,11 @@ export class SharedCodexRoot {
             }
         }
     }
-    async nativeQueueDeleted(nativeId: string): Promise<void> {
-        await this.queue.deleted(nativeId);
-        this.checkDeferredCompletion();
-    }
+    nativeQueueDeleted(nativeId: string): Promise<void> { return this.queue.deleted(nativeId); }
     async nativeQueueMutation(method: string, params: unknown): Promise<unknown> {
         await this.bound;
         if (this.closed || this.stopping) throw new Error('Codex execution is stopping');
-        const response = await this.queue.nativeMutation(method, record(params));
-        if (method === 'thread/queue/delete' && record(response).deleted === true) this.checkDeferredCompletion();
-        return response;
+        return this.queue.nativeMutation(method, record(params));
     }
     replaySettings(): Array<{ method: string; params: unknown }> {
         return this.settingsNotification ? [{ method: 'thread/settings/updated', params: {
@@ -890,10 +611,7 @@ export class SharedCodexRoot {
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
         this.reconnecting = true;
-        this.resetReadyCheck();
-        // A lazy snapshot can miss the turn that was active before the drop, so its
-        // id is cleared here, as main cleared its delivery turn.
-        this.liveDequeues.clear(); this.compactingTurn = undefined; this.processedActiveTurn = undefined;
+        this.dequeuedInputs.clear(); this.deliveryTurn = undefined; this.compactingTurn = undefined;
         this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {
@@ -907,18 +625,14 @@ export class SharedCodexRoot {
                     const observedSettings = this.settingsRevision !== settingsRevision;
                     this.acceptSettings(response);
                     if (!observedSettings) this.acceptSettings(this.host.settingsFor(this.threadId) ?? {});
-                    this.projection.reset();
-                    if (this.refreshing) await this.refreshing.catch(() => {});
-                    await this.refresh();
-                    this.queue.replay(); await this.refreshChildren(true);
-                    break;
+                    this.projection.reset(); await this.refresh(); this.queue.replay(); await this.refreshChildren(true);
+                    return;
                 } catch (error) {
                     this.permissions.close();
                     logger.debug('[Codex shared] reconnect', error); await new Promise(resolve => setTimeout(resolve, 1_000));
                 }
             }
         } finally { this.reconnecting = false; this.publishSteering(); this.publishPlan(); }
-        if (this.readyOwed && !this.currentTurn && !this.stopping) this.beginReadyCheck();
     }
     async applySettings(raw: unknown): Promise<{ applied: RuntimeSettings }> {
         const config = SettingsSchema.parse(raw);
@@ -1297,7 +1011,6 @@ export class SharedCodexRoot {
     }
     stopAccepting(): void {
         this.stopping = true; this.ready();
-        this.resetReadyCheck();
         this.publishSteering();
         this.publishPlan();
         this.session.onReconnect(null); this.client.setTransportAbandonedHandler(null);

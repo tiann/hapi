@@ -3,7 +3,6 @@ import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
 import { isObject } from '@hapi/protocol';
 import { createAcpSessionTitleSync, registerAcpSessionTitleSync } from '@/agent/acpSessionTitle';
-import { emitReadyIfIdle } from '@/agent/readyPolicy';
 import { logger } from '@/ui/logger';
 import { buildHapiMcpBridge } from '@/codex/utils/buildHapiMcpBridge';
 import type { AcpSdkBackend } from '@/agent/backends/acp';
@@ -1229,7 +1228,9 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
             this.options.onSteerCancelHandlerChange?.(localId => this.v2Steers.get(localId)?.cancel('explicit'));
         }
 
-        const sendReady = () => emitReadyIfIdle(session, () => session.queue.size() > 0 || this.shouldExit);
+        const sendReady = () => {
+            session.sendSessionEvent({ type: 'ready' });
+        };
 
         while (!this.shouldExit && !this.childExited) {
             const waitSignal = this.abortController.signal;

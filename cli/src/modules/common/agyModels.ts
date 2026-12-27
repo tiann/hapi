@@ -188,10 +188,6 @@ function parseAgyModelsOutput(output: string): AgyModelsResponse['availableModel
 
 export const _parseAgyModelsOutputForTests = parseAgyModelsOutput
 
-export function hasAgyModelListing(output: string): boolean {
-    return parseAgyModelsJson(output) !== null || parseAgyModelsOutput(output) !== null
-}
-
 export function hasAgyAuthRequiredOutput(output: string): boolean {
     const lower = output.toLowerCase()
     return AUTH_REQUIRED_PATTERNS.some((pattern) => lower.includes(pattern))
