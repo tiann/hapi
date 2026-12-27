@@ -173,9 +173,11 @@ function* rowsAfter(store: Pick<Store, 'messages'>, sessionId: string, start: { 
  * The rows after a task, in the order things happened. Display order breaks a
  * tie in time by `seq`, which puts a prompt that was queued earlier before
  * the end of the turn it waited for. A prompt taken in the same millisecond
- * as a turn end was taken after it: had it been steered in, the worker had no
- * time to say anything about it anyway. For the task itself that makes such a
- * turn end, and what was said up to it, the previous turn's.
+ * as a turn end is read as taken after it, since a turn ending is what lets a
+ * queued prompt start. For the task itself that makes such a turn end, and
+ * what was said up to it, the previous turn's. The transcript cannot tell this
+ * from a turn that was picked up, answered and ended within one millisecond;
+ * that one is reported as having no reply rather than risk quoting another's.
  */
 function* rowsInTurnOrder(rows: Iterable<StoredMessage>, taskAt: number): Generator<StoredMessage> {
     const settle = (group: StoredMessage[]): StoredMessage[] => {
