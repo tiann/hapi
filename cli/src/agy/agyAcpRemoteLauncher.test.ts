@@ -1227,6 +1227,25 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(second.prompts).toEqual([[{ type: 'text', text: 'after-relaunch' }]]);
     });
 
+    it('stops agy before idle when its transport breaks during an Auto turn', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        backend.promptScripts.push(async () => {
+            backend.alive = false;
+            throw new Error('ACP transport closed');
+        });
+        let stoppedAtReady: boolean | null = null;
+        client.sendSessionEvent.mockImplementation((event: { type: string }) => {
+            if (event.type === 'ready') stoppedAtReady ??= backend.disconnected;
+        });
+        queue.push('auto-turn', { permissionMode: 'auto' }, 'a');
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(stoppedAtReady).toBe(true));
+        queue.close();
+        await run;
+    });
+
     it('does not write an idle mode selection to agy and uses it for the next prompt', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();

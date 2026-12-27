@@ -133,10 +133,10 @@ class WakeupTestBackend {
     getSessionModelsMetadata() {
         return { availableModels: [], currentModelId: this.currentModelId };
     }
+    /** Empty: the launcher refuses an Auto turn unless the test advertises it. */
+    availableModes: string[] = [];
     getSessionModesMetadata() {
-        // Nothing advertised: only non-auto turns run in this harness (the
-        // launcher refuses agy auto unless the session advertises it).
-        return { availableModes: [] as string[] };
+        return { availableModes: this.availableModes };
     }
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         this.setModeCalls.push(modeId);
@@ -1215,9 +1215,15 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         await runPromise;
     });
 
-    it('continues a parked wakeup in the selected mode, not in the mode of the last queued prompt', async () => {
+    it.each([
+        // Queued before the user went back to Request Review.
+        { selected: 'request-review', queued: 'acceptEdits', sent: ['accept-edits', 'default'] },
+        // Auto ends with the turn; the wakeup asks again.
+        { selected: 'auto', queued: 'auto', sent: ['auto', 'default', 'default'] }
+    ] as const)('continues a parked wakeup in the selected mode, but never in Auto ($selected)', async ({ selected, queued, sent }) => {
         const backend = new WakeupTestBackend();
-        const { session, queue, client } = makeHarness('request-review');
+        backend.availableModes = ['default', 'auto'];
+        const { session, queue, client } = makeHarness(selected);
         backend.promptScripts.push(async (onUpdate) => {
             onUpdate({ type: 'text', text: 'Waiting...' });
             onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
@@ -1237,8 +1243,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
             reactiveToolParkMs: 40
         });
         const runPromise = launcher.launch();
-        // Queued before the user went back to Request Review.
-        queue.push('audit', { permissionMode: 'acceptEdits' }, 'msg-1');
+        queue.push('audit', { permissionMode: queued }, 'msg-1');
         await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
 
         const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
@@ -1250,7 +1255,7 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         queue.close();
         await runPromise;
 
-        expect(backend.setModeCalls).toEqual(['accept-edits', 'default']);
+        expect(backend.setModeCalls).toEqual(sent);
     });
 
     it('yields immediately to a real user message queued while reactive wakeup is settling', async () => {

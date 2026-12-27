@@ -1246,8 +1246,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             ? sessionEffort
             : (this.lastTurnMode?.effort ?? sessionEffort);
         const mode: AgyMode = {
-            // Always the selection: a finished prompt may have been queued in another mode.
-            permissionMode: sessionPerm ?? 'request-review'
+            // The selection, not the finished prompt's mode. Auto covers only
+            // turns the user asked for, so agy's own work goes back to asking.
+            permissionMode: !sessionPerm || sessionPerm === 'auto' ? 'request-review' : sessionPerm
         };
         if (model !== undefined) mode.model = model;
         if (effort !== undefined) mode.effort = effort;
@@ -1829,20 +1830,28 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!this.autoModeArmed) return;
         this.autoModeArmed = false;
         const { backend, acpSessionId } = this;
-        if (this.backendLost || !backend || !acpSessionId || !backend.isTransportAlive()) return;
-        try {
-            await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000);
-        } catch (error) {
-            logger.warn('[agy-acp] Failed to reset Auto mode before idle; retiring backend', error);
-            this.backendLost = true;
-            this.backend = null;
-            this.handlerOwnerTurn = null;
-            this.discardingStoppedStarts = false;
+        if (!backend) return;
+        let refused = false;
+        if (!this.backendLost && acpSessionId && backend.isTransportAlive()) {
             try {
-                await this.retireBackend(backend);
-            } catch (retireError) {
-                logger.debug('[agy-acp] Failed to retire backend after Auto reset failure', retireError);
+                await this.sendAcpModeWithTimeout(backend, acpSessionId, 'default', 10_000);
+                return;
+            } catch (error) {
+                logger.warn('[agy-acp] Failed to reset Auto mode before idle; retiring backend', error);
+                refused = true;
             }
+        }
+        // A closed transport does not prove the process is gone.
+        this.backendLost = true;
+        this.backend = null;
+        this.handlerOwnerTurn = null;
+        this.discardingStoppedStarts = false;
+        try {
+            await this.retireBackend(backend);
+        } catch (error) {
+            logger.debug('[agy-acp] Failed to retire backend after an Auto turn', error);
+        }
+        if (refused) {
             this.session.sendSessionEvent({
                 type: 'message',
                 message: 'Antigravity did not leave Auto mode, so HAPI stopped it. Your next message starts it again.'
