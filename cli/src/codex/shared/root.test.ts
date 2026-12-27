@@ -42,8 +42,10 @@ vi.mock('../codexAppServerClient', () => ({
             if (method === 'thread/list') return { data: [] };
             if (method === 'thread/queue/list') return { data: this.queue };
             if (method === 'thread/settings/update') {
+                // Codex notifies only when a setting really changes.
+                const before = JSON.stringify(this.settings);
                 this.settings = { ...this.settings, ...params };
-                this.notify?.('thread/settings/updated', { threadId: 'thread', threadSettings: this.settings });
+                if (JSON.stringify(this.settings) !== before) this.notify?.('thread/settings/updated', { threadId: 'thread', threadSettings: this.settings });
                 return {};
             }
             if (method === 'thread/queue/update') {
@@ -999,8 +1001,13 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
     });
 
     it('answers for an attached thread only after HAPI itself selects YOLO', async () => {
-        const f = await fixture({ attached: true, resumeSettings: { approvalPolicy: 'on-request', sandboxPolicy: { type: 'dangerFullAccess' } } });
+        const yolo = { approvalPolicy: 'on-request', approvalsReviewer: 'user', sandboxPolicy: { type: 'dangerFullAccess' } };
+        const f = await fixture({ attached: true });
         await f.root.activate();
+        // The owning app already runs full access; nobody chose YOLO in HAPI.
+        Object.assign(f.root.client, { settings: { model: 'mock', threadId: 'thread', ...yolo } });
+        f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings: { model: 'mock', ...yolo } });
+        await f.drain();
         const command = (id: number) => f.native.serverRequest({ id, method: 'item/commandExecution/requestApproval',
             params: { threadId: 'thread', turnId: 'turn', itemId: `command-${id}`, command: 'rm -rf build' } });
         command(1);

@@ -414,6 +414,7 @@ export class SharedCodexRoot {
             ...('serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
             ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
+        if (this.settings.permissionMode !== 'yolo') this.yoloChosenHere = false;
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
@@ -670,6 +671,11 @@ export class SharedCodexRoot {
                 developer_instructions: null
             } } } : {})
         };
+        // Codex sends no notification when nothing changes.
+        if (settingsMatch(this.settingsNative, params)) {
+            if (config.permissionMode === 'yolo') this.yoloChosenHere = true;
+            return { applied: this.settings };
+        }
         let changed!: () => void;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const accepted = new Promise<void>((resolve, reject) => {
@@ -683,7 +689,7 @@ export class SharedCodexRoot {
             // The RPC only acknowledges queueing the settings operation. The
             // native notification, not our submitted candidate, establishes state.
             await accepted; this.alive();
-            if (config.permissionMode) this.yoloChosenHere = config.permissionMode === 'yolo';
+            if (config.permissionMode === 'yolo') this.yoloChosenHere = true;
             return { applied: this.settings };
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
