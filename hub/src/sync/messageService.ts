@@ -508,7 +508,12 @@ export class MessageService {
                 nextAfterAt: null,
                 snapshotHeadSeq: snapshotHead?.seq ?? null,
                 snapshotHeadAt: snapshotHead?.at ?? null,
-                hasMore
+                hasMore,
+                // ACCEPTED RESIDUAL (declined on #1934)
+                // COUNT(*) stays on every messages page, including empty catch-up.
+                // The scan is index-backed by idx_messages_session, and inspect
+                // already falls back to snapshotHeadSeq when totalCount is absent.
+                totalCount: this.store.messages.countMessages(sessionId)
             }
         }
     }
@@ -542,7 +547,12 @@ export class MessageService {
                     nextAfterAt: after.at,
                     snapshotHeadSeq: snapshotHead?.seq ?? null,
                     snapshotHeadAt: snapshotHead?.at ?? null,
-                    hasMore: false
+                    hasMore: false,
+                    // ACCEPTED RESIDUAL (declined on #1934)
+                    // COUNT(*) stays on every messages page, including empty catch-up.
+                    // The scan is index-backed by idx_messages_session, and inspect
+                    // already falls back to snapshotHeadSeq when totalCount is absent.
+                    totalCount: this.store.messages.countMessages(sessionId)
                 }
             }
         }
@@ -571,7 +581,12 @@ export class MessageService {
                 nextAfterAt: nextAfter.at,
                 snapshotHeadSeq: snapshotHead.seq,
                 snapshotHeadAt: snapshotHead.at,
-                hasMore
+                hasMore,
+                // ACCEPTED RESIDUAL (declined on #1934)
+                // COUNT(*) stays on every messages page, including empty catch-up.
+                // The scan is index-backed by idx_messages_session, and inspect
+                // already falls back to snapshotHeadSeq when totalCount is absent.
+                totalCount: this.store.messages.countMessages(sessionId)
             }
         }
     }

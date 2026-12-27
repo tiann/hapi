@@ -2041,6 +2041,167 @@ describe('session model', () => {
         }
     })
 
+    it('does not recover a Claude session ID from before an explicit context reset', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'session-claude-resume-after-clear',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'claude'
+                },
+                null,
+                'default',
+                'sonnet'
+            )
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        sessionId: '7f5cd4ee-3a76-4601-a7b4-f9eb976bf515'
+                    }
+                }
+            })
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'event',
+                    data: { type: 'message', message: 'Context was reset' }
+                }
+            })
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            let capturedResumeSessionId: string | undefined | null = null
+            ;(engine as any).rpcGateway.spawnSession = async (
+                _machineId: string,
+                _directory: string,
+                _agent: string,
+                _model?: string,
+                _modelReasoningEffort?: string,
+                _yolo?: boolean,
+                _sessionType?: 'simple' | 'worktree',
+                _worktreeName?: string,
+                resumeSessionId?: string
+            ) => {
+                capturedResumeSessionId = resumeSessionId
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedResumeSessionId).toBeUndefined()
+            expect(store.sessions.getSession(session.id)?.metadata).not.toHaveProperty('claudeSessionId')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('recovers a Claude session ID created after a context reset', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'session-claude-resume-new-id-after-clear',
+                {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    machineId: 'machine-1',
+                    flavor: 'claude'
+                },
+                null,
+                'default',
+                'sonnet'
+            )
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        sessionId: '7f5cd4ee-3a76-4601-a7b4-f9eb976bf515'
+                    }
+                }
+            })
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'event',
+                    data: { type: 'message', message: 'Context was reset' }
+                }
+            })
+            store.messages.addMessage(session.id, {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+                    }
+                }
+            })
+            engine.getOrCreateMachine(
+                'machine-1',
+                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
+
+            let capturedResumeSessionId: string | undefined
+            ;(engine as any).rpcGateway.spawnSession = async (
+                _machineId: string,
+                _directory: string,
+                _agent: string,
+                _model?: string,
+                _modelReasoningEffort?: string,
+                _yolo?: boolean,
+                _sessionType?: 'simple' | 'worktree',
+                _worktreeName?: string,
+                resumeSessionId?: string
+            ) => {
+                capturedResumeSessionId = resumeSessionId
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async () => ({ onDisk: true })
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedResumeSessionId).toBe('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+            expect(store.sessions.getSession(session.id)?.metadata).toMatchObject({
+                claudeSessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+            })
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('does not recover a non-UUID sessionId from stored messages', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
@@ -3774,6 +3935,270 @@ describe('session model', () => {
                 'cursor-thread-missing',
                 '/home/cursor-owner'
             ])
+            expect(spawnCalled).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('refuses Claude resume before spawning when the transcript is missing on disk', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'claude-missing-transcript',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let spawnCalled = false
+            let probeArgs: unknown[] | null = null
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async (...args: unknown[]) => {
+                probeArgs = args
+                return { onDisk: false }
+            }
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCalled = true
+                return { type: 'success', sessionId: session.id }
+            }
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({
+                type: 'error',
+                message: 'Claude session transcript is no longer available on the recorded machine',
+                code: 'resume_unavailable'
+            })
+            expect(probeArgs as unknown).toEqual([
+                'claude-machine',
+                '/tmp/project',
+                'c66b46bc-7647-491a-9cd4-06ba640b9910'
+            ])
+            expect(spawnCalled).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('reopens a Claude session that ended before its first transcript existed', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const session = engine.getOrCreateSession(
+                'claude-unmaterialized-fresh',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: 'c66b46bc-7647-491a-9cd4-06ba640b9910',
+                    claudeAwaitingTranscript: true
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let capturedResumeSessionId: string | undefined = 'unset'
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async () => ({ onDisk: false })
+            ;(engine as any).rpcGateway.spawnSession = async (
+                _machineId: string,
+                _directory: string,
+                _agent: string,
+                _model?: string,
+                _modelReasoningEffort?: string,
+                _yolo?: boolean,
+                _sessionType?: 'simple' | 'worktree',
+                _worktreeName?: string,
+                resumeSessionId?: string
+            ) => {
+                capturedResumeSessionId = resumeSessionId
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(capturedResumeSessionId).toBeUndefined()
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('recreates an unmaterialized Claude fork after the wrapper exits', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const sourceNativeId = 'aaaaaaaa-1111-4111-8111-111111111111'
+            const childNativeId = 'bbbbbbbb-2222-4222-8222-222222222222'
+            const session = engine.getOrCreateSession(
+                'claude-unmaterialized-fork',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: childNativeId,
+                    claudeAwaitingTranscript: true,
+                    forkedFrom: 'source-hapi-session',
+                    claudePendingForkSourceId: sourceNativeId,
+                    claudePendingForkResumeAt: 'fork-boundary'
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let captured: {
+                resumeSessionId?: string
+                forkSession?: boolean
+                resumeSessionAt?: string
+            } = {}
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async (
+                _machineId: string,
+                _directory: string,
+                resumeToken: string
+            ) => ({ onDisk: resumeToken === sourceNativeId })
+            ;(engine as any).rpcGateway.spawnSession = async (
+                _machineId: string,
+                _directory: string,
+                _agent: string,
+                _model?: string,
+                _modelReasoningEffort?: string,
+                _yolo?: boolean,
+                _sessionType?: 'simple' | 'worktree',
+                _worktreeName?: string,
+                resumeSessionId?: string,
+                _effort?: string,
+                _permissionMode?: string,
+                _serviceTier?: string,
+                _existingSessionId?: string,
+                _collaborationMode?: string,
+                _copilotAgentMode?: string,
+                _startingMode?: string,
+                forkSession?: boolean,
+                _reservedSessionId?: string,
+                resumeSessionAt?: string
+            ) => {
+                captured = { resumeSessionId, forkSession, resumeSessionAt }
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toEqual({ type: 'success', sessionId: session.id })
+            expect(captured).toEqual({
+                resumeSessionId: sourceNativeId,
+                forkSession: true,
+                resumeSessionAt: 'fork-boundary'
+            })
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('refuses to recreate an unmaterialized Claude fork with no saved resume boundary', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(
+            store,
+            {} as never,
+            new RpcRegistry(),
+            { broadcast() {} } as never
+        )
+
+        try {
+            const sourceNativeId = 'cccccccc-3333-4333-8333-333333333333'
+            const childNativeId = 'dddddddd-4444-4444-8444-444444444444'
+            const session = engine.getOrCreateSession(
+                'claude-unmaterialized-fork-no-boundary',
+                {
+                    path: '/tmp/project',
+                    host: 'claude-host',
+                    machineId: 'claude-machine',
+                    homeDir: '/home/claude-owner',
+                    flavor: 'claude',
+                    claudeSessionId: childNativeId,
+                    claudeAwaitingTranscript: true,
+                    forkedFrom: 'source-hapi-session',
+                    claudePendingForkSourceId: sourceNativeId
+                    // No claudePendingForkResumeAt: this Claude version lacked
+                    // historical fork support when the original fork started.
+                },
+                null,
+                'default'
+            )
+            engine.getOrCreateMachine(
+                'claude-machine',
+                { host: 'claude-host', platform: 'linux', happyCliVersion: '0.1.0' },
+                null,
+                'default'
+            )
+            engine.handleMachineAlive({ machineId: 'claude-machine', time: Date.now() })
+
+            let spawnCalled = false
+            ;(engine as any).rpcGateway.getClaudeTranscriptStatus = async (
+                _machineId: string,
+                _directory: string,
+                resumeToken: string
+            ) => ({ onDisk: resumeToken === sourceNativeId })
+            ;(engine as any).rpcGateway.spawnSession = async () => {
+                spawnCalled = true
+                return { type: 'success', sessionId: session.id }
+            }
+            ;(engine as any).waitForSessionActive = async () => true
+
+            const result = await engine.resumeSession(session.id, 'default')
+
+            expect(result).toMatchObject({ type: 'error', code: 'resume_unavailable' })
             expect(spawnCalled).toBe(false)
         } finally {
             engine.stop()
