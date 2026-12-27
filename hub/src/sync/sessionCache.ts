@@ -504,16 +504,13 @@ export class SessionCache {
 
     /** Finds the newest todo list among the last messages of a session without one. */
     private backfillTodos(stored: StoredSession): StoredSession {
-        const messages = this.store.messages.getMessages(stored.id, 200)
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-            const message = messages[i]
-            const todos = extractTodoWriteTodosFromMessageContent(message.content)
-            if (todos) {
-                const updated = this.store.sessions.setSessionTodos(stored.id, todos, message.createdAt, stored.namespace)
-                return updated ? this.store.sessions.getSession(stored.id) ?? stored : stored
-            }
-        }
-        return stored
+        const found = this.store.messages.findNewestMessage(stored.id, 200, (content, createdAt) => {
+            const todos = extractTodoWriteTodosFromMessageContent(content)
+            return todos && { todos, createdAt }
+        })
+        if (!found) return stored
+        const updated = this.store.sessions.setSessionTodos(stored.id, found.todos, found.createdAt, stored.namespace)
+        return updated ? this.store.sessions.getSession(stored.id) ?? stored : stored
     }
 
     /** Imported messages wait for the backfill at the next hub start, which skips packed ones. */

@@ -345,8 +345,7 @@ hub start reads them. Every read goes through `decodeMessageContent`, so nothing
 delete a pack with the last message that refers to it. To read a pack without HAPI:
 
 ```bash
-sqlite3 hapi.db "SELECT writefile('/tmp/pack.zst', data) FROM message_packs WHERE id = 1"
-zstd -dc /tmp/pack.zst
+sqlite3 hapi.db "SELECT hex(data) FROM message_packs WHERE id = 1" | xxd -r -p | zstd -dc
 ```
 
 Maintenance scripts (run with the hub stopped before swapping files):

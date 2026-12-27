@@ -57,6 +57,7 @@ import {
     truncateOpenCodeRewind,
     endsInPack,
     findFirstConversationSeq,
+    findNewestMessage,
     type CancelQueuedMessageResult,
     type LookupQueuedMessageResult,
     type LocalMessageState,
@@ -240,6 +241,10 @@ export class MessageStore {
 
     hasConversationContent(sessionId: string): boolean {
         return findFirstConversationSeq(this.db, sessionId) !== null
+    }
+
+    findNewestMessage<T>(sessionId: string, limit: number, find: (content: unknown, createdAt: number) => T | null): T | null {
+        return findNewestMessage(this.db, sessionId, limit, find)
     }
 
     /** Whether the newest message was packed, so nothing was added since the session was idle for a week. */

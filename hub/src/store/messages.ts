@@ -10,7 +10,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, decodeMessageContents, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
+import { decodeMessageContent, decodeMessageContents, decodeMessagesInTurn, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
 import { isPackReference } from './messagePacks'
 import {
     indexMessageContent,
@@ -699,17 +699,15 @@ function isTerminalToolCallRow(value: unknown): boolean {
  *  bias the upsert scan uses for ancient rows. */
 export function getLiveToolWork(db: Database, sessionId: string): boolean {
     const rows = prepareCached(db, `
-        SELECT id, content FROM messages
+        SELECT seq, content FROM messages
         WHERE session_id = ?
         ORDER BY seq DESC
         LIMIT ?
-    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'id' | 'content'>>
+    `).all(sessionId, TOOL_CALL_UPSERT_LOOKBACK) as Array<Pick<DbMessageRow, 'seq' | 'content'>>
 
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
-    for (const row of rows) {
-        // Packed when the session was idle for a week: no call this old runs.
-        if (typeof row.content === 'string' && isPackReference(row.content)) return false
+    for (const row of withoutSettledPackedRows(db, sessionId, rows)) {
         const decoded = decodeMessageContent(db, row.content)
         // A human turn (web prompt, native user row) starts a new round and
         // closes every tool call older than it — stop, nothing is open.
@@ -1653,10 +1651,38 @@ export function findFirstConversationSeq(db: Database, sessionId: string): numbe
     }
 }
 
+/** Searches the last `limit` messages, newest first, decoding them only as far as needed. */
+export function findNewestMessage<T>(
+    db: Database, sessionId: string, limit: number, find: (content: unknown, createdAt: number) => T | null
+): T | null {
+    const rows = prepareCached(db, 'SELECT content, created_at FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?')
+        .all(sessionId, limit) as Array<Pick<DbMessageRow, 'content' | 'created_at'>>
+    for (const [row, content] of decodeMessagesInTurn(db, rows)) {
+        const found = find(content, row.created_at)
+        if (found !== null) return found
+    }
+    return null
+}
+
+function isPacked(row: Pick<DbMessageRow, 'content'>): boolean {
+    return typeof row.content === 'string' && isPackReference(row.content)
+}
+
+/** Drops the packed rows that end `rows` (newest first): they were settled when
+ *  the session had been idle for a week. They stay when a resumed agent has
+ *  rewritten a message among them, whose state then depends on its neighbours. */
+function withoutSettledPackedRows<T extends Pick<DbMessageRow, 'seq' | 'content'>>(db: Database, sessionId: string, rows: T[]): T[] {
+    const newestPacked = rows.findIndex(isPacked)
+    if (newestPacked === -1) return rows
+    const openingSeq = findFirstConversationSeq(db, sessionId) ?? 0
+    const rewritten = rows.slice(newestPacked).some((row) => !isPacked(row) && row.seq > openingSeq)
+    return rewritten ? rows : rows.slice(0, newestPacked)
+}
+
 export function endsInPack(db: Database, sessionId: string): boolean {
     const row = prepareCached(db, 'SELECT content FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1')
         .get(sessionId) as Pick<DbMessageRow, 'content'> | null
-    return row !== null && typeof row.content === 'string' && isPackReference(row.content)
+    return row !== null && isPacked(row)
 }
 
 /** Lowest seq still stored for the session (null when the session is empty). */

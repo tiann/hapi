@@ -204,6 +204,22 @@ describe('message packs', () => {
         }
     })
 
+    it('sees a tool call that a resumed agent updates in place below a packed newest message', async () => {
+        const id = newSession('a')
+        fill(id, 10)
+        const call = (status: string) => ({ role: 'agent', content: { type: 'codex', data: { type: 'tool-call', callId: 'resumed', name: 'x', status, input: long(1) } } })
+        store.messages.addMessage(id, call('pending'))
+        store.messages.addMessage(id, text('waiting '.repeat(50)))
+        await pack()
+        expect(store.messages.endsInPack(id)).toBe(true)
+        expect(store.messages.getLiveToolWork(id)).toBe(false)
+        db.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND seq = 11').run(JSON.stringify(call('in_progress')), id)
+        expect(store.messages.getLiveToolWork(id)).toBe(true)
+        db.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND seq = 11').run(JSON.stringify(call('completed')), id)
+        expect(store.messages.getLiveToolWork(id)).toBe(false)
+        expectConsistent(1)
+    })
+
     it('loses only the messages of a damaged pack', async () => {
         const error = spyOn(console, 'error').mockImplementation(() => {})
         try {
