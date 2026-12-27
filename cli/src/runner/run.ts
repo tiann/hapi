@@ -416,10 +416,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return new Map<number, PersistedResumeProcess>();
       }
     })();
+    // Sessions that died while no runner was watching, usually in a reboot.
+    // They stay on disk until the hub is told: the first start after a boot
+    // can fail because the network is not up yet.
+    const exitedWhileDown: PersistedResumeProcess[] = [];
     const persistResumeProcesses = () => {
       const tmp = `${resumeProcessFile}.${process.pid}.tmp`;
       try {
-        writeFileSync(tmp, JSON.stringify([...persistedResumeProcesses.values()]));
+        writeFileSync(tmp, JSON.stringify([...exitedWhileDown, ...persistedResumeProcesses.values()]));
         renameSync(tmp, resumeProcessFile);
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to persist resume processes:', error);
@@ -433,6 +437,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
         persistedResumeProcesses.delete(pid);
+        exitedWhileDown.push(record);
         if (!alive) {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
@@ -1941,6 +1946,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     apiMachine.connect();
     // Route unexpected child exits to the hub on the same machine socket.
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
+    for (const record of exitedWhileDown.splice(0)) {
+      for (const notice of buildChildExitNotices(record, { intentional: false })) {
+        apiMachine.reportSessionChildExited({ ...notice, whileRunnerDown: true });
+      }
+    }
+    persistResumeProcesses();
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,

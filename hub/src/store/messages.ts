@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import { prepareCached } from './statementCache'
-import { recordUserMessage } from './sessionUserActivity'
+import { isUserInputMessage, recordUserMessage } from './sessionUserActivity'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -1519,6 +1519,22 @@ export function getImmediateQueuedLocalMessages(
     `).all(sessionId) as DbMessageRow[]
     return rows.map(toStoredMessage)
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
+}
+
+/** localIds of the session's newest prompts from any sender, newest first. */
+export function getNewestPromptLocalIds(db: Database, sessionId: string, limit: number): string[] {
+    const localIds: string[] = []
+    const rows = db.prepare(`
+        SELECT local_id, content FROM messages
+        WHERE session_id = ? AND local_id IS NOT NULL
+        ORDER BY seq DESC
+    `).iterate(sessionId) as Iterable<{ local_id: string; content: string | Uint8Array }>
+    for (const row of rows) {
+        if (!isUserInputMessage(decodeMessageContent(row.content))) continue
+        localIds.push(row.local_id)
+        if (localIds.length === limit) break
+    }
+    return localIds
 }
 
 /**

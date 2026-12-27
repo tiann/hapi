@@ -29,6 +29,7 @@ import {
     getUninvokedLocalMessages,
     getMatureScheduledMessages,
     getImmediateQueuedLocalMessages,
+    getNewestPromptLocalIds,
     countFutureScheduledBySessionIds,
     countFutureScheduledLocalMessages,
     minFutureScheduledAtBySessionIds,
@@ -224,6 +225,10 @@ export class MessageStore {
 
     getImmediateQueuedLocalMessages(sessionId: string): StoredMessage[] {
         return getImmediateQueuedLocalMessages(this.db, sessionId)
+    }
+
+    getNewestPromptLocalIds(sessionId: string, limit: number): string[] {
+        return getNewestPromptLocalIds(this.db, sessionId, limit)
     }
 
     countFutureScheduledLocalMessages(sessionId: string, now: number = Date.now()): number {

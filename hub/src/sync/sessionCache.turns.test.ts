@@ -65,6 +65,30 @@ describe('SessionCache turn recording', () => {
         }
     })
 
+    it('knows a turn was interrupted until the agent is heard from again', () => {
+        const { store, cache, session } = setup()
+        try {
+            const now = Date.now()
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            cache.expireInactive(now + 10 * 60_000)
+            expect(cache.hasInterruptedTurn(session.id)).toBe(false)
+
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            cache.expireInactive(now + 10 * 60_000)
+            expect(cache.hasInterruptedTurn(session.id)).toBe(true)
+
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+            expect(cache.hasInterruptedTurn(session.id)).toBe(false)
+
+            cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
+            const restarted = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher)
+            restarted.closeTurnsLeftOpen()
+            expect(restarted.hasInterruptedTurn(session.id)).toBe(true)
+        } finally {
+            store.close()
+        }
+    })
+
     it('starts a turn when a prompt is queued through the hub', () => {
         const { store, cache, session } = setup()
         try {

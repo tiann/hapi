@@ -86,6 +86,7 @@ provider. See the
 - `HAPI_IOS_PUSH` - `relay` (default), `apns`, or `off`.
 - `HAPI_PUSH_RELAY_URL` - Shared Android/iOS push relay (default: `https://push.hapi.run`; persisted as `iosPushRelayUrl`). Independent of the `--relay` network tunnel.
 - `HAPI_SESSION_IDLE_TIMEOUT_MS` - Keep-alive-idle window in ms (default: 43200000 / 12 h; `0` disables). See "Session liveness" below.
+- `HAPI_CONTINUE_AFTER_MACHINE_RESTART` - `1` continues turns that a machine restart cut off (default: off). See "Session liveness" below.
 
 Official native apps register their encryption keys automatically; no push
 provider setup is needed on a fresh hub. See the [native companion push
@@ -309,7 +310,7 @@ See `src/sync/syncEngine.ts` for the main session/message manager:
 
 Two separate signals, deliberately (tiann/hapi#1820):
 
-- **`active` / `activeAt`** - transport. The CLI socket is connected; `session-alive` refreshes it every ~2 s. `sessionCache.expireInactive` drops `active` after 30 s of silence.
+- **`active` / `activeAt`** - transport. The CLI socket is connected; `session-alive` refreshes it every ~2 s. `sessionCache.expireInactive` drops `active` after 30 s of silence, or 5 min mid-turn. A runner that finds a session's process gone when it starts, usually after a reboot, reports it (`session-child-exited` with `whileRunnerDown`), and the session expires at once. If that cut off a turn, `InterruptedTurnContinuer` can continue it.
 - **`metadata.lifecycleState`** - agent health. `running` -> `idle` -> `running`, plus `archived`.
 
 Keep-alives prove a socket, not an agent. A session can therefore heartbeat for days with no messages, no thinking and no background tasks - `active: true` forever, which `expireInactive` can never catch. `sessionCache.reconcileKeepaliveIdle` (same 5 s tick) closes that gap: after `HAPI_SESSION_IDLE_TIMEOUT_MS` with no agent progress it moves `lifecycleState` `running` -> `idle`.

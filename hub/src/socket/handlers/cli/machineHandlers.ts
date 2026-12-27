@@ -43,7 +43,8 @@ const sessionChildExitedSchema = z.object({
     sid: z.string(),
     pid: z.number().int().positive(),
     processStartMarker: z.string().optional(),
-    time: z.number()
+    time: z.number(),
+    whileRunnerDown: z.boolean().optional()
 })
 
 export type SessionChildExitedPayload = z.infer<typeof sessionChildExitedSchema>

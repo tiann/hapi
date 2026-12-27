@@ -1,0 +1,97 @@
+import { randomUUID } from 'node:crypto'
+import type { Session } from '@hapi/protocol/types'
+
+export const CONTINUE_MESSAGE_LOCAL_ID_PREFIX = 'hapi-continue:'
+
+export const CONTINUE_PROMPT = '[hapi] This session was cut off mid-turn when its machine restarted. '
+    + 'Commands and background tasks you had running are gone. '
+    + 'Check what was already done, then continue.'
+
+/** After this many without another prompt in between, the work itself may be what takes the machine down. */
+const MAX_IN_A_ROW = 3
+const MAX_AGE_MS = 24 * 60 * 60_000
+const MAX_ATTEMPTS = 5
+const RETRY_BASE_MS = 15_000
+
+type PendingTurn = { machineId: string; addedAt: number; attempts: number; retryAt: number }
+
+/**
+ * Continues turns that a machine restart cut off: reopens their sessions, one
+ * at a time per machine, and tells each agent to carry on. Opt-in through
+ * HAPI_CONTINUE_AFTER_MACHINE_RESTART.
+ */
+export class InterruptedTurnContinuer {
+    private readonly pending = new Map<string, PendingTurn>()
+    private readonly busyMachines = new Set<string>()
+
+    constructor(private readonly deps: {
+        getSession: (sessionId: string) => Session | undefined
+        isMachineOnline: (machineId: string) => boolean
+        /** localIds of the newest prompts in the session, newest first. */
+        getNewestPromptIds: (sessionId: string, limit: number) => string[]
+        /** Starts the session if needed; the id it runs under, or null when that failed. */
+        wake: (sessionId: string) => Promise<string | null>
+        sendMessage: (sessionId: string, payload: { text: string; localId: string }) => Promise<void>
+        now?: () => number
+    }) {}
+
+    add(sessionId: string, machineId: string): void {
+        this.pending.set(sessionId, { machineId, addedAt: this.now(), attempts: 0, retryAt: 0 })
+    }
+
+    tick(): void {
+        for (const { machineId } of this.pending.values()) {
+            if (this.busyMachines.has(machineId) || !this.deps.isMachineOnline(machineId)) continue
+            this.busyMachines.add(machineId)
+            void this.continueTurnsOn(machineId).finally(() => this.busyMachines.delete(machineId))
+        }
+    }
+
+    private now(): number {
+        return this.deps.now?.() ?? Date.now()
+    }
+
+    private async continueTurnsOn(machineId: string): Promise<void> {
+        for (const [sessionId, turn] of this.pending) {
+            if (turn.machineId !== machineId || turn.retryAt > this.now()) continue
+            try {
+                if (!this.shouldContinue(sessionId, turn) || await this.continueTurn(sessionId)) {
+                    this.pending.delete(sessionId)
+                    continue
+                }
+            } catch (error) {
+                console.warn('[interrupted-turns] continuing failed', { sessionId, error })
+            }
+            turn.attempts += 1
+            turn.retryAt = this.now() + RETRY_BASE_MS * 2 ** (turn.attempts - 1)
+            if (turn.attempts >= MAX_ATTEMPTS) {
+                console.warn('[interrupted-turns] giving up', { sessionId })
+                this.pending.delete(sessionId)
+            }
+        }
+    }
+
+    private shouldContinue(sessionId: string, turn: PendingTurn): boolean {
+        const session = this.deps.getSession(sessionId)
+        if (!session || session.metadata?.lifecycleState === 'archived') return false
+        // Somebody has already picked the session up again.
+        if ((session.lastUserMessageAt ?? 0) > turn.addedAt) return false
+        // A person works in its terminal, or has to answer something first.
+        if (session.agentState?.controlledByUser === true || session.agentState?.startingMode === 'pty') return false
+        if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
+        if (this.now() - session.activeAt > MAX_AGE_MS) return false
+        const prompts = this.deps.getNewestPromptIds(sessionId, MAX_IN_A_ROW)
+        return prompts.length < MAX_IN_A_ROW || prompts.some((id) => !id.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))
+    }
+
+    private async continueTurn(sessionId: string): Promise<boolean> {
+        const activeSessionId = await this.deps.wake(sessionId)
+        if (!activeSessionId) return false
+        await this.deps.sendMessage(activeSessionId, {
+            text: CONTINUE_PROMPT,
+            localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
+        })
+        console.log(`[interrupted-turns] continued ${activeSessionId}`)
+        return true
+    }
+}

@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import type { SyncEvent } from '@hapi/protocol/types'
+import { CONTINUE_PROMPT } from './interruptedTurns'
 import { SyncEngine } from './syncEngine'
 
 const NAMESPACE = 'default'
@@ -191,6 +192,32 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it('expires the session at once, without ending it, when its process was found gone at runner start', () => {
+        const { engine, store, events } = createEngine()
+        try {
+            registerMachine(engine)
+            const session = createOwnedSession(engine, 'child-exit-while-runner-down')
+            markActive(engine, session.id)
+            const lastHeardAt = engine.getSession(session.id)!.activeAt
+
+            engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: lastHeardAt + 240_000,
+                whileRunnerDown: true
+            })
+
+            expect(engine.getSession(session.id)).toMatchObject({ active: false, thinking: false, activeAt: lastHeardAt })
+            expect(store.turns.list(NAMESPACE, 0, lastHeardAt + 1)).toMatchObject([{ endReason: 'expired', endedAt: lastHeardAt }])
+            expect(events.some((event) => event.type === 'session-ended')).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('ignores a late notice about an older pid after the session was resumed elsewhere', () => {
         const { engine } = createEngine()
         try {
@@ -374,5 +401,52 @@ describe('handleSessionChildExited owner guard', () => {
         } finally {
             engine.stop()
         }
+    })
+})
+
+describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
+    async function restartMachine(options: { thinking: boolean }) {
+        const { engine, store } = createEngine(new Map())
+        const resumed: string[] = []
+        engine.resumeSession = async (sessionId) => {
+            resumed.push(sessionId)
+            markActive(engine, sessionId, false)
+            return { type: 'success', sessionId }
+        }
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'cut-off')
+            markActive(engine, id, options.thinking)
+            engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+            })
+            engine['expireInactive']()
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            return { resumed: resumed.length, prompts: store.messages.getMessages(id, 10).map((message) => message.content) }
+        } finally {
+            engine.stop()
+        }
+    }
+
+    afterEach(() => {
+        delete process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART
+    })
+
+    it('reopens a session that was cut off mid-turn and tells the agent to continue', async () => {
+        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        expect(await restartMachine({ thinking: true })).toMatchObject({
+            resumed: 1,
+            prompts: [{ role: 'user', content: { text: CONTINUE_PROMPT }, meta: { sentFrom: 'hapi-system' } }]
+        })
+    })
+
+    it('leaves an idle session closed', async () => {
+        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        expect(await restartMachine({ thinking: false })).toEqual({ resumed: 0, prompts: [] })
+    })
+
+    it('is off by default', async () => {
+        expect(await restartMachine({ thinking: true })).toEqual({ resumed: 0, prompts: [] })
     })
 })

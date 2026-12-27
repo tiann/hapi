@@ -279,6 +279,9 @@ export interface ClientToServerEvents {
      * exited without going through the normal session-end handshake (crash,
      * SIGKILL, OOM, ...). The hub only acts when this pid + process start
      * marker still identify the session's current owner.
+     *
+     * `whileRunnerDown`: the runner found the process gone when it started, so
+     * it usually went down with the machine rather than by itself.
      */
     'session-child-exited': (data: {
         machineId: string
@@ -286,6 +289,7 @@ export interface ClientToServerEvents {
         pid: number
         processStartMarker?: string
         time: number
+        whileRunnerDown?: boolean
     }) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
     'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void

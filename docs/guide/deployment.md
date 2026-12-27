@@ -309,7 +309,7 @@ RestartSec=5
 WantedBy=default.target
 ```
 
-> **Why `KillMode=process`?** Agent sessions are detached from the runner. The default `KillMode=control-group` would terminate them when the runner service stops; `KillMode=process` preserves them during runner restarts and upgrades. It does not keep processes running through an operating-system shutdown or sleep.
+> **Why `KillMode=process`?** Agent sessions are detached from the runner. The default `KillMode=control-group` would terminate them when the runner service stops; `KillMode=process` preserves them during runner restarts and upgrades. It does not keep processes running through an operating-system shutdown or sleep; to have the hub continue turns that a reboot cut off, set [`HAPI_CONTINUE_AFTER_MACHINE_RESTART`](./configuration.md#sessions-uploads-and-terminals) on it.
 
 Enable and start:
 
