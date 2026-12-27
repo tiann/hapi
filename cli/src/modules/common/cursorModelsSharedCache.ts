@@ -1118,6 +1118,14 @@ export function writeSharedCursorModelsCache(
             const inheritedCliSkus = existingIdentityMatches
                 ? (existing?.response.cliModelSkus ?? [])
                 : [];
+            // KNOWN GAP (tiann/hapi#3125, declined on #1753): this is the
+            // write that produces the retained-SKU rows a bot verdict cites
+            // here -- the defect itself is the READ that later consumes
+            // them unguarded, in cursorStaleModelRemap.ts's
+            // resolveCursorSpawnModel (identity-gated writes feeding an
+            // ungated read). Marked at both sites since the verdict cites
+            // this one as the input and #3125 as filed cites that one as
+            // the defect.
             const liveSkus = filterCliSkusToAvailableFamilies(
                 mergeCliModelSkuLists(inheritedCliSkus, response.cliModelSkus ?? []),
                 response.availableModels,
