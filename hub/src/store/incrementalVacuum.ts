@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import {
     closeSync, existsSync, fsyncSync, openSync, realpathSync, renameSync, rmSync, statfsSync, statSync, writeFileSync
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname } from 'node:path'
 
 const AUTO_VACUUM_INCREMENTAL = 2
@@ -98,10 +99,14 @@ export function convertToIncrementalVacuum(dbPath: string): void {
         removeCopy(copyPath)
         const pageSize = Number(pragma(db, 'page_size'))
         const liveBytes = (Number(pragma(db, 'page_count')) - Number(pragma(db, 'freelist_count'))) * pageSize
-        // In place needs a temporary copy and a journal.
+        // In place needs a journal beside the database and a copy in the temp
+        // directory, which may be on the same drive.
         const neededBytes = liveBytes * (inPlace ? 2.2 : 1.1)
-        const disk = statfsSync(dirname(path))
-        if (disk.bavail * disk.bsize < neededBytes) {
+        const freeBytes = (inPlace ? [dirname(path), tmpdir()] : [dirname(path)]).map((dir) => {
+            const disk = statfsSync(dir)
+            return disk.bavail * disk.bsize
+        })
+        if (Math.min(...freeBytes) < neededBytes) {
             console.warn(`[Store] Not enough free disk to make the database shrinkable (needs ${formatMb(neededBytes)}); trying again at the next start.`)
             return
         }

@@ -69,7 +69,11 @@ async function checkServerHealth(url: string): Promise<boolean> {
     }
 }
 
-/** Checking the finished copy does not write to it, so it may look idle for this long. */
+/**
+ * Checking the finished copy does not write to it, so it may look idle for this
+ * long. On Windows it is only an empty marker, so this limits the whole wait for
+ * another hub's rewrite there.
+ */
 const REWRITE_IDLE_LIMIT_MS = 5 * 60_000
 
 /**
