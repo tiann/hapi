@@ -78,6 +78,9 @@ export function fenceQuotedText(text: string, marker: string = '>'): string {
     return `${fence}\n${text}\n${fence}`
 }
 
+/** What Claude's launcher posts when the user stops a turn, which then gets no `turn_duration` row. */
+export const TURN_ABORTED_MESSAGE = 'Aborted by user'
+
 export type SessionReceiptOutcome =
     /** `latest`: the worker took further messages, and whether they were part of the same turn is unknown; what it said last. */
     | { type: 'replied'; text: string; latest?: string }
@@ -107,18 +110,21 @@ function describeUnanswered(outcome: Exclude<SessionReceiptOutcome, { type: 'rep
  * The message the hub posts into the parent session, for one receipt or for
  * several that are answered together: `outcomes` has one entry per message
  * the parent sent, oldest first. A reply that answers several is quoted once.
+ * `saidAt`: when the worker said an outcome's `text` and `latest`, which is
+ * the order they are quoted in; without it they keep the order of `outcomes`.
  */
 export function formatSessionReceiptMessage(options: {
     childSessionId: string
     childName: string
-    outcomes: readonly SessionReceiptOutcome[]
+    outcomes: ReadonlyArray<SessionReceiptOutcome & { saidAt?: readonly number[] }>
 }): string {
     const link = `"[${options.childName}](/sessions/${options.childSessionId})"`
     const { outcomes } = options
     const covers = outcomes.length > 1 ? ` This covers ${outcomes.length} messages you sent it.` : ''
     const replies = outcomes.flatMap((outcome) => outcome.type === 'replied'
         ? [outcome.text, ...(outcome.latest === undefined ? [] : [outcome.latest])]
-        : [])
+            .map((text, index) => ({ text, at: outcome.saidAt?.[index] ?? outcome.saidAt?.[0] ?? 0 }))
+        : []).sort((a, b) => a.at - b.at).map((reply) => reply.text)
     // Keep the last occurrence, so the latest reply stays last.
     const quotes = replies.filter((text, index) => !replies.includes(text, index + 1))
     const unanswered = outcomes.filter((outcome) => outcome.type !== 'replied')

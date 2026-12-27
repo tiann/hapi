@@ -22,6 +22,8 @@ export type StoredSessionReceipt = SessionReceipt & {
     carrierId: string | null
     /** When the outcome was settled: the task's turn was over by then, however long delivery takes after it. */
     settledAt: number | null
+    /** When the child said the outcome's `text` and `latest`; null for outcomes stored without it. */
+    saidAt: number[] | null
 }
 
 type DbReceiptRow = {
@@ -74,15 +76,16 @@ function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
 }
 
 /** Kept inside `outcome_json`: they only mean something together with the outcome. */
-function parseDelivery(raw: string | null): Pick<StoredSessionReceipt, 'carrierId' | 'settledAt'> {
+function parseDelivery(raw: string | null): Pick<StoredSessionReceipt, 'carrierId' | 'settledAt' | 'saidAt'> {
     try {
-        const parsed = JSON.parse(raw ?? 'null') as { carrierId?: unknown; settledAt?: unknown } | null
+        const parsed = JSON.parse(raw ?? 'null') as { carrierId?: unknown; settledAt?: unknown; saidAt?: unknown } | null
         return {
             carrierId: typeof parsed?.carrierId === 'string' ? parsed.carrierId : null,
-            settledAt: typeof parsed?.settledAt === 'number' ? parsed.settledAt : null
+            settledAt: typeof parsed?.settledAt === 'number' ? parsed.settledAt : null,
+            saidAt: Array.isArray(parsed?.saidAt) && parsed.saidAt.every((at) => typeof at === 'number') ? parsed.saidAt : null
         }
     } catch {
-        return { carrierId: null, settledAt: null }
+        return { carrierId: null, settledAt: null, saidAt: null }
     }
 }
 
@@ -178,11 +181,11 @@ export class SessionReceiptStore {
      * First-write-wins so a later turn on the child cannot overwrite an
      * already-settled reply waiting for the parent to come back online.
      */
-    recordOutcome(id: string, outcome: SessionReceiptOutcome, settledAt: number): boolean {
+    recordOutcome(id: string, outcome: SessionReceiptOutcome, settledAt: number, saidAt?: readonly number[]): boolean {
         const result = prepareCached(this.db,
             `UPDATE session_receipts SET outcome_json = ?
              WHERE id = ? AND state IN ('pending', 'delivering') AND outcome_json IS NULL`
-        ).run(JSON.stringify({ ...outcome, settledAt }), id)
+        ).run(JSON.stringify({ ...outcome, settledAt, saidAt }), id)
         return result.changes > 0
     }
 

@@ -4,6 +4,7 @@ import {
     extractSearchableMessageText,
     formatSessionReceiptMessage,
     SESSION_RECEIPT_MAX_AGE_MS,
+    TURN_ABORTED_MESSAGE,
     unwrapRoleWrappedRecordEnvelope,
     type RegisterSessionReceiptRequest,
     type SessionReceipt,
@@ -113,11 +114,14 @@ export type ReceiptSignal = 'look' | 'turn-end' | 'final'
 
 type ReceiptTimerKind = 'look' | 'retry'
 
+/** What to report, and when the child said its `text` and `latest` (see `StoredSessionReceipt.saidAt`). */
+type SettledOutcome<T = SessionReceiptOutcome> = { outcome: T; saidAt?: number[] }
+
 /**
  * What a child's turn ended on, and the transcript row the reply was read from. `sawLaterPrompt`: the child
  * has taken a newer prompt since, so this turn end is not the task's.
  */
-type HeldTurnEnd = { outcome: SessionReceiptOutcome | null; replyId: string | null; sawLaterPrompt?: boolean; closedReply?: { text: string; replyId: string | null } }
+type HeldTurnEnd = SettledOutcome<SessionReceiptOutcome | null> & { replyId: string | null; sawLaterPrompt?: boolean; closedReply?: { text: string; replyId: string | null } }
 
 /**
  * What the child did with the message a receipt answers. Null while the
@@ -132,20 +136,22 @@ function isTranscriptEcho(content: unknown): boolean {
 
 /**
  * Agents that leave a row in the transcript at the end of every turn: Codex a
- * `ready`, Claude a `turn_duration` even when more input is queued. The others
+ * `ready`, Claude a `turn_duration` even when more input is queued, or a note
+ * that the user stopped the turn. The others
  * post `ready` only once their queue is empty, so for them two turns can
  * follow each other with nothing in between.
  */
 const FLAVORS_MARKING_EVERY_TURN_END: ReadonlySet<string> = new Set(['claude', 'codex'])
 
-/** How a row ends a turn: the `ready` event a child posts, or the duration of the turn just over. */
-function turnEndKind(content: unknown): 'ready' | 'duration' | null {
+/** How a row ends a turn: the `ready` event a child posts, the duration of the turn just over, or the note that it was stopped. */
+function turnEndKind(content: unknown): 'ready' | 'duration' | 'aborted' | null {
     const inner = unwrapRoleWrappedRecordEnvelope(content)?.content
     if (typeof inner !== 'object' || inner === null) return null
     const { type, data } = inner as { type?: unknown; data?: unknown }
     if (typeof data !== 'object' || data === null) return null
-    const row = data as { type?: unknown; subtype?: unknown }
+    const row = data as { type?: unknown; subtype?: unknown; message?: unknown }
     if (type === 'event' && row.type === 'ready') return 'ready'
+    if (type === 'event' && row.type === 'message' && row.message === TURN_ABORTED_MESSAGE) return 'aborted'
     if (type === 'output' && row.type === 'system' && row.subtype === 'turn_duration') return 'duration'
     return null
 }
@@ -243,10 +249,11 @@ function findSessionReceiptReply(
     // ended every turn before the first word of the answer.
     let reply: string | null = null
     let replyId: string | null = null
+    let replyAt = 0
     let sawLaterPrompt = false
     let turnEnded = false
     /** What the child said before a prompt that may or may not have been steered in. */
-    let beforeUnclearPrompt: { text: string | null; replyId: string | null } | null = null
+    let beforeUnclearPrompt: { text: string | null; replyId: string | null; replyAt: number } | null = null
     const marksEveryTurnEnd = FLAVORS_MARKING_EVERY_TURN_END.has(input.childFlavor ?? '')
     // The latest reply a `ready` row closed: a finished turn's, whatever was said after it.
     let closedReply: { text: string; replyId: string | null } | undefined
@@ -267,18 +274,20 @@ function findSessionReceiptReply(
                 sawLaterPrompt = true
                 break
             }
-            if (!marksEveryTurnEnd) beforeUnclearPrompt ??= { text: reply, replyId }
+            if (!marksEveryTurnEnd) beforeUnclearPrompt ??= { text: reply, replyId, replyAt }
             continue
         }
         if (!extracted) continue
         reply = extracted.text
         replyId = row.id
+        replyAt = row.invokedAt ?? row.createdAt
     }
     if (reply !== null && reply.trim().length > 0) {
-        if (!beforeUnclearPrompt) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt, closedReply }
+        if (!beforeUnclearPrompt) return { outcome: { type: 'replied', text: reply }, saidAt: [replyAt], replyId, sawLaterPrompt, closedReply }
         const before = beforeUnclearPrompt.text?.trim() ? beforeUnclearPrompt.text : null
         const latest = before !== null && beforeUnclearPrompt.replyId !== replyId ? { latest: reply } : {}
-        return { outcome: { type: 'replied', text: before ?? reply, ...latest }, replyId, sawLaterPrompt: true }
+        const saidAt = before === null ? [replyAt] : [beforeUnclearPrompt.replyAt, replyAt]
+        return { outcome: { type: 'replied', text: before ?? reply, ...latest }, saidAt, replyId, sawLaterPrompt: true }
     }
     return {
         outcome: input.childActive ? { type: 'no-reply' } : { type: 'died', reason: 'it stopped before replying' },
@@ -811,21 +820,22 @@ export class SessionReceiptService {
      * bounded by evidence — the child gone for the grace period, the message
      * gone, or the child idle since it took the message.
      */
-    private outcomeOf(receipt: StoredSessionReceipt, child: ReceiptSessionView | null, signal: ReceiptSignal): SessionReceiptOutcome | null {
-        const outcome = computeSessionReceiptOutcome(this.store, {
+    private outcomeOf(receipt: StoredSessionReceipt, child: ReceiptSessionView | null, signal: ReceiptSignal): SettledOutcome | null {
+        const { outcome, saidAt } = findSessionReceiptReply(this.store, {
             childSessionId: receipt.childSessionId,
             taskLocalId: receipt.taskLocalId,
             childActive: child?.active ?? false,
             childFlavor: child?.flavor
         })
-        if (signal !== 'look') return outcome
+        const found = outcome && { outcome, saidAt }
+        if (signal !== 'look') return found
         if (this.awayFor(receipt.id, child) >= RECEIPT_AWAY_GRACE_MS) {
             // Gone for long enough: its last word is its reply, and silence about the rest is final.
-            if (outcome?.type === 'replied' || outcome?.type === 'died') return outcome
-            if (outcome === null) return { type: 'died', reason: 'it stopped before reading the message' }
+            if (outcome?.type === 'replied' || outcome?.type === 'died') return found
+            if (outcome === null) return { outcome: { type: 'died', reason: 'it stopped before reading the message' } }
         }
-        if (outcome?.type === 'canceled') return outcome
-        if ((outcome?.type === 'replied' || outcome?.type === 'no-reply') && this.idleAfterReading(receipt, child)) return outcome
+        if (outcome?.type === 'canceled') return found
+        if ((outcome?.type === 'replied' || outcome?.type === 'no-reply') && this.idleAfterReading(receipt, child)) return found
         return null
     }
 
@@ -859,14 +869,14 @@ export class SessionReceiptService {
     /** What to tell the parent now: a reply already settled, or what this look settles. Null: nothing yet. */
     private outcomeToSend(
         receipt: StoredSessionReceipt, child: ReceiptSessionView | null, signal: ReceiptSignal
-    ): SessionReceiptOutcome | null {
-        if (receipt.outcome) return receipt.outcome
-        const outcome = this.outcomeOf(receipt, child, signal)
+    ): SettledOutcome | null {
+        if (receipt.outcome) return { outcome: receipt.outcome, saidAt: receipt.saidAt ?? undefined }
+        const settled = this.outcomeOf(receipt, child, signal)
         // A marker for a turn that ran before this message was sent has nothing to report about it.
-        if (!outcome || (signal === 'final' && outcome.type === 'canceled')) return null
+        if (!settled || (signal === 'final' && settled.outcome.type === 'canceled')) return null
         // Persist before attempting wake/delivery so a hub restart does not lose a settled reply.
-        this.store.sessionReceipts.recordOutcome(receipt.id, outcome, this.now())
-        return outcome
+        this.store.sessionReceipts.recordOutcome(receipt.id, settled.outcome, this.now(), settled.saidAt)
+        return settled
     }
 
     /**
@@ -893,16 +903,17 @@ export class SessionReceiptService {
         }
         // Everything up to the claims runs in one go, so the looks at the other receipts that the same turn end
         // triggers find them claimed.
-        const claimed: Array<{ id: string; outcome: SessionReceiptOutcome; takenAt: number }> = []
+        const claimed: Array<SettledOutcome & { id: string; takenAt: number }> = []
         for (const candidate of this.store.sessionReceipts.listPendingForChild(receipt.childSessionId)) {
             if (candidate.parentSessionId !== receipt.parentSessionId || this.inFlight.has(candidate.id)) continue
             if (candidate.id !== receiptId && this.settledWithoutSending(candidate, now)) continue
-            const outcome = working ? candidate.outcome : this.outcomeToSend(candidate, child, signal)
-            if (outcome && this.store.sessionReceipts.claim(candidate.id, receiptId)) {
-                claimed.push({ id: candidate.id, outcome, takenAt: this.takenAt(candidate, candidate.childSessionId) ?? 0 })
+            if (working && !candidate.outcome) continue
+            const settled = this.outcomeToSend(candidate, child, signal)
+            if (settled && this.store.sessionReceipts.claim(candidate.id, receiptId)) {
+                claimed.push({ ...settled, id: candidate.id, takenAt: this.takenAt(candidate, candidate.childSessionId) ?? 0 })
             }
         }
-        // In the order the child took the messages, which is the order of its replies; they may have been registered in another.
+        // In the order the child took the messages; they may have been registered in another.
         claimed.sort((a, b) => a.takenAt - b.takenAt)
         if (claimed.length === 0) return
         for (const { id } of claimed) this.inFlight.add(id)
@@ -942,7 +953,7 @@ export class SessionReceiptService {
                 const text = formatSessionReceiptMessage({
                     childSessionId: childId,
                     childName: childNow?.name?.trim() || child?.name?.trim() || childId.slice(0, 8),
-                    outcomes: claimed.map((entry) => entry.outcome)
+                    outcomes: claimed.map(({ outcome, saidAt, takenAt }) => ({ ...outcome, saidAt: saidAt ?? [takenAt] }))
                 })
                 await this.deps.sendMessage(parentId, { text, localId })
             }
