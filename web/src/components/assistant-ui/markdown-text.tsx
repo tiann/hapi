@@ -1063,11 +1063,15 @@ export const defaultComponents: DefaultComponentsMap = memoizeMarkdownComponents
     img: Image,
 } as const) as unknown as DefaultComponentsMap
 
-export function MarkdownText({ smooth }: { smooth?: boolean } = {}) {
+// Every reveal step parses the whole part again, so the typewriter must not
+// commit on every animation frame.
+export const STREAMING_SMOOTH = { minCommitMs: 100 } satisfies MarkdownTextPrimitiveProps['smooth']
+
+export function MarkdownText({ smooth = false }: { smooth?: boolean } = {}) {
     return (
         <UriConfirmProvider>
             <MarkdownTextPrimitive
-                smooth={smooth}
+                smooth={smooth && STREAMING_SMOOTH}
                 remarkPlugins={MARKDOWN_PLUGINS}
                 rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
                 components={defaultComponents}

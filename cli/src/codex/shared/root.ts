@@ -38,6 +38,7 @@ export type RootHost = {
     validateHistory?(threadId: string, thread: unknown): Promise<void>;
     settingsFor(threadId: string): Record<string, unknown> | undefined;
     create(method: 'thread/start' | 'thread/fork', params: Record<string, unknown>, parent?: SharedCodexRoot): Promise<SharedCodexRoot>;
+    confirmPendingArchive?(root: SharedCodexRoot): boolean;
     end(root: SharedCodexRoot, nativeArchive?: boolean, reason?: 'unavailable' | 'history-changed' | 'archived'): Promise<void>;
 };
 const SettingsSchema = z.object({
@@ -97,6 +98,7 @@ export class SharedCodexRoot {
         // The Hub can cache the first picker request before activate() registers controls.
         this.session.rpcHandlerManager.registerHandler(RPC_METHODS.ListSkills, () => this.listSessionSkills());
         this.client.setNotificationHandler((method, params) => {
+            if (this.closed) return;
             if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
                 && (record(params).threadId === this.threadId || this.children.has(String(record(params).threadId)))) {
                 this.invalidateHistory(); return;
@@ -106,6 +108,9 @@ export class SharedCodexRoot {
             }
             if (method === 'thread/settings/updated' && record(params).threadId === this.threadId) this.acceptSettings(record(record(params).threadSettings));
             if (record(params).threadId === this.threadId) {
+                // An in-flight stop must not wait behind an unrelated projection RPC.
+                // Standalone archives still follow the normal notification order.
+                if (method === 'thread/archived' && this.threadId && this.host.confirmPendingArchive?.(this)) return;
                 if (method === 'turn/started') {
                     this.turnRevision++; this.currentTurn = string(record(record(params).turn).id); this.interrupted = false;
                     if (this.currentTurn) this.latestTurn = { id: this.currentTurn, status: 'inProgress' };
@@ -269,6 +274,8 @@ export class SharedCodexRoot {
             if (candidate === this.threadId) return true;
             visited.add(candidate);
             if (!this.ancestry.has(candidate)) {
+                // During teardown only the cached parent chain can prove ownership.
+                if (this.closed) return false;
                 try {
                     const thread = record(record(await this.client.request('thread/read', { threadId: candidate, includeTurns: false })).thread);
                     this.ancestry.set(candidate, string(thread.parentThreadId) ?? null);
@@ -299,7 +306,7 @@ export class SharedCodexRoot {
             ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
         this.projection = new SharedCodexProjection(this.session, threadId, (id, content) => this.queue.committed(id, content),
-            undefined, async () => record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
+            undefined, async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread,
             (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
         this.session.updateMetadata(metadata => ({ ...withNativeSessionId(metadata, 'codex', threadId), capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: !this.host.attached,
@@ -407,7 +414,7 @@ export class SharedCodexRoot {
     private async notification(method: string, params: unknown, modelAtReceipt?: string, receivedAt = Date.now()): Promise<void> {
         // Native broadcasts can arrive while bind() is loading the local
         // ledger, before a projection exists. bind's full read reconciles them.
-        if (!this.threadId || !this.projection || this.closed || this.host.attached && this.stopping) return;
+        if (!this.threadId || !this.projection || this.host.attached && this.stopping) return;
         const p = record(params);
         if (method === 'thread/started') {
             const thread = record(p.thread); const id = string(thread.id);
@@ -421,7 +428,7 @@ export class SharedCodexRoot {
             let projection = this.children.get(eventThread);
             if (!projection) {
                 projection = new SharedCodexProjection(this.session, eventThread, async () => {}, this.threadId,
-                    async () => record(await this.client.request('thread/read', { threadId: eventThread, includeTurns: false })).thread,
+                    async () => this.closed ? undefined : record(await this.client.request('thread/read', { threadId: eventThread, includeTurns: false })).thread,
                     (threadId, item) => this.asyncQuestions.observeItem(threadId, item));
                 this.children.set(eventThread, projection);
             }
@@ -443,11 +450,17 @@ export class SharedCodexRoot {
                 this.notice(reason ? `${blocked}: ${reason}` : `${blocked}.`);
             }
         }
+        // Disconnect cancels pending reads. Drain accepted transcript events
+        // without starting lifecycle or queue work on a closing root.
+        if (this.closed) return this.projection.notification(method, params, modelAtReceipt, receivedAt);
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
         if (method === 'thread/name/updated' && (typeof p.threadName === 'string' || p.threadName === null)) {
             const name = p.threadName ?? undefined; this.session.updateMetadata(metadata => ({ ...metadata, name }));
         }
-        if (method === 'thread/archived') { await this.host.end(this, false, 'archived'); return; }
+        if (method === 'thread/archived') {
+            if (p.threadId === this.threadId) await this.host.end(this, false, 'archived');
+            return;
+        }
         if (this.host.attached && ['thread/closed', 'thread/deleted'].includes(method)) {
             this.stopAccepting(); await this.host.end(this, false, 'unavailable'); return;
         }
@@ -955,7 +968,19 @@ export class SharedCodexRoot {
         if (command === '/clear' || command === '/new') {
             const child = await this.newConversation(); this.notice(`New conversation: /sessions/${child.session.sessionId}`); return null;
         }
-        if (command === '/compact') { await this.client.request('thread/compact/start', { threadId: this.threadId }); return null; }
+        if (command === '/compact') {
+            // Codex aborts the running task when compaction starts, so refuse
+            // while it is busy, as its own terminal does. Reading the queue
+            // first also catches a turn that is just starting. After an
+            // interrupt Codex holds the queue, so waiting input is not work.
+            const queued = await this.queue.list();
+            if (this.currentTurn || (queued.length > 0 && !this.interrupted)) {
+                this.notice('Codex is still working; /compact was not run. Send it again when the current turn and queued messages finish.');
+                return null;
+            }
+            await this.client.request('thread/compact/start', { threadId: this.threadId });
+            return null;
+        }
         if (command === '/exit') { this.notice(this.host.attached ? 'Use hapi detach to disconnect HAPI without stopping the external thread.'
             : '/exit closes a native terminal, not this Web view. Use End session to archive this conversation.'); return null; }
         if (!command.startsWith('/')) return text;

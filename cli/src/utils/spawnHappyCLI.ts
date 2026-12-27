@@ -29,8 +29,9 @@ import { spawn, spawnSync, SpawnOptions, type ChildProcess } from 'child_process
 import { join, isAbsolute, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isBunCompiled, projectPath } from '@/projectPath';
+import { getInvokedCwd } from '@/utils/invokedCwd';
 import { logger } from '@/ui/logger';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { DISCLAIM_RESPONSIBILITY_ENV, shouldDisclaimResponsibility } from '@/runtime/disclaimExec';
 import { canDisclaimForChildren } from '@/runtime/responsibility';
 
@@ -157,17 +158,32 @@ function resolveInvokedCwd(cwd: SpawnOptions['cwd']): string {
     return fileURLToPath(cwd);
   }
 
-  if (typeof cwd === 'string' && cwd.trim().length > 0) {
-    const normalizedCwd = cwd.trim();
-    return isCrossPlatformAbsolutePath(normalizedCwd) ? normalizedCwd : resolve(normalizedCwd);
+  if (typeof cwd === 'string' && cwd.length > 0) {
+    // The OS follows a symlink before applying `..`; path.resolve() in the agent
+    // would collapse the pair and could name a different project.
+    if (process.platform !== 'win32' && cwd.split('/').includes('..')) {
+      const logical = resolve(cwd);
+      let physical: string;
+      try {
+        physical = realpathSync.native(cwd);
+      } catch {
+        // Missing or unreadable: spawn itself reports the bad cwd.
+        return logical;
+      }
+      try {
+        // Collapsing `..` was harmless: keep the path the user knows.
+        if (realpathSync.native(logical) === physical) return logical;
+      } catch {
+        // The collapsed path does not exist, so it names something else.
+      }
+      return physical;
+    }
+    // resolve() also drops `/.` and extra separators, as process.cwd() would, so
+    // one project keeps one path. A foreign Windows path must stay as it is.
+    return !isAbsolute(cwd) && win32.isAbsolute(cwd) ? cwd : resolve(cwd);
   }
 
-  const inheritedInvokedCwd = process.env.HAPI_INVOKED_CWD?.trim();
-  if (inheritedInvokedCwd && isCrossPlatformAbsolutePath(inheritedInvokedCwd)) {
-    return inheritedInvokedCwd;
-  }
-
-  return process.cwd();
+  return getInvokedCwd();
 }
 
 export function resolveHappyCliExecutable(): string {
@@ -267,19 +283,17 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   // windowsHide: true suppresses this to prevent cmd windows from accumulating.
   const finalOptions: SpawnOptions = { ...options };
   const finalEnv = { ...process.env, ...options.env };
-  let shouldSetEnv = false;
   if (compiledMode) {
     finalEnv[HAPI_CLI_EXECUTABLE_ENV] = spawnCommand;
-    shouldSetEnv = true;
-  } else {
-    const invokedCwd = finalEnv.HAPI_INVOKED_CWD?.trim();
-    const hasExplicitCwd = 'cwd' in options && options.cwd !== undefined;
-    finalEnv.HAPI_INVOKED_CWD = hasExplicitCwd
-      ? resolveInvokedCwd(options.cwd)
-      : invokedCwd && isCrossPlatformAbsolutePath(invokedCwd)
-        ? invokedCwd
-        : resolveInvokedCwd(options.cwd);
-    shouldSetEnv = true;
+  }
+  // An explicit child workspace takes precedence over the runner's launch directory.
+  if (options.cwd !== undefined) {
+    finalEnv.HAPI_INVOKED_CWD = resolveInvokedCwd(options.cwd);
+  } else if (!compiledMode) {
+    const invokedCwd = finalEnv.HAPI_INVOKED_CWD;
+    finalEnv.HAPI_INVOKED_CWD = invokedCwd && isCrossPlatformAbsolutePath(invokedCwd)
+      ? invokedCwd
+      : getInvokedCwd();
   }
   // Set or cleared explicitly so an inherited request never leaks to a child.
   if (disclaimResponsibility) {
@@ -287,9 +301,7 @@ export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): Child
   } else {
     delete finalEnv[DISCLAIM_RESPONSIBILITY_ENV];
   }
-  if (shouldSetEnv) {
-    finalOptions.env = finalEnv;
-  }
+  finalOptions.env = finalEnv;
   if (process.platform === 'win32' && options.detached) {
     finalOptions.windowsHide = true;
   }

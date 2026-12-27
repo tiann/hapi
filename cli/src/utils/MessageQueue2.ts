@@ -213,52 +213,6 @@ export class MessageQueue2<T> {
     }
 
     /**
-     * Push a message that must be processed in complete isolation.
-     * Clears any pending messages and ensures this message is never batched with others.
-     * Used for special commands that require dedicated processing.
-     */
-    pushIsolateAndClear(message: string, mode: T, localId?: string): void {
-        if (this.closed) {
-            throw new Error('Cannot push to closed queue');
-        }
-
-        const modeHash = this.modeHasher(mode);
-        logger.debug(`[MessageQueue2] pushIsolateAndClear() called with mode hash: ${modeHash} - clearing ${this.queue.length} pending messages`);
-
-        // Clear any pending messages to ensure this message is processed in complete isolation
-        this.queue = [];
-        // Reservations live outside this.queue; a steer awaiting an explicit
-        // rejection must not restore a prompt the clear command discarded.
-        this.cancelReservations();
-
-        const item = {
-            message,
-            mode,
-            modeHash,
-            localId,
-            isolate: true,
-            enqueueOrder: this.nextEnqueueOrder++
-        };
-        Object.defineProperty(item, 'enqueueOrder', { value: item.enqueueOrder, enumerable: false, writable: true });
-        this.queue.push(item);
-
-        // Trigger message handler if set
-        if (this.onMessageHandler) {
-            this.onMessageHandler(message, mode);
-        }
-
-        // Notify waiter if any
-        if (this.waiter) {
-            logger.debug(`[MessageQueue2] Notifying waiter for isolated message`);
-            const waiter = this.waiter;
-            this.waiter = null;
-            waiter(true);
-        }
-
-        logger.debug(`[MessageQueue2] pushIsolateAndClear() completed. Queue size: ${this.queue.length}`);
-    }
-
-    /**
      * Push a message to the beginning of the queue with a mode.
      */
     unshift(message: string, mode: T, localId?: string, options?: QueueItemOptions): void {
