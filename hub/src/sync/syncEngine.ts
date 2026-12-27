@@ -1688,6 +1688,11 @@ export class SyncEngine {
         return this.sessionCache.getSession(sessionId) ?? this.sessionCache.refreshSession(sessionId) ?? undefined
     }
 
+    /** A prompt due now that the agent has not taken yet. */
+    hasQueuedPrompt(sessionId: string): boolean {
+        return this.store.messages.getImmediateQueuedLocalMessages(sessionId).length > 0
+    }
+
     getSessionByNamespace(sessionId: string, namespace: string): Session | undefined {
         const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
             ?? this.sessionCache.refreshSession(sessionId)
@@ -6842,22 +6847,19 @@ export class SyncEngine {
             }
         }
 
-        const metadataPermissionMode = session.metadata?.preferredPermissionMode
-        const rawPreferredMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
-            ? metadataPermissionMode
-            : opts?.permissionMode
-                ?? session.permissionMode
-                ?? metadataPermissionMode
+        const storedPermissionMode = opts?.permissionMode
+            ?? session.permissionMode
+            ?? session.metadata?.preferredPermissionMode
         // Resume is a launch, and the runner rejects a mode that only a running
         // session offers (agy `auto`), so that one resolves onto a launchable
         // mode. Any other mode passes through: launch-only presets (dsh
         // `read-only`) are not in the offered catalog and must be kept.
-        const isSessionOnlyMode = rawPreferredMode !== undefined
-            && isPermissionModeAllowedForFlavor(rawPreferredMode, flavor)
-            && !getLaunchablePermissionModesForFlavor(flavor).includes(rawPreferredMode)
+        const isSessionOnlyMode = storedPermissionMode !== undefined
+            && isPermissionModeAllowedForFlavor(storedPermissionMode, flavor)
+            && !getLaunchablePermissionModesForFlavor(flavor).includes(storedPermissionMode)
         const preferredPermissionMode = isSessionOnlyMode
-            ? resolvePermissionModeForFlavor(rawPreferredMode, flavor)
-            : rawPreferredMode
+            ? resolvePermissionModeForFlavor(storedPermissionMode, flavor)
+            : storedPermissionMode
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'

@@ -175,6 +175,12 @@ export async function runAgy(opts: {
                 messageQueue.pushIsolated(formattedText, mode, localId);
                 return;
             }
+            // agy compacts only when `/compact` is the whole prompt. Joined with
+            // other queued messages it is plain text.
+            if (formattedText.trim() === '/compact' && (message.content.attachments?.length ?? 0) === 0) {
+                messageQueue.pushIsolated(formattedText, mode, localId);
+                return;
+            }
             messageQueue.push(formattedText, mode, localId);
         });
 

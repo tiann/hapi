@@ -2843,14 +2843,19 @@ describe('AgyAcpRemoteLauncher steer state matrix', () => {
         return { session, queue, client, run, created, release: () => release() };
     }
 
-    it('refuses to steer a control command and keeps it queued', async () => {
+    it('refuses to steer isolated control rows (/compact, /swarm board) and keeps them queued', async () => {
         const backend = new FakeAgyBackend();
         const { queue, client, run, release } = await heldTurn(backend);
+        // runAgy queues both rows isolated; steering them would fold the
+        // command into the running turn as plain text.
         queue.pushIsolated('/compact', REVIEW, 'control');
+        queue.pushIsolated('/swarm board', REVIEW, 'board');
         expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'control' }))
             .toEqual({ steered: false, error: 'Control commands cannot be steered' });
+        expect(await rpc(client, RPC_METHODS.SteerQueuedMessage)({ localId: 'board' }))
+            .toEqual({ steered: false, error: 'Control commands cannot be steered' });
         expect(backend.steerPrompts).toEqual([]);
-        expect(queue.size()).toBe(1);
+        expect(queue.size()).toBe(2);
         release();
         queue.close();
         await run;

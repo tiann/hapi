@@ -102,6 +102,7 @@ const harness = vi.hoisted(() => ({
     promptRequestInFlight: null as null | boolean,
     // v2-compat harness: flavor detection + port/password discovery stubs.
     detectedVersion: null as null | 'v1' | 'v2',
+    detectionError: null as null | Error,
     discoverV2Rest: true,
     advertisesCompact: true,
     commandCatalogPending: false,
@@ -255,7 +256,10 @@ vi.mock('./utils/opencodeBackend', () => ({
     }),
     shouldDiscoverOpencodeV2Rest: () => harness.discoverV2Rest,
     listChildPids: vi.fn(async () => []),
-    detectOpencodeFlavorVersion: vi.fn(async () => harness.detectedVersion ?? 'v1'),
+    detectOpencodeFlavorVersion: vi.fn(async () => {
+        if (harness.detectionError) throw harness.detectionError;
+        return harness.detectedVersion ?? 'v1';
+    }),
     listLoopbackListeners: vi.fn(async () => new Set(harness.loopbackListeners)),
     discoverOpencodeV2RestPort: vi.fn(async (opts: { beforeSnapshot: Set<number>; ownerPids?: number[] }) => {
         harness.v2DiscoveryCalls.push({ beforeSnapshot: opts.beforeSnapshot, ownerPids: opts.ownerPids ?? null });
@@ -595,7 +599,7 @@ function createSessionStub(
     const queue = new MessageQueue2<OpencodeMode>((mode) => JSON.stringify(mode));
     items.forEach(({ message, mode, localId }, index) => {
         if (index === 0 && items.length > 1) {
-            queue.pushIsolateAndClear(message, mode, localId);
+            queue.pushIsolated(message, mode, localId);
         } else {
             queue.push(message, mode, localId);
         }
@@ -805,6 +809,7 @@ afterEach(async () => {
     harness.abortSoftSteersCalls = 0;
     harness.promptRequestInFlight = null;
     harness.detectedVersion = null;
+    harness.detectionError = null;
     harness.discoverV2Rest = true;
     harness.advertisesCompact = true;
     harness.commandCatalogPending = false;
@@ -8644,6 +8649,18 @@ describe('opencodeRemoteLauncher v2 flavor wiring', () => {
         };
         await opencodeRemoteLauncher(session as never, { onCompactAvailabilityChange: () => {} });
         expect(sessionEvents.filter(e => e.message === '📦 Compaction started')).toHaveLength(1);
+    });
+
+    it('surfaces a version-detection failure in the session and releases the bridge server', async () => {
+        harness.detectionError = new Error('`opencode --version` did not answer within 30 seconds. Start the session again when the machine is less busy.');
+        const { session, sentAgentMessages } = createSessionStub([{ message: 'hello', mode: createMode() }]);
+
+        await expect(opencodeRemoteLauncher(session as never)).rejects.toThrow('did not answer within 30 seconds');
+
+        expect(sentAgentMessages).toContainEqual({ type: 'error', message: harness.detectionError.message });
+        expect(harness.cleanupEvents).toContain('cleanup:server-stop');
+        const { createOpencodeBackend } = await import('./utils/opencodeBackend');
+        expect(vi.mocked(createOpencodeBackend)).not.toHaveBeenCalled();
     });
 
     it('v2: spawns with only [acp] args + majorVersion and discovers the REST port after the session is established', async () => {

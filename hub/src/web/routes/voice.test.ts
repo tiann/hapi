@@ -340,6 +340,34 @@ describe('voice transcription routes', () => {
 })
 
 describe('POST /api/voice/token', () => {
+    it('rejects a malformed body instead of using the default agent', async () => {
+        const prevKey = process.env.ELEVENLABS_API_KEY
+        const originalFetch = global.fetch
+        process.env.ELEVENLABS_API_KEY = 'test-key'
+        let upstreamCalls = 0
+        // @ts-expect-error test override
+        global.fetch = (async () => {
+            upstreamCalls += 1
+            return new Response('not found', { status: 404 })
+        }) as typeof fetch
+
+        try {
+            const res = await createApp().request('/api/voice/token', {
+                method: 'POST',
+                headers: { ...(await authHeaders()), 'content-type': 'application/json' },
+                body: '{"customAgentId":"agent_custom"'
+            })
+
+            expect(res.status).toBe(400)
+            expect(await res.json()).toEqual({ allowed: false, error: 'Invalid JSON body' })
+            expect(upstreamCalls).toBe(0)
+        } finally {
+            global.fetch = originalFetch
+            if (prevKey === undefined) delete process.env.ELEVENLABS_API_KEY
+            else process.env.ELEVENLABS_API_KEY = prevKey
+        }
+    })
+
     it('creates/selects voice-specific agent when voiceId is provided', async () => {
         const app = createApp()
         const headers = {
