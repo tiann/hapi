@@ -7,6 +7,8 @@ import { MachineStore } from './machineStore'
 import { MessageStore } from './messageStore'
 import { addMessage } from './messages'
 import { decodeMessageContent } from './contentCodec'
+import { createMessagePackTables } from './messagePacks'
+import { startMessagePacker } from './messagePacker'
 import { isUserInputMessage } from './sessionUserActivity'
 import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
@@ -66,7 +68,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 43
+export const SCHEMA_VERSION: number = 44
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -87,7 +89,9 @@ const REQUIRED_TABLES = [
     'session_turns',
     'session_redirects',
     'passkey_credentials',
-    'session_receipts'
+    'session_receipts',
+    'message_packs',
+    'message_pack_refs'
 ] as const
 
 export class Store {
@@ -213,7 +217,7 @@ export class Store {
                        AND invoked_at IS NULL`
                 ).all(sessionId, ...localIds) as Array<{ content: string | Uint8Array }>
             const operatorPrompts = pending.filter(
-                (row) => isUserInputMessage(decodeMessageContent(row.content))
+                (row) => isUserInputMessage(decodeMessageContent(this.db, row.content))
             ).length
             const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt, options)
             if (changes > 0) {
@@ -392,6 +396,11 @@ export class Store {
         return this.db.transaction(fn)()
     }
 
+    /** Packs idle sessions in the background until the returned function is called. */
+    startMessagePacker(): () => void {
+        return startMessagePacker(this.db)
+    }
+
     close(): void {
         if (this.closed) return
         clearCachedStatements(this.db)
@@ -489,6 +498,7 @@ export class Store {
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
             42: () => this.migrateFromV42ToV43(),
+            43: () => this.migrateFromV43ToV44(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -841,6 +851,7 @@ export class Store {
                 WHERE ended_at IS NULL;
         `)
         createMessageContentSearchTable(this.db)
+        createMessagePackTables(this.db)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1486,6 +1497,11 @@ export class Store {
         if (columns.size > 0 && !columns.has('joined_turn')) {
             this.db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
         }
+    }
+
+    /** Packs of idle sessions' messages. Creating them is instant; the hub packs in the background later. */
+    private migrateFromV43ToV44(): void {
+        createMessagePackTables(this.db)
     }
 
     private getSessionColumnNames(): Set<string> {

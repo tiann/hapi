@@ -122,6 +122,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let notificationHub: NotificationHub | null = null
     let tunnelManager: TunnelManager | null = null
     let stopGithubCredentialRecheck: (() => void) | null = null
+    let stopMessagePacker: (() => void) | null = null
 
     // Load configuration (async - loads from env/file with persistence)
     const relayApiDomain = process.env.HAPI_RELAY_API || 'relay.hapi.run'
@@ -433,12 +434,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
         void announceTunnelAccess()
     }
+    stopMessagePacker = store.startMessagePacker()
+
     console.log('')
     console.log('HAPI Hub is ready!')
 
     return {
         stop: async () => {
             stopGithubCredentialRecheck?.()
+            stopMessagePacker?.()
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()

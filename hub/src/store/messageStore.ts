@@ -251,7 +251,7 @@ export class MessageStore {
                 return false
             }
             for (const row of rows) {
-                if (hasConversationMessageContent(decodeMessageContent(row.content))) {
+                if (hasConversationMessageContent(decodeMessageContent(this.db, row.content))) {
                     return true
                 }
             }

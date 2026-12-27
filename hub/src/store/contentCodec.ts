@@ -1,4 +1,6 @@
+import type { Database } from 'bun:sqlite'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { isPackReference, readPackedJson } from './messagePacks'
 
 /** JSON payloads at or above this many chars are stored zstd-compressed (BLOB).
  *  Below it the plaintext JSON is kept: zstd gains little on tiny strings and
@@ -67,7 +69,9 @@ export function truncateOversizedMessageContent(content: unknown): unknown {
 }
 
 /** Compress a JSON string for the messages.content column.
- *  Storage contract: TEXT value = plaintext JSON, BLOB value = zstd(JSON). */
+ *  Storage contract: TEXT value = plaintext JSON, BLOB value = zstd(JSON).
+ *  Idle sessions are later packed: the TEXT value is then a `pack:` reference,
+ *  which can never be JSON (see messagePacks.ts). */
 export function compressContentJson(json: string): string | Buffer {
     if (json.length < COMPRESS_MIN_CHARS) return json
     const compressed = zstdCompressSync(Buffer.from(json, 'utf8'))
@@ -89,9 +93,13 @@ function safeParse(json: string): unknown | null {
 
 /** Inverse of encodeMessageContent; tolerant like safeJsonParse (null on any
  *  malformed row) because readers treat content as best-effort display data. */
-export function decodeMessageContent(raw: string | Uint8Array | null): unknown | null {
+export function decodeMessageContent(db: Database, raw: string | Uint8Array | null): unknown | null {
     if (raw === null) return null
-    if (typeof raw === 'string') return safeParse(raw)
+    if (typeof raw === 'string') {
+        if (!isPackReference(raw)) return safeParse(raw)
+        const json = readPackedJson(db, raw)
+        return json === null ? null : safeParse(json)
+    }
     try {
         return safeParse(zstdDecompressSync(raw).toString('utf8'))
     } catch {

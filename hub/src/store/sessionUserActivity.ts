@@ -28,7 +28,7 @@ export function backfillLastUserMessageAt(db: Database): void {
         session_id: string; content: string | Uint8Array; created_at: number
     }>) {
         if (row.created_at <= (latest.get(row.session_id) ?? -Infinity)) continue
-        if (isUserInputMessage(decodeMessageContent(row.content))) {
+        if (isUserInputMessage(decodeMessageContent(db, row.content))) {
             latest.set(row.session_id, row.created_at)
         }
     }

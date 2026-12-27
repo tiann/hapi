@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zstdDecompressSync } from 'node:zlib'
+
+import { Store } from '.'
+import { packIdleSessions, type PackOptions } from './messagePacker'
+
+const NEXT_MONTH = Date.now() + 30 * 24 * 60 * 60 * 1000
+const tool = (value: string) => ({ role: 'agent', content: { type: 'codex', data: { type: 'tool-call-result', callId: 'c', output: value } } })
+const text = (value: string) => ({ role: 'agent', content: { type: 'codex', data: { type: 'message', message: value } } })
+// Tool output, because the search index would spend seconds parsing long text.
+const long = (i: number) => tool(`message ${i} é🙂\n${`line of tool output ${i % 7}\n`.repeat(40)}`)
+
+let store: Store
+let db: Database
+const internalDb = (value: Store) => (value as unknown as { db: Database }).db
+const newSession = (tag: string) => store.sessions.getOrCreateSession(tag, { path: '/p', host: 'h' }, null, 'default').id
+const pack = (options: PackOptions = {}) => packIdleSessions(db, { now: NEXT_MONTH, ...options })
+const rows = (id: string) => store.messages.getAllMessages(id)
+
+function fill(id: string, count: number): void {
+    store.runInTransaction(() => {
+        for (let i = 0; i < count; i++) store.messages.addMessage(id, long(i))
+    })
+}
+
+/** Every pack's count equals the rows that refer to it, and no pack is missing or left over. */
+function expectConsistent(packs?: number): void {
+    const counted = db.prepare(`
+        SELECT CAST(substr(content, 6) AS INTEGER) AS id, COUNT(*) AS refs FROM messages
+        WHERE substr(content, 1, 5) = 'pack:' GROUP BY 1 ORDER BY 1
+    `).all()
+    expect(db.prepare('SELECT pack_id AS id, refs FROM message_pack_refs ORDER BY 1').all()).toEqual(counted)
+    expect(db.prepare('SELECT id FROM message_packs ORDER BY 1').all()).toEqual(counted.map((row) => ({ id: (row as { id: number }).id })))
+    if (packs !== undefined) expect(counted).toHaveLength(packs)
+}
+
+beforeEach(() => {
+    store = new Store(':memory:')
+    db = internalDb(store)
+})
+afterEach(() => store.close())
+
+describe('message packs', () => {
+    it('returns the same messages from compressed, plain and legacy rows, and leaves readable JSON lines', async () => {
+        const id = newSession('a')
+        fill(id, 120)
+        store.messages.addMessage(id, { role: 'user', content: 'short' })
+        // As written before compression was added.
+        db.prepare('UPDATE messages SET content = ? WHERE seq = 6').run(JSON.stringify(long(5)))
+        const before = rows(id)
+
+        const totals = await pack()
+
+        expect(totals).toMatchObject({ packs: 1, messages: 121 })
+        expect(totals.bytesAfter).toBeLessThan(totals.bytesBefore / 2)
+        expect(rows(id)).toEqual(before)
+        expectConsistent(1)
+        const { data } = db.prepare('SELECT data FROM message_packs').get() as { data: Uint8Array }
+        expect((data[4]! >> 2) & 1).toBe(1)
+        const lines = zstdDecompressSync(data).toString('utf8').trimEnd().split('\n').map((line) => JSON.parse(line) as unknown)
+        expect(lines).toEqual(before.map((message) => message.content))
+        // Nothing is left to do, and new messages are written as before.
+        expect(await pack()).toMatchObject({ packs: 0 })
+        store.messages.addMessage(id, long(1))
+        expect(rows(id).at(-1)?.content).toEqual(long(1))
+    })
+
+    it('splits at 4 MB and leaves out larger messages, active sessions and recent sessions', async () => {
+        const id = newSession('a')
+        const user = (length: number) => ({ role: 'user', content: 'x'.repeat(length) })
+        for (const length of [3e6, 3e6, 5e6]) store.messages.addMessage(id, user(length))
+        db.prepare("UPDATE messages SET content = json_object('role', 'user', 'content', printf('%.*c', 3000000, 'x')) WHERE seq < 3").run()
+        const before = rows(id)
+        const active = newSession('active')
+        fill(active, 5)
+        store.sessions.setSessionActive(active, true, Date.now(), 'default')
+
+        expect(await packIdleSessions(db)).toMatchObject({ packs: 0 })
+        expect(await pack()).toMatchObject({ packs: 2, messages: 2 })
+        expect(rows(id)).toEqual(before)
+        expectConsistent(2)
+    })
+
+    it('leaves out queued and scheduled messages and live snapshots', async () => {
+        const id = newSession('a')
+        fill(id, 5)
+        store.messages.addMessage(id, long(6), 'queued')
+        store.messages.addMessage(id, long(7), 'scheduled', NEXT_MONTH * 2)
+        const live = { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 's', live: true, message: 'x'.repeat(300) } } }
+        store.messages.addMessage(id, live)
+        expect(await pack()).toMatchObject({ messages: 5 })
+        expect(store.messages.getUninvokedLocalMessages(id).map((row) => row.content)).toEqual([long(6), long(7)])
+        expect(rows(id).at(-1)?.content).toEqual(live)
+        expect(store.messages.getMatureScheduledMessages(NEXT_MONTH * 3).map((row) => row.content)).toEqual([long(7)])
+    })
+
+    it('survives merging, moving some rows, editing, rewinding and deleting', async () => {
+        const a = newSession('a')
+        const b = newSession('b')
+        fill(a, 39)
+        store.messages.addMessage(a, text('packed needle'))
+        fill(b, 39)
+        await pack()
+        expectConsistent(2)
+        store.messages.addMessage(b, text('unpacked needle'))
+        const contents = [...rows(a), ...rows(b)].map((message) => message.content)
+
+        // Merging rebuilds the search index from the stored messages.
+        store.messages.mergeSessionMessages(a, b)
+        expect(store.messages.searchContentInSession('needle', 'default', b).total).toBe(2)
+        expect(rows(b).map((message) => message.content)).toEqual(contents)
+        expectConsistent(2)
+
+        // Rows of one pack in two sessions.
+        const c = newSession('c')
+        db.prepare('UPDATE messages SET session_id = ? WHERE session_id = ? AND seq BETWEEN 31 AND 50').run(c, b)
+        expect(rows(c).map((message) => message.content)).toEqual(contents.slice(30, 50))
+        expectConsistent(2)
+
+        // The first pack stays for the rows that moved to c.
+        db.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND seq = 1').run(JSON.stringify(text('edited')), b)
+        expect(rows(b)[0]?.content).toEqual(text('edited'))
+        expectConsistent(2)
+        const cut = rows(b)[10]!
+        store.messages.truncateOpenCodeRewind(b, cut.seq, cut.id)
+        expect(rows(b).map((message) => message.content)).toEqual([text('edited'), ...contents.slice(1, 10)])
+        expectConsistent(2)
+
+        store.sessions.deleteSession(b, 'default')
+        expect(rows(c).map((message) => message.content)).toEqual(contents.slice(30, 50))
+        expectConsistent(2)
+        store.sessions.deleteSession(c, 'default')
+        expectConsistent(0)
+    })
+
+    it('leaves rows alone that change or disappear while they are being packed', async () => {
+        const id = newSession('a')
+        fill(id, 120)
+        const contents = rows(id).map((message) => message.content)
+        const packing = pack()
+        while (!db.prepare('SELECT 1 FROM message_packs').get()) {
+            // Rewritten before its batch, whichever slice we are in.
+            db.prepare("UPDATE messages SET content = ? WHERE seq = 120").run(JSON.stringify(text('new')))
+            await Bun.sleep(0)
+        }
+        db.prepare("DELETE FROM messages WHERE seq = 119").run()
+        await packing
+        expect(rows(id).map((message) => message.content)).toEqual([...contents.slice(0, 118), text('new')])
+        expectConsistent(1)
+    })
+
+    it('loses only the messages of a damaged pack', async () => {
+        const error = spyOn(console, 'error').mockImplementation(() => {})
+        try {
+            const damaged = newSession('a')
+            const intact = newSession('b')
+            fill(damaged, 20)
+            fill(intact, 20)
+            const before = rows(intact)
+            await pack()
+            const row = db.prepare("SELECT CAST(substr(content, 6) AS INTEGER) AS id FROM messages WHERE session_id = ?").get(damaged) as { id: number }
+            const { data } = db.prepare('SELECT data FROM message_packs WHERE id = ?').get(row.id) as { data: Uint8Array }
+            data[data.length >> 1]! ^= 1
+            db.prepare('UPDATE message_packs SET data = ? WHERE id = ?').run(data, row.id)
+
+            expect(rows(damaged).map((message) => message.content)).toEqual(Array(20).fill(null))
+            expect(error).toHaveBeenCalledTimes(1)
+            expect(rows(intact)).toEqual(before)
+            store.sessions.deleteSession(damaged, 'default')
+            expectConsistent(1)
+        } finally {
+            error.mockRestore()
+        }
+    })
+})
+
+describe('message packs on disk', () => {
+    it('upgrades a v43 database, and stays readable when the hub is killed at any point of packing', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'hapi-packs-'))
+        const log = spyOn(console, 'log').mockImplementation(() => {})
+        try {
+            const path = join(dir, 'hub.db')
+            store.close()
+            store = new Store(path)
+            const id = newSession('a')
+            fill(id, 400)
+            const before = rows(id)
+            store.close()
+            const old = new Database(path)
+            old.exec(`
+                DROP TRIGGER message_pack_row_deleted; DROP TRIGGER message_pack_row_rewritten;
+                DROP TABLE message_packs; DROP TABLE message_pack_refs; PRAGMA user_version = 43;
+            `)
+            old.close()
+
+            const partlyPacked: number[] = []
+            // A child packs and is killed later each time; the last one finishes.
+            for (const killAfterCommits of [1, 3, Infinity]) {
+                const child = Bun.spawn([process.execPath, join(import.meta.dir, 'messagePacks.kill.fixture.ts'), path, String(NEXT_MONTH), String(killAfterCommits)], { stdout: 'ignore', stderr: 'inherit' })
+                await child.exited
+                expect(child.signalCode).toBe(killAfterCommits === Infinity ? null : 'SIGKILL')
+                store = new Store(path)
+                db = internalDb(store)
+                expect((db.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check).toBe('ok')
+                expect(rows(id)).toEqual(before)
+                expectConsistent()
+                partlyPacked.push((db.prepare("SELECT COUNT(*) AS n FROM messages WHERE substr(content, 1, 5) = 'pack:'").get() as { n: number }).n)
+                store.close()
+            }
+            expect(partlyPacked[0]).toBeGreaterThan(0)
+            expect(partlyPacked[0]).toBeLessThan(400)
+            expect(partlyPacked.at(-1)).toBe(400)
+        } finally {
+            log.mockRestore()
+            rmSync(dir, { recursive: true, force: true })
+            store = new Store(':memory:')
+        }
+    }, 30_000)
+})

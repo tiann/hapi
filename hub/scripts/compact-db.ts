@@ -208,7 +208,7 @@ while (true) {
                 bytesAfter += before
                 continue
             }
-            const parsed = decodeMessageContent(row.content)
+            const parsed = decodeMessageContent(work, row.content)
             if (parsed === null) {
                 bytesAfter += before
                 continue

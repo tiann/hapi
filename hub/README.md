@@ -336,6 +336,18 @@ and payloads ≥256 chars are zstd-compressed (TEXT = plaintext JSON, BLOB =
 zstd). User prompts are never truncated — queued rows are delivered to the CLI
 verbatim.
 
+Sessions idle for more than 7 days are packed in the background
+(`src/store/messagePacker.ts`): consecutive messages move into
+`message_packs.data`, one zstd frame (level 9, with checksum) of up to 4 MB of
+JSON lines, and their `content` becomes `pack:<pack id>:<byte offset>:<byte length>`.
+Every read goes through `decodeMessageContent`, so nothing else changes. Triggers
+delete a pack with the last message that refers to it. To read a pack without HAPI:
+
+```bash
+sqlite3 hapi.db "SELECT writefile('/tmp/pack.zst', data) FROM message_packs WHERE id = 1"
+zstd -dc /tmp/pack.zst
+```
+
 Maintenance scripts (run with the hub stopped before swapping files):
 
 - `scripts/compact-db.ts` — retroactively truncate + compress + VACUUM an

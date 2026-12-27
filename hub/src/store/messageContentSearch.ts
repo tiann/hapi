@@ -126,7 +126,7 @@ function scanInjectedTurnUuidsForSessions(
             }>
         if (rows.length === 0) break
         for (const row of rows) {
-            const uuid = extractInjectedTurnUuid(decodeMessageContent(row.content))
+            const uuid = extractInjectedTurnUuid(decodeMessageContent(db, row.content))
             if (!uuid) continue
             const sessionUuids = bySession.get(row.session_id) ?? new Set<string>()
             sessionUuids.add(uuid)
@@ -693,7 +693,7 @@ function rebuildMessageContentSearchInternal(db: Database, sessionIds?: string[]
         if (rows.length === 0) break
 
         for (const row of rows) {
-            const decodedContent = decodeMessageContent(row.content)
+            const decodedContent = decodeMessageContent(db, row.content)
             if (isLiveStreamSnapshot(decodedContent)) continue
             const renderKey = extractMessageRenderKey(decodedContent)
             const searchKey = renderKey ? `${row.session_id}:${renderKey}` : row.id
