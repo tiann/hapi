@@ -446,7 +446,14 @@ export async function runPi(opts: {
     // the compact RPC actually being issued (the runtime-mutation lock can
     // be held by an earlier mutation). Abort uses it to cancel a compact
     // that has not started yet, or to interrupt one that has.
-    let activeCompact: { rpcStarted: boolean; cancelled: boolean } | null = null;
+    let activeCompact: {
+        rpcStarted: boolean;
+        cancelled: boolean;
+        // Settles however the issued compact RPC settles, so a Stop can bound
+        // its wait on the compaction itself; assigned synchronously with
+        // rpcStarted, so it is set whenever rpcStarted reads true.
+        rpcSettled?: Promise<void>;
+    } | null = null;
     let activePromptLocalId: string | undefined;
     let historyPumpDeferred = false;
     let agentLifecycleStarted = false;
@@ -1052,10 +1059,12 @@ export async function runPi(opts: {
                         try {
                             // Pi answers when the summarization ends, and that has
                             // no fixed limit. Abort stops it earlier.
-                            return await sendPiRpcAndWait(piSession, transport, {
+                            const rpc = sendPiRpcAndWait(piSession, transport, {
                                 type: 'compact',
                                 ...(command.instructions ? { customInstructions: command.instructions } : {}),
                             }, null);
+                            if (state) state.rpcSettled = rpc.then(() => undefined, () => undefined);
+                            return await rpc;
                         } finally {
                             if (state) state.rpcStarted = false;
                         }
@@ -1258,12 +1267,42 @@ export async function runPi(opts: {
         // Pi reports the cancellation through the compaction_end lifecycle
         // event. If the compact RPC has not been issued yet (still queued on
         // the mutation lock), cancel it in place instead so it never starts.
+        // Pi may acknowledge the abort while the compact RPC is still
+        // unanswered, so the reply itself stays bounded: it resolves only
+        // after both settle, within the same deadline counted from the Stop.
         if (piSpecialCommandInFlight && activeCompact) {
             abortInFlight = true;
-            const interrupted = activeCompact.rpcStarted
-                ? sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS).then(() => ({ success: true } as const))
+            const compact = activeCompact;
+            const interrupted = compact.rpcStarted
+                ? (async (): Promise<{ success: true }> => {
+                    // Pi can acknowledge the abort while the compact RPC that
+                    // owns the runtime-mutation lease is still unanswered, so
+                    // the Stop reply waits for both under one deadline counted
+                    // from the Stop: the abort RPC times out through the
+                    // resolver, this timer bounds the compact settlement.
+                    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+                    try {
+                        await Promise.all([
+                            sendPiRpcAndWait(piSession, transport, { type: 'abort' }, PI_ABORT_OPERATION_TIMEOUT_MS),
+                            Promise.race([
+                                compact.rpcSettled!,
+                                new Promise<never>((_, reject) => {
+                                    settleTimer = setTimeout(() => reject(new PiRpcTimeoutError(
+                                        'compact-settle',
+                                        -1,
+                                        PI_ABORT_OPERATION_TIMEOUT_MS,
+                                    )), PI_ABORT_OPERATION_TIMEOUT_MS);
+                                    settleTimer.unref?.();
+                                }),
+                            ]),
+                        ]);
+                        return { success: true } as const;
+                    } finally {
+                        if (settleTimer) clearTimeout(settleTimer);
+                    }
+                })()
                 : (() => {
-                    activeCompact.cancelled = true;
+                    compact.cancelled = true;
                     return Promise.resolve({ success: true } as const);
                 })();
             abortPromise = interrupted
@@ -1282,6 +1321,9 @@ export async function runPi(opts: {
                 .finally(() => {
                     abortInFlight = false;
                     abortPromise = null;
+                    // The compact handler's release pump can run before this
+                    // finally and still see abortInFlight set.
+                    pumpPromptQueue();
                 });
             return await abortPromise;
         }

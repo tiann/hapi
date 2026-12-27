@@ -1697,12 +1697,15 @@ describe('Pi built-in slash commands', () => {
         await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'abort' })));
         const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
         harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+
+        // The Stop reply resolves only after the compact RPC settled too, so
+        // the cancellation must land before the reply is awaited.
+        harness.onEvent!({ type: 'response', id: compact.id, command: 'compact', success: false, error: 'Compaction cancelled' });
         await abortPromise;
         expect(harness.cleanupCount).toBe(0);
 
         // Pi reports the cancellation through its lifecycle event; the RPC
         // error is the same cancellation and must not double-report a failure.
-        harness.onEvent!({ type: 'response', id: compact.id, command: 'compact', success: false, error: 'Compaction cancelled' });
         await vi.waitFor(() => expect(harness.session.emitMessagesConsumed).toHaveBeenCalledWith(['abortable-id'], undefined));
         expect(harness.session.sendSessionEvent).not.toHaveBeenCalledWith(expect.objectContaining({
             message: expect.stringContaining('Compaction failed'),
@@ -1797,6 +1800,101 @@ describe('Pi built-in slash commands', () => {
         await vi.advanceTimersByTimeAsync(30_000);
         expect(await settled).toBe('failed');
         expect(harness.cleanupCount).toBe(1);
+        vi.useRealTimers();
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('fails closed when a stopped compaction never settles by the deadline', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'stuck-compact-id');
+        await vi.waitFor(() => expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'compact' })));
+
+        vi.useFakeTimers();
+        const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!;
+        let outcome: string | undefined;
+        void abort({}).then(() => { outcome = 'ok'; }, () => { outcome = 'failed'; });
+        await vi.advanceTimersByTimeAsync(10);
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        // Pi acknowledges the abort, but the compact RPC stays unanswered (an
+        // extension hook can wait on a dialog) and keeps the mutation lease.
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+        await vi.advanceTimersByTimeAsync(20_000);
+        // The Stop reply is still waiting on the compact settlement.
+        expect(outcome).toBeUndefined();
+        expect(harness.cleanupCount).toBe(0);
+
+        // At the deadline (25s from the Stop) the session fails closed.
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(outcome).toBe('failed');
+        expect(harness.cleanupCount).toBe(1);
+        vi.useRealTimers();
+
+        harness.onError?.(new Error('finish test'));
+        await running;
+    });
+
+    it('resolves Stop after the compaction settles and disarms the deadline', async () => {
+        const { running, onUserMessage } = await startReadySession();
+        // Installed before the compact RPC so any Stop timer is mocked.
+        vi.useFakeTimers();
+        onUserMessage({ role: 'user', content: { type: 'text', text: '/compact' } }, 'stop-compact-id');
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'queued behind compaction' } }, 'behind-id');
+        await vi.advanceTimersByTimeAsync(10);
+        const compact = harness.sent.find((command) => (command as { type?: string }).type === 'compact') as { id: string };
+
+        const abort = harness.rpcHandlers.get(RPC_METHODS.Abort)!;
+        const timersBeforeStop = vi.getTimerCount();
+        // A repeated Stop joins the running one: only one abort RPC goes out.
+        const firstStop = abort({});
+        const stopReply = abort({});
+        await vi.advanceTimersByTimeAsync(10);
+        expect(harness.sent.filter((item) => (item as { type?: string }).type === 'abort')).toHaveLength(1);
+        const abortRpc = harness.sent.find((item) => (item as { type?: string }).type === 'abort') as { id: string };
+        harness.onEvent!({ type: 'response', id: abortRpc.id, command: 'abort', success: true });
+        await vi.advanceTimersByTimeAsync(10);
+        // The abort is acknowledged, but the Stop reply still waits for the
+        // compaction to settle.
+        let stopReplied = false;
+        void stopReply.then(() => { stopReplied = true; });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(stopReplied).toBe(false);
+
+        // The compaction settles quickly after the abort: a successful
+        // settlement must not fail the session.
+        harness.onEvent!({
+            type: 'response', id: compact.id, command: 'compact', success: true,
+            data: { summary: 'stop summary', tokensBefore: 900, estimatedTokensAfter: 110 },
+        });
+        await vi.advanceTimersByTimeAsync(10);
+        await Promise.all([firstStop, stopReply]);
+        expect(harness.cleanupCount).toBe(0);
+        // No Stop timer stays armed after both settled.
+        expect(vi.getTimerCount()).toBe(timersBeforeStop);
+        expect(harness.session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'compact-summary', summary: 'stop summary', tokensBefore: 900, estimatedTokensAfter: 110,
+        });
+
+        // Queued prompts run normally: the one held behind the compaction
+        // flows right after the reply, and the FIFO reaches a prompt sent
+        // after the Stop once that prompt settles.
+        await vi.advanceTimersByTimeAsync(10);
+        expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'queued behind compaction' }));
+        onUserMessage({ role: 'user', content: { type: 'text', text: 'sent after stop' } }, 'after-stop-id');
+        const prompt = harness.sent.find((item) => (item as { type?: string }).type === 'prompt') as { id: string };
+        harness.onEvent!({ type: 'response', id: prompt.id, command: 'prompt', success: true });
+        // With no Pi agent lifecycle, the 1s fallback settles the prompt
+        // generation after syncing native entries.
+        await vi.advanceTimersByTimeAsync(1_100);
+        const entries = harness.sent.filter((item) => (item as { type?: string }).type === 'get_entries').at(-1) as { id: string };
+        harness.onEvent!({ type: 'response', id: entries.id, command: 'get_entries', success: true, data: { entries: [], leafId: null } });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(harness.sent).toContainEqual(expect.objectContaining({ type: 'prompt', message: 'sent after stop' }));
+
+        // The disarmed deadline must not fail the session later.
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(harness.cleanupCount).toBe(0);
         vi.useRealTimers();
 
         harness.onError?.(new Error('finish test'));
