@@ -95,17 +95,17 @@ describe('parseSessionReceiptMessage', () => {
 
     it('reads back the worker and its reply, with blank lines and fences inside the reply', () => {
         const reply = '**Result**\n\n- a\n- b\n\n>>>>>\nnot the end\n>>>>>\n\nstill the reply'
-        expect(parse([{ type: 'replied', text: reply }])).toEqual({ ...base, covers: 1, replies: [reply], unanswered: [] })
+        expect(parse([{ type: 'replied', text: reply }])).toEqual({ ...base, covers: 1, unconfirmed: false, replies: [reply], unanswered: [] })
     })
 
     it('reads back several replies and what got none', () => {
         expect(parse([{ type: 'replied', text: 'One.', latest: 'Two.' }, { type: 'canceled' }, { type: 'no-reply' }, { type: 'died', reason: 'it stopped' }])).toEqual({
-            ...base, covers: 4, replies: ['One.', 'Two.'], unanswered: [{ type: 'canceled' }, { type: 'no-reply' }, { type: 'died', reason: 'it stopped' }]
+            ...base, covers: 4, unconfirmed: true, replies: ['One.', 'Two.'], unanswered: [{ type: 'canceled' }, { type: 'no-reply' }, { type: 'died', reason: 'it stopped' }]
         })
     })
 
     it.each([[{ type: 'no-reply' as const }], [{ type: 'canceled' as const }], [{ type: 'died' as const, reason: 'it stopped before replying' }]])('reads back a receipt without a reply: %p', (outcome) => {
-        expect(parse([outcome])).toEqual({ ...base, covers: 1, replies: [], unanswered: [outcome] })
+        expect(parse([outcome])).toEqual({ ...base, covers: 1, unconfirmed: false, replies: [], unanswered: [outcome] })
     })
 
     it('keeps a name with line breaks on the one line its link needs', () => {

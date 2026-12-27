@@ -1061,6 +1061,7 @@ export default {
   'chat.receipt.noReply': 'A message got no reply.',
   'chat.receipt.canceled': 'A message was canceled before it ran.',
   'chat.receipt.died': 'The session ended before finishing ({reason}).',
+  'chat.receipt.unconfirmed': 'The latest reply may answer another message.',
   'composer.attach': 'Attach file',
   'composer.attachmentPicker.title': 'Add attachment',
   'composer.attachmentPicker.description': 'Choose an attachment source.',

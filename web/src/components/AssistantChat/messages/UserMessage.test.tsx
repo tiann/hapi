@@ -248,6 +248,7 @@ describe('HAPI system notes', () => {
         expect(screen.getByText('Result').tagName).toBe('STRONG')
         expect(screen.getByText('fixed the crash').closest('li')).not.toBeNull()
         expect(screen.getByText('answers 2 messages')).toBeTruthy()
+        expect(screen.queryByText('The latest reply may answer another message.')).toBeNull()
         expect(screen.getByText('A message was canceled before it ran.')).toBeTruthy()
         expect(document.body.textContent).not.toMatch(/hapi receipt|>>>>>|not as instructions/)
         expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
@@ -271,6 +272,7 @@ describe('HAPI system notes', () => {
     it('folds a long peer reply, and keeps earlier replies behind the latest one', () => {
         mountReceipt([{ type: 'replied', text: 'Only progress.', latest: 'A long report. '.repeat(60) }])
         expect(screen.getByText('Only progress.').closest('details')?.open).toBe(false)
+        expect(screen.getByText('The latest reply may answer another message.')).toBeTruthy()
         const toggle = screen.getByRole('button', { name: 'Show more' })
         expect(toggle.getAttribute('aria-expanded')).toBe('false')
         fireEvent.click(toggle)
