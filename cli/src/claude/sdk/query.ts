@@ -256,6 +256,22 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     }
 
     /**
+     * Add allow rules for the life of this process. Not `--allowedTools`: that
+     * splits a rule at a comma or space after a `)`, so a literal command could
+     * turn into a rule that allows more than itself.
+     */
+    async setAllowRules(rules: string[]): Promise<void> {
+        if (!this.childStdin) {
+            throw new Error('setAllowRules requires --input-format stream-json')
+        }
+
+        await this.request({
+            subtype: 'apply_flag_settings',
+            settings: { permissions: { allow: rules } }
+        } as ApplyFlagSettingsRequest, this.childStdin)
+    }
+
+    /**
      * Send control request to Claude process
      */
     private request(request: ControlRequest, childStdin: Writable): Promise<SDKControlResponse['response']> {
@@ -348,7 +364,8 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
             }
             return this.canCallTool(request.request.tool_name, request.request.input, {
                 signal,
-                toolUseId: request.request.tool_use_id
+                toolUseId: request.request.tool_use_id,
+                permissionSuggestions: request.request.permission_suggestions
             })
         }
         

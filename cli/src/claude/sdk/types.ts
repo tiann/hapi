@@ -5,6 +5,7 @@
 
 import type { Readable } from 'node:stream'
 import type { PermissionModeOf, Flavors } from '@hapi/protocol/types'
+import type { AddAllowRules } from '../utils/localPermissionProtocol'
 
 /**
  * SDK message types
@@ -167,6 +168,8 @@ export interface CanUseToolRequest extends ControlRequest {
     input: unknown
     /** Id of the tool_use block this request is for. Absent on older Claude Code builds. */
     tool_use_id?: string
+    /** Permission updates that Claude would offer in its own dialog. */
+    permission_suggestions?: unknown
 }
 
 export interface CanUseToolControlRequest {
@@ -202,6 +205,7 @@ export interface SDKControlRequest {
 export type PermissionResult = {
     behavior: 'allow'
     updatedInput: Record<string, unknown>
+    updatedPermissions?: AddAllowRules[]
 } | {
     behavior: 'deny'
     message: string
@@ -211,7 +215,7 @@ export type PermissionResult = {
  * Callback function for tool permission checks
  */
 export interface CanCallToolCallback {
-    (toolName: string, input: unknown, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult>
+    (toolName: string, input: unknown, options: { signal: AbortSignal; toolUseId?: string; permissionSuggestions?: unknown }): Promise<PermissionResult>
 }
 
 /**

@@ -36,7 +36,7 @@ function createFakeSession() {
         session,
         queueItems,
         getAgentState: () => agentState,
-        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[]; answers?: Record<string, string[]> }) => rpcHandler!(r),
+        deliverRpcResponse: (r: { id: string; approved?: boolean; optionId?: string; allowTools?: string[]; answers?: Record<string, string[]> }) => rpcHandler!(r),
     };
 }
 
@@ -471,5 +471,57 @@ describe('PermissionHandler — tool call tracking', () => {
         expect(ids).toHaveLength(1000);
         expect(ids[0]).toBe('tc-5');
         expect(ids[999]).toBe('tc-1004');
+    });
+});
+
+describe('PermissionHandler — rules suggested by Claude', () => {
+    const suggest = (toolName: string, ruleContent: string) => ({
+        type: 'addRules', rules: [{ toolName, ruleContent }], behavior: 'allow', destination: 'localSettings'
+    });
+    const ask = (handler: PermissionHandler, id: string, toolName: string, permissionSuggestions?: unknown) => handler.handleToolCall(
+        toolName, {}, { permissionMode: 'default' } as any,
+        { signal: new AbortController().signal, toolUseId: id, permissionSuggestions }
+    );
+
+    it('grants the offered rules for the session and keeps them until the conversation ends', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const result = ask(handler, 'tc-1', 'Bash', [
+            suggest('Bash', 'echo "(a, b)" *'), suggest('Read', '//x/**'), { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
+        ]);
+        expect(getAgentState().requests?.['tc-1'].options?.map(({ id, rules }) => ({ id, rules }))).toEqual([
+            { id: 'hapi:allow', rules: undefined },
+            { id: 'hapi:allow_rules', rules: ['echo "(a, b)" *', 'Read(//x/**)'] },
+            { id: 'hapi:deny', rules: undefined }
+        ]);
+
+        await deliverRpcResponse({ id: 'tc-1', approved: true, optionId: 'hapi:allow_rules' });
+        expect(await result).toMatchObject({
+            behavior: 'allow',
+            updatedPermissions: [{
+                type: 'addRules', behavior: 'allow', destination: 'session',
+                rules: [{ toolName: 'Bash', ruleContent: 'echo "(a, b)" *' }, { toolName: 'Read', ruleContent: '//x/**' }]
+            }]
+        });
+
+        handler.reset();
+        expect(handler.getGrantedRules()).toEqual(['Bash(echo "\\(a, b\\)" *)', 'Read(//x/**)']);
+        handler.forgetGrants();
+        expect(handler.getGrantedRules()).toEqual([]);
+    });
+
+    it('offers no rule when Claude would still ask for the directory, and switches mode for file edits', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const optionIds = (id: string) => getAgentState().requests?.[id].options?.map((option) => option.id);
+
+        void ask(handler, 'tc-1', 'Bash', [suggest('Bash', 'touch /x/a'), { type: 'addDirectories', directories: ['/x'], destination: 'session' }]);
+        expect(optionIds('tc-1')).toEqual(['hapi:allow', 'hapi:deny']);
+
+        const edit = ask(handler, 'tc-2', 'Write');
+        expect(optionIds('tc-2')).toEqual(['hapi:allow', 'hapi:allow_edits', 'hapi:deny']);
+        await deliverRpcResponse({ id: 'tc-2', approved: true, optionId: 'hapi:allow_edits' });
+        expect((await edit).behavior).toBe('allow');
+        expect(session.getPermissionMode()).toBe('acceptEdits');
     });
 });

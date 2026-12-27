@@ -660,6 +660,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         session.clearSessionId();
                     }
                     permissionHandler.reset();
+                    permissionHandler.forgetGrants();
                     sdkToLogConverter.resetParentChain();
                     backgroundWork.reset();
                     session.consumeOneTimeFlags();
@@ -700,6 +701,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         path: session.path,
                         claudeArgs: spawnArgs,
                         allowedTools: session.allowedTools ?? [],
+                        grantedRules: permissionHandler.getGrantedRules(),
                         mcpServers: session.mcpServers,
                         hookSettingsPath: session.hookSettingsPath,
                         canCallTool: permissionHandler.handleToolCall,
@@ -785,7 +787,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                                 const canRunIsolatedInProcess = deliveredMessageThisAttempt
                                     && correlatesResults
                                     && !spawnArgs?.includes('--disable-slash-commands')
-                                    && (command === 'compact' || command === 'clear');
+                                    // Claude keeps granted rules across an in-process /clear.
+                                    && (command === 'compact' || (command === 'clear' && permissionHandler.getGrantedRules().length === 0));
                                 const requiresIsolationRestart = msg.isolate && !canRunIsolatedInProcess;
                                 // An effort-only change is applied to the running process.
                                 // The batch is already dequeued, so park it first: if Claude

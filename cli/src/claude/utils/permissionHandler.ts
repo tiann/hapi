@@ -23,6 +23,10 @@ import {
     type PendingPermissionRequest,
     type PermissionCompletion
 } from "@/modules/common/permission/BasePermissionHandler";
+import { hapiPermissionOption } from "@/modules/common/permission/permissionOptions";
+import type { PermissionOption } from "@hapi/protocol/schemas";
+import type { PermissionRule } from "./localPermissionProtocol";
+import { describeRule, serializeRule, suggestedAllowRules } from "./permissionRules";
 
 interface PermissionResponse {
     id: string;
@@ -30,6 +34,8 @@ interface PermissionResponse {
     reason?: string;
     mode?: PermissionMode;
     allowTools?: string[];
+    /** The chosen entry of the request's `options`; absent from clients that do not show them. */
+    optionId?: string;
     answers?: Record<string, string[]> | Record<string, { answers: string[] }>;
     receivedAt?: number;
 }
@@ -117,6 +123,19 @@ function buildRequestUserInputUpdatedInput(input: unknown, answers: unknown): Re
     };
 }
 
+const ALLOW_RULES_ID = hapiPermissionOption('allow_rules').id;
+const ALLOW_EDITS_ID = hapiPermissionOption('allow_edits').id;
+
+function buildPermissionOptions(toolName: string, rules: PermissionRule[]): PermissionOption[] | undefined {
+    if (isQuestionToolName(toolName)) return undefined;
+    return [
+        hapiPermissionOption('allow'),
+        ...(rules.length > 0 ? [hapiPermissionOption('allow_rules', { rules: rules.map(describeRule) })] : []),
+        ...(getToolDescriptor(toolName).edit ? [hapiPermissionOption('allow_edits')] : []),
+        hapiPermissionOption('deny')
+    ];
+}
+
 // Backstop for tool calls whose result never shows up in the stream.
 const MAX_TRACKED_TOOL_CALLS = 1000;
 
@@ -137,6 +156,9 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     private allowedTools = new Set<string>();
     private allowedBashLiterals = new Set<string>();
     private allowedBashPrefixes = new Set<string>();
+    // Rules offered by each pending request, and the ones the user granted.
+    private offeredRules = new Map<string, PermissionRule[]>();
+    private grantedRules = new Set<string>();
     private steerDenied = new Set<string>();
     private onPermissionRequestCallback?: (toolCallId: string) => void;
 
@@ -250,8 +272,16 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         }
 
         // Handle default case for all other tools
+        const grantedRules = response.optionId === ALLOW_RULES_ID ? this.offeredRules.get(response.id) ?? [] : [];
+        grantedRules.forEach((rule) => this.grantedRules.add(serializeRule(rule)));
         const result: PermissionResult = response.approved
-            ? { behavior: 'allow', updatedInput: (pending.input as Record<string, unknown>) || {} }
+            ? {
+                behavior: 'allow',
+                updatedInput: (pending.input as Record<string, unknown>) || {},
+                ...(grantedRules.length > 0 ? {
+                    updatedPermissions: [{ type: 'addRules', rules: grantedRules, behavior: 'allow', destination: 'session' }]
+                } : {})
+            }
             : { behavior: 'deny', message: response.reason || `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.` };
 
         pending.resolve(result);
@@ -261,7 +291,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     /**
      * Creates the canCallTool callback for the SDK
      */
-    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult> => {
+    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal; toolUseId?: string; permissionSuggestions?: unknown }): Promise<PermissionResult> => {
         const isQuestionTool = isQuestionToolName(toolName);
 
         // Check if tool is explicitly allowed
@@ -322,7 +352,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
                 throw new Error(`Could not resolve tool call ID for ${toolName}`);
             }
         }
-        return this.handlePermissionRequest(toolCallId, toolName, input, options.signal);
+        return this.handlePermissionRequest(toolCallId, toolName, input, options.signal, suggestedAllowRules(options.permissionSuggestions));
     }
 
     /**
@@ -332,12 +362,15 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         id: string,
         toolName: string,
         input: unknown,
-        signal: AbortSignal
+        signal: AbortSignal,
+        rules: PermissionRule[]
     ): Promise<PermissionResult> {
+        this.offeredRules.set(id, rules);
         return new Promise<PermissionResult>((resolve, reject) => {
             // Set up abort signal handling
             const abortHandler = () => {
                 this.pendingRequests.delete(id);
+                this.offeredRules.delete(id);
                 // Mirrors cancelPendingRequests' session-level cancel path: without
                 // this, a per-request abort (e.g. Claude sending a
                 // control_cancel_request) leaves the request live in agentState, so
@@ -356,13 +389,15 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             this.addPendingRequest(id, toolName, input, {
                 resolve: (result: PermissionResult) => {
                     signal.removeEventListener('abort', abortHandler);
+                    this.offeredRules.delete(id);
                     resolve(result);
                 },
                 reject: (error: Error) => {
                     signal.removeEventListener('abort', abortHandler);
+                    this.offeredRules.delete(id);
                     reject(error);
                 }
-            }, undefined, { inputInTranscript: true });
+            }, undefined, { inputInTranscript: true, choices: buildPermissionOptions(toolName, rules) });
 
             logger.debug(`Permission request sent for tool call ${id}: ${toolName}`);
         });
@@ -519,17 +554,28 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
         }
     }
 
+    /** Granted rules in the form Claude's settings use, to hand to the next process. */
+    getGrantedRules(): string[] {
+        return [...this.grantedRules];
+    }
+
+    /** Drops what the user allowed for the conversation, when that conversation ends. */
+    forgetGrants(): void {
+        this.grantedRules.clear();
+        this.allowedTools.clear();
+        this.allowedBashLiterals.clear();
+        this.allowedBashPrefixes.clear();
+    }
+
     /**
-     * Resets all state for new sessions
+     * Resets the state of one Claude process. Grants stay: an abort or a model
+     * change restarts the process within the same conversation.
      */
     reset(): void {
         this.toolCalls = [];
         this.exitPlanModeToolCallIds.clear();
         this.steerDenied.clear();
         this.responses.clear();
-        this.allowedTools.clear();
-        this.allowedBashLiterals.clear();
-        this.allowedBashPrefixes.clear();
 
         this.cancelPendingRequests({
             completedReason: 'Session switched to local mode',
@@ -558,6 +604,9 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
 
     protected onResponseReceived(response: PermissionResponse): void {
         logger.debug(`Permission response: ${JSON.stringify(response)}`);
+        if (response.optionId === ALLOW_EDITS_ID) {
+            response.mode = 'acceptEdits';
+        }
         this.responses.set(response.id, { ...response, receivedAt: Date.now() });
     }
 
