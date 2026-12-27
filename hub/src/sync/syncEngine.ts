@@ -12,7 +12,7 @@ import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
 } from '@hapi/protocol/runnerCapabilities'
-import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
+import type { AbortChunkedUploadResponse, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MessageContextResponse, MessageDeliveryMode, MessagesResponse, PermissionDecisionResponse, QueuedStateResponse, RewindConversationErrorCode, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
 import { FORK_PREVIEW_TAIL_ROWS, type ForkBoundary, type ForkBoundaryErrorCode, type ForkPreviewRequest, type ForkPreviewResponse, type ForkPreviewRow } from '@hapi/protocol/forkBoundary'
 import type { UsageQueryAgent, UsageQueryAgentSettings, UsageQueryResult, UsageQuerySettingsResponse, UsageQueryTemplate } from '@hapi/protocol/usageQuery'
 import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
@@ -1687,6 +1687,11 @@ export class SyncEngine {
         return this.sessionCache.getSession(sessionId) ?? this.sessionCache.refreshSession(sessionId) ?? undefined
     }
 
+    /** A prompt due now that the agent has not taken yet. */
+    hasQueuedPrompt(sessionId: string): boolean {
+        return this.store.messages.getImmediateQueuedLocalMessages(sessionId).length > 0
+    }
+
     getSessionByNamespace(sessionId: string, namespace: string): Session | undefined {
         const session = this.sessionCache.getSessionByNamespace(sessionId, namespace)
             ?? this.sessionCache.refreshSession(sessionId)
@@ -2178,16 +2183,20 @@ export class SyncEngine {
         }
     }
 
+    private abortReservedClear(before: Session | undefined): void {
+        if (before?.metadata?.opencodeClearOperation?.state === 'reserved') {
+            const operation = before.metadata.opencodeClearOperation
+            if (this.transitionClearOperation(before.id, before.namespace, operation, 'abort-needed')) {
+                this.abortOpenCodeClearSession(before.id, before.namespace, operation.replacementSessionId, 'abort-needed')
+            }
+        }
+    }
+
     handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
         // A session's unanswered steers die with it; nothing can confirm them.
         forgetSessionSteerSentAt(payload.sid)
         const before = this.sessionCache.getSession(payload.sid)
-        if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
-            const operation = before.metadata.opencodeClearOperation
-            if (this.transitionClearOperation(payload.sid, before.namespace, operation, 'abort-needed')) {
-                this.abortOpenCodeClearSession(payload.sid, before.namespace, operation.replacementSessionId, 'abort-needed')
-            }
-        }
+        if (payload.reason !== 'cleared') this.abortReservedClear(before)
         const ownsPiAttempt = before?.metadata?.piResumeAttempt !== undefined
         const ownsPtyAttempt = before?.metadata?.ptyResumeAttempt !== undefined
         const isPiAttemptChild = this.sessionCache.getSessions().some(
@@ -2282,8 +2291,11 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
+        // The CLI may have lost session-end while disconnected from the Hub.
+        if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
+            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
+        }
         if (!session.active && !session.thinking) return false
-
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
         return true
     }
@@ -3329,6 +3341,23 @@ export class SyncEngine {
         messageId: string
     ): Promise<RetryIndeterminateMessageResult> {
         if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+        const session = this.sessionCache.getSession(sessionId)
+        if (session?.metadata?.flavor === 'opencode' && !session.active) {
+            const row = this.store.messages.lookupQueuedMessage(sessionId, messageId)
+            if (row.status === 'indeterminate' && row.localId) {
+                const resume = await this.resumeSession(sessionId, session.namespace)
+                // Retry needs a CLI cancellation ACK, so wait for room membership after spawn.
+                if (resume.type !== 'success' || !await waitUntilSessionActive({
+                    getActive: () => this.io.of('/cli').adapter.rooms.has(`session:${resume.sessionId}`),
+                    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+                    now: Date.now,
+                    timeoutMs: 30_000,
+                    pollMs: 250
+                })) return { status: 'retry-unavailable', localId: row.localId }
+                sessionId = resume.sessionId
+                if (this.openCodeRewindPending(sessionId)) throw new Error('OpenCode rewind requires reconciliation')
+            }
+        }
         return this.messageService.retryIndeterminateMessage(sessionId, messageId)
     }
 
@@ -3417,8 +3446,10 @@ export class SyncEngine {
         return { status: 'failed', error: failure, localId }
     }
 
-    sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number): void {
-        this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt)
+    sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number, holdUndelivered?: boolean): void {
+        // Restore prompts routed to the replacement before holding the source queue.
+        if (holdUndelivered) this.abortReservedClear(this.sessionCache.getSession(sessionId))
+        this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered)
     }
 
     async approvePermission(
@@ -3427,21 +3458,23 @@ export class SyncEngine {
         mode?: PermissionMode,
         allowTools?: string[],
         decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
-        answers?: Record<string, string[]> | Record<string, { answers: string[] }>
-    ): Promise<void> {
+        answers?: Record<string, string[]> | Record<string, { answers: string[] }>,
+        instanceId?: string
+    ): Promise<PermissionDecisionResponse['acknowledgement']> {
         // Do not clear agentState.requests here on PermissionRequestNotFoundError.
         // A concurrent first answer may still be finalizing asynchronously; hub-side
         // cancel would race it into "canceled" and drop the real decision
         // (tiann/hapi#2415 review). CLI orphan finalize owns sticky-badge cleanup.
-        await this.rpcGateway.approvePermission(sessionId, requestId, mode, allowTools, decision, answers)
+        return this.rpcGateway.approvePermission(sessionId, requestId, mode, allowTools, decision, answers, instanceId)
     }
 
     async denyPermission(
         sessionId: string,
         requestId: string,
-        decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort'
-    ): Promise<void> {
-        await this.rpcGateway.denyPermission(sessionId, requestId, decision)
+        decision?: 'approved' | 'approved_for_session' | 'denied' | 'abort',
+        instanceId?: string
+    ): Promise<PermissionDecisionResponse['acknowledgement']> {
+        return this.rpcGateway.denyPermission(sessionId, requestId, decision, instanceId)
     }
 
     async abortSession(sessionId: string): Promise<void> {
@@ -4421,6 +4454,7 @@ export class SyncEngine {
         const nativeIdField = getNativeSessionIdField(flavor)
         if (forkChild?.binding === 'rpc-native-id') {
             childMetadata[nativeIdField] = rpcResult.nativeSessionId
+            if (flavor === 'grok') childMetadata.grokCommand = source.metadata?.grokCommand
         } else if (forkChild?.binding === 'opencode-checkpoint') {
             childMetadata.opencodeHistoryCheckpoint = rpcResult.opencodeHistoryCheckpoint
             childMetadata.opencodeForkPending = true
@@ -6841,12 +6875,9 @@ export class SyncEngine {
             }
         }
 
-        const metadataPermissionMode = session.metadata?.preferredPermissionMode
-        const preferredPermissionMode = metadataPermissionMode === 'yolo' && opts?.permissionMode === 'default'
-            ? metadataPermissionMode
-            : opts?.permissionMode
-                ?? session.permissionMode
-                ?? metadataPermissionMode
+        const preferredPermissionMode = opts?.permissionMode
+            ?? session.permissionMode
+            ?? session.metadata?.preferredPermissionMode
         const resumedStartingMode =
             (session.agentState as { startingMode?: 'local' | 'remote' | 'pty' } | null)?.startingMode === 'pty'
                 ? 'pty'

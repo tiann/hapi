@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createMessageConnection, StreamMessageReader, StreamMessageWriter } from 'vscode-jsonrpc/node';
+import { createMessageConnection, StreamMessageReader, StreamMessageWriter, type Message } from 'vscode-jsonrpc/node';
 import { asString, isObject } from '@hapi/protocol';
 import type { CopilotModelsResponse, CopilotModelSummary } from '@hapi/protocol/apiTypes';
 import { createCopilotBackend } from '@/copilot/utils/copilotBackend';
@@ -85,6 +85,26 @@ function extractModelsFromAcpResponse(response: unknown): {
 }
 
 /**
+ * vscode-jsonrpc's sendRequest rethrows write failures inside an async Promise
+ * executor, which surfaces as an unhandled rejection callers cannot catch (and
+ * shuts the runner down). Never reject from write(); report through `failed`.
+ */
+class ProbeMessageWriter extends StreamMessageWriter {
+    private reportFailure!: (error: unknown) => void;
+    readonly failed = new Promise<never>((_, reject) => {
+        this.reportFailure = reject;
+    });
+
+    override async write(message: Message): Promise<void> {
+        try {
+            await super.write(message);
+        } catch (error) {
+            this.reportFailure(error);
+        }
+    }
+}
+
+/**
  * Copilot ACP session/new does not advertise a model catalog (only mode +
  * permissions). The SDK headless protocol exposes subscription-aware models
  * via `models.list` — Student plans typically return only `auto`.
@@ -101,10 +121,8 @@ async function listModelsViaSdkHeadless(): Promise<CopilotModelSummary[]> {
         throw new Error('Failed to open Copilot headless stdio pipes');
     }
 
-    const connection = createMessageConnection(
-        new StreamMessageReader(child.stdout),
-        new StreamMessageWriter(child.stdin)
-    );
+    const writer = new ProbeMessageWriter(child.stdin);
+    const connection = createMessageConnection(new StreamMessageReader(child.stdout), writer);
     connection.listen();
 
     const exitPromise = new Promise<never>((_, reject) => {
@@ -116,12 +134,14 @@ async function listModelsViaSdkHeadless(): Promise<CopilotModelSummary[]> {
         });
     });
 
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
         const result = await Promise.race([
             connection.sendRequest('models.list', {}),
             exitPromise,
+            writer.failed,
             new Promise<never>((_, reject) => {
-                setTimeout(() => reject(new Error('Timed out listing Copilot models')), PROBE_TIMEOUT_MS);
+                timeout = setTimeout(() => reject(new Error('Timed out listing Copilot models')), PROBE_TIMEOUT_MS);
             })
         ]);
         const models = isObject(result) && Array.isArray(result.models)
@@ -131,6 +151,7 @@ async function listModelsViaSdkHeadless(): Promise<CopilotModelSummary[]> {
                 : [];
         return normalizeAvailableModels(models);
     } finally {
+        clearTimeout(timeout);
         try {
             connection.dispose();
         } catch {
