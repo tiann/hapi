@@ -60,7 +60,7 @@ it('waits for a hub that rewrites its database, starts its own only if that one 
     expect(spawnHappyCLI).toHaveBeenCalledOnce()
 
     // This CLI exits: its hub stays until the rewrite is done.
-    const onExit = processOn.mock.calls.find(([event]) => event === 'exit')![1] as () => void
+    const onExit = processOn.mock.calls.find(([event]) => String(event) === 'exit')![1] as () => void
     process.off('exit', onExit)
     writeFileSync(marker, String(process.pid))
     onExit()
