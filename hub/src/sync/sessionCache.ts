@@ -363,7 +363,7 @@ export class SessionCache {
 
     /** Whether the session was mid-turn when it was last heard from, and has been silent since. */
     hasInterruptedTurn(sessionId: string): boolean {
-        return this.interruptedTurnSessionIds.has(sessionId)
+        return this.interruptedTurnSessionIds.has(sessionId) && this.store.turns.latestReachedAgent(sessionId)
     }
 
     getSessions(): Session[] {
@@ -1971,8 +1971,7 @@ export class SessionCache {
             session.derivedToolWork = false
             // The last keepalive is the last time the agent was known to be working.
             this.recordTurn(session, wasThinking, session.activeAt, 'agent', 'expired')
-            // A prompt the hub only queued never started a turn.
-            if (wasThinking && session.thinkingConfirmed !== false) this.interruptedTurnSessionIds.add(session.id)
+            if (wasThinking) this.interruptedTurnSessionIds.add(session.id)
             this.pendingThinkingUntilBySessionId.delete(session.id)
             this.activeMaintenanceTurnSessionIds.delete(session.id)
             expired.push(session.id)

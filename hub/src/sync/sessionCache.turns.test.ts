@@ -73,11 +73,6 @@ describe('SessionCache turn recording', () => {
             cache.expireInactive(now + 10 * 60_000)
             expect(cache.hasInterruptedTurn(session.id)).toBe(false)
 
-            cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
-            cache.markMessageQueued(session.id)
-            cache.expireInactive(now + 10 * 60_000)
-            expect(cache.hasInterruptedTurn(session.id)).toBe(false)
-
             cache.handleSessionAlive({ sid: session.id, time: now, thinking: true })
             cache.expireInactive(now + 10 * 60_000)
             expect(cache.hasInterruptedTurn(session.id)).toBe(true)
@@ -91,6 +86,35 @@ describe('SessionCache turn recording', () => {
             expect(restarted.hasInterruptedTurn(session.id)).toBe(true)
         } finally {
             store.close()
+        }
+    })
+
+    it('does not count a queued prompt as an interrupted turn until the agent got it', () => {
+        for (const hubRestarts of [false, true]) {
+            const { store, cache, session } = setup()
+            try {
+                const now = Date.now()
+                cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+                for (const localId of ['earlier', 'command', 'prompt']) {
+                    store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: 'hello' } }, localId)
+                }
+                store.messages.markMessagesInvoked(session.id, ['earlier'], now - 1)
+                cache.markMessageQueued(session.id, now)
+                let current = cache
+                if (hubRestarts) {
+                    current = new SessionCache(store, { emit: () => {} } as unknown as EventPublisher)
+                    current.closeTurnsLeftOpen()
+                } else {
+                    cache.expireInactive(now + 10 * 60_000)
+                }
+                store.messages.markMessagesInvoked(session.id, ['command'], now + 1, { agentDelivered: false })
+                expect(current.hasInterruptedTurn(session.id)).toBe(false)
+
+                store.messages.markMessagesInvoked(session.id, ['prompt'], now + 1)
+                expect(current.hasInterruptedTurn(session.id)).toBe(true)
+            } finally {
+                store.close()
+            }
         }
     })
 

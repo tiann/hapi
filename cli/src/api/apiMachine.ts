@@ -152,9 +152,6 @@ export const DEFAULT_FAILOVER_AFTER = 5
 /** How long to dwell on a fallback hub entry before retrying the primary entry. */
 export const PRIMARY_ENTRY_RETRY_DELAY_MS = 30 * 60 * 1000
 
-/** Longer than socket.io takes to notice a dead connection (25 s ping interval + 20 s timeout). */
-const EXIT_NOTICE_ACK_TIMEOUT_MS = 60_000
-
 /**
  * Builds the hub entry rotation ring: the primary entry (HAPI_API_URL) first,
  * then the comma-separated HAPI_API_FALLBACK_URLS entries. Trailing slashes are
@@ -199,6 +196,7 @@ export class ApiMachineClient {
     private connectFailureStreak = 0
     private failoverAfter = DEFAULT_FAILOVER_AFTER
     private primaryEntryRetryTimer: ReturnType<typeof setTimeout> | null = null
+    private readonly unconfirmedExits = new Map<ChildExitNotice, () => void>()
     private rpcHandlerManager: RpcHandlerManager
     private readonly usageQueryService: UsageQueryService
 
@@ -831,24 +829,26 @@ export class ApiMachineClient {
     }
 
     /**
-     * Reports a child that died while no runner was watching. Nothing else
-     * makes the hub continue its turn, so this repeats it until the hub has it.
+     * Reports a child that died while no runner was watching. Call it before
+     * connect(). Nothing else makes the hub continue the child's turn, so every
+     * connection sends it again until the hub confirms it. Older hubs never do.
      */
-    async reportExitWhileRunnerDown(notice: ChildExitNotice): Promise<void> {
-        await backoff(async () => {
-            const socket = this.socket
-            try {
-                await socket.timeout(EXIT_NOTICE_ACK_TIMEOUT_MS).emitWithAck('session-child-exited', {
-                    ...notice,
-                    machineId: this.machine.id,
-                    time: Date.now(),
-                    whileRunnerDown: true
-                })
-            } catch (error) {
-                // Older hubs don't confirm it, but have it if the connection lasted.
-                if (!socket.connected) throw error
-            }
-        })
+    reportExitWhileRunnerDown(notice: ChildExitNotice): Promise<void> {
+        return new Promise((resolve) => this.unconfirmedExits.set(notice, resolve))
+    }
+
+    private sendUnconfirmedExits(): void {
+        for (const [notice, resolve] of this.unconfirmedExits) {
+            this.socket.emit('session-child-exited', {
+                ...notice,
+                machineId: this.machine.id,
+                time: Date.now(),
+                whileRunnerDown: true
+            }, () => {
+                this.unconfirmedExits.delete(notice)
+                resolve()
+            })
+        }
     }
 
     connect(): void {
@@ -891,6 +891,7 @@ export class ApiMachineClient {
             this.connectFailureStreak = 0
             this.schedulePrimaryEntryRetry()
             this.rpcHandlerManager.onSocketConnect(this.socket)
+            this.sendUnconfirmedExits()
             this.updateRunnerState((state) => ({
                 ...(state ?? {}),
                 status: 'running',

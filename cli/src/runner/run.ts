@@ -390,32 +390,33 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       flavor?: string;
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
-    const persistedResumeProcesses = (() => {
+    const recordedProcesses = ((): PersistedResumeProcess[] => {
       try {
-        if (!existsSync(resumeProcessFile)) return new Map<number, PersistedResumeProcess>();
+        if (!existsSync(resumeProcessFile)) return [];
         const parsed = JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
         const records = Array.isArray(parsed) ? parsed : [];
-        return new Map<number, PersistedResumeProcess>(records.flatMap((record): Array<[number, PersistedResumeProcess]> => {
+        return records.flatMap((record): PersistedResumeProcess[] => {
           const requestedSessionId = typeof record?.requestedSessionId === 'string'
             ? record.requestedSessionId
             : typeof record?.sessionId === 'string'
               ? record.sessionId
               : null;
           if (!requestedSessionId || typeof record.pid !== 'number' || typeof record.processStartMarker !== 'string') return [];
-          return [[record.pid, {
+          return [{
             requestedSessionId,
             confirmedSessionId: typeof record.confirmedSessionId === 'string' ? record.confirmedSessionId : undefined,
             pid: record.pid,
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
-          }]];
-        }));
+          }];
+        });
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to load persisted resume processes:', error);
-        return new Map<number, PersistedResumeProcess>();
+        return [];
       }
     })();
+    const persistedResumeProcesses = new Map<number, PersistedResumeProcess>();
     // Sessions that died while no runner was watching, usually in a reboot.
     // They stay on disk until the hub has confirmed it: the first start after a
     // boot can fail because the network is not up yet.
@@ -429,14 +430,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         logger.debug('[RUNNER RUN] Failed to persist resume processes:', error);
       }
     };
-    for (const [pid, record] of [...persistedResumeProcesses]) {
+    for (const record of recordedProcesses) {
+      const { pid } = record;
       const alive = isProcessAlive(pid);
       const generation = probeRecoveredProcessGeneration(pid, record);
       if (generation === 'verified') {
+        persistedResumeProcesses.set(pid, record);
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
-        persistedResumeProcesses.delete(pid);
         exitedWhileDown.add(record);
         if (!alive) {
           rememberVerifiedExit(record.requestedSessionId);
@@ -445,6 +447,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       } else {
         // PID is live but generation probing failed: keep the durable record and
         // fail closed instead of manufacturing verified-exit evidence.
+        persistedResumeProcesses.set(pid, record);
         logger.debug(`[RUNNER RUN] Could not verify process generation for PID ${pid}; keeping persisted resume quarantine`);
       }
     }
@@ -1943,9 +1946,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // Connect to server
     // The availability RPC only reads this result, so have it before the first one.
     await identifyGrokAliases();
-    apiMachine.connect();
-    // Route unexpected child exits to the hub on the same machine socket.
-    reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
     for (const record of exitedWhileDown) {
       const notices = buildChildExitNotices(record, { intentional: false });
       void Promise.all(notices.map((notice) => apiMachine.reportExitWhileRunnerDown(notice))).then(() => {
@@ -1953,6 +1953,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         persistResumeProcesses();
       });
     }
+    apiMachine.connect();
+    // Route unexpected child exits to the hub on the same machine socket.
+    reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,

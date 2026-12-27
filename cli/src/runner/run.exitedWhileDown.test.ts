@@ -59,6 +59,7 @@ const PID_ALIVE = 5000
 const PID_GONE = 5001
 const alive = { requestedSessionId: 'alive', confirmedSessionId: 'alive', pid: PID_ALIVE, processStartMarker: 'generation' }
 const gone = { requestedSessionId: 'reserved', confirmedSessionId: 'gone', pid: PID_GONE, processStartMarker: 'generation' }
+const pidReused = { requestedSessionId: 'pid reused', confirmedSessionId: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation' }
 
 describe('sessions that died while no runner was watching', () => {
     const exited = new Error('process.exit')
@@ -73,7 +74,7 @@ describe('sessions that died while no runner was watching', () => {
         home = mkdtempSync(join(tmpdir(), 'hapi-exited-while-down-'))
         const stateFile = join(home, 'runner.json')
         recordsFile = `${stateFile}.resume-processes.json`
-        writeFileSync(recordsFile, JSON.stringify([alive, gone]))
+        writeFileSync(recordsFile, JSON.stringify([gone, pidReused, alive]))
         Object.defineProperty(configuration, 'runnerStateFile', { value: stateFile, configurable: true })
         vi.spyOn(process, 'on').mockReturnValue(process)
         vi.spyOn(process, 'exit').mockImplementation(() => { throw exited })
@@ -95,22 +96,22 @@ describe('sessions that died while no runner was watching', () => {
         mocks.getOrCreateMachine.mockRejectedValueOnce(new Error('getaddrinfo EAI_AGAIN'))
         await expect(startRunner()).rejects.toBe(exited)
         expect(mocks.reportExit).not.toHaveBeenCalled()
-        expect(persistedSessions().sort()).toEqual(['alive', 'gone'])
+        expect(persistedSessions()).toEqual(['gone', 'pid reused', 'alive'])
 
         const confirm: Array<() => void> = []
         mocks.reportExit.mockImplementation(() => new Promise<void>((resolve) => confirm.push(resolve)))
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
         const running = startRunner()
-        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(2))
-        const notice = { pid: PID_GONE, processStartMarker: 'generation' }
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(3))
         expect(mocks.reportExit.mock.calls).toEqual([
-            [{ sid: 'reserved', ...notice }],
-            [{ sid: 'gone', ...notice }],
+            [{ sid: 'reserved', pid: PID_GONE, processStartMarker: 'generation' }],
+            [{ sid: 'gone', pid: PID_GONE, processStartMarker: 'generation' }],
+            [{ sid: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation' }],
         ])
 
         confirm[0]!()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(persistedSessions().sort()).toEqual(['alive', 'gone'])
+        confirm[2]!()
+        await vi.waitFor(() => expect(persistedSessions()).toEqual(['gone', 'alive']))
         confirm[1]!()
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive']))
 

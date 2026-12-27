@@ -4,6 +4,7 @@ import {
     abandonSessionTurnRecovery,
     closeDanglingSessionTurns,
     closeSessionTurn,
+    latestSessionTurnReachedAgent,
     listSessionTurns,
     openSessionTurn,
     resumeInterruptedSessionTurn,
@@ -35,6 +36,10 @@ export class TurnStore {
 
     abandonRecovery(sessionId: string): void {
         abandonSessionTurnRecovery(this.db, sessionId)
+    }
+
+    latestReachedAgent(sessionId: string): boolean {
+        return latestSessionTurnReachedAgent(this.db, sessionId)
     }
 
     list(namespace: string, since: number, until: number): SessionTurn[] {
