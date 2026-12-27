@@ -85,6 +85,7 @@ describe('storage usage and clean-up', () => {
             // Sessions can only be created now, so move them into the past.
             const usedAt = Date.now() - daysAgo * DAY
             db.prepare('UPDATE sessions SET updated_at = ?, last_user_message_at = ? WHERE id = ?').run(usedAt, usedAt, id)
+            db.prepare('UPDATE messages SET created_at = ?, invoked_at = ? WHERE session_id = ?').run(usedAt, usedAt, id)
             engine.getSession(id)!.updatedAt = usedAt
             engine.getSession(id)!.lastUserMessageAt = usedAt
             engine.getSession(id)!.activeAt = usedAt
@@ -138,12 +139,18 @@ describe('storage usage and clean-up', () => {
             hub.addSession('pinned', 100),
             hub.addSession('active', 100),
             hub.addSession('job', 100),
-            hub.addSession('agent worked today', 100)
+            hub.addSession('ran today', 100),
+            hub.addSession('agent wrote today', 100),
+            hub.addSession('agent writes after the count', 100)
         ]
         hub.engine.getSession(kept[6])!.activeAt = Date.now()
         hub.engine.getSession(kept[3])!.globalPinned = true
         hub.engine.getSession(kept[4])!.active = true
         hub.store.sessionJobs.upsert(kept[5], 'import', { label: 'Import', status: 'running' })
+        const agentMessage = { role: 'agent', content: 'still working' }
+        hub.store.messages.addMessage(kept[7], agentMessage)
+        await hub.poll((usage) => usage.scan === 'done')
+        hub.store.messages.addMessage(kept[8], agentMessage)
         const deleteSession = hub.engine.deleteSession.bind(hub.engine)
         hub.engine.deleteSession = async (id) => {
             if (id === stuck) throw new Error('Fork is pending')
@@ -151,10 +158,10 @@ describe('storage usage and clean-up', () => {
         }
 
         expect((await hub.cleanUp({ olderThanDays: 1, sessions: 2 })).status).toBe(400)
-        expect((await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 1 })).status).toBe(409)
-        const response = await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 2 })
+        expect((await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 2 })).status).toBe(409)
+        const response = await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 3 })
         expect(response.status).toBe(202)
-        expect(await response.json() as StorageCleanupStatus).toMatchObject({ running: true, total: 2 })
+        expect(await response.json() as StorageCleanupStatus).toMatchObject({ running: true, total: 3 })
         expect((await hub.cleanUp({ olderThanDays: 90, sessions: 9 })).status).toBe(409)
 
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')

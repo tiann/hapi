@@ -15,19 +15,19 @@ const SCAN_PAGE_SIZE = 2_000
 const SCAN_MAX_AGE_MS = 60_000
 const LARGEST_SESSIONS = 20
 
-function lastUsedAt(session: Session): number {
-    // Agent output does not move updatedAt; activeAt is when the session was last running.
-    return Math.max(session.updatedAt, session.activeAt, session.lastUserMessageAt ?? 0)
+/**
+ * Agent output does not move updatedAt, and activeAt is out of date for a
+ * session that was running when the hub stopped, so the newest message counts too.
+ */
+function lastUsedAt(session: Session, newestMessageAt: number): number {
+    return Math.max(session.updatedAt, session.activeAt, newestMessageAt)
 }
 
-function unusedForDays(session: Session, days: number, now: number): boolean {
-    return now - lastUsedAt(session) > days * DAY_MS
-}
-
-function ageOf(session: Session, now: number): StorageAge {
-    if (unusedForDays(session, 90, now)) return 'over90'
-    if (unusedForDays(session, 30, now)) return '30to90'
-    if (unusedForDays(session, 7, now)) return '7to30'
+function ageOf(usedAt: number, now: number): StorageAge {
+    const days = (now - usedAt) / DAY_MS
+    if (days > 90) return 'over90'
+    if (days > 30) return '30to90'
+    if (days > 7) return '7to30'
     return 'under7'
 }
 
@@ -49,7 +49,7 @@ function isArchivedAndIdle(session: Session): boolean {
  * block the event loop.
  */
 export class StorageUsageService {
-    private bytesBySession: Map<string, number> | null = null
+    private measured: Map<string, { bytes: number; newestMessageAt: number }> | null = null
     private scan: StorageUsageResponse['scan'] = 'done'
     private scanFinishedAt = 0
     private cleanup: StorageCleanupStatus | null = null
@@ -70,11 +70,14 @@ export class StorageUsageService {
         request: StorageCleanupRequest
     ): StorageCleanupStatus | { error: string } {
         if (this.cleanup?.running) return { error: 'A clean-up is already running' }
-        const canDelete = (session: Session): boolean => isArchivedAndIdle(session)
-            && unusedForDays(session, request.olderThanDays, Date.now())
+        const canDelete = (session: Session, newestMessageAt: number): boolean => isArchivedAndIdle(session)
+            && Date.now() - lastUsedAt(session, newestMessageAt) > request.olderThanDays * DAY_MS
             && (!request.agent || agentOf(session) === request.agent)
             && !engine.getPrimaryAttachedJob(session.id)
-        const ids = engine.getSessionsByNamespace(namespace).filter(canDelete).map((session) => session.id)
+        // The page counted with the measured times; deleteSessions() reads the current ones.
+        const ids = engine.getSessionsByNamespace(namespace)
+            .filter((session) => canDelete(session, this.measured?.get(session.id)?.newestMessageAt ?? 0))
+            .map((session) => session.id)
         if (ids.length > request.sessions) {
             return { error: 'More sessions match now. Check the new number and confirm again.' }
         }
@@ -87,7 +90,7 @@ export class StorageUsageService {
     private async deleteSessions(
         engine: SyncEngine,
         ids: string[],
-        canDelete: (session: Session) => boolean,
+        canDelete: (session: Session, newestMessageAt: number) => boolean,
         status: StorageCleanupStatus
     ): Promise<void> {
         for (const id of ids) {
@@ -96,7 +99,7 @@ export class StorageUsageService {
             try {
                 session = engine.getSession(id)
                 // It may have been used, pinned or deleted since the clean-up started.
-                if (!session || !canDelete(session)) {
+                if (!session || !canDelete(session, this.newestMessageAt(id))) {
                     status.total -= 1
                     continue
                 }
@@ -115,7 +118,7 @@ export class StorageUsageService {
 
     private async measure(engine: SyncEngine, namespace: string): Promise<void> {
         try {
-            const sizes = new Map<string, number>()
+            const measured = new Map<string, { bytes: number; newestMessageAt: number }>()
             for (const { id } of engine.getSessionsByNamespace(namespace)) {
                 let bytes = 0
                 let afterSeq = -1
@@ -126,9 +129,9 @@ export class StorageUsageService {
                     bytes += page.bytes
                     afterSeq = page.lastSeq
                 }
-                sizes.set(id, bytes)
+                measured.set(id, { bytes, newestMessageAt: this.newestMessageAt(id) })
             }
-            this.bytesBySession = sizes
+            this.measured = measured
             this.scan = 'done'
         } catch (error) {
             console.error('[Storage] Failed to measure message sizes:', error)
@@ -137,16 +140,23 @@ export class StorageUsageService {
         this.scanFinishedAt = Date.now()
     }
 
+    private newestMessageAt(sessionId: string): number {
+        return this.store.messages.getNewestMessagePosition(sessionId)?.at ?? 0
+    }
+
     private summarize(engine: SyncEngine, namespace: string): StorageUsageResponse['usage'] {
-        const sizes = this.bytesBySession
-        if (!sizes) return null
+        const measured = this.measured
+        if (!measured) return null
         const now = Date.now()
         const sessions = engine.getSessionsByNamespace(namespace)
-            .map((session) => ({ session, bytes: sizes.get(session.id) ?? 0 }))
+            .map((session) => {
+                const { bytes, newestMessageAt } = measured.get(session.id) ?? { bytes: 0, newestMessageAt: 0 }
+                return { session, bytes, usedAt: lastUsedAt(session, newestMessageAt) }
+            })
         const jobs = engine.getPrimaryAttachedJobsBySessionIds(sessions.map(({ session }) => session.id))
         const groups = new Map<string, StorageUsageGroup>()
-        for (const { session, bytes } of sessions) {
-            const age = ageOf(session, now)
+        for (const { session, bytes, usedAt } of sessions) {
+            const age = ageOf(usedAt, now)
             const agent = agentOf(session)
             const key = `${age}:${agent}`
             const group = groups.get(key)
@@ -165,12 +175,12 @@ export class StorageUsageService {
                 .filter(({ bytes }) => bytes > 0)
                 .sort((a, b) => b.bytes - a.bytes)
                 .slice(0, LARGEST_SESSIONS)
-                .map(({ session, bytes }) => ({
+                .map(({ session, bytes, usedAt }) => ({
                     id: session.id,
                     title: getSessionTitle(session),
                     agent: agentOf(session),
                     active: session.active,
-                    lastUsedAt: lastUsedAt(session),
+                    lastUsedAt: usedAt,
                     bytes
                 }))
         }
