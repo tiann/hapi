@@ -70,6 +70,9 @@ vi.mock('@assistant-ui/react', async (importOriginal) => {
 
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import { Reasoning } from '@/components/assistant-ui/reasoning'
+import { ToolGroupCard } from '@/components/ToolCard/ToolGroupCard'
+import type { ToolCallBlock } from '@/chat/types'
+import type { ToolGroupBlock } from '@/chat/toolGroups'
 import type { ApiClient } from '@/api/client'
 import type { Session } from '@/types/api'
 
@@ -110,14 +113,80 @@ function ReasoningGroup({ ids, collapsed, scrollOffset }: {
 }
 
 /**
+ * An expanded tool group rendered through the real ToolGroupCard, so its rows
+ * carry the same tool-call anchors the real thread shows. The spec names the
+ * tools in order; growing it appends rows and renames nothing else.
+ */
+function ExpandedToolGroup({ spec }: { spec: string }) {
+    const tools = spec.split('+').map((id) => ({
+        kind: 'tool-call',
+        id,
+        localId: null,
+        createdAt: 1,
+        invokedAt: null,
+        tool: {
+            id,
+            name: 'Read',
+            state: 'completed',
+            input: { file_path: `/f-${id}` },
+            createdAt: 1,
+            startedAt: 1,
+            completedAt: 2,
+            execStartedAt: null,
+            execCompletedAt: null,
+            description: null,
+            result: { content: 'done' },
+            permission: undefined
+        },
+        children: []
+    })) as ToolCallBlock[]
+    const block: ToolGroupBlock = {
+        kind: 'tool-group',
+        id: `tool-group:${tools[0]!.id}`,
+        createdAt: 1,
+        invokedAt: null,
+        firstToolId: tools[0]!.id,
+        lastToolId: tools.at(-1)!.id,
+        tools,
+        defaultOpen: true,
+        historyState: 'complete',
+        needsOlderHistory: false,
+        summary: {
+            totalTools: tools.length,
+            countsByKind: {
+                mutation: 0,
+                read: tools.length,
+                command: 0,
+                search: 0,
+                web: 0,
+                other: 0
+            },
+            fileTargets: [],
+            commandTargets: [],
+            searchTargets: [],
+            urlTargets: [],
+            otherTargets: [],
+            errorCount: 0,
+            runningCount: 0,
+            pendingCount: 0
+        }
+    }
+    return <ToolGroupCard block={block} metadata={null} />
+}
+
+/**
  * Render one part of a joined reply. Text and tool parts carry the singular
  * source marker their real components emit; a `reasoning:` part renders
  * through the real Reasoning component, exactly as the runtime hands it the
- * part's source message id.
+ * part's source message id. A `tool-group:` part renders the real expanded
+ * ToolGroupCard with one row per named tool.
  */
 function MessagePart({ part }: { part: string }) {
     if (part.startsWith('reasoning:')) {
         return reasoningPart(part.slice('reasoning:'.length))
+    }
+    if (part.startsWith('tool-group:')) {
+        return <ExpandedToolGroup spec={part.slice('tool-group:'.length)} />
     }
     return <div data-hapi-source-message-id={part} data-test-message>{part}</div>
 }
@@ -125,6 +194,12 @@ function MessagePart({ part }: { part: string }) {
 const ROW_HEIGHT = 100
 const PANEL_HEIGHT = 200
 const VIEWPORT_HEIGHT = 500
+// Flow rows of the thread: message parts and, inside an expanded group, the
+// real tool rows. querySelectorAll dedupes the list.
+const FLOW_ROW_SELECTOR = [
+    '[data-test-message]',
+    '.happy-thread-messages [data-hapi-source-message-id^="tool-call:"]'
+].join(', ')
 const originals = {
     scrollTo: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo'),
     scrollIntoView: Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView'),
@@ -145,7 +220,7 @@ function installLayout() {
     // A collapsed reasoning group takes no height in the flow, yet its parts
     // still report their full unclipped rectangles stacked from the group top.
     const layoutOf = (viewport: HTMLElement) => {
-        const messages = [...viewport.querySelectorAll('[data-test-message]')]
+        const messages = [...viewport.querySelectorAll(FLOW_ROW_SELECTOR)]
         const rects = new Map<Element, DOMRect>()
         const panels = new Map<Element, number>()
         const hiddenCounts = new Map<Element, number>()
@@ -243,7 +318,7 @@ function installViewportGeometry(viewport: HTMLElement) {
             get: () => {
                 let flowIndex = 0
                 const countedPanels = new Set<Element>()
-                for (const message of viewport.querySelectorAll('[data-test-message]')) {
+                for (const message of viewport.querySelectorAll(FLOW_ROW_SELECTOR)) {
                     const panel = message.closest('.aui-reasoning-group[data-test-panel-scroll]')
                     if (panel) {
                         if (!countedPanels.has(panel)) {
@@ -481,6 +556,50 @@ describe('reading down a window whose newest rows were trimmed', () => {
         expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
     })
 
+    it('loads five hidden pages and the visible one without another gesture', async () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.scrollTo(1_500)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+
+        // Each landed page holds only collapsed reasoning, so it adds no
+        // height: the reader stays at the end and no scroll event follows.
+        const hiddenPage = (page: number) =>
+            `collapsed-reasoning:${rows(page * 10 + 1, page * 10 + 10).join(' collapsed-reasoning:')}`
+        for (let page = 1; page <= 5; page += 1) {
+            await act(async () => { await Promise.resolve() })
+            thread.update({}, [...rows(1, 20), hiddenPage(page)])
+            await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+        }
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(6)
+
+        // The visible page lands for the sixth request and ends the chain:
+        // nothing sits at the trigger any more.
+        await act(async () => { await Promise.resolve() })
+        thread.update({ hasMoreNewerMessages: false }, [...rows(1, 20), 'm-visible'])
+        await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(6)
+    })
+
+    it('stops forward paging after the consecutive-refusal budget is spent', async () => {
+        const thread = renderThread()
+        thread.scrollTo(700)
+        thread.update({ hasMoreNewerMessages: true })
+        thread.onLoadNewer.mockResolvedValue(false)
+        thread.scrollTo(1_500)
+        await act(async () => { await Promise.resolve() })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(2)
+        await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(3)
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(3)
+    })
+
     it('keeps the reading row when the page trims the start of the reply being read', async () => {
         runtime.rows = [rows(1, 18).join(' '), ...rows(19, 20)]
         const thread = renderThread()
@@ -492,6 +611,29 @@ describe('reading down a window whose newest rows were trimmed', () => {
 
         thread.update({}, [rows(6, 18).join(' '), ...rows(19, 30)])
         expect(thread.topRow()).toBe('m16')
+    })
+
+    it('keeps the tool row under the reader at its offset when a forward page grows an expanded group', async () => {
+        const group = (reply: string, ids: string[]) => `${reply} tool-group:${ids.join('+')}`
+        runtime.rows = [group('m-reply', ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8'])]
+        const thread = renderThread()
+        thread.update({ hasMoreNewerMessages: true })
+
+        // The reader parks with the fourth tool row of the expanded group at
+        // the viewport top, which is the end of the loaded rows.
+        thread.scrollTo(400)
+        expect(thread.onLoadNewer).toHaveBeenCalledTimes(1)
+        const rowUnderReader = () => thread.viewport
+            .querySelector<HTMLElement>('[data-hapi-source-message-id="tool-call:t4"]')!
+        expect(rowUnderReader().getBoundingClientRect().top).toBe(0)
+
+        // The page lands: the reply's first loaded part changed (the row is
+        // renamed) and the group grew, so the row the reader was anchored to
+        // is gone.
+        await act(async () => { await Promise.resolve() })
+        thread.update({}, [group('m-renamed', ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'])])
+
+        expect(rowUnderReader().getBoundingClientRect().top).toBe(0)
     })
 })
 

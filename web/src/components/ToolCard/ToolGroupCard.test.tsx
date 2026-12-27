@@ -130,9 +130,19 @@ describe('ToolGroupCard', () => {
             .querySelector('[data-hapi-source-message-id]')?.getAttribute('data-hapi-source-message-id')
         const group = makeGroup()
 
-        expect(markerOf(group)).toBe('tool-call:bash-1')
+        expect(markerOf(group)).toBe('tool-group:read-1')
         cleanup()
-        expect(markerOf(makeGroup({ tools: [makeToolBlock('read-0', 'Read'), ...group.tools] }))).toBe('tool-call:bash-1')
+        expect(markerOf(makeGroup({ tools: [makeToolBlock('read-0', 'Read'), ...group.tools] }))).toBe('tool-group:read-1')
+    })
+
+    it('gives each row of an expanded group its own tool-call anchor', () => {
+        const group = makeGroup({ defaultOpen: true })
+
+        const view = renderCard(group)
+
+        const markers = [...view.container.querySelectorAll('[data-hapi-source-message-id]')]
+            .map((element) => element.getAttribute('data-hapi-source-message-id'))
+        expect(markers).toEqual(['tool-group:read-1', 'tool-call:read-1', 'tool-call:bash-1'])
     })
 
     it('derives completed group wall-clock timing from the earliest start and latest finish', () => {

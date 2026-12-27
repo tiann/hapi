@@ -433,7 +433,11 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
         // part still bounds how much a page may trim, but a reasoning part is
         // clipped by its panel so parts scrolled out of sight inside a panel
         // below the viewport cannot replace the text being read.
-        if (clippedTop <= viewportRect.top && sourceId !== null && !sourceId.startsWith('tool-call:')) {
+        if (clippedTop <= viewportRect.top
+            && sourceId !== null
+            && !sourceId.startsWith('tool-call:')
+            && !sourceId.startsWith('tool-group:')
+        ) {
             messageId = sourceId
         }
         if (visible && rect.bottom > viewportRect.top) {
@@ -1210,7 +1214,7 @@ export function HappyThread(props: {
     }, [props.onLoadNewer])
 
     useEffect(() => {
-        const requestForwardPage = (attempt: number) => {
+        const requestForwardPage = (refusals: number) => {
             if (!hasMoreNewerRef.current || loadingNewerRef.current) return
             const load = onLoadNewerRef.current
             if (!load) return
@@ -1220,6 +1224,7 @@ export function HappyThread(props: {
             // Resolved when the page is applied, so a reader who scrolled
             // during the request keeps the row they are on rather than the
             // one they started from.
+            let nextRefusals = refusals + 1
             void load(() => {
                 const current = viewportRef.current
                 if (pendingForwardAnchorRef.current && current) {
@@ -1231,16 +1236,19 @@ export function HappyThread(props: {
                     // Nothing will consume the anchor of a refused page, and a
                     // later older page must not mistake it for its own.
                     if (!applied) pendingForwardAnchorRef.current = null
+                    // A page that advanced the cursor restarts the budget, so
+                    // only consecutive refusals can exhaust it.
+                    nextRefusals = applied ? 0 : refusals + 1
                 })
                 .finally(() => {
                     loadingNewerRef.current = false
                     // A refused page (a sync was running, a live merge moved
                     // the cursor) changes nothing on screen, so a reader who is
                     // already at the end gets no scroll event to ask again.
-                    if (attempt >= MAX_FORWARD_PAGE_RETRIES) return
+                    if (nextRefusals >= MAX_FORWARD_PAGE_RETRIES) return
                     window.setTimeout(() => {
                         const current = viewportRef.current
-                        if (current && isAtForwardPageTrigger(current)) requestForwardPage(attempt + 1)
+                        if (current && isAtForwardPageTrigger(current)) requestForwardPage(nextRefusals)
                     }, FORWARD_PAGE_RETRY_DELAY_MS)
                 })
         }

@@ -169,6 +169,7 @@ function CodexExplorationRows(props: {
                 <button
                     key={`${tool.id}:${index}`}
                     type="button"
+                    data-hapi-source-message-id={`tool-call:${tool.id}`}
                     className="flex min-w-0 items-start gap-2 rounded-lg px-2 py-1 text-left hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                     onClick={() => props.onSelect(tool.id)}
                 >
@@ -299,8 +300,10 @@ export function ToolGroupCard(props: {
     const fileCount = props.block.summary.fileTargets.length
 
     return (
-        // Older pages join a group at its start, so its last tool names it.
-        <Card data-hapi-source-message-id={`tool-call:${props.block.lastToolId}`} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-group-bg)] shadow-none">
+        // The block id survives growth at either end, where both the first and
+        // the last tool can change; the rows below carry their own tool-call
+        // anchors, so the card must not collide with the last row's.
+        <Card data-hapi-source-message-id={props.block.id} className="overflow-hidden rounded-[20px] bg-[var(--app-tool-group-bg)] shadow-none">
             <CardHeader
                 className={cn('space-y-0 px-3 pt-2', subtitle ? 'pb-2' : 'pb-3')}
                 data-testid="tool-group-card-header"
@@ -388,6 +391,7 @@ export function ToolGroupCard(props: {
                                 <button
                                     key={tool.id}
                                     type="button"
+                                    data-hapi-source-message-id={`tool-call:${tool.id}`}
                                     className="flex items-center gap-3 rounded-[16px] border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 text-left transition-colors hover:bg-[var(--app-subtle-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                                     onClick={() => setSelectedToolId(tool.id)}
                                 >
