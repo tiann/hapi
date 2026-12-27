@@ -57,6 +57,7 @@ import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type Resolv
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
+    PermissionDecisionRejectedError,
     RpcGateway,
     RpcTargetMissingError,
     RunnerStopRpcError,
@@ -3489,6 +3490,12 @@ export class SyncEngine {
         instanceId?: string,
         optionId?: string
     ): Promise<PermissionDecisionResponse['acknowledgement']> {
+        // Telegram, voice and phone notifications send no option. They can approve,
+        // but they cannot choose between answers such as the plans Kimi offers.
+        const options = this.getSession(sessionId)?.agentState?.requests?.[requestId]?.options ?? []
+        if (!optionId && options.filter((option) => option.kind === 'allow' && option.scope === 'once').length > 1) {
+            throw new PermissionDecisionRejectedError('answer', 'This request has several answers. Open the session to choose one.')
+        }
         // Do not clear agentState.requests here on PermissionRequestNotFoundError.
         // A concurrent first answer may still be finalizing asynchronously; hub-side
         // cancel would race it into "canceled" and drop the real decision
