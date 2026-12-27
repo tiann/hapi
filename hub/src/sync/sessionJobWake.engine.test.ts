@@ -473,6 +473,50 @@ describe('SyncEngine wake requeue on machine-updated (#1489)', () => {
         } finally { engine.stop(); store.close() }
     })
 
+    it('resumes a quarantined Pi session for a wake once its last running job ends', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const machine = engine.getOrCreateMachine('runner', { host: 'test', platform: 'linux', happyCliVersion: '1' }, {
+                status: 'running', capabilities: { piExistingSessionResume: true }
+            }, 'ns')
+            engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+            const { id } = engine.getOrCreateSession('pi', {
+                path: '/work', host: 'test', machineId: machine.id, flavor: 'pi', piSessionId: 'native', lifecycleState: 'running'
+            }, null, 'ns')
+            engine.handleSessionEnd({ sid: id, time: Date.now() })
+            const calls: string[] = []
+            let failSpawn = true
+            const internals = engine as unknown as {
+                rpcGateway: { stopRunnerSession(): Promise<string>; spawnSession(): Promise<unknown> }
+                waitForSessionReady(): Promise<string>
+            }
+            internals.rpcGateway.stopRunnerSession = async () => { calls.push('stop'); return 'already_gone' }
+            internals.rpcGateway.spawnSession = async () => {
+                calls.push('spawn')
+                if (failSpawn) return { type: 'error', message: 'webhook timeout' }
+                engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+                return { type: 'success', sessionId: id }
+            }
+            internals.waitForSessionReady = async () => 'ready'
+            const sent: string[] = []
+            engine.sendMessage = async (_id, body) => { sent.push(body.localId!) }
+
+            engine.upsertSessionJob(id, 'other', { label: 'other', status: 'running' })
+            engine.upsertSessionJob(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(calls).toEqual(['spawn'])
+            expect(engine.getSession(id)?.metadata?.piResumeAttempt?.state).toBe('quarantined')
+
+            failSpawn = false
+            engine.patchSessionJob(id, 'other', { status: 'completed' })
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(calls).toEqual(['spawn', 'stop', 'spawn'])
+            expect(engine.getSession(id)?.metadata?.piResumeAttempt).toBeUndefined()
+            expect(sent).toEqual(['hapi-job-wake:done:one'])
+        } finally { engine.stop(); store.close() }
+    })
+
     it('delivers a wake that ran out of retries once the last running job ends or is removed', async () => {
         for (const finish of ['complete', 'remove'] as const) {
             const store = new Store(':memory:')

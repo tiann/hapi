@@ -6813,6 +6813,17 @@ export class SyncEngine {
             this.ptyResumeQuarantinedIds.delete(access.sessionId)
             initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
         }
+        // Left by an earlier resume whose child could not be cleaned up yet,
+        // for example because a job was still running. If it still cannot be,
+        // the check before the spawn refuses this resume.
+        if (
+            !initialSession.active
+            && initialSession.metadata?.piResumeAttempt
+            && !this.piResumeInFlightIds.has(access.sessionId)
+            && await this.reconcilePersistedPiResumeAttempt(initialSession)
+        ) {
+            initialSession = this.sessionCache.getSessionByNamespace(access.sessionId, namespace) ?? initialSession
+        }
         if (initialSession.active) {
             return { type: 'success', sessionId: access.sessionId }
         }
