@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
@@ -160,6 +160,10 @@ class FakeAgyBackend {
     private openSteers = 0;
     isPromptRequestInFlight(): boolean {
         return this.promptInFlight;
+    }
+    lastSessionUpdateAt = 0;
+    getLastSessionUpdateAt(): number {
+        return this.lastSessionUpdateAt;
     }
     get processingMessage(): boolean {
         return this.promptInFlight || this.draining || this.openSteers > 0;
@@ -341,12 +345,13 @@ function makeSession(sessionId: string | null = null) {
 function launch(
     session: AgySession,
     backends: FakeAgyBackend[],
-    opts: { cancelHardStopMs?: number; killSettleMs?: number; brainDir?: string } = {}
+    opts: { cancelHardStopMs?: number; stalledTurnMs?: number; killSettleMs?: number; brainDir?: string } = {}
 ) {
     const created: FakeAgyBackend[] = [];
     const launcher = new AgyAcpRemoteLauncher(session, {
         steerCancelGraceMs: 50,
         cancelHardStopMs: opts.cancelHardStopMs ?? 2_000,
+        stalledTurnMs: opts.stalledTurnMs,
         killSettleMs: opts.killSettleMs,
         brainDir: opts.brainDir,
         createBackend: () => {
@@ -1658,6 +1663,129 @@ describe('AgyAcpRemoteLauncher Stop', () => {
         await run;
         expect(created).toHaveLength(2);
         expect(second.resumeCalls).toEqual(['agy-conv-new']);
+    });
+
+    it('ends a turn agy finished but never answered, then resumes agy for the next prompt', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-stalled-'));
+        try {
+            const { session, queue, client } = makeSession();
+            const first = new FakeAgyBackend();
+            first.promptScripts.push(async (onUpdate) => {
+                const args = { CommandLine: 'sleep 1' };
+                onUpdate({
+                    type: 'tool_call', id: 'bg', name: 'sleep 1', input: args, status: 'in_progress',
+                    kind: 'execute', nativeName: 'run_command', nativeArgs: args
+                });
+                onUpdate({ type: 'text', text: 'final answer' });
+                const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+                mkdirSync(logsDir, { recursive: true });
+                writeFileSync(join(logsDir, 'transcript.jsonl'), [
+                    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
+                    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args }] },
+                    { step_index: 2, source: 'MODEL', type: 'RUN_COMMAND', status: 'RUNNING', content: 'Tool is running as a background task with task id: agy-conv-new/task-2' },
+                    // The command ends in the same turn, and agy reports that only here.
+                    {
+                        step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE',
+                        content: '<SYSTEM_MESSAGE>\n[Message] sender=system content=Task id "agy-conv-new/task-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>'
+                    },
+                    { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
+                ].map((step) => `${JSON.stringify(step)}\n`).join(''));
+                // agy never answers session/prompt; only stopping it ends the request.
+                await new Promise<void>((_resolve, reject) => {
+                    first.onDisconnect = () => reject(new Error('ACP transport closed'));
+                });
+            });
+            const second = new FakeAgyBackend();
+            queue.push('question', REVIEW, 'a');
+            // A recent ACP notification, even one that renders nothing, holds the restart off.
+            first.lastSessionUpdateAt = Date.now() + 60_000;
+            const { run, created } = launch(session, [first, second], { brainDir, stalledTurnMs: 50 });
+            await vi.waitFor(() => expect(first.prompts).toHaveLength(1));
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(first.disconnected).toBe(false);
+            first.lastSessionUpdateAt = 0;
+
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(first.disconnected).toBe(true);
+            expect(sessionEvents(client)).toContainEqual({
+                type: 'message',
+                message: 'Antigravity finished but did not end the turn; restarting it.'
+            });
+            expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+            expect(sessionEvents(client)).not.toContainEqual({ type: 'abort-restore', text: 'question' });
+            expect(client.sendAgentMessage.mock.calls.map(([message]) => message)).toContainEqual(
+                expect.objectContaining({ type: 'tool-call-result', callId: 'bg', output: expect.objectContaining({ exit_code: 0 }) })
+            );
+
+            queue.push('next', REVIEW, 'b');
+            await vi.waitFor(() => expect(second.prompts).toHaveLength(1));
+            queue.close();
+            await run;
+            expect(created).toHaveLength(2);
+            expect(second.resumeCalls).toEqual(['agy-conv-new']);
+        } finally {
+            rmSync(brainDir, { recursive: true, force: true });
+        }
+    });
+
+    it('ends a stalled turn once the transcript shows that an earlier background command finished', async () => {
+        const brainDir = mkdtempSync(join(tmpdir(), 'hapi-agy-stalled-'));
+        try {
+            const { session, queue, client } = makeSession();
+            const logsDir = join(brainDir, 'agy-conv-new', '.system_generated', 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            const record = (...steps: object[]) => appendFileSync(
+                join(logsDir, 'transcript.jsonl'), steps.map((step) => `${JSON.stringify(step)}\n`).join('')
+            );
+            const args = { CommandLine: 'sleep 30', WaitMsBeforeAsync: 5000 };
+            const first = new FakeAgyBackend();
+            let reply = (_text: string) => {};
+            first.promptScripts.push(async (onUpdate) => {
+                onUpdate({
+                    type: 'tool_call', id: 'bg', name: 'sleep 30', input: args, status: 'in_progress',
+                    kind: 'execute', nativeName: 'run_command', nativeArgs: args
+                });
+                record(
+                    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
+                    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args }] },
+                    { step_index: 2, source: 'MODEL', type: 'RUN_COMMAND', status: 'RUNNING', content: 'Tool is running as a background task with task id: agy-conv-new/task-2' }
+                );
+                onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            });
+            first.promptScripts.push(async (onUpdate) => {
+                reply = (text) => onUpdate({ type: 'text', text });
+                reply('final answer');
+                record(
+                    { step_index: 3, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE' },
+                    { step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'final answer' }
+                );
+                await new Promise<void>((_resolve, reject) => {
+                    first.onDisconnect = () => reject(new Error('ACP transport closed'));
+                });
+            });
+            queue.push('start it', REVIEW, 'a');
+            const { run } = launch(session, [first, new FakeAgyBackend()], { brainDir, stalledTurnMs: 50 });
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            queue.push('next', REVIEW, 'b');
+            await vi.waitFor(() => expect(first.prompts).toHaveLength(2));
+            // The command still runs, so agy may still be needed.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(first.disconnected).toBe(false);
+
+            record({
+                step_index: 5, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE',
+                content: '<SYSTEM_MESSAGE>\n[Message] sender=system content=Task id "agy-conv-new/task-2" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>'
+            }, { step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'command done' });
+            reply('command done');
+            await vi.waitFor(() => expect(first.disconnected).toBe(true));
+            await vi.waitFor(() => expect(client.sendAgentMessage.mock.calls.map(([message]) => message)).toContainEqual(
+                expect.objectContaining({ type: 'tool-call-result', callId: 'bg', output: expect.objectContaining({ exit_code: 0 }) })
+            ));
+            queue.close();
+            await run;
+        } finally {
+            rmSync(brainDir, { recursive: true, force: true });
+        }
     });
 });
 
