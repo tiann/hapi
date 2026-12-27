@@ -10,7 +10,7 @@
 
 import chalk from 'chalk'
 import { createConnection } from 'node:net'
-import { isDatabaseRewriting } from '@hapi/protocol/databaseRewrite'
+import { getRewritingHubPid } from '@hapi/protocol/databaseRewrite'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
@@ -71,7 +71,7 @@ async function checkServerHealth(url: string): Promise<boolean> {
  * rewrites its database: giving up ends the CLI, and with it the hub it
  * started, so a large database would never get finished.
  */
-export async function waitForServerReady(
+async function waitForServerReady(
     url: string,
     maxWaitMs: number = SERVER_STARTUP_TIMEOUT_MS,
     pollIntervalMs: number = POLL_INTERVAL_MS
@@ -84,7 +84,7 @@ export async function waitForServerReady(
             logger.debug(`[AUTO-START] Server ready after ${Date.now() - startTime}ms`)
             return true
         }
-        if (isDatabaseRewriting(configuration.happyHomeDir)) {
+        if (getRewritingHubPid(configuration.happyHomeDir) !== null) {
             deadline = Date.now() + maxWaitMs
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs))
@@ -159,14 +159,23 @@ export async function maybeAutoStartServer(options?: {
             return
         }
 
-        // Another hub, maybe with its own DB_PATH, that will listen when it is done.
-        const rewriting = isDatabaseRewriting(configuration.happyHomeDir)
-        logger.debug(`[AUTO-START] ${rewriting ? 'Another hub is rewriting its database' : 'Starting hub automatically'}...`)
-        if (!options?.quiet) {
-            console.log(chalk.gray(rewriting ? 'Waiting for the HAPI hub to rewrite its database...' : 'Starting HAPI hub in background...'))
+        if (getRewritingHubPid(configuration.happyHomeDir) !== null) {
+            logger.debug('[AUTO-START] Another hub is rewriting its database')
+            if (options?.waitForReady === false) return
+            if (!options?.quiet) {
+                console.log(chalk.gray('Waiting for the HAPI hub to rewrite its database...'))
+            }
+            // If it ended or listens elsewhere, we may need our own after all.
+            if (!await waitForServerReady(configuration.apiUrl)) await maybeAutoStartServer(options)
+            return
         }
 
-        if (!rewriting) startServerAsChild()
+        logger.debug('[AUTO-START] Starting hub automatically...')
+        if (!options?.quiet) {
+            console.log(chalk.gray('Starting HAPI hub in background...'))
+        }
+
+        startServerAsChild()
 
         if (options?.waitForReady === false) {
             return

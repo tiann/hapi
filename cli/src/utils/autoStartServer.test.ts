@@ -3,7 +3,7 @@ import { databaseRewriteMarker } from '@hapi/protocol/databaseRewrite'
 import { afterEach, expect, it, vi } from 'vitest'
 import { configuration } from '@/configuration'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
-import { maybeAutoStartServer, waitForServerReady } from './autoStartServer'
+import { maybeAutoStartServer } from './autoStartServer'
 
 vi.mock('@/configuration', async () => {
     const { mkdtempSync } = await import('node:fs')
@@ -28,26 +28,32 @@ vi.mock('node:net', async () => {
 const marker = databaseRewriteMarker(configuration.happyHomeDir)
 
 afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     rmSync(configuration.happyHomeDir, { recursive: true, force: true })
 })
 
-it('waits for a hub that rewrites its database instead of giving up or starting another', async () => {
+it('waits for a hub that rewrites its database, and starts its own only if that one ends', async () => {
     vi.stubEnv('HAPI_API_URL', '')
     let healthy = false
     vi.stubGlobal('fetch', async () => ({ ok: healthy }))
+    vi.useFakeTimers()
 
     writeFileSync(marker, String(process.pid))
-    await maybeAutoStartServer({ waitForReady: false, quiet: true })
+    let started = maybeAutoStartServer({ quiet: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    healthy = true
+    await vi.advanceTimersByTimeAsync(1_000)
+    await started
     expect(spawnHappyCLI).not.toHaveBeenCalled()
-    setTimeout(() => { rmSync(marker); healthy = true }, 200)
-    expect(await waitForServerReady('http://hub', 50, 5)).toBe(true)
 
-    // Left by a killed hub: no process has this id.
     healthy = false
+    started = maybeAutoStartServer({ quiet: true })
+    await vi.advanceTimersByTimeAsync(60_000)
+    // Killed: no process has this id.
     writeFileSync(marker, String(2 ** 30))
-    expect(await waitForServerReady('http://hub', 50, 5)).toBe(false)
-    await maybeAutoStartServer({ waitForReady: false, quiet: true })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await started
     expect(spawnHappyCLI).toHaveBeenCalledOnce()
 })

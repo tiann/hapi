@@ -3,7 +3,7 @@ import { Database, constants } from 'bun:sqlite'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { databaseRewriteMarker, isDatabaseRewriting } from '@hapi/protocol/databaseRewrite'
+import { databaseRewriteMarker, getRewritingHubPid } from '@hapi/protocol/databaseRewrite'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from '../sync/syncEngine'
 import { Store } from './index'
@@ -62,11 +62,11 @@ describe('incremental vacuum', () => {
         const { ino } = fs.statSync(path)
         const originalExec = Database.prototype.exec
         let otherWrite: unknown
-        // Left by a killed hub.
-        fs.writeFileSync(databaseRewriteMarker(dir), 'none')
-        const announced: boolean[] = []
+        // Left by a killed hub that had the same process id, as in a container.
+        fs.writeFileSync(databaseRewriteMarker(dir), String(process.pid))
+        const announced: unknown[] = []
         const exec = spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
-            announced.push(isDatabaseRewriting(dir))
+            announced.push(getRewritingHubPid(dir))
             const result = originalExec.call(this, sql)
             if (sql === 'VACUUM') {
                 const other = new Database(path)
@@ -82,7 +82,7 @@ describe('incremental vacuum', () => {
         convertToIncrementalVacuum(path, dir)
         exec.mockRestore()
 
-        expect(announced.every(Boolean)).toBe(true)
+        expect(new Set(announced)).toEqual(new Set([process.pid]))
         expect(String(otherWrite)).toContain('database is locked')
         expect(fs.statSync(path).ino).toBe(ino)
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])

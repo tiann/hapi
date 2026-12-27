@@ -9,12 +9,20 @@ export function databaseRewriteMarker(hapiHome: string): string {
     return join(hapiHome, 'hub.rewriting')
 }
 
-export function isDatabaseRewriting(hapiHome: string): boolean {
+/** The process id of the hub that is rewriting its database now, or null. */
+export function getRewritingHubPid(hapiHome: string): number | null {
     const path = databaseRewriteMarker(hapiHome)
     try {
-        process.kill(Number.parseInt(readFileSync(path, 'utf8'), 10), 0)
-        return Date.now() - statSync(path).mtimeMs < REWRITE_LIMIT_MS
+        if (Date.now() - statSync(path).mtimeMs >= REWRITE_LIMIT_MS) return null
+        const pid = Number.parseInt(readFileSync(path, 'utf8'), 10)
+        try {
+            process.kill(pid, 0)
+        } catch (error) {
+            // Alive, but another user's.
+            if ((error as NodeJS.ErrnoException).code !== 'EPERM') return null
+        }
+        return pid
     } catch {
-        return false
+        return null
     }
 }

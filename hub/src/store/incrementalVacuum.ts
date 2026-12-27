@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { existsSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { databaseRewriteMarker, isDatabaseRewriting } from '@hapi/protocol/databaseRewrite'
+import { databaseRewriteMarker, getRewritingHubPid } from '@hapi/protocol/databaseRewrite'
 
 const AUTO_VACUUM_INCREMENTAL = 2
 
@@ -39,7 +39,8 @@ export function convertToIncrementalVacuum(dbPath: string, hapiHome: string): vo
     try {
         // Tells the CLI to keep waiting (cli/src/utils/autoStartServer.ts). First,
         // as undoing a killed rewrite or writing back a large WAL is slow too.
-        if (!isDatabaseRewriting(hapiHome)) {
+        // Our own id is from a killed hub: in a container they repeat.
+        if ([null, process.pid].includes(getRewritingHubPid(hapiHome))) {
             markerPath = databaseRewriteMarker(hapiHome)
             writeFileSync(markerPath, String(process.pid))
         }
