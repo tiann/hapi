@@ -26,6 +26,6 @@ export function getAppSseResyncQueryKeys(
         queryKeys.sessions,
         queryKeys.machines,
         queryKeys.scratchlistSessionIds,
-        ['session']
+        queryKeys.sessionDetails
     ]
 }

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { WebAppEnv } from '../middleware/auth'
+import { readOptionalJsonBody } from './guards'
 import {
     DEEPGRAM_TRANSCRIPTION_MODEL,
     ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL,
@@ -652,8 +653,11 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
     // Get ElevenLabs ConvAI conversation token
     app.post('/voice/token', async (c) => {
         const requestId = crypto.randomUUID()
-        const json = await c.req.json().catch(() => null)
-        const parsed = tokenRequestSchema.safeParse(json ?? {})
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) {
+            return c.json({ allowed: false, error: 'Invalid JSON body' }, 400)
+        }
+        const parsed = tokenRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             console.warn('[Voice][Token] Invalid request body', { requestId })
             return c.json({ allowed: false, error: 'Invalid request body' }, 400)

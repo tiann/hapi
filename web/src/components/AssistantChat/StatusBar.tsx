@@ -7,10 +7,13 @@ import {
 } from '@hapi/protocol'
 import type { PermissionModeTone } from '@hapi/protocol'
 import * as Popover from '@radix-ui/react-popover'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import type { CodexQuestionSubmission } from '@/components/ToolCard/CodexQuestionSubmission'
 import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
 import type { ConversationStatus } from '@/realtime/types'
 import { getContextBudgetTokens } from '@/chat/modelConfig'
+import { useHubClock } from '@/lib/app-context'
+import { ELAPSED, formatWorkingElapsed } from '@/chat/workingLabel'
 import {
     formatReasoningLabel,
     formatCompactReasoningLabel,
@@ -28,25 +31,6 @@ import {
     type PendingRequestEntry
 } from '@/lib/pendingRequests'
 
-// Vibing messages for thinking state
-const VIBING_MESSAGES = [
-    "Accomplishing", "Actioning", "Actualizing", "Baking", "Booping", "Brewing",
-    "Calculating", "Cerebrating", "Channelling", "Churning", "Clauding", "Coalescing",
-    "Cogitating", "Computing", "Combobulating", "Concocting", "Conjuring", "Considering",
-    "Contemplating", "Cooking", "Crafting", "Creating", "Crunching", "Deciphering",
-    "Deliberating", "Determining", "Discombobulating", "Divining", "Doing", "Effecting",
-    "Elucidating", "Enchanting", "Envisioning", "Finagling", "Flibbertigibbeting",
-    "Forging", "Forming", "Frolicking", "Generating", "Germinating", "Hatching",
-    "Herding", "Honking", "Ideating", "Imagining", "Incubating", "Inferring",
-    "Manifesting", "Marinating", "Meandering", "Moseying", "Mulling", "Mustering",
-    "Musing", "Noodling", "Percolating", "Perusing", "Philosophising", "Pontificating",
-    "Pondering", "Processing", "Puttering", "Puzzling", "Reticulating", "Ruminating",
-    "Scheming", "Schlepping", "Shimmying", "Simmering", "Smooshing", "Spelunking",
-    "Spinning", "Stewing", "Sussing", "Synthesizing", "Thinking", "Tinkering",
-    "Transmuting", "Unfurling", "Unravelling", "Vibing", "Wandering", "Whirring",
-    "Wibbling", "Wizarding", "Working", "Wrangling"
-]
-
 const PERMISSION_TONE_CLASSES: Record<PermissionModeTone, string> = {
     neutral: 'text-[var(--app-hint)]',
     info: 'text-blue-500',
@@ -61,10 +45,11 @@ function getConnectionStatus(
     active: boolean,
     thinking: boolean,
     pendingRequests: readonly PendingRequestEntry[],
+    waitingForAgent: boolean,
     voiceStatus: ConversationStatus | undefined,
     backgroundTaskCount: number,
     t: (key: string) => string
-): { text: string; color: string; dotColor: string; isPulsing: boolean; hasPendingRequests: boolean } {
+): { text: string; color: string; dotColor: string; isPulsing: boolean; hasPendingRequests: boolean; isWorking?: boolean } {
     // Voice connecting takes priority
     if (voiceStatus === 'connecting') {
         return {
@@ -86,6 +71,16 @@ function getConnectionStatus(
         }
     }
 
+    if (waitingForAgent) {
+        return {
+            text: t('tool.answerSentWaiting'),
+            color: 'text-[#007AFF]',
+            dotColor: 'bg-[#007AFF]',
+            isPulsing: true,
+            hasPendingRequests: false
+        }
+    }
+
     const pendingText = getPendingRequestStatusText(pendingRequests, t)
     if (pendingText) {
         return {
@@ -98,13 +93,13 @@ function getConnectionStatus(
     }
 
     if (thinking) {
-        const vibingMessage = VIBING_MESSAGES[Math.floor(Math.random() * VIBING_MESSAGES.length)].toLowerCase() + '…'
         return {
-            text: vibingMessage,
+            text: '',
             color: 'text-[#007AFF]',
             dotColor: 'bg-[#007AFF]',
             isPulsing: true,
-            hasPendingRequests: false
+            hasPendingRequests: false,
+            isWorking: true
         }
     }
 
@@ -250,6 +245,35 @@ function InputTranslationChip(props: StatusBarInputTranslation) {
     )
 }
 
+/** Owns the one-second timer, so a tick re-renders only this text. */
+function WorkingLabel(props: { label: string | null | undefined; startedAt: number | null | undefined }) {
+    // `startedAt` is hub time, and a phone's clock can be off from it.
+    const hubClock = useHubClock()
+    const [now, setNow] = useState(() => hubClock?.now() ?? Date.now())
+    const [text, afterElapsed] = props.label?.split(ELAPSED) ?? []
+    const hasElapsed = afterElapsed !== undefined
+    useEffect(() => {
+        if (!hasElapsed) return
+        const tick = () => setNow(hubClock?.now() ?? Date.now())
+        tick()
+        const timer = window.setInterval(tick, 1000)
+        return () => window.clearInterval(timer)
+    }, [hasElapsed, props.startedAt, hubClock])
+
+    if (!text) return <span className="sr-only">Working</span>
+    const word = text.trimEnd()
+    return (
+        <span className="flex whitespace-pre">
+            <span className="max-w-[40vw] truncate sm:max-w-64">{word}</span>
+            {hasElapsed ? (
+                <span className="tabular-nums">
+                    {text.slice(word.length)}{formatWorkingElapsed(now - (props.startedAt ?? now))}{afterElapsed}
+                </span>
+            ) : null}
+        </span>
+    )
+}
+
 export function StatusBar(props: {
     inputTranslation?: StatusBarInputTranslation
     active: boolean
@@ -257,6 +281,9 @@ export function StatusBar(props: {
     machineId?: string | null
     thinking: boolean
     agentState: AgentState | null | undefined
+    /** What the agent's own terminal would show now; see getWorkingLabel. */
+    workingLabel?: string | null
+    activeTurnStartedAt?: number | null
     backgroundTaskCount?: number
     contextSize?: number
     contextCacheRead?: number
@@ -277,6 +304,7 @@ export function StatusBar(props: {
     copilotAgentMode?: import('@hapi/protocol').CopilotAgentMode
     agentFlavor?: string | null
     voiceStatus?: ConversationStatus
+    pendingRequestReceipts?: ReadonlyMap<string, CodexQuestionSubmission['status']>
     onPendingRequestClick?: (requestId: string) => void
 }) {
     const { t } = useTranslation()
@@ -286,12 +314,25 @@ export function StatusBar(props: {
         () => getPendingRequestEntries(props.agentState?.requests),
         [props.agentState?.requests]
     )
+    const actionableRequests = useMemo(
+        () => props.pendingRequestReceipts?.size
+            ? pendingRequests.filter(request => !props.pendingRequestReceipts?.has(request.id))
+            : pendingRequests,
+        [pendingRequests, props.pendingRequestReceipts]
+    )
+    const hasActionableShortcut = Boolean(props.onPendingRequestClick && actionableRequests.length > 0)
+    const waitingForAgent = actionableRequests.length === 0
+        && pendingRequests.some(request => props.pendingRequestReceipts?.get(request.id) === 'answered')
     const connectionStatus = useMemo(
-        () => getConnectionStatus(props.active, props.thinking, pendingRequests, props.voiceStatus, props.backgroundTaskCount ?? 0, t),
-        [props.active, props.thinking, pendingRequests, props.voiceStatus, props.backgroundTaskCount, t]
+        () => getConnectionStatus(props.active, props.thinking, actionableRequests, waitingForAgent, props.voiceStatus, props.backgroundTaskCount ?? 0, t),
+        [props.active, props.thinking, actionableRequests, waitingForAgent, props.voiceStatus, props.backgroundTaskCount, t]
     )
 
     const contextHeuristicModel = props.contextModel ?? props.model
+    const trimmedModel = props.model?.trim()
+    const quotaModel = trimmedModel && trimmedModel.toLowerCase() !== 'default'
+        ? trimmedModel
+        : props.contextModel
     const contextWarning = useMemo(
         () => {
             if (props.contextSize === undefined) return null
@@ -362,14 +403,14 @@ export function StatusBar(props: {
     return (
         <div className="flex min-w-0 items-baseline justify-between gap-2 px-2 pb-1">
             <div className="flex min-w-0 items-baseline gap-2">
-                {connectionStatus.hasPendingRequests && props.onPendingRequestClick ? (
-                    pendingRequests.length === 1 ? (
+                {connectionStatus.hasPendingRequests && hasActionableShortcut ? (
+                    actionableRequests.length === 1 ? (
                         <button
                             type="button"
                             className="relative top-px flex shrink-0 cursor-pointer items-center gap-1.5 rounded-sm bg-transparent p-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-link)] sm:top-0.5"
                             aria-label={connectionStatus.text}
                             title={connectionStatus.text}
-                            onClick={() => props.onPendingRequestClick?.(pendingRequests[0]!.id)}
+                            onClick={() => props.onPendingRequestClick?.(actionableRequests[0]!.id)}
                         >
                             <span
                                 aria-hidden="true"
@@ -407,7 +448,7 @@ export function StatusBar(props: {
                                     className="z-50 w-[calc(100vw-1.5rem)] rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg sm:w-fit sm:min-w-[14rem] sm:max-w-[28rem]"
                                 >
                                     <div className="flex flex-col">
-                                        {pendingRequests.map((request) => {
+                                        {actionableRequests.map((request) => {
                                             const detail = getPendingRequestDetail(request)
                                             const label = request.kind === 'input'
                                                 ? t('misc.inputRequired')
@@ -458,7 +499,9 @@ export function StatusBar(props: {
                             className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
                         />
                         <span className={`whitespace-nowrap text-xs ${connectionStatus.color}`}>
-                            {connectionStatus.text}
+                            {connectionStatus.isWorking
+                                ? <WorkingLabel label={props.workingLabel} startedAt={props.activeTurnStartedAt} />
+                                : connectionStatus.text}
                         </span>
                     </div>
                 )}
@@ -523,7 +566,11 @@ export function StatusBar(props: {
                     </Popover.Root>
                 ) : null}
                 {props.machineId ? (
-                    <AgentQuotaStatus machineId={props.machineId} agentFlavor={props.agentFlavor} />
+                    <AgentQuotaStatus
+                        machineId={props.machineId}
+                        agentFlavor={props.agentFlavor}
+                        model={quotaModel}
+                    />
                 ) : null}
             </div>
 
