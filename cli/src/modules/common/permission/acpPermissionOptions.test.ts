@@ -17,15 +17,14 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 type Mode = 'default' | 'yolo'
 
 const grants = () => new AcpSessionGrants('/repo')
-const editsOnlyGrants = () => new AcpSessionGrants('/repo', true)
 type Create = (session: ApiSessionClient, backend: AgentBackend, mode: Mode) => unknown
 
 const handlers: [string, 'session' | 'permanent', Create][] = [
-    ['cursor', 'permanent', (session, backend, mode) => new PermissionAdapter(session, backend, () => mode, undefined, undefined, editsOnlyGrants())],
+    ['cursor', 'permanent', (session, backend, mode) => new PermissionAdapter(session, backend, () => mode, undefined, undefined, grants())],
     ['kimi', 'session', (session, backend, mode) => new AcpPermissionHandler(session, backend, () => mode, {
         optionTraits: { lastingScope: 'session', abort: true }
     })],
-    ['grok', 'permanent', (session, backend, mode) => new GrokPermissionHandler(session, backend, () => mode === 'yolo' ? 'bypassPermissions' : mode, editsOnlyGrants())],
+    ['grok', 'permanent', (session, backend, mode) => new GrokPermissionHandler(session, backend, () => mode === 'yolo' ? 'bypassPermissions' : mode, grants())],
     ['opencode', 'permanent', (session, backend, mode) => new OpencodePermissionHandler(session, backend, () => mode, grants())],
     ['copilot', 'session', (session, backend, mode) => new CopilotPermissionHandler(session, backend, () => mode)]
 ]
@@ -97,13 +96,12 @@ const singlePlanReview: PermissionRequest = {
     ]
 }
 
-describe.each(handlers)('%s permission options', (name, scope, create) => {
+describe.each(handlers)('%s permission options', (_name, scope, create) => {
     it('lists the agent\'s options and answers with the chosen one', async () => {
         const { ask, answer, state, respondToPermission, cancelPrompt } = setup(create, 'default')
         ask(command)
         expect(state().requests?.r1?.options).toEqual([
             { id: 'once', kind: 'allow', label: 'Yes, proceed', scope: 'once' },
-            ...(name === 'opencode' ? [expect.objectContaining({ id: 'hapi:allow_same_request', scope: 'session' })] : []),
             { id: 'always', kind: 'allow', label: 'Don\'t ask again', scope },
             { id: 'no', kind: 'deny', label: 'No', scope: 'once' },
             { id: 'hapi:abort', kind: 'abort', label: 'Abort', action: 'abort' }
@@ -140,8 +138,7 @@ const grantHandlers: [string, Create][] = [
 ]
 
 describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
-    // Cursor and Grok do not say where a command runs, so only their edits are covered.
-    it.skipIf(name === 'cursor' || name === 'grok')('answers only the same command, with the one-time option', async () => {
+    it('answers only the same command, with the one-time option', async () => {
         const { ask, answer, state, respondToPermission } = setup(create, 'default')
         const first = agyCommand('make test', { Cwd: '/repo' })
         ask(first)
@@ -176,7 +173,7 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
         ask({ ...edit, id: 'unknown-path', paths: undefined })
         ask({ ...planReview, id: 'plan-review', kind: 'edit' })
         expect(Object.keys(state().requests ?? {})).toEqual(['command', 'plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review'])
-        for (const id of ['plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review']) {
+        for (const id of ['command', 'plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review']) {
             expect(state().requests?.[id]?.options?.some((option) => option.scope === 'session')).toBe(false)
         }
     })
@@ -184,18 +181,20 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
     it('is not used in plan mode', async () => {
         let mode: 'default' | 'plan' = 'default'
         const { ask, answer, state, respondToPermission } = setup((session, backend) => name === 'grok'
-            ? new GrokPermissionHandler(session, backend, () => mode, editsOnlyGrants())
+            ? new GrokPermissionHandler(session, backend, () => mode, grants())
             : name === 'opencode'
                 ? new OpencodePermissionHandler(session, backend, () => mode, grants())
                 : name === 'cursor'
-                    ? new PermissionAdapter(session, backend, () => mode, undefined, undefined, editsOnlyGrants())
+                    ? new PermissionAdapter(session, backend, () => mode, undefined, undefined, grants())
                     : new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: grants() }), 'default')
         const edit = { ...command, kind: 'edit', rawInput: undefined, paths: ['a.txt'] }
         // The choice was offered before the switch to plan mode, so it no longer applies.
         ask({ ...edit, id: 'late' })
         mode = 'plan'
         await answer({ id: 'late', approved: true, optionId: 'hapi:allow_edits' })
-        expect(state().completedRequests?.late).toMatchObject({ status: 'denied', decision: 'denied' })
+        expect(state().completedRequests?.late).toMatchObject({
+            status: 'denied', decision: 'denied', reason: expect.stringContaining('no longer applies')
+        })
         expect(respondToPermission).toHaveBeenLastCalledWith('agent-session', expect.anything(), { outcome: 'selected', optionId: 'no' })
 
         mode = 'default'

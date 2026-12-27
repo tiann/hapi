@@ -12,6 +12,7 @@ export type AcpOptionTraits = {
 }
 
 export type ChosenAcpOption = {
+    reason?: string
     decision: NonNullable<PermissionCompletion['decision']>
     outcome: PermissionResponse
 }
@@ -66,23 +67,21 @@ export function chosenAcpOption(
     lastingScope?: AcpOptionTraits['lastingScope']
 ): ChosenAcpOption | null {
     if (optionId === undefined) return null
-    const once = request.options.find((option) => option.kind === 'allow_once')
-    if (once && grants?.accept(request, optionId)) {
-        return { decision: 'approved_for_session', outcome: { outcome: 'selected', optionId: once.optionId } }
-    }
     const option = request.options.find((candidate) => candidate.optionId === optionId)
-    if (!option && optionId === ABORT.id) return { decision: 'abort', outcome: { outcome: 'cancelled' } }
-    if (!option) {
-        const reject = request.options.find((candidate) => candidate.kind === 'reject_once')
+    if (option) {
         return {
-            decision: 'denied',
-            outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' }
+            // Only the history shows this. Some agents keep a lasting approval longer than the session.
+            decision: option.kind.startsWith('reject') ? 'denied'
+                : option.kind === 'allow_always' && lastingScope === 'session' ? 'approved_for_session' : 'approved',
+            outcome: { outcome: 'selected', optionId }
         }
     }
-    return {
-        // Only the history shows this. Some agents keep a lasting approval longer than the session.
-        decision: option.kind.startsWith('reject') ? 'denied'
-            : option.kind === 'allow_always' && lastingScope === 'session' ? 'approved_for_session' : 'approved',
-        outcome: { outcome: 'selected', optionId: option.optionId }
+    if (optionId === ABORT.id) return { decision: 'abort', outcome: { outcome: 'cancelled' } }
+    const answerWith = (kind: string): PermissionResponse => {
+        const answer = request.options.find((candidate) => candidate.kind === kind)
+        return answer ? { outcome: 'selected', optionId: answer.optionId } : { outcome: 'cancelled' }
     }
+    return grants?.accept(request, optionId)
+        ? { decision: 'approved_for_session', outcome: answerWith('allow_once') }
+        : { decision: 'denied', outcome: answerWith('reject_once'), reason: 'This session approval no longer applies to the request.' }
 }

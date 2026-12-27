@@ -181,7 +181,7 @@ export class GrokPermissionHandler extends BasePermissionHandler<PermissionRespo
         return {
             status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
-            reason: response.reason
+            reason: chosen?.reason ?? response.reason
         }
     }
 

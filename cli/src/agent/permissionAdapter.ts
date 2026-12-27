@@ -5,7 +5,7 @@ import { logger } from '@/ui/logger';
 import { deriveToolInput, deriveToolName, sanitizePermissionToolInput } from '@/agent/utils';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
-import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest } from '@/modules/common/permission/acpPermissionOptions';
+import { acpPermissionOptions, chosenAcpOption, isAcpChoiceRequest, type ChosenAcpOption } from '@/modules/common/permission/acpPermissionOptions';
 import type { AcpSessionGrants } from '@/modules/common/permission/acpSessionGrants';
 import {
     resolveToolAutoApprovalDecision,
@@ -67,7 +67,7 @@ export class PermissionAdapter {
                         return;
                     }
                 }
-                await this.handlePermissionResponse(response, chosen?.outcome);
+                await this.handlePermissionResponse(response, chosen);
             }
         );
     }
@@ -170,7 +170,7 @@ export class PermissionAdapter {
 
     private async handlePermissionResponse(
         response: PermissionResponseMessage,
-        chosenOutcome?: PermissionResponse
+        chosen?: ChosenAcpOption | null
     ): Promise<void> {
         const pending = this.pendingRequests.get(response.id);
         if (!pending) {
@@ -188,7 +188,7 @@ export class PermissionAdapter {
         });
         const toolInput = sanitizePermissionToolInput(toolName, deriveToolInput(pending));
 
-        const outcome = chosenOutcome ?? this.mapDecisionToOutcome(pending, decision);
+        const outcome = chosen?.outcome ?? this.mapDecisionToOutcome(pending, decision);
         if (decision === 'abort') {
             await this.backend.cancelPrompt(pending.sessionId);
             await this.backend.respondToPermission(pending.sessionId, pending, { outcome: 'cancelled' });
@@ -215,7 +215,8 @@ export class PermissionAdapter {
                         createdAt: requestEntry?.createdAt ?? Date.now(),
                         completedAt: Date.now(),
                         status,
-                        decision
+                        decision,
+                        ...(chosen?.reason ? { reason: chosen.reason } : {})
                     }
                 }
             } satisfies AgentState;

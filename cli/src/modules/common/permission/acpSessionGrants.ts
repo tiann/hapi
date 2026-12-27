@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { isObject } from '@hapi/protocol'
 import type { PermissionOption } from '@hapi/protocol/schemas'
 import type { PermissionRequest } from '@/agent/types'
@@ -52,8 +52,10 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
     if (request.kind === 'execute') {
         const command = text(input, ['command', 'CommandLine'])
         if (!command) return null
-        // OpenCode names the directory only when it is not the session's.
-        const cwd = resolve(workingDirectory, text(input, ['cwd', 'workdir', 'Cwd']) ?? '.')
+        // Most agents do not say where the command runs. Then the same text can mean
+        // something else next time, for example after a `cd` in Grok.
+        const cwd = text(input, ['cwd', 'workdir', 'Cwd'])
+        if (!cwd) return null
         // agy asks separately to run a command outside its sandbox.
         const parts = ['execute', command, cwd, input.BypassSandbox === true]
         return { action: 'allow_same_request', key: JSON.stringify(parts) }
@@ -77,32 +79,23 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
 export class AcpSessionGrants {
     private readonly keys = new Set<string>()
 
-    constructor(
-        private readonly workingDirectory: string,
-        /** For an agent whose command requests do not say where, or in which sandbox, they run. */
-        private readonly editsOnly = false
-    ) {}
-
-    private grantFor(request: PermissionRequest): Grant | null {
-        const grant = grantFor(request, this.workingDirectory)
-        return this.editsOnly && grant?.action !== 'allow_edits' ? null : grant
-    }
+    constructor(private readonly workingDirectory: string) {}
 
     option(request: PermissionRequest): PermissionOption | null {
-        const grant = this.grantFor(request)
+        const grant = grantFor(request, this.workingDirectory)
         return grant && hapiPermissionOption(grant.action)
     }
 
     /** Remembers the approval if `optionId` is the option above. */
     accept(request: PermissionRequest, optionId: string | undefined): boolean {
-        const grant = this.grantFor(request)
+        const grant = grantFor(request, this.workingDirectory)
         if (!grant || hapiPermissionOption(grant.action).id !== optionId) return false
         this.keys.add(grant.key)
         return true
     }
 
     covers(request: PermissionRequest): boolean {
-        const grant = this.grantFor(request)
+        const grant = grantFor(request, this.workingDirectory)
         return grant !== null && this.keys.has(grant.key)
     }
 

@@ -310,7 +310,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         return {
             status: decision.startsWith('approved') ? 'approved' : 'denied',
             decision,
-            reason: response.reason
+            reason: chosen?.reason ?? response.reason
         };
     }
 
