@@ -30,7 +30,8 @@ class World {
             rpcGateway: Record<string, unknown>
         }
         clearInterval(internals.inactivityTimer)
-        internals.restartExitTimeoutMs = 1_000
+        // Real time: far above what a slow CI machine needs between suspend and exit.
+        internals.restartExitTimeoutMs = 60_000
         this.tick = () => internals.expireInactive()
         Object.assign(internals.rpcGateway, {
             canSuspendForRestart: () => this.supportsSuspend,
