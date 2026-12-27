@@ -30,6 +30,10 @@ const harness = vi.hoisted(() => ({
     throwResumeUnavailable: false
 }))
 
+vi.mock('./ensureClaudeColdResume', () => ({
+    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const })
+}))
+
 vi.mock('./claudeRemote', () => ({
     claudeRemote: async (opts: any) => {
         const { parseSpecialCommand } = await import('@/parsers/specialCommands')

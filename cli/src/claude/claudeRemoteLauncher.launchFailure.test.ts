@@ -14,6 +14,10 @@ vi.mock('./claudeRemote', () => ({
     claudeRemote: (opts: unknown) => claudeRemoteMock(opts)
 }));
 
+vi.mock('./ensureClaudeColdResume', () => ({
+    maybeReconstituteClaudeTranscriptBeforeLaunch: async () => ({ status: 'present' as const })
+}));
+
 vi.mock('@/ui/logger', () => ({
     logger: {
         debug: vi.fn(),
