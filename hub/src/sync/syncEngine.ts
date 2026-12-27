@@ -581,6 +581,7 @@ export class SyncEngine {
                     ? {
                         id: session.id,
                         name: session.metadata?.name ?? null,
+                        flavor: session.metadata?.flavor ?? null,
                         active: session.active === true,
                         thinking: session.thinking === true,
                         ...sessionWork(session)
@@ -4515,7 +4516,8 @@ export class SyncEngine {
                     // actually preceded its arrival and read it as already
                     // answered (#1717 cold-review round 34).
                     receivedAt: message.receivedAt,
-                    agentDelivered: message.agentDelivered
+                    agentDelivered: message.agentDelivered,
+                    joinedTurn: message.joinedTurn
                 }))
             )
             this.sessionCache.rebuildTodosFromTranscript(childId)

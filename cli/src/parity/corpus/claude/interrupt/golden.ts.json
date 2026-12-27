@@ -588,7 +588,7 @@
                 "event": "message"
               },
               {
-                "contains": "\"claudeSessionId\":",
+                "count": 3,
                 "event": "update-metadata",
                 "result": "success"
               },
@@ -808,101 +808,7 @@
             "sid": "<uuid:1>"
           }
         ]
-      }
-    ],
-    "1/update-state": [
-      {
-        "event": "update-state",
-        "connection": 1,
-        "ack": [
-          {
-            "agentState": {
-              "controlledByUser": false,
-              "startingMode": "remote",
-              "steeringActive": true
-            },
-            "result": "success",
-            "version": 4
-          }
-        ],
-        "ackRequested": true,
-        "args": [
-          {
-            "agentState": {
-              "controlledByUser": false,
-              "startingMode": "remote",
-              "steeringActive": true
-            },
-            "expectedVersion": 3,
-            "sid": "<uuid:1>"
-          }
-        ]
-      }
-    ],
-    "2/chat": [
-      {
-        "event": "message",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          {
-            "message": {
-              "content": {
-                "data": {
-                  "message": "Aborted by user",
-                  "type": "message"
-                },
-                "id": "<uuid:7>",
-                "type": "event"
-              },
-              "role": "agent"
-            },
-            "sid": "<uuid:1>"
-          }
-        ]
-      }
-    ],
-    "2/others": [
-      {
-        "event": "rpc-ack",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          null
-        ]
-      }
-    ],
-    "2/step": [
-      {
-        "event": "step",
-        "connection": 1,
-        "ackRequested": false,
-        "args": [
-          {
-            "params": {},
-            "rpc": "abort",
-            "until": [
-              {
-                "count": 3,
-                "event": "update-state",
-                "result": "success"
-              },
-              {
-                "contains": "\"requests\":{}",
-                "count": 2,
-                "event": "update-state",
-                "result": "success"
-              },
-              {
-                "contains": "Aborted by user",
-                "event": "message"
-              }
-            ]
-          }
-        ]
-      }
-    ],
-    "2/update-metadata": [
+      },
       {
         "event": "update-metadata",
         "connection": 1,
@@ -1005,107 +911,96 @@
             "sid": "<uuid:1>"
           }
         ]
-      },
+      }
+    ],
+    "1/update-state": [
       {
-        "event": "update-metadata",
+        "event": "update-state",
         "connection": 1,
         "ack": [
           {
-            "metadata": {
-              "capabilities": {
-                "automaticSteer": true,
-                "conversationHistory": {
-                  "forkAtMessage": true,
-                  "forkCurrent": true,
-                  "rewindToMessage": true
-                },
-                "terminal": true
-              },
-              "claudeSessionId": "<uuid:4>",
-              "conversationHistoryEntryIds": {
-                "local-1": "<uuid:6>"
-              },
-              "conversationHistoryPoints": {
-                "local-1": true
-              },
-              "flavor": "claude",
-              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
-              "happyHomeDir": "<tmp>/hapi",
-              "happyLibDir": "<lib>",
-              "happyToolsDir": "<tools>",
-              "homeDir": "<tmp>",
-              "host": "parity",
-              "hostPid": "<pid>",
-              "hostStartMarker": "<marker>",
-              "lifecycleState": "running",
-              "lifecycleStateSince": "<ts>",
-              "machineId": "parity-machine",
-              "os": "linux",
-              "path": "<tmp>/project",
-              "slashCommands": [
-                "compact"
-              ],
-              "startedBy": "runner",
-              "startedCliMtimeMs": "<build>",
-              "startedFromRunner": true,
+            "agentState": {
+              "controlledByUser": false,
               "startingMode": "remote",
-              "tools": [
-                "Bash"
-              ],
-              "version": "<version>"
+              "steeringActive": true
             },
             "result": "success",
-            "version": 10
+            "version": 4
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 9,
-            "metadata": {
-              "capabilities": {
-                "automaticSteer": true,
-                "conversationHistory": {
-                  "forkAtMessage": true,
-                  "forkCurrent": true,
-                  "rewindToMessage": true
-                },
-                "terminal": true
-              },
-              "claudeSessionId": "<uuid:4>",
-              "conversationHistoryEntryIds": {
-                "local-1": "<uuid:6>"
-              },
-              "conversationHistoryPoints": {
-                "local-1": true
-              },
-              "flavor": "claude",
-              "hapiMcpUrl": "http://127.0.0.1:<port:1>/",
-              "happyHomeDir": "<tmp>/hapi",
-              "happyLibDir": "<lib>",
-              "happyToolsDir": "<tools>",
-              "homeDir": "<tmp>",
-              "host": "parity",
-              "hostPid": "<pid>",
-              "hostStartMarker": "<marker>",
-              "lifecycleState": "running",
-              "lifecycleStateSince": "<ts>",
-              "machineId": "parity-machine",
-              "os": "linux",
-              "path": "<tmp>/project",
-              "slashCommands": [
-                "compact"
-              ],
-              "startedBy": "runner",
-              "startedCliMtimeMs": "<build>",
-              "startedFromRunner": true,
+            "agentState": {
+              "controlledByUser": false,
               "startingMode": "remote",
-              "tools": [
-                "Bash"
-              ],
-              "version": "<version>"
+              "steeringActive": true
+            },
+            "expectedVersion": 3,
+            "sid": "<uuid:1>"
+          }
+        ]
+      }
+    ],
+    "2/chat": [
+      {
+        "event": "message",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          {
+            "message": {
+              "content": {
+                "data": {
+                  "message": "Aborted by user",
+                  "type": "message"
+                },
+                "id": "<uuid:7>",
+                "type": "event"
+              },
+              "role": "agent"
             },
             "sid": "<uuid:1>"
+          }
+        ]
+      }
+    ],
+    "2/others": [
+      {
+        "event": "rpc-ack",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          null
+        ]
+      }
+    ],
+    "2/step": [
+      {
+        "event": "step",
+        "connection": 1,
+        "ackRequested": false,
+        "args": [
+          {
+            "params": {},
+            "rpc": "abort",
+            "until": [
+              {
+                "count": 3,
+                "event": "update-state",
+                "result": "success"
+              },
+              {
+                "contains": "\"requests\":{}",
+                "count": 2,
+                "event": "update-state",
+                "result": "success"
+              },
+              {
+                "contains": "Aborted by user",
+                "event": "message"
+              }
+            ]
           }
         ]
       }
@@ -1300,13 +1195,13 @@
               "version": "<version>"
             },
             "result": "success",
-            "version": 11
+            "version": 10
           }
         ],
         "ackRequested": true,
         "args": [
           {
-            "expectedVersion": 10,
+            "expectedVersion": 9,
             "metadata": {
               "archiveReason": "Hub restart",
               "archivedBy": "cli",

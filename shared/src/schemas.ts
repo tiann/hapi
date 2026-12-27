@@ -705,7 +705,7 @@ export const DecryptedMessageSchema = z.object({
     deliveryState: z.literal('indeterminate').optional(),
     // A live dispatch is still unconfirmed, but is not an invitation to resend.
     deliveryPending: z.literal(true).optional(),
-    // Live signal via messages-consumed (steered:true); not persisted by the hub.
+    // Live signal via messages-consumed (steered:true); not part of messages read from the hub.
     steered: z.boolean().optional()
 })
 
