@@ -445,8 +445,14 @@ class OpencodeRemoteLauncher extends RemoteLauncherBase {
         // binds its internal HTTP API to a random loopback port it exposes
         // nowhere (verified 2026-10-15), so the spawn strategy and the
         // baseUrl discovery differ per major version. Detected once per
-        // session; any detection failure falls back to the v1 path.
-        this.majorVersion = await detectOpencodeFlavorVersion();
+        // session. A probe that times out rejects: show the reason in the
+        // session, because a remote user cannot read this machine's logs.
+        try {
+            this.majorVersion = await detectOpencodeFlavorVersion();
+        } catch (error) {
+            this.surfaceAgentError(error instanceof Error ? error.message : String(error));
+            throw error;
+        }
         const isV2 = this.majorVersion === 'v2';
         this.useV2AcpUpdates = isV2 && !shouldDiscoverOpencodeV2Rest();
         if (!isV2) {

@@ -28,6 +28,8 @@ export interface SDKUserMessage extends SDKMessage {
     uuid?: string
     /** Set on the `--replay-user-messages` echo of a stdin message. */
     isReplay?: boolean
+    /** Structured result of the tool call; the transcript file calls it `toolUseResult`. */
+    tool_use_result?: unknown
     message: {
         role: 'user'
         content: string | Array<{

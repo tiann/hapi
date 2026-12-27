@@ -1241,7 +1241,19 @@ export class SharedCodexRoot {
         if (command === '/clear' || command === '/new') {
             const child = await this.newConversation(); this.notice(`New conversation: /sessions/${child.session.sessionId}`); return null;
         }
-        if (command === '/compact') { await this.client.request('thread/compact/start', { threadId: this.threadId }); return null; }
+        if (command === '/compact') {
+            // Codex aborts the running task when compaction starts, so refuse
+            // while it is busy, as its own terminal does. Reading the queue
+            // first also catches a turn that is just starting. After an
+            // interrupt Codex holds the queue, so waiting input is not work.
+            const queued = await this.queue.list();
+            if (this.currentTurn || (queued.length > 0 && !this.interrupted)) {
+                this.notice('Codex is still working; /compact was not run. Send it again when the current turn and queued messages finish.');
+                return null;
+            }
+            await this.client.request('thread/compact/start', { threadId: this.threadId });
+            return null;
+        }
         if (command === '/exit') { this.notice(this.host.attached ? 'Use hapi detach to disconnect HAPI without stopping the external thread.'
             : '/exit closes a native terminal, not this Web view. Use End session to archive this conversation.'); return null; }
         if (!command.startsWith('/')) return text;

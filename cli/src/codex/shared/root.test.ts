@@ -65,6 +65,7 @@ vi.mock('../codexAppServerClient', () => ({
                 return { deleted: index >= 0 };
             }
             if (method === 'thread/goal/get') return { goal: { status: 'active' } };
+            if (method === 'thread/compact/start') return {};
             throw new Error(`Unexpected request: ${method}`);
         }
     },
@@ -2563,6 +2564,115 @@ describe('compaction delivery confirmation', () => {
             await startCompaction(f, 'c', 't3');
             await vi.waitFor(() => expect(f.state()).toMatchObject({ codexCompactionPendingMessageIds: ['c'] }));
         } finally { spy.mockRestore(); vi.unstubAllEnvs(); }
+    });
+});
+
+describe('/compact while Codex is busy', () => {
+    /** An active turn, plus a spy on every native request the command makes. */
+    async function busyFixture() {
+        const f = await fixture();
+        await f.root.activate();
+        const request = vi.spyOn(f.root.client, 'request');
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'turn', status: 'inProgress' } });
+        return { f, request };
+    }
+    const refusedNotices = (f: Awaited<ReturnType<typeof fixture>>) =>
+        f.events.mock.calls.map(([event]) => event).filter(event => String(event.message ?? '').includes('/compact was not run'));
+
+    it('compacts at once when the thread is idle with an empty queue', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const request = vi.spyOn(f.root.client, 'request');
+        f.submit('/compact', 'compact-idle');
+        await vi.waitFor(() => expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(true));
+        expect(f.consumed).toHaveBeenCalledWith(['compact-idle'], { steered: undefined });
+        expect(refusedNotices(f)).toEqual([]);
+    });
+
+    it('does not compact while a turn is running or submissions are queued', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-turn');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-turn'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(1);
+        // A queued submission blocks the command too, once the turn is gone.
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'completed' } });
+        f.submit('A', 'queued-a');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.submit('/compact', 'compact-queued');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-queued'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(2);
+    });
+
+    it('compacts after an interrupt even though Codex still holds queued input', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('A', 'held-a');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'interrupted' } });
+        f.submit('/compact', 'compact-interrupted');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-interrupted'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(true);
+        expect(f.native.queue).toHaveLength(1);
+        expect(refusedNotices(f)).toEqual([]);
+    });
+
+    it('refuses when a turn starts while the queue is read', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const original = f.root.client.request.bind(f.root.client);
+        const request = vi.spyOn(f.root.client, 'request').mockImplementation(async (method, params) => {
+            if (method === 'thread/queue/list') {
+                // The native drainer starts a turn while the queue is read.
+                f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'late', status: 'inProgress' } });
+            }
+            return await original(method, params as Record<string, unknown>);
+        });
+        f.submit('/compact', 'compact-race');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-race'], { steered: undefined }));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(1);
+    });
+
+    it('lets a message sent after a refused compaction queue normally', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-busy');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-busy'], { steered: undefined }));
+        f.submit('C', 'later-c');
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        // The later message stays an ordinary native queued submission.
+        expect(f.consumed).not.toHaveBeenCalledWith(['later-c'], { steered: undefined });
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+    });
+
+    it('does not replay a refused compaction redelivered after the turn ends', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-redelivered');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-redelivered'], { steered: undefined }));
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'turn', status: 'failed' } });
+        const acked = f.consumed.mock.calls.length;
+        // Hub redelivery of the same local id after the turn failed.
+        f.submit('/compact', 'compact-redelivered');
+        await vi.waitFor(() => expect(f.consumed.mock.calls.length).toBeGreaterThan(acked));
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+    });
+
+    it('refuses two compaction commands independently without compacting', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/compact', 'compact-1');
+        f.submit('/compact', 'compact-2');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['compact-2'], { steered: undefined }));
+        expect(f.consumed).toHaveBeenCalledWith(['compact-1'], { steered: undefined });
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
+        expect(refusedNotices(f)).toHaveLength(2);
+    });
+
+    it('leaves other slash commands unchanged while a turn is running', async () => {
+        const { f, request } = await busyFixture();
+        f.submit('/exit', 'exit-id');
+        await vi.waitFor(() => expect(f.consumed).toHaveBeenCalledWith(['exit-id'], { steered: undefined }));
+        expect(f.events).toHaveBeenCalledWith({ type: 'message', message: expect.stringContaining('End session') });
+        expect(request.mock.calls.some(([method]) => method === 'thread/compact/start')).toBe(false);
     });
 });
 
