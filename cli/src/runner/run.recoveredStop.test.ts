@@ -184,6 +184,80 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
     })
 
+    it('keeps a released root released when its archived webhook arrives after tracking was lost', async () => {
+        await startWith([{
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex',
+        }])
+        mocks.readRuntimes.mockResolvedValue([{
+            id: 'runtime', pid: 4242, marker: 'generation', endpoint: 'unused',
+            command: 'codex', args: [], codexHome: home,
+            hub: configuration.apiUrl, authHash: 'test-auth',
+            sessions: {
+                root: { threadId: 'thread', namespace: 'test', active: false },
+                fork: { threadId: 'fork', namespace: 'test', active: true },
+            },
+        }])
+
+        // Recovered stop: archiving the root leaves the wrapper for the fork.
+        await expect(stopSession('root')).resolves.toBe('stopped')
+        const releasedRecord = {
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex', released: true,
+        }
+        expect(persistedResumeRecords()).toEqual([releasedRecord])
+
+        // The runtime reports the archive after the stop; the runner has no
+        // tracked session for this PID, so the webhook must not adopt it.
+        reportSession('root', {
+            hostPid: 4242, hostStartMarker: 'generation', startedBy: 'runner', flavor: 'codex',
+            capabilities: { concurrentClients: true }, lifecycleState: 'archived',
+        } as unknown as Parameters<typeof reportSession>[1])
+        expect(persistedResumeRecords()).toEqual([releasedRecord])
+
+        // A restart must not revive the archived root's spawn result, so
+        // resuming the root starts a new wrapper instead of timing out.
+        await startRunnerOnExistingState()
+        expect(persistedResumeRecords()).toEqual([releasedRecord])
+
+        mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+            pid: 5252, stdout: new EventEmitter(), stderr: new EventEmitter()
+        }))
+        const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
+        reportSession('root', { hostPid: 5252, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
+        await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+    })
+
+    it('keeps the root unreached when a live fork webhook adopts its released wrapper', async () => {
+        await startWith([{
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex', released: true,
+        }])
+        mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+            pid: 5252, stdout: new EventEmitter(), stderr: new EventEmitter()
+        }))
+
+        // A live webhook of the fork re-targets the wrapper record to the row
+        // it still serves; the archived root keeps no spawn result to revive.
+        reportSession('fork', {
+            hostPid: 4242, hostStartMarker: 'generation', startedBy: 'runner', flavor: 'codex',
+            capabilities: { concurrentClients: true },
+        } as unknown as Parameters<typeof reportSession>[1])
+        const [forkRecord] = persistedResumeRecords()
+        expect(forkRecord).toMatchObject({
+            requestedSessionId: 'fork', confirmedSessionId: 'fork',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex',
+        })
+        expect(forkRecord.released).toBeUndefined()
+
+        await startRunnerOnExistingState()
+        const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
+        reportSession('root', { hostPid: 5252, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
+        await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+    })
+
     it('releases the newer wrapper when a root resumed after a release is archived again', async () => {
         const record = (pid: number) => ({
             requestedSessionId: 'root', confirmedSessionId: 'root',

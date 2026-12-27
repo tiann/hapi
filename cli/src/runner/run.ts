@@ -505,12 +505,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // Check if we already have this PID (runner-spawned)
       const existingSession = pidToTrackedSession.get(pid);
 
+      // Also for an untracked PID after a runner restart: adopting an archived
+      // root would replace its record and drop the released flag, and a later
+      // resume would get the root's stale spawn result.
+      if (sessionMetadata.capabilities?.concurrentClients && sessionMetadata.lifecycleState === 'archived') {
+        if (existingSession) {
+          existingSession.sharedSessions ??= {};
+          delete existingSession.sharedSessions[sessionId];
+        }
+        return;
+      }
+
       if (existingSession && sessionMetadata.capabilities?.concurrentClients) {
         existingSession.sharedSessions ??= {};
-        if (sessionMetadata.lifecycleState === 'archived') {
-          delete existingSession.sharedSessions[sessionId];
-          return;
-        }
         existingSession.sharedSessions[sessionId] = sessionMetadata;
         invalidateVerifiedExit(sessionId);
         // Native /new or /fork cannot replace the primary spawn confirmation.
