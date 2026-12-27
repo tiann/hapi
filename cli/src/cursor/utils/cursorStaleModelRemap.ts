@@ -43,8 +43,8 @@ export function resolveCursorSpawnModel(
     }
     const trimmed = pinned;
 
-    // KNOWN GAP (tiann/hapi#3125, declined on #1753): readSharedCursorModelsCache
-    // returns only the response, with no identity check against the calling
+    // KNOWN GAP (tiann/hapi#3125, declined on #1753): defect at cursorStaleModelRemap.ts --
+    // readSharedCursorModelsCache returns only the response, with no identity check against the calling
     // session's own executable/profile -- the write side this reads
     // (cursorModelsSharedCache.ts's retention logic) already gates retained
     // CLI SKUs on existingIdentityMatches, but this read does not. A reseed
