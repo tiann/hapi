@@ -964,6 +964,22 @@
                   },
                   "createdAt": "<ts>",
                   "inputInTranscript": true,
+                  "options": [
+                    {
+                      "action": "allow",
+                      "id": "hapi:allow",
+                      "kind": "allow",
+                      "label": "Allow",
+                      "scope": "once"
+                    },
+                    {
+                      "action": "deny",
+                      "id": "hapi:deny",
+                      "kind": "deny",
+                      "label": "Deny",
+                      "scope": "once"
+                    }
+                  ],
                   "tool": "ExitPlanMode"
                 }
               },
@@ -986,6 +1002,22 @@
                   },
                   "createdAt": "<ts>",
                   "inputInTranscript": true,
+                  "options": [
+                    {
+                      "action": "allow",
+                      "id": "hapi:allow",
+                      "kind": "allow",
+                      "label": "Allow",
+                      "scope": "once"
+                    },
+                    {
+                      "action": "deny",
+                      "id": "hapi:deny",
+                      "kind": "deny",
+                      "label": "Deny",
+                      "scope": "once"
+                    }
+                  ],
                   "tool": "ExitPlanMode"
                 }
               },
