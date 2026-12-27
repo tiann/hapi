@@ -22,6 +22,7 @@ import { sendAgyTranscriptEntry } from './agyTranscript';
 import { AGY_EFFORT_LEVELS, AGY_MODEL_LABELS, splitAgyModelSelection, type AgyEffortLevel } from '@hapi/protocol';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import { AGY_KEYRING_FAILURE_MESSAGE, agySignInGuidance } from '../agySignIn';
+import { applyAgyFileTokenStorage } from '../utils/agyTokenStorage';
 
 const AGY_PRINT_TIMEOUT = '30m';
 
@@ -64,8 +65,8 @@ export function buildAgyHeadlessArgs(opts: {
 
 /**
  * Build the spawn env for the persistent agy process. Mirrors the model-probe
- * hardening (agyModels.ts): GEMINI_FORCE_FILE_STORAGE makes agy read the saved
- * OAuth file token directly instead of the keyring.
+ * hardening (agyModels.ts): applyAgyFileTokenStorage makes agy read the saved
+ * OAuth file token directly when it is needed.
  *
  * SSH handling differs from the removed PTY wrapper: the TUI path stripped
  * EVERY SSH_* var (the keyring auth path degraded on SSH sessions), but the
@@ -75,7 +76,8 @@ export function buildAgyHeadlessArgs(opts: {
  * SSH_AGENT_PID are kept for tool subprocesses.
  */
 function buildAgySpawnEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, GEMINI_FORCE_FILE_STORAGE: 'true' }
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    applyAgyFileTokenStorage(env)
     for (const key of ['SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY']) {
         delete env[key]
     }

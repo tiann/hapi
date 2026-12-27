@@ -741,6 +741,237 @@ describe('activeTurnStartedAt session patches (#2783)', () => {
     })
 })
 
+describe('full session snapshots that arrive late (#2710)', () => {
+    const snapshot = (overrides: Record<string, unknown>) => ({
+        ...makeSummary({ id: 'session-1' }), namespace: 'default', seq: 1, createdAt: 1,
+        agentState: null, thinkingAt: 1_000, active: true, activeAt: 1_000, thinking: true,
+        activeTurnStartedAt: 1_000, thinkingRevision: 2, hubGeneration: 'process-a',
+        ...overrides
+    })
+    const receive = (data: unknown) => act(() => FakeEventSource.instances[0]?.simulateMessage({
+        type: 'session-updated', sessionId: 'session-1', data
+    }))
+    const footer = { status: 'done', at: 2_000, note: null }
+
+    function renderRunningSession() {
+        const hook = renderUseSSE()
+        hook.queryClient.setQueryData(queryKeys.sessions, { sessions: [] })
+        receive(snapshot({}))
+        return {
+            ...hook,
+            chat: () => hook.queryClient.getQueryData<{ session: Session }>(queryKeys.session('session-1'))!.session,
+            listRow: () => hook.queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)!.sessions[0]!
+        }
+    }
+
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+    afterEach(() => vi.unstubAllGlobals())
+
+    it('keeps chat and list idle but still applies the footer', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive({
+            thinking: false, thinkingConfirmed: true, thinkingAt: 3_000, thinkingRevision: 3,
+            hubGeneration: 'process-a', activeTurnStartedAt: null, activeAt: 3_000
+        })
+        receive(snapshot({ lastNotify: footer, notifyUpdatedAt: 2_000 }))
+
+        expect(chat()).toMatchObject({
+            thinking: false, thinkingConfirmed: true, thinkingAt: 3_000, thinkingRevision: 3,
+            activeTurnStartedAt: null, activeAt: 3_000, lastNotify: footer
+        })
+        expect(listRow()).toMatchObject({ thinking: false, lastNotify: footer })
+        unmount()
+    })
+
+    const ended = {
+        active: false, activeAt: 1_000, thinking: false, activeTurnStartedAt: null,
+        thinkingRevision: 3, hubGeneration: 'process-a',
+        backgroundTaskCount: 0, backgroundTasks: [], derivedToolWork: false
+    }
+    const working = {
+        backgroundTaskCount: 1, backgroundTasks: [{ id: 'task-1', type: 'shell', description: 'build' }], derivedToolWork: true
+    }
+
+    it('does not bring an ended session or its background work back in the chat', () => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive(ended)
+        receive(snapshot({ ...working, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...ended, lastNotify: footer })
+        expect(listRow().active).toBe(false)
+        unmount()
+    })
+
+    it('does not let a chat fetch already under way bring the session back', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const read = vi.fn(async (): Promise<{ session: Session }> => ({ session: { ...captured, ...ended } }))
+            .mockImplementationOnce(async () => {
+                receive(ended)
+                receive(snapshot({ ...working, lastNotify: footer }))
+                expect(chat().lastNotify).toEqual(footer)
+                return { session: captured }
+            })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject(ended)
+        unmount()
+    })
+
+    const idle = {
+        thinking: false, thinkingConfirmed: true, thinkingRevision: 3,
+        hubGeneration: 'process-a', activeTurnStartedAt: null
+    }
+
+    it('does not let a late footer override a chat fetch that already has the next turn', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(idle)
+        const nextTurn = { thinking: true, thinkingConfirmed: false, thinkingRevision: 4, activeTurnStartedAt: 4_000 }
+        const response = { session: { ...chat(), ...nextTurn } }
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive(snapshot({ lastNotify: footer }))
+            expect(chat().lastNotify).toEqual(footer)
+            return response
+        })
+        expect(session).toMatchObject(nextTurn)
+        unmount()
+    })
+
+    it('still ignores a late snapshot after a chat fetch that saw the turn end', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive({ ...idle, activeAt: 3_000 })
+            return { session: captured }
+        })
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...idle, activeAt: 3_000, lastNotify: footer })
+        unmount()
+    })
+
+    it('still ignores a late snapshot after a chat fetch that saw a reconnect and a second stop', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(snapshot({ ...ended, thinkingRevision: 2 }))
+        const captured = chat()
+        const reconnect = { active: true, activeAt: 2_000, thinkingRevision: 3 }
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', async () => {
+            receive({ ...reconnect, hubGeneration: 'process-a' })
+            receive({ ...ended, activeAt: 2_000, thinkingRevision: 4 })
+            return { session: captured }
+        })
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ ...reconnect, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...ended, activeAt: 2_000, thinkingRevision: 4, lastNotify: footer })
+        unmount()
+    })
+
+    const reconnect = { active: true, activeAt: 3_000, thinking: false, thinkingRevision: 4, hubGeneration: 'process-a' }
+    const queuedTurn = {
+        active: true, thinking: true, thinkingConfirmed: false,
+        activeTurnStartedAt: 4_000, thinkingRevision: 5, hubGeneration: 'process-a'
+    }
+
+    it.each([
+        ['in order', [reconnect, queuedTurn]],
+        ['out of order', [queuedTurn, reconnect]]
+    ])('keeps a reconnect and its queued turn that arrive %s while a chat fetch is verifying a stop', async (_name, updates) => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        const captured = chat()
+        const read = vi.fn(async (): Promise<{ session: Session }> => {
+            updates.forEach(receive)
+            return { session: { ...captured, ...ended } }
+        }).mockImplementationOnce(async () => {
+            receive(ended)
+            return { session: captured }
+        })
+        const result = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(read).toHaveBeenCalledTimes(2)
+        queryClient.setQueryData(queryKeys.session('session-1'), result)
+        receive(snapshot({ ...ended, lastNotify: footer }))
+
+        expect(chat()).toMatchObject({ ...queuedTurn, activeAt: 3_000, lastNotify: footer })
+        unmount()
+    })
+
+    it.each([
+        ['in order', [ended, reconnect]],
+        ['out of order', [reconnect, ended]]
+    ])('does not bring background work back when a stop and a reconnect arrive %s during a chat fetch', async (_name, updates) => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(working)
+        const captured = chat()
+        const started = { derivedToolWork: true }
+        const read = vi.fn(async (): Promise<{ session: Session }> => ({
+            session: { ...captured, ...ended, ...reconnect, ...started }
+        })).mockImplementationOnce(async () => {
+            updates.forEach(receive)
+            receive(started)
+            return { session: captured }
+        })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject({ ...reconnect, backgroundTaskCount: 0, backgroundTasks: [], ...started })
+        expect(read).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
+    it('drops ended background work even if the session restarts again while a chat fetch is verified', async () => {
+        const { queryClient, chat, unmount } = renderRunningSession()
+        receive(working)
+        const captured = chat()
+        const read = vi.fn(async () => {
+            receive(reconnect)
+            receive(ended)
+            return { session: captured }
+        })
+
+        const { session } = await readSessionWithLiveUpdates(queryClient, 'session-1', read)
+        expect(session).toMatchObject({ ...reconnect, backgroundTaskCount: 0, backgroundTasks: [], derivedToolWork: false })
+        expect(read).toHaveBeenCalledTimes(2)
+        unmount()
+    })
+
+    it.each([
+        ['reconnect patch', reconnect],
+        // Resuming moves presence but not the revision.
+        ['resume snapshot', snapshot({ ...ended, active: true, activeAt: 3_000 })],
+        ['resume snapshot from the moment it stopped', snapshot({ ...ended, active: true })]
+    ])('keeps a returning session online, and later stopped, when its next turn overtakes the %s', (_name, update) => {
+        const { chat, unmount } = renderRunningSession()
+        receive(ended)
+        receive(queuedTurn)
+        receive(update)
+        expect(chat()).toMatchObject(queuedTurn)
+        // A late snapshot still moves the clock forward; a late patch does not.
+        if ('id' in update) expect(chat().activeAt).toBe(update.activeAt)
+
+        receive({ ...ended, activeAt: update.activeAt, thinkingRevision: 6 })
+        receive(update)
+        expect(chat().active).toBe(false)
+        unmount()
+    })
+
+    it.each([
+        ['a newer revision', { thinkingRevision: 3 }],
+        ['another hub process', { thinkingRevision: 1, hubGeneration: 'process-b' }],
+        ['revision 0 when a restart cannot be ruled out', { thinkingRevision: 0, hubGeneration: undefined }]
+    ])('applies a snapshot with %s', (_name, order) => {
+        const { chat, listRow, unmount } = renderRunningSession()
+        receive(snapshot({ ...order, thinking: false, active: false }))
+
+        expect(chat()).toMatchObject({ thinking: false, active: false, thinkingRevision: order.thinkingRevision })
+        expect(listRow()).toMatchObject({ thinking: false, active: false })
+        unmount()
+    })
+})
+
 describe('useSSE user-activity ordering', () => {
     beforeEach(() => {
         FakeEventSource.instances = []

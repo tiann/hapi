@@ -33,6 +33,7 @@ import {
     applyCursorAcpMode,
     applyCursorAcpModel,
     isCursorAutoReviewMode,
+    isSameCursorAcpMode,
     resolveCursorModeAfterPlanApproval,
     wireIdForCursorSessionState
 } from './utils/cursorModeConfig';
@@ -120,6 +121,11 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     private defaultBackendModel: string | null = null;
     private unregisterModelApplyHandler: (() => void) | null = null;
     private readonly modelApplyLock = new AsyncLock();
+    private pickerModePending = false;
+    /** Counts mode changes, so an older refusal cannot undo a newer one. */
+    private modeChanges = 0;
+    /** The last of them that Cursor took when a prompt was sent. */
+    private dispatchedModeChange = 0;
     private activePromptModeHash: string | null = null;
     /** A slash-command turn runs alone: nothing may be steered into it. */
     private activePromptIsSlash = false;
@@ -1034,7 +1040,9 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 if (this.backend !== liveBackend || this.acpSessionId !== liveSessionId) {
                     requeueBatch = true;
                 } else {
-                    await applyCursorAcpMode(liveBackend, liveSessionId, batch.mode.permissionMode as PermissionMode);
+                    const applied = await applyCursorAcpMode(liveBackend, liveSessionId, batch.mode.permissionMode as PermissionMode);
+                    // Cursor took the picked mode here, so a picker refusal still on its way is outdated.
+                    if (applied && batch.mode.permissionMode === session.getPermissionMode()) this.dispatchedModeChange = this.modeChanges;
                     this.applyDisplayMode(batch.mode.permissionMode as PermissionMode);
                     if (this.shouldExit) {
                         // Terminal teardown ran while mode-apply awaited: end
@@ -2294,6 +2302,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         const session = this.session;
         const previousSetPermissionMode = session.setPermissionMode.bind(session);
         session.setPermissionMode = (mode: PermissionMode) => {
+            this.modeChanges++;
             previousSetPermissionMode(mode);
             const backend = this.backend;
             const acpSessionId = this.acpSessionId;
@@ -2307,6 +2316,34 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 this.applyDisplayMode(mode);
             });
             this.maybeQueueAutoReviewSlash(mode);
+        };
+        session.applyPermissionMode = async (mode: PermissionMode) => {
+            const backend = this.backend;
+            const acpSessionId = this.acpSessionId;
+            const previousMode = session.getPermissionMode() as PermissionMode;
+            // ACP holds mode writes until the turn and its steers end, past the hub's RPC timeout.
+            // Without a change of Cursor's own mode there is nothing to refuse, so leaving YOLO always works.
+            if (isSameCursorAcpMode(previousMode, mode) || !backend || !acpSessionId || this.promptInFlight || this.softSteerOutstanding()
+                || this.acpRelaunchPromise || this.pickerModePending) {
+                session.setPermissionMode(mode);
+                return;
+            }
+            // Recorded and published before Cursor answers, so clients, prompts and approvals agree meanwhile.
+            const change = ++this.modeChanges;
+            previousSetPermissionMode(mode);
+            session.pushKeepAlive();
+            this.pickerModePending = true;
+            const accepted = await applyCursorAcpMode(backend, acpSessionId, mode)
+                .finally(() => { this.pickerModePending = false; });
+            if (change !== this.modeChanges) return;
+            if (accepted) {
+                this.applyDisplayMode(mode);
+                this.maybeQueueAutoReviewSlash(mode);
+            } else if (!this.promptInFlight && !this.softSteerOutstanding() && this.dispatchedModeChange !== change) {
+                // A prompt or steer sent under the picked mode must not fall back to looser approvals.
+                previousSetPermissionMode(previousMode);
+                throw new Error(`Cursor did not accept ${mode} mode`);
+            }
         };
 
         this.unregisterModelApplyHandler = session.registerModelApplyHandler(async (model) => (

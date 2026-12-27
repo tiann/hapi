@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { useSessions } from '@/hooks/queries/useSessions'
+import { queryKeys } from '@/lib/query-keys'
+import type { SessionsResponse } from '@/types/api'
 import { useSessionActions } from './useSessionActions'
 import { ApiError, type ApiClient } from '@/api/client'
 
@@ -54,6 +57,62 @@ describe('useSessionActions - local archive progress', () => {
         await waitFor(() => expect(initiator.result.current.isPending).toBe(false))
         initiator.unmount()
         observer.unmount()
+    })
+})
+
+describe('useSessionActions - setPinMode refresh', () => {
+    const list = (pinned: boolean) => ({
+        sessions: [{ id: 'session-A', pinned, updatedAt: 1 }],
+    }) as unknown as SessionsResponse
+
+    async function pinWithPendingRefetch() {
+        const client = new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
+        })
+        client.setQueryData(queryKeys.sessions, list(true))
+        const finish: Array<(response: SessionsResponse) => void> = []
+        const api = {
+            setSessionPinMode: vi.fn(async () => {}),
+            getSessions: vi.fn(() => new Promise<SessionsResponse>(resolve => { finish.push(resolve) })),
+        } as unknown as ApiClient
+        const hook = renderHook(() => {
+            useSessions(api)
+            return useSessionActions(api, 'session-A')
+        }, { wrapper: createWrapper(client) })
+        let result!: { pinnedAfterRefresh: Promise<boolean> }
+        await act(async () => { result = await hook.result.current.setPinMode('none') })
+        await waitFor(() => expect(finish).toHaveLength(1))
+        const settled = vi.fn()
+        void result.pinnedAfterRefresh.then(settled)
+        const replaceRefetch = async () => {
+            const count = finish.length + 1
+            await act(async () => {
+                void client.invalidateQueries({ queryKey: queryKeys.sessions })
+                await new Promise(resolve => setTimeout(resolve, 5))
+            })
+            expect(finish).toHaveLength(count)
+        }
+        return { client, finish, settled, hook, replaceRefetch }
+    }
+
+    it('waits for the last refetch when others replace the one it started', async () => {
+        const { finish, settled, replaceRefetch } = await pinWithPendingRefetch()
+
+        for (let i = 0; i < 3; i++) await replaceRefetch()
+        expect(settled).not.toHaveBeenCalled()
+
+        await act(async () => finish[3]!(list(false)))
+        await waitFor(() => expect(settled).toHaveBeenCalledWith(false))
+    })
+
+    it('settles when the list query is removed mid-refetch', async () => {
+        const { client, settled, hook, replaceRefetch } = await pinWithPendingRefetch()
+
+        for (let i = 0; i < 3; i++) await replaceRefetch()
+        hook.unmount()
+        client.clear()
+
+        await waitFor(() => expect(settled).toHaveBeenCalledTimes(1))
     })
 })
 
