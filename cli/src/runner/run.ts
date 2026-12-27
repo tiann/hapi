@@ -61,6 +61,8 @@ import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
  * child exits must be allowed to start a new child for the same HAPI row.
  */
 export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<SpawnSessionResult>) & {
+  captureChild: (existingSessionId: string) => Promise<SpawnSessionResult> | null
+  releaseChild: (existingSessionId: string, expected: Promise<SpawnSessionResult> | null) => void
   recoverChild: (existingSessionId: string, result: SpawnSessionResult) => void
   markChildAlive: (existingSessionId: string) => void
   markChildStopping: (existingSessionId: string) => void
@@ -102,6 +104,12 @@ export function createSpawnDeduplicator(
   dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult) => {
     childState.set(existingSessionId, 'alive');
     completedOrInFlight.set(existingSessionId, Promise.resolve(result));
+  };
+  dedupe.captureChild = (existingSessionId: string) => completedOrInFlight.get(existingSessionId) ?? null;
+  dedupe.releaseChild = (existingSessionId: string, expected: Promise<SpawnSessionResult> | null) => {
+    if (!expected || completedOrInFlight.get(existingSessionId) !== expected) return;
+    childState.delete(existingSessionId);
+    completedOrInFlight.delete(existingSessionId);
   };
   dedupe.markChildAlive = (existingSessionId: string) => {
     childState.set(existingSessionId, 'alive');
@@ -1263,6 +1271,30 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       return { marked, withExitListener };
     };
 
+    // A shared wrapper outlives its stopped roots, so no process exit clears their
+    // spawn results. Only what existed when the stop began goes, never a newer spawn.
+    const releaseStoppedSpawn = (
+      sessionId: string,
+      cachedResult: Promise<SpawnSessionResult> | null,
+      childPids: ReadonlySet<number>,
+      recordsAtStopStart: ReadonlyMap<number, PersistedResumeProcess>
+    ) => {
+      spawnSession.releaseChild(sessionId, cachedResult);
+      for (const pid of childPids) {
+        if (existingSessionIdByChildPid.get(pid) === sessionId) existingSessionIdByChildPid.delete(pid);
+      }
+      let markedReleased = false;
+      for (const [pid, record] of persistedResumeProcesses) {
+        // A record created by a spawn racing this stop is not the old result.
+        if (recordsAtStopStart.get(pid) !== record) continue;
+        if (!record.released && (record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId)) {
+          record.released = true;
+          markedReleased = true;
+        }
+      }
+      if (markedReleased) persistResumeProcesses();
+    };
+
     // Stop a session by sessionId or PID fallback. `terminated` collects the
     // marked PIDs this attempt actually killed, so the caller can keep their
     // suppression only while their own exit event is still pending.
@@ -1398,24 +1430,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return base;
       };
 
-      // The wrapper lives on for sibling roots, so no process exit clears this
-      // row. Without this, a resume gets the old spawn result and starts nothing;
-      // the released flag keeps a restart from reviving the record's result.
-      const releaseStoppedSharedRoot = (wrapperPid: number) => {
-        spawnSession.onChildExited(sessionId);
-        if (existingSessionIdByChildPid.get(wrapperPid) === sessionId) existingSessionIdByChildPid.delete(wrapperPid);
-        const persisted = persistedResumeProcesses.get(wrapperPid);
-        if (persisted && (persisted.requestedSessionId === sessionId || persisted.confirmedSessionId === sessionId)) {
-          persisted.released = true;
-          persistResumeProcesses();
-        }
-      };
-      const finishStoppedSharedRoot = async (wrapperPid: number) => {
-        const result = await finishWithOrphanSweep('stopped');
-        if (result === 'stopped') releaseStoppedSharedRoot(wrapperPid);
-        return result;
-      };
-
       const { findRuntime } = await import('@/codex/shared/registry');
       const sharedRuntime = await findRuntime(sessionId);
       if (sharedRuntime) {
@@ -1431,7 +1445,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               logger.debug(
                 `[RUNNER RUN] Shared runtime stopped root ${sessionId}; wrapper PID ${sharedRuntime.pid} kept`
               );
-              return await finishStoppedSharedRoot(sharedRuntime.pid);
+              return await finishWithOrphanSweep('stopped');
             }
           }
           // Post-restart: TrackedSession may be gone; registry still lists siblings.
@@ -1441,9 +1455,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             logger.debug(
               `[RUNNER RUN] Shared runtime stopped root ${sessionId}; registry siblings keep PID ${sharedRuntime.pid}`
             );
-            return await finishStoppedSharedRoot(sharedRuntime.pid);
+            return await finishWithOrphanSweep('stopped');
           }
-          return await finishStoppedSharedRoot(sharedRuntime.pid);
+          return await finishWithOrphanSweep('stopped');
         } catch { return 'still_alive'; }
       }
       {
@@ -1522,13 +1536,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // from "no orphans" (which would otherwise echo a stopped base).
         const orphan = await finishWithOrphanSweep('unknown');
         if (orphan === 'still_alive') return 'still_alive';
-        if (orphan === 'stopped') {
-          releaseStoppedSharedRoot(pid);
-          return 'stopped';
-        }
+        if (orphan === 'stopped') return 'stopped';
         const decision = decideKeepWrapperArchive(binding);
         if (decision === 'stopped') {
-          releaseStoppedSharedRoot(pid);
           logger.debug(
             `[RUNNER RUN] Detached shared root ${sessionId}; inactive registry binding confirms stop; PID ${pid} kept`
           );
@@ -1704,8 +1714,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             if (binding === 'active') return 'still_alive';
             const orphan = await finishWithOrphanSweep('unknown');
             if (orphan === 'still_alive') return 'still_alive';
-            const decision = orphan === 'stopped' ? 'stopped' : decideKeepWrapperArchive(binding);
-            if (decision === 'stopped') releaseStoppedSharedRoot(pid);
+            if (orphan === 'stopped') return 'stopped';
+            const decision = decideKeepWrapperArchive(binding);
             logger.debug(
               `[RUNNER RUN] Persisted PID ${pid} hosts active shared siblings for ${sessionId}; archive=${decision}`
             );
@@ -1805,15 +1815,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       sessionId: string,
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
+      const cachedResult = spawnSession.captureChild(sessionId);
+      const stoppedChildPids = new Set<number>();
+      for (const [pid, trackedSessionId] of existingSessionIdByChildPid) {
+        if (trackedSessionId === sessionId) stoppedChildPids.add(pid);
+      }
+      const persistedAtStopStart = new Map(persistedResumeProcesses);
       const intentional = markIntentionalStop(sessionId);
       const terminated = new Set<number>();
+      let result: 'stopped' | 'already_gone' | 'still_alive' | 'unknown';
       try {
-        return await attemptStopSession(sessionId, opts, terminated);
+        result = await attemptStopSession(sessionId, opts, terminated);
       } finally {
         for (const pid of intentional.marked) {
           if (!(intentional.withExitListener.has(pid) && terminated.has(pid))) intentionallyStoppedPids.delete(pid);
         }
       }
+      if (result === 'stopped' || result === 'already_gone') {
+        releaseStoppedSpawn(sessionId, cachedResult, stoppedChildPids, persistedAtStopStart);
+      }
+      return result;
     });
 
     // A reused PID invalidates a binding, not every runtime for that session.

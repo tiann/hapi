@@ -15,15 +15,31 @@ const mocks = vi.hoisted(() => ({
     spawnHappyCLI: vi.fn(),
     alive: vi.fn(() => true),
     marker: vi.fn(() => 'generation'),
+    updateRunnerState: vi.fn(async (update: (state: unknown) => unknown) => update(null)),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
     isRunnerRunningCurrentlyInstalledHappyVersion: async () => false,
     stopRunner: async () => {},
+    getInstalledCliMtimeMs: () => undefined,
+    waitForRunnerHandoff: async () => false,
+    cleanupRunnerState: async () => {},
 }))
 vi.mock('@/api/api', () => ({
-    ApiClient: { create: async () => ({ prepareOpenCodeSessionStop: mocks.prepare }) },
+    ApiClient: {
+        create: async () => ({
+            prepareOpenCodeSessionStop: mocks.prepare,
+            getOrCreateMachine: async () => ({ id: 'machine' }),
+            machineSyncClient: () => ({
+                setRPCHandlers: vi.fn(),
+                connect: vi.fn(),
+                shutdown: vi.fn(),
+                updateRunnerState: mocks.updateRunnerState,
+                reportSessionChildExited: vi.fn(),
+            }),
+        }),
+    },
 }))
 vi.mock('@/persistence', async importOriginal => ({
     ...await importOriginal<typeof import('@/persistence')>(),
@@ -94,6 +110,43 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await startRunnerOnExistingState()
     }
 
+    // Starts the real runner lifecycle (including its heartbeat interval) so
+    // tests can observe durable PID-lookup updates that arrive between RPCs.
+    const startConnected = async (records: unknown[], heartbeatIntervalMs = 25) => {
+        const previousStateFile = configuration.runnerStateFile
+        const previousHeartbeatInterval = process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL
+        home = mkdtempSync(join(tmpdir(), 'hapi-stop-recovered-heartbeat-'))
+        writeFileSync(`${join(home, 'runner.json')}.resume-processes.json`, JSON.stringify(records))
+        process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL = String(heartbeatIntervalMs)
+        const captured = new Error('control handlers captured after runner startup')
+        let handlers: Parameters<typeof startRunnerControlServer>[0] | null = null
+        mocks.controlServer.mockImplementation(async candidate => {
+            handlers = candidate
+            stopSession = candidate.stopSession
+            spawnSession = candidate.spawnSession
+            reportSession = candidate.onHappySessionWebhook
+            return { port: 0, stop: async () => {} }
+        })
+        vi.spyOn(process, 'on').mockReturnValue(process)
+        vi.spyOn(process, 'exit').mockImplementation(() => { throw captured })
+        vi.stubEnv('HAPI_RUNNER_HANDOFF_FROM_PID', '')
+        Object.defineProperty(configuration, 'runnerStateFile', { value: join(home, 'runner.json'), configurable: true })
+        const runnerPromise = startRunner()
+        await new Promise(resolve => setTimeout(resolve, 100))
+        if (typeof reportSession !== 'function') throw new Error('control handlers were not captured')
+        return {
+            close: async () => {
+                handlers?.requestShutdown()
+                await runnerPromise.catch(() => {})
+                Object.defineProperty(configuration, 'runnerStateFile', { value: previousStateFile, configurable: true })
+                vi.restoreAllMocks()
+                vi.unstubAllEnvs()
+                if (previousHeartbeatInterval === undefined) delete process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL
+                else process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL = previousHeartbeatInterval
+            },
+        }
+    }
+
     const persistedResumeRecords = () =>
         JSON.parse(readFileSync(`${join(home, 'runner.json')}.resume-processes.json`, 'utf8'))
 
@@ -145,6 +198,47 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
         await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
         reportSession('root', { hostPid: 5252, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
         await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+    })
+
+    it('starts a new process to resume a root archived after a heartbeat retargets its wrapper to a fork', async () => {
+        const runner = await startConnected([{
+            requestedSessionId: 'root', confirmedSessionId: 'root',
+            pid: 4242, processStartMarker: 'generation', flavor: 'codex',
+        }])
+        try {
+            mocks.readRuntimes.mockResolvedValue([{
+                id: 'runtime', pid: 4242, marker: 'generation', endpoint: 'unused',
+                command: 'codex', args: [], codexHome: home,
+                hub: configuration.apiUrl, authHash: 'test-auth',
+                sessions: {
+                    root: { threadId: 'thread', namespace: 'test', active: false },
+                    fork: { threadId: 'fork', namespace: 'test', active: true },
+                },
+            }])
+
+            // The fork's webhook adopts the wrapper and its durable record.
+            reportSession('fork', {
+                hostPid: 4242, hostStartMarker: 'generation', startedBy: 'runner', flavor: 'codex',
+                capabilities: { concurrentClients: true },
+            } as unknown as Parameters<typeof reportSession>[1])
+
+            // A heartbeat moves the PID lookup to the fork's session id. Stop
+            // for the original root has no tracker or persisted record left to
+            // name it, but the cached spawn result must still be released.
+            await new Promise(resolve => setTimeout(resolve, 100))
+
+            await expect(stopSession('root')).resolves.toBe('stopped')
+
+            mocks.spawnHappyCLI.mockReturnValue(Object.assign(new EventEmitter(), {
+                pid: 5252, stdout: new EventEmitter(), stderr: new EventEmitter()
+            }))
+            const resumed = spawnSession({ directory: home, agent: 'codex', existingSessionId: 'root', resumeSessionId: 'thread' })
+            await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1))
+            reportSession('root', { hostPid: 5252, startedBy: 'runner', flavor: 'codex' } as Parameters<typeof reportSession>[1])
+            await expect(resumed).resolves.toEqual({ type: 'success', sessionId: 'root' })
+        } finally {
+            await runner.close()
+        }
     })
 
     it('starts a new process to resume a released Codex root after a runner restart while a fork keeps the wrapper', async () => {
