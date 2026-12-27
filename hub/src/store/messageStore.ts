@@ -21,7 +21,6 @@ import {
     getDeliverableMessagesAfter,
     getMessagesByPosition,
     getMessagesAfterPosition,
-    getMessagesReceivedBetween,
     getNewestMessagePosition,
     getMessageEpoch,
     getMessageRewriteEpoch,
@@ -195,10 +194,6 @@ export class MessageStore {
         return getMessagesAfterPosition(this.db, sessionId, limit, after, until)
     }
 
-    getMessagesReceivedBetween(sessionId: string, window: { afterSeq: number; since: number; until: number }): StoredMessage[] {
-        return getMessagesReceivedBetween(this.db, sessionId, window)
-    }
-
     getNewestMessagePosition(sessionId: string): MessagePosition | null {
         return getNewestMessagePosition(this.db, sessionId)
     }
@@ -321,7 +316,7 @@ export class MessageStore {
         sessionId: string,
         localIds: string[],
         invokedAt: number,
-        options?: { agentDelivered?: boolean }
+        options?: { agentDelivered?: boolean; joinedTurn?: boolean }
     ): number {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt, options)
     }
