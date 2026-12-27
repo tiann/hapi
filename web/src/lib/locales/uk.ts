@@ -1623,7 +1623,7 @@ export default {
   'settings.companion.noToken': 'Для створення пари потрібен оригінальний токен доступу (CLI_API_TOKEN). Схоже, ви ввійшли через Telegram або інший потік, який не зберіг його — замість цього вставте токен вручну в супутню програму.',
   'settings.companion.description': 'Скануйте з додатка-супутника HAPI на Android (телефон або Wear OS), щоб прив’язати його до цього хаба. Код сполучення — це ваш токен доступу — сприймайте його як пароль.',
   'settings.companion.showQr': 'Показати сполучення QR',
-  'settings.ownerOnly': 'Цю сторінку може переглядати лише власник хабу.',
+  'settings.ownerOnly': 'Цю сторінку може переглядати лише власник хаба.',
   'settings.companion.qrAriaLabel': 'QR-код сполучення компаньйона',
   'settings.companion.copyLink': 'Копіювати посилання',
   'settings.companion.copied': 'Скопійовано!',
