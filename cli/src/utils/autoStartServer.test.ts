@@ -13,7 +13,7 @@ vi.mock('@/configuration', async () => {
 vi.mock('@/persistence', () => ({ readSettings: async () => ({ cliApiToken: 'token' }) }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: () => {} } }))
 const kill = vi.hoisted(() => vi.fn())
-vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: vi.fn(() => ({ kill })) }))
+vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: vi.fn(() => ({ kill, pid: process.pid })) }))
 // Nothing listens on the default port.
 vi.mock('node:net', async () => {
     const { EventEmitter } = await import('node:events')
@@ -65,7 +65,8 @@ it('waits for a hub that rewrites its database, starts its own only if that one 
     writeFileSync(marker, String(process.pid))
     onExit()
     expect(kill).not.toHaveBeenCalled()
-    rmSync(marker)
+    // Another hub's rewrite is no reason to keep ours.
+    writeFileSync(marker, String(process.ppid))
     onExit()
     expect(kill).toHaveBeenCalledOnce()
 })

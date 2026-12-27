@@ -141,8 +141,9 @@ function startServerAsChild(): void {
 
     // Ensure hub is killed when CLI exits. Not during the rewrite of its
     // database: with CLIs that do not wait for it, that would never get finished.
+    // (Windows may still end the hub together with the CLI.)
     process.on('exit', () => {
-        if (getRewritingHubPid(configuration.happyHomeDir) === null) serverProcess.kill()
+        if (getRewritingHubPid(configuration.happyHomeDir) !== serverProcess.pid) serverProcess.kill()
     })
 }
 
