@@ -171,6 +171,57 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
 }
 
 /**
+ * True when the thinking and presence fields of a full session snapshot are
+ * older than the cached ones (#1717, #2710). Snapshots arrive on both SSE
+ * streams with no ordering between them.
+ *
+ * Ordered by `thinkingRevision` (monotonic, hub-issued), not `thinkingAt`
+ * (CLI-reported, clamped, so two transitions can share one value). The hub
+ * resets it to 0 on restart, so a snapshot from another `hubGeneration` always
+ * wins, and so does a 0 unless both sides are known to be the same process.
+ */
+export function isStaleThinkingSnapshot(
+    cached: Pick<Session, 'thinkingRevision' | 'hubGeneration'>,
+    incoming: Pick<Session, 'thinkingRevision' | 'hubGeneration'>
+): boolean {
+    const generationsKnown = cached.hubGeneration !== undefined && incoming.hubGeneration !== undefined
+    const sameHubGeneration = generationsKnown && cached.hubGeneration === incoming.hubGeneration
+    if (generationsKnown && !sameHubGeneration) return false
+    const incomingRevision = incoming.thinkingRevision ?? 0
+    if (incomingRevision === 0 && !sameHubGeneration) return false
+    return (cached.thinkingRevision ?? 0) > incomingRevision
+}
+
+/**
+ * Merge a full session snapshot into the cached detail Session. The hub bumps
+ * `thinkingRevision` whenever it changes presence or the turn start too, and
+ * when it resets background work as a session ends, so a stale snapshot must
+ * not bring any of them back.
+ */
+export function mergeSessionDetailSnapshot(cached: Session | undefined, incoming: Session): Session {
+    return {
+        ...incoming,
+        ...(cached !== undefined && isStaleThinkingSnapshot(cached, incoming)
+            ? {
+                active: cached.active,
+                // Only moves forward, and a queued turn's patch leaves it out.
+                activeAt: Math.max(cached.activeAt, incoming.activeAt),
+                activeTurnStartedAt: cached.activeTurnStartedAt,
+                thinking: cached.thinking,
+                thinkingConfirmed: cached.thinkingConfirmed,
+                thinkingAt: cached.thinkingAt,
+                thinkingRevision: cached.thinkingRevision,
+                backgroundTaskCount: cached.backgroundTaskCount,
+                backgroundTasks: cached.backgroundTasks,
+                derivedToolWork: cached.derivedToolWork
+            }
+            : {}),
+        contentRevision: Math.max(cached?.contentRevision ?? 0, incoming.contentRevision ?? 0),
+        readState: mergeReadState(cached?.readState, incoming.readState)
+    }
+}
+
+/**
  * Reconcile a (possibly delayed) REST list session against the cached list
  * summary for the same row, preferring whichever side's blocker-relevant
  * fields are actually newer (#1717). Extracted from `useSessions.ts`'s

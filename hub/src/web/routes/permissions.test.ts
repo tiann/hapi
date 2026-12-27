@@ -137,4 +137,25 @@ describe('permissions routes (tiann/hapi#1735)', () => {
         // not a 409 — the route only special-cases PermissionRequestNotFoundError.
         expect(res.status).toBe(500)
     })
+
+    it.each([
+        ['approve', '{"decision":"denied"'],
+        ['approve', '{"answers":{"0":["Alpha"]}'],
+        ['deny', '{"decision":"abort"'],
+        ['approve', ' \n']
+    ])('rejects a malformed %s body instead of applying defaults: %s', async (action, body) => {
+        let called = false
+        const reply = async () => { called = true }
+        const app = createApp({ approvePermission: reply, denyPermission: reply })
+        const res = await app.request('/api/sessions/session-1/permissions/request-1/' + action, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body
+        })
+        expect(res.status).toBe(400)
+        expect(called).toBe(false)
+    })
+
+    it('still accepts an approve request without a body', async () => {
+        const res = await createApp().request('/api/sessions/session-1/permissions/request-1/approve', { method: 'POST' })
+        expect(res.status).toBe(200)
+    })
 })

@@ -2271,7 +2271,7 @@ describe('session model', () => {
         ]).toEqual([[], undefined, outcome.before.metadataVersion, outcome.before.updatedAt])
     })
 
-    it('does not let stale default resume option override persisted Codex yolo', async () => {
+    it('lets an explicit default resume option override persisted Codex yolo', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
             store,
@@ -2325,7 +2325,7 @@ describe('session model', () => {
             const result = await engine.resumeSession(session.id, 'default', { permissionMode: 'default' })
 
             expect(result).toEqual({ type: 'success', sessionId: session.id })
-            expect(capturedPermissionMode).toBe('yolo')
+            expect(capturedPermissionMode).toBe('default')
         } finally {
             engine.stop()
         }
