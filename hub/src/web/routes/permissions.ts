@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { PermissionDecisionRejectedError, PermissionQuestionReissuedError, PermissionRequestNotFoundError, PermissionResponseRejectedError } from '../../sync/rpcGateway'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
-import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { readOptionalJsonBody, requireSessionFromParam, requireSyncEngine } from './guards'
 
 const decisionSchema = z.enum(['approved', 'approved_for_session', 'denied', 'abort'])
 
@@ -64,8 +64,9 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
         }
         const { sessionId, session } = sessionResult
 
-        const json = await c.req.json().catch(() => null)
-        const parsed = approveBodySchema.safeParse(json ?? {})
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = approveBodySchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
@@ -112,8 +113,9 @@ export function createPermissionsRoutes(getSyncEngine: () => SyncEngine | null):
             return c.json({ error: 'Request not found' }, 404)
         }
 
-        const json = await c.req.json().catch(() => null)
-        const parsed = denyBodySchema.safeParse(json ?? {})
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = denyBodySchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }

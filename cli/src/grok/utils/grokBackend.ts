@@ -1,5 +1,6 @@
+import { win32 } from 'node:path'
 import { AcpSdkBackend } from '@/agent/backends/acp'
-import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import { grokSubprocess, requireGrokExecutable } from '@/agent/grokCommand'
 import { assertSafeWindowsShellArg } from './windowsShellArgs'
 
 const ANSI_SGR_PATTERN = /\u001b\[[0-9;]*m/g
@@ -38,14 +39,17 @@ export function buildGrokAgentArgs(opts: { cwd: string; model?: string; effort?:
 }
 
 export function createGrokBackend(opts: {
+    command?: string
     cwd: string
     model?: string
     effort?: string
 }): AcpSdkBackend {
+    const command = opts.command ?? requireGrokExecutable()
     return new AcpSdkBackend({
-        command: getAgentLaunchCommand('grok'),
+        command,
         args: buildGrokAgentArgs(opts),
         env: filterEnv(process.env),
+        spawnProcess: grokSubprocess(command).spawn,
         // Grok ACP emits true agent_message_chunk deltas. Default overlap
         // dedupe treats a later "0" after "300" as an already-buffered suffix
         // and drops it, so the hub stores 300 instead of 3000.
@@ -54,10 +58,13 @@ export function createGrokBackend(opts: {
     })
 }
 
-export function formatGrokError(error: unknown): string {
+export function formatGrokError(error: unknown, command = 'grok'): string {
     const message = stripAnsi(error instanceof Error ? error.message : String(error))
     if (/authentication required|no auth method id provided/i.test(message)) {
-        return 'Grok authentication required. Run `grok login --device-auth` on this machine, or configure XAI_API_KEY.'
+        // win32.parse accepts both separators, so it names a POSIX path too.
+        const { name } = win32.parse(command)
+        const login = name === 'agent' || name === 'cursor-agent' ? `${name} login` : 'grok login --device-auth'
+        return `Grok authentication required. Run \`${login}\` on this machine, or configure XAI_API_KEY.`
     }
     return message
 }

@@ -1910,7 +1910,7 @@ describe('runClaude rewind proof lifetime', () => {
             expect(harness.loopOpts.messageQueue.size()).toBe(0)
 
             const pushSpy = vi.spyOn(harness.loopOpts.messageQueue, 'push')
-            const clearSpy = vi.spyOn(harness.loopOpts.messageQueue, 'pushIsolateAndClear')
+            const clearSpy = vi.spyOn(harness.loopOpts.messageQueue, 'pushIsolated')
 
             // Reconnect starts settleUnknownRewind(true): unknownRewindIntent becomes null while
             // requestRemoteRestart() is still awaited.
@@ -1932,7 +1932,9 @@ describe('runClaude rewind proof lifetime', () => {
             resolveRestart()
             await vi.advanceTimersByTimeAsync(0)
             await vi.waitFor(() => {
-                expect(harness.loopOpts.messageQueue.queue.map((i: any) => i.localId)).toEqual(['user-msg-2-clear', 'user-msg-3'])
+                // The flushed queue keeps FIFO order: M1 outranks the /clear
+                // that arrived after it, so it is delivered first.
+                expect(harness.loopOpts.messageQueue.queue.map((i: any) => i.localId)).toEqual(['user-msg-1', 'user-msg-2-clear', 'user-msg-3'])
             })
             expect(events).toEqual(['restart-start', 'restart-done'])
             expect(pushSpy.mock.calls.map((c: any[]) => c[2])).toEqual(['user-msg-1', 'user-msg-3'])

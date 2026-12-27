@@ -96,6 +96,24 @@ describe('handlePingPeerCommand receipts', () => {
     })
 
     it.each([
+        ['the session', { HAPI_SESSION_ID: 'chat', HAPI_CURSOR_ORIGIN_SESSION_ID: '' }],
+        ['the owning chat over a Cursor worker row', { HAPI_SESSION_ID: 'worker', HAPI_CURSOR_ORIGIN_SESSION_ID: 'chat' }]
+    ])('sends as %s', async (_name, env) => {
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value)
+        vi.spyOn(tokenInit, 'initializeToken').mockResolvedValue(undefined)
+        vi.spyOn(console, 'log').mockImplementation(() => {})
+        const ping = vi.spyOn(peerMessages, 'pingPeer').mockResolvedValue({
+            sessionId: 'peer-id', name: 'Peer', resumed: false, localId: 'ping-peer-test', delivery: 'accepted'
+        })
+        try {
+            await handlePingPeerCommand(['peer-id', 'hello'])
+        } finally {
+            vi.unstubAllEnvs()
+        }
+        expect(ping).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'chat' }))
+    })
+
+    it.each([
         'steer not attempted: target is idle',
         'steer rejected by hub: Session not found',
         'steer not confirmed; delivery unresolved: Steer outcome is being reconciled'

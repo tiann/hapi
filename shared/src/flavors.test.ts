@@ -1,10 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import {
     Flavors,
+    getArchivedFork,
     getFlavorForNativeIdField,
     getRewindHistoryRestore,
     getRewindProtocol,
     getRewindStopPreparation,
+    getForkChild,
+    getForkPreviewCut,
+    getForkWhileRunning,
+    getSessionListFork,
     getFlavorLabel,
     getLegacyNativeIdFieldsInDisplayOrder,
     getNativeChatStore,
@@ -153,6 +158,16 @@ describe('unregistered flavors', () => {
         expect(resolveHapiYoloPermissionMode(flavor)).toBeNull()
         expect(isSteeringSupportedForFlavor(flavor)).toBe(false)
         expect(isSteeringSupportedForSession({ flavor })).toBe(false)
+    })
+
+    // Clients pass the raw metadata flavor, so an unregistered value must
+    // offer no fork path; the hub resolves the flavor before it forks a child.
+    test.each(UNREGISTERED)('%p declares no fork behavior', (flavor) => {
+        expect(getArchivedFork(flavor)).toBeNull()
+        expect(getForkWhileRunning(flavor)).toBeNull()
+        expect(getForkPreviewCut(flavor)).toBeNull()
+        expect(getForkChild(flavor)).toBeNull()
+        expect(getSessionListFork(flavor)).toBeNull()
     })
 
     test.each(UNREGISTERED)('%p keeps the Claude permission mode list', (flavor) => {

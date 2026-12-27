@@ -66,4 +66,12 @@ E = mc^2
         expect(container.querySelector('.katex')).toBeTruthy()
         expect(container.querySelector('.katex-display')).toBeFalsy()
     })
+
+    it('shows added text at once', () => {
+        const view = (content: string) => <I18nProvider><MarkdownRenderer content={content} /></I18nProvider>
+        const { container, rerender } = render(view('The tide'))
+        rerender(view('The tide rises twice a day'))
+
+        expect(container.textContent).toBe('The tide rises twice a day')
+    })
 })

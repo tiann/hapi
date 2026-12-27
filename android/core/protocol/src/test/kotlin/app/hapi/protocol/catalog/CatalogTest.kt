@@ -10,10 +10,8 @@ import kotlin.test.assertTrue
  * Catalog data pinned against `shared/src/modes.ts`, `shared/src/copilotModes.ts`
  * and `shared/src/flavors.ts`.
  *
- * TODO(K6): once track K lands `shared/fixtures/catalogs/modes.json`
- * (generated from `shared/src/modes.ts`), replace these hardcoded
- * expectations with assertions against that file so catalog drift turns this
- * suite red automatically.
+ * [GeneratedModesCatalogTest] additionally pins this port to the generated
+ * catalog `shared/fixtures/catalogs/modes.json`, so catalog drift turns CI red.
  */
 class CatalogTest {
 
