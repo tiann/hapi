@@ -235,6 +235,27 @@ test.describe('session row density geometry (#2891)', () => {
         await expect(row.getByTestId('session-row-age')).toBeVisible()
     })
 
+    test('a row with nothing on the metadata line has no blank line, at rest or on hover', async ({ page }) => {
+        await open(page)
+        const plain = page.locator('[data-session-row-id="density-thinking-read"]')
+        const withClock = page.locator('[data-session-row-id="density-schedule-only"]')
+        const plainBox = await plain.boundingBox()
+        const withClockBox = await withClock.boundingBox()
+        expect(plainBox).not.toBeNull()
+        expect(withClockBox).not.toBeNull()
+        // The metadata line is at least 1.25rem; without it the 1.5rem agent
+        // icon sets the row height, so the difference is a bit under that.
+        expect(withClockBox!.height - plainBox!.height).toBeGreaterThan(12)
+
+        await plain.hover()
+        const archive = plain.locator('.session-row-quick-action').first()
+        await expect(archive).toBeVisible()
+        const hoveredBox = await plain.boundingBox()
+        const archiveBox = await archive.boundingBox()
+        expect(hoveredBox!.height).toBeCloseTo(plainBox!.height, 0)
+        expect(archiveBox!.y + archiveBox!.height).toBeLessThanOrEqual(hoveredBox!.y + hoveredBox!.height)
+    })
+
     test('Archive and PR chip hit boxes do not overlap on hover', async ({ page }) => {
         await open(page)
         const row = page.locator('[data-session-row-id="density-leader"]')
