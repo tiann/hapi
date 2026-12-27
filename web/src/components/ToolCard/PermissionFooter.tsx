@@ -85,9 +85,9 @@ function optionLabel(option: PermissionOption, t: (key: string, params?: Record<
     return t(key, { rules: option.rules?.join(', ') ?? '' })
 }
 
-function optionTone(option: PermissionOption): 'allow' | 'deny' | 'muted' {
+function optionTone(option: PermissionOption): 'allow' | 'deny' | 'neutral' {
     if (option.kind !== 'allow') return 'deny'
-    return option.scope === 'session' || option.scope === 'permanent' ? 'muted' : 'allow'
+    return option.scope === 'session' || option.scope === 'permanent' ? 'neutral' : 'allow'
 }
 
 function PermissionRowButton(props: {
