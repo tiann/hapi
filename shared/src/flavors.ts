@@ -68,7 +68,7 @@ type ForkChildTrait = {
     readonly readiness: ForkChildReadiness | null
     /** Source settings the native fork already carries, so they are not replayed onto the child; null when they are replayed. */
     readonly nativeSettings: 'model-and-effort' | null
-    /** The runtime can publish rows on its own while the RPC copies the conversation, so the hub samples the transcript tail around the RPC and refuses a current fork whose transcript moved. */
+    /** The runtime can add rows while it copies the conversation; the hub then refuses to fork the latest turn. */
     readonly stableTranscriptTail: boolean
 }
 

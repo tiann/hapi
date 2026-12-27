@@ -4320,10 +4320,8 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is missing machine or path metadata' }
         }
 
-        // A flavor that publishes rows on its own while the fork RPC copies
-        // the conversation would leave the child with rows its native copy
-        // never saw: sample the invoked tail and refuse a current fork when
-        // rows were added while the copy ran.
+        // Rows added while the runtime copies the conversation may be missing
+        // from its copy, so such a fork is refused below.
         const tailSeqBeforeFork = messageLocalId === undefined
             && getForkChild(this.resolveFlavor(source))?.stableTranscriptTail === true
             ? invokedTailSeq(this.store.messages.getAllMessages(sessionId))
