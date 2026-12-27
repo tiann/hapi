@@ -154,7 +154,8 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
                     num_turns: message.summary.numTurns,
                     duration_ms: message.summary.durationMs,
                     ...(message.summary.generationMs !== undefined && message.summary.generationOutputTokens !== undefined
-                        ? { generation_ms: message.summary.generationMs, generation_output_tokens: message.summary.generationOutputTokens } : {})
+                        ? { generation_ms: message.summary.generationMs, generation_output_tokens: message.summary.generationOutputTokens } : {}),
+                    ...(message.summary.segments ? { segments: message.summary.segments } : {})
                 }
             };
         case 'generated_image':
