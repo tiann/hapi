@@ -10,7 +10,7 @@ import {
     type StorageUsageGroup,
     type StorageUsageSession,
 } from '@hapi/protocol/apiTypes'
-import type { ApiClient } from '@/api/client'
+import { apiErrorMessage, type ApiClient } from '@/api/client'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { SettingsChoiceGroup, SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
@@ -153,9 +153,11 @@ function CleanupSection(props: {
         if (!props.api) return
         setStarting(true)
         try {
-            await props.api.startStorageCleanup({ olderThanDays, ...(agent ? { agent } : {}) })
-            await props.refresh()
+            await props.api.startStorageCleanup({ olderThanDays, sessions, ...(agent ? { agent } : {}) })
+        } catch (error) {
+            throw new Error(apiErrorMessage(error, t('dialog.error.default')))
         } finally {
+            await props.refresh()
             setStarting(false)
         }
     }
@@ -238,8 +240,11 @@ function DeleteLargestDialog(props: {
             onClose={props.onClose}
             description={t('dialog.delete.description', { name: props.session.title })}
             onConfirm={async () => {
-                await deleteSession()
-                await props.refresh()
+                try {
+                    await deleteSession()
+                } finally {
+                    await props.refresh()
+                }
             }}
             isPending={isPending}
         />
@@ -320,7 +325,15 @@ export default function SettingsStoragePage() {
             {query.isLoading ? <SettingsSection><SettingsRow label={t('settings.storage.loading')} /></SettingsSection> : null}
             {query.error ? (
                 <SettingsSection>
-                    <SettingsRow label={t('settings.storage.error')} description={query.error.message} />
+                    <SettingsRow
+                        label={t('settings.storage.error')}
+                        description={query.error.message}
+                        trailing={(
+                            <Button type="button" variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>
+                                {t('button.retry')}
+                            </Button>
+                        )}
+                    />
                 </SettingsSection>
             ) : null}
             {data ? (

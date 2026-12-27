@@ -15,7 +15,8 @@ import { requireSyncEngine } from './guards'
 
 const cleanupSchema = z.object({
     olderThanDays: z.literal(STORAGE_CLEANUP_DAYS),
-    agent: z.string().min(1).optional()
+    agent: z.string().min(1).optional(),
+    sessions: z.number().int().positive()
 })
 
 async function fileSize(path: string, required = false): Promise<number> {
@@ -96,9 +97,8 @@ export function createStorageRoutes(
         if (engine instanceof Response) return engine
         const parsed = cleanupSchema.safeParse(await c.req.json().catch(() => null))
         if (!parsed.success) return c.json({ error: 'Invalid body' }, 400)
-        const status = usageService.startCleanup(engine, c.get('namespace'), parsed.data)
-        if (!status) return c.json({ error: 'A clean-up is already running' }, 409)
-        return c.json(status, 202)
+        const result = usageService.startCleanup(engine, c.get('namespace'), parsed.data)
+        return 'error' in result ? c.json(result, 409) : c.json(result, 202)
     })
 
     return app

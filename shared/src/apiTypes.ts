@@ -1667,6 +1667,8 @@ export type StorageUsageResponse = {
 export type StorageCleanupRequest = {
     olderThanDays: StorageCleanupDays
     agent?: string
+    /** The number of sessions the user confirmed; the hub refuses to delete more. */
+    sessions: number
 }
 
 export type UsageSummaryBucket = {

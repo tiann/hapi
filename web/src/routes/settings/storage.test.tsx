@@ -60,6 +60,13 @@ describe('SettingsStoragePage', () => {
         expect(screen.getByText('Measuring message sizes…')).toBeInTheDocument()
     })
 
+    it('can retry after a failed load', async () => {
+        getStorageUsage.mockRejectedValueOnce(new Error('offline'))
+        renderPage()
+        fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+        expect(await screen.findByText('200 MB')).toBeInTheDocument()
+    })
+
     it('charts the same bytes by age or by agent', async () => {
         renderPage()
         expect(await screen.findByTestId('storage-row-over90')).toHaveTextContent('60 MB · 60%Sessions: 5')
@@ -88,7 +95,7 @@ describe('SettingsStoragePage', () => {
             cleanup: { running: false, total: 6, deleted: 5, failed: [{ id: 'stuck', title: 'Stuck', error: 'Fork is pending' }] },
         })
         fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
-        await waitFor(() => expect(startStorageCleanup).toHaveBeenCalledWith({ olderThanDays: 30, agent: 'codex' }))
+        await waitFor(() => expect(startStorageCleanup).toHaveBeenCalledWith({ olderThanDays: 30, agent: 'codex', sessions: 6 }))
         expect(await screen.findByText('Last clean-up: 5 of 6 sessions deleted')).toBeInTheDocument()
         expect(screen.getByText(/Fork is pending/)).toBeInTheDocument()
     })

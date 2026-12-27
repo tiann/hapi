@@ -147,11 +147,12 @@ describe('storage usage and clean-up', () => {
             await deleteSession(id)
         }
 
-        expect((await hub.cleanUp({ olderThanDays: 1 })).status).toBe(400)
-        const response = await hub.cleanUp({ olderThanDays: 90, agent: 'codex' })
+        expect((await hub.cleanUp({ olderThanDays: 1, sessions: 2 })).status).toBe(400)
+        expect((await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 1 })).status).toBe(409)
+        const response = await hub.cleanUp({ olderThanDays: 90, agent: 'codex', sessions: 2 })
         expect(response.status).toBe(202)
         expect(await response.json() as StorageCleanupStatus).toMatchObject({ running: true, total: 2 })
-        expect((await hub.cleanUp({ olderThanDays: 90 })).status).toBe(409)
+        expect((await hub.cleanUp({ olderThanDays: 90, sessions: 9 })).status).toBe(409)
 
         const { cleanup } = await hub.poll((usage) => !usage.cleanup!.running && usage.scan === 'done')
         expect(cleanup).toEqual({

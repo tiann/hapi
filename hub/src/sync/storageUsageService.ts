@@ -63,14 +63,20 @@ export class StorageUsageService {
         return { scan: this.scan, usage: this.summarize(engine, namespace), cleanup: this.cleanup }
     }
 
-    /** Null when a clean-up is already running. */
-    startCleanup(engine: SyncEngine, namespace: string, request: StorageCleanupRequest): StorageCleanupStatus | null {
-        if (this.cleanup?.running) return null
+    startCleanup(
+        engine: SyncEngine,
+        namespace: string,
+        request: StorageCleanupRequest
+    ): StorageCleanupStatus | { error: string } {
+        if (this.cleanup?.running) return { error: 'A clean-up is already running' }
         const canDelete = (session: Session): boolean => isArchivedAndIdle(session)
             && unusedForDays(session, request.olderThanDays, Date.now())
             && (!request.agent || agentOf(session) === request.agent)
             && !engine.getPrimaryAttachedJob(session.id)
         const ids = engine.getSessionsByNamespace(namespace).filter(canDelete).map((session) => session.id)
+        if (ids.length > request.sessions) {
+            return { error: 'More sessions match now. Check the new number and confirm again.' }
+        }
         const status: StorageCleanupStatus = { running: ids.length > 0, total: ids.length, deleted: 0, failed: [] }
         this.cleanup = status
         void this.deleteSessions(engine, ids, canDelete, status)

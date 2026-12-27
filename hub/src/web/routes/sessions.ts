@@ -1911,6 +1911,11 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
+        // A merged id resolves to the surviving session, which is not the one the user confirmed.
+        if (sessionResult.sessionId !== c.req.param('id')) {
+            return c.json({ error: 'Session not found' }, 404)
+        }
+
         if (sessionResult.session.active) {
             return c.json({ code: 'session_active', error: 'Cannot delete active session. Archive it first.' }, 409)
         }
