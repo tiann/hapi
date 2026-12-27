@@ -76,23 +76,32 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
 export class AcpSessionGrants {
     private readonly keys = new Set<string>()
 
-    constructor(private readonly workingDirectory: string) {}
+    constructor(
+        private readonly workingDirectory: string,
+        /** For an agent whose command requests do not say where, or in which sandbox, they run. */
+        private readonly editsOnly = false
+    ) {}
+
+    private grantFor(request: PermissionRequest): Grant | null {
+        const grant = grantFor(request, this.workingDirectory)
+        return this.editsOnly && grant?.action !== 'allow_edits' ? null : grant
+    }
 
     option(request: PermissionRequest): PermissionOption | null {
-        const grant = grantFor(request, this.workingDirectory)
+        const grant = this.grantFor(request)
         return grant && hapiPermissionOption(grant.action)
     }
 
     /** Remembers the approval if `optionId` is the option above. */
     accept(request: PermissionRequest, optionId: string | undefined): boolean {
-        const grant = grantFor(request, this.workingDirectory)
+        const grant = this.grantFor(request)
         if (!grant || hapiPermissionOption(grant.action).id !== optionId) return false
         this.keys.add(grant.key)
         return true
     }
 
     covers(request: PermissionRequest): boolean {
-        const grant = grantFor(request, this.workingDirectory)
+        const grant = this.grantFor(request)
         return grant !== null && this.keys.has(grant.key)
     }
 

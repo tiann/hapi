@@ -57,7 +57,8 @@ export function isAcpChoiceRequest(request: PermissionRequest): boolean {
 export function chosenAcpOption(
     request: PermissionRequest,
     optionId: string | undefined,
-    grants?: AcpSessionGrants
+    grants?: AcpSessionGrants,
+    lastingScope?: AcpOptionTraits['lastingScope']
 ): ChosenAcpOption | null {
     if (optionId === ABORT.id) return { decision: 'abort', outcome: { outcome: 'cancelled' } }
     const once = request.options.find((option) => option.kind === 'allow_once')
@@ -67,8 +68,9 @@ export function chosenAcpOption(
     const option = request.options.find((candidate) => candidate.optionId === optionId)
     if (!option) return null
     return {
-        // Not 'approved_for_session' for a lasting option: some agents keep it longer.
-        decision: option.kind.startsWith('reject') ? 'denied' : 'approved',
+        // Only the history shows this. Some agents keep a lasting approval longer than the session.
+        decision: option.kind.startsWith('reject') ? 'denied'
+            : option.kind === 'allow_always' && lastingScope === 'session' ? 'approved_for_session' : 'approved',
         outcome: { outcome: 'selected', optionId: option.optionId }
     }
 }

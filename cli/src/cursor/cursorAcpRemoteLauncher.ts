@@ -220,7 +220,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
     constructor(session: CursorSession, options?: CursorAcpRemoteLauncherOptions) {
         super(process.env.DEBUG ? session.logPath : undefined);
         this.session = session;
-        this.sessionGrants = new AcpSessionGrants(session.path);
+        this.sessionGrants = new AcpSessionGrants(session.path, true);
         this.titleSync = createAcpSessionTitleSync(session.client);
         this.exhaustedRetrySteerWaitTimeoutMs =
             options?.exhaustedRetrySteerWaitTimeoutMs ?? CURSOR_EXHAUSTED_RETRY_STEER_WAIT_TIMEOUT_MS;

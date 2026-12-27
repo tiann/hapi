@@ -234,7 +234,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
         }
         const request = this.pendingBackendRequests.get(response.id)
         this.pendingBackendRequests.delete(response.id)
-        const chosen = request ? chosenAcpOption(request, response.optionId, this.options.sessionGrants) : null
+        const chosen = request ? chosenAcpOption(request, response.optionId, this.options.sessionGrants, this.options.optionTraits?.lastingScope) : null
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied')
 
         if (decision === 'abort' && request) {

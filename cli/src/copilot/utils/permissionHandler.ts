@@ -149,7 +149,7 @@ export class CopilotPermissionHandler extends BasePermissionHandler<PermissionRe
             logger.debug('[Copilot] Permission response missing backend request', response.id);
         }
 
-        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId) : null;
+        const chosen = pendingRequest ? chosenAcpOption(pendingRequest, response.optionId, undefined, 'session') : null;
         const decision = chosen?.decision ?? response.decision ?? (response.approved ? 'approved' : 'denied');
 
         if (decision === 'abort' && pendingRequest) {

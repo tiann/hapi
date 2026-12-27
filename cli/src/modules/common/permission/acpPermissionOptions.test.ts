@@ -17,10 +17,11 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 type Mode = 'default' | 'yolo'
 
 const grants = () => new AcpSessionGrants('/repo')
+const cursorGrants = () => new AcpSessionGrants('/repo', true)
 type Create = (session: ApiSessionClient, backend: AgentBackend, mode: Mode) => unknown
 
 const handlers: [string, 'session' | 'permanent', Create][] = [
-    ['cursor', 'permanent', (session, backend, mode) => new PermissionAdapter(session, backend, () => mode, undefined, undefined, grants())],
+    ['cursor', 'permanent', (session, backend, mode) => new PermissionAdapter(session, backend, () => mode, undefined, undefined, cursorGrants())],
     ['kimi', 'session', (session, backend, mode) => new AcpPermissionHandler(session, backend, () => mode, {
         optionTraits: { lastingScope: 'session', abort: true }
     })],
@@ -96,13 +97,13 @@ const singlePlanReview: PermissionRequest = {
     ]
 }
 
-describe.each(handlers)('%s permission options', (_name, scope, create) => {
+describe.each(handlers)('%s permission options', (name, scope, create) => {
     it('lists the agent\'s options and answers with the chosen one', async () => {
         const { ask, answer, state, respondToPermission, cancelPrompt } = setup(create, 'default')
         ask(command)
         expect(state().requests?.r1?.options).toEqual([
             { id: 'once', kind: 'allow', label: 'Yes, proceed', scope: 'once' },
-            ...(scope === 'permanent' ? [expect.objectContaining({ id: 'hapi:allow_same_request', scope: 'session' })] : []),
+            ...(scope === 'permanent' && name !== 'cursor' ? [expect.objectContaining({ id: 'hapi:allow_same_request', scope: 'session' })] : []),
             { id: 'always', kind: 'allow', label: 'Don\'t ask again', scope },
             { id: 'no', kind: 'deny', label: 'No', scope: 'once' },
             { id: 'hapi:abort', kind: 'abort', label: 'Abort', action: 'abort' }
@@ -110,7 +111,10 @@ describe.each(handlers)('%s permission options', (_name, scope, create) => {
 
         await answer({ id: 'r1', approved: true, optionId: 'always' })
         expect(respondToPermission).toHaveBeenLastCalledWith('agent-session', command, { outcome: 'selected', optionId: 'always' })
-        expect(state().completedRequests?.r1).toMatchObject({ status: 'approved', decision: 'approved' })
+        expect(state().completedRequests?.r1).toMatchObject({
+            status: 'approved',
+            decision: scope === 'session' ? 'approved_for_session' : 'approved'
+        })
 
         ask({ ...command, id: 'r2' })
         await answer({ id: 'r2', approved: false, optionId: 'hapi:abort' })
@@ -136,7 +140,8 @@ const grantHandlers: [string, Create][] = [
 ]
 
 describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
-    it('answers only the same command, with the one-time option', async () => {
+    // Cursor remembers file edits only.
+    it.skipIf(name === 'cursor')('answers only the same command, with the one-time option', async () => {
         const { ask, answer, state, respondToPermission } = setup(create, 'default')
         const first = agyCommand('make test', { Cwd: '/repo' })
         ask(first)
@@ -183,12 +188,13 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
             : name === 'opencode'
                 ? new OpencodePermissionHandler(session, backend, () => mode, grants())
                 : name === 'cursor'
-                    ? new PermissionAdapter(session, backend, () => mode, undefined, undefined, grants())
+                    ? new PermissionAdapter(session, backend, () => mode, undefined, undefined, cursorGrants())
                     : new AcpPermissionHandler(session, backend, () => mode, { sessionGrants: grants() }), 'default')
-        ask(command)
-        await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_same_request' })
+        const edit = { ...command, kind: 'edit', rawInput: undefined, paths: ['a.txt'] }
+        ask(edit)
+        await answer({ id: 'r1', approved: true, optionId: 'hapi:allow_edits' })
         mode = 'plan'
-        ask({ ...command, id: 'r2' })
+        ask({ ...edit, id: 'r2' })
         await vi.waitFor(() => expect(state().completedRequests?.r2?.status ?? state().requests?.r2).toBeTruthy())
         expect(state().completedRequests?.r2?.status).not.toBe('approved')
     })
