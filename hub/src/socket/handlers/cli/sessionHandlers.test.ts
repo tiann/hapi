@@ -337,6 +337,16 @@ describe('blocked chrome through the real socket-to-ingestion path (#1717)', () 
         }
         expect(store.messages.getMessages(session.id).map((row) => [row.localId, row.joinedTurn])).toEqual([['steer-1', 1], ['prompt-1', 0]])
     })
+
+    it('stores that a Codex steer the hub had no row for joined the running turn', async () => {
+        const { store, session, socket } = await wire('socket-native-steer')
+        // What the CLI sends for an async answer (pinned in the CLI's apiSession.test.ts): the first acknowledgement finds no row.
+        const consumed = { sid: session.id, localIds: ['answer'], steered: true }
+        socket.trigger('messages-consumed', consumed)
+        socket.trigger('message', { sid: session.id, localId: 'answer', message: { role: 'user', content: { type: 'text', text: 'Web' } } })
+        socket.trigger('messages-consumed', consumed)
+        expect(store.messages.getMessages(session.id).map((row) => [row.localId, row.joinedTurn])).toEqual([['answer', 1]])
+    })
 })
 
 function redundantGoalStatusContent(message: string): unknown {
