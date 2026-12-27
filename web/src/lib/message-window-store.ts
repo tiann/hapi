@@ -88,16 +88,20 @@ const INITIAL_CONTEXT_WAIT_MS = 500
 // rows through the message-context endpoint (newest first). Live calls are a
 // handful; the bound keeps a pathological window from fanning out requests.
 const GAP_ROW_REFRESH_LIMIT = 20
-// Bounds the remembered `steered` acks of prompts outside the window.
-const MAX_STEERED_ACK_LOCAL_IDS = 256
+// Bounds the remembered acks of prompts outside the window.
+const MAX_PENDING_PROMPT_ACKS = 256
 
 type MessagePosition = {
     at: number
     seq: number
 }
 
-/** Rows known to lie past a window's forward cursor, one per message id. */
-type PastForwardCursorRows = DecryptedMessage[]
+type PromptAck = { invokedAt: number; steered: boolean }
+
+function clearClientHold(message: DecryptedMessage): DecryptedMessage {
+    const { deliveryState: _ds, deliveryPending: _dp, queueDismissed: _qd, ...rest } = message
+    return rest as DecryptedMessage
+}
 
 type InternalState = MessageWindowState & {
     oldestPositionAt: number | null
@@ -115,16 +119,14 @@ type InternalState = MessageWindowState & {
     // history outside the latest page and the oldest cursor survive the
     // reconciliation.
     pendingGapRecovery: boolean
-    // Bumped only when a tail sync is skipped because a historical target
-    // holds the window. A request that spans a bump cannot report itself
-    // caught up.
+    // Bumped when a tail sync is skipped because a historical target holds the
+    // window, or a row arrives past the gap during a tail sync. A request that
+    // spans a bump cannot report itself caught up.
     newerRowsMissed: number
-    // Server rows known to lie past a window's forward cursor; the buffered
-    // version corrects a stale response. Never persisted, never exposed.
-    rowsPastForwardCursor: PastForwardCursorRows
-    // `steered` acks of prompts outside the window. Never persisted; cleared
-    // wherever the window is reset.
-    steeredAckLocalIds: ReadonlySet<string>
+    // Acks for prompts not in the window, keyed by localId. The hub never puts
+    // a consumed prompt back in the queue, so they also correct a late response
+    // that still lists one as queued. Never persisted.
+    pendingPromptAcks: ReadonlyMap<string, PromptAck>
     syncGeneration: number
     olderGeneration: number
 }
@@ -473,8 +475,7 @@ function createState(sessionId: string): InternalState {
         preferLatestOnActivation: false,
         pendingGapRecovery: false,
         newerRowsMissed: 0,
-        rowsPastForwardCursor: [],
-        steeredAckLocalIds: new Set(),
+        pendingPromptAcks: new Map(),
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -634,15 +635,50 @@ function getNewestCursor(state: InternalState): MessagePosition | null {
     return readPosition(state.newestPositionAt, state.newestPositionSeq)
 }
 
-/** Copy the client-only `steered` marker onto rows a remembered late ack covered. */
-function stampSteeredAcks(rows: DecryptedMessage[], acks: ReadonlySet<string>): DecryptedMessage[] {
+function rememberPendingPromptAck(
+    acks: ReadonlyMap<string, PromptAck>,
+    localId: string,
+    ack: PromptAck
+): ReadonlyMap<string, PromptAck> {
+    const existing = acks.get(localId)
+    if (existing && existing.invokedAt === ack.invokedAt && existing.steered === ack.steered) {
+        return acks
+    }
+    const next = new Map(acks)
+    next.set(localId, {
+        invokedAt: existing ? Math.max(existing.invokedAt, ack.invokedAt) : ack.invokedAt,
+        steered: Boolean(existing?.steered) || ack.steered
+    })
+    let overflow = next.size - MAX_PENDING_PROMPT_ACKS
+    for (const key of next.keys()) {
+        if (overflow <= 0) break
+        next.delete(key)
+        overflow -= 1
+    }
+    return next
+}
+
+function applyPendingPromptAcks(
+    rows: DecryptedMessage[],
+    acks: ReadonlyMap<string, PromptAck>
+): DecryptedMessage[] {
     if (acks.size === 0) return rows
     let changed = false
     const stamped = rows.map((message) => {
-        if (message.steered === true) return message
-        if (!message.localId || !acks.has(message.localId)) return message
+        if (!message.localId) return message
+        const ack = acks.get(message.localId)
+        if (!ack) return message
+        const needsInvokedAt = message.invokedAt === null
+        const needsSteered = ack.steered && message.steered !== true
+        const needsStatus = needsInvokedAt && message.status !== 'failed' && message.status !== 'sent'
+        if (!needsInvokedAt && !needsSteered) return message
         changed = true
-        return { ...message, steered: true }
+        return {
+            ...clearClientHold(message),
+            ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),
+            ...(needsInvokedAt ? { invokedAt: ack.invokedAt } : {}),
+            ...(needsSteered ? { steered: true } : {})
+        }
     })
     return changed ? stamped : rows
 }
@@ -669,34 +705,22 @@ function buildState(
         | 'preferLatestOnActivation'
         | 'pendingGapRecovery'
         | 'newerRowsMissed'
-        | 'rowsPastForwardCursor'
-        | 'steeredAckLocalIds'
+        | 'pendingPromptAcks'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
         | 'tailRevision'
     >>
 ): InternalState {
-    const stampedMessages = updates.messages ?? previous.messages
-    const bufferedRows = updates.rowsPastForwardCursor ?? previous.rowsPastForwardCursor
-    // Every way back into the window passes here, so a prompt whose `steered`
-    // ack arrived while it was out gets its marker on any of them.
-    const messages = stampSteeredAcks(stampedMessages, previous.steeredAckLocalIds)
-    const buffered = stampSteeredAcks(bufferedRows, previous.steeredAckLocalIds)
+    const messages = applyPendingPromptAcks(
+        updates.messages ?? previous.messages,
+        updates.pendingPromptAcks ?? previous.pendingPromptAcks
+    )
     const bounds = deriveSeqBounds(messages)
-    // While no page request is in flight the next response is authoritative
-    // for everything except the client-only `steered` flag: every settle
-    // prunes the buffer to those rows, as does any row buffered while idle.
-    const idle = !(updates.isSyncingTail ?? previous.isSyncingTail)
-        && !(updates.isLoadingMore ?? previous.isLoadingMore)
-    const rowsPastForwardCursor = idle && buffered.some((row) => !row.steered)
-        ? buffered.filter((row) => row.steered)
-        : buffered
     return {
         ...previous,
         ...updates,
         messages,
-        rowsPastForwardCursor,
         oldestSeq: bounds.oldestSeq,
         newestSeq: bounds.newestSeq,
         messagesVersion: messages === previous.messages
@@ -990,18 +1014,17 @@ function consumedHeldRowPastForwardGap(
 }
 
 /**
- * Split off live rows that lie beyond a window which stops short of the head:
- * the buffer holds them past the forward cursor and forward paging delivers
- * them in order. A held row keeps its exemption unless it just changed from
- * queued to invoked; `consumedGone` maps each such held row to its echo.
+ * Split off live rows that lie beyond a window which stops short of the head.
+ * Withheld rows are not stored; they only advance the known head. A held queued
+ * prompt keeps its exemption unless it just changed to invoked past the cursor.
  */
 function withoutRowsPastForwardGap(
     previous: InternalState,
     incoming: DecryptedMessage[]
-): { rows: DecryptedMessage[]; head: MessagePosition | null; consumedGone: Map<string, DecryptedMessage>; buffered: DecryptedMessage[] } {
+): { rows: DecryptedMessage[]; head: MessagePosition | null; consumedGone: Map<string, DecryptedMessage> } {
     const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
     if (!previous.hasMoreNewer || !cursor) {
-        return { rows: incoming, head: null, consumedGone: new Map(), buffered: [] }
+        return { rows: incoming, head: null, consumedGone: new Map() }
     }
     const heldRows = new Map<string, DecryptedMessage>()
     for (const message of previous.messages) {
@@ -1021,64 +1044,48 @@ function withoutRowsPastForwardGap(
         const position = messagePosition(message)
         return position !== null && comparePosition(position, cursor) > 0
     })
-    if (beyond.length === 0) return { rows: incoming, head: null, consumedGone: new Map(), buffered: [] }
+    if (beyond.length === 0) return { rows: incoming, head: null, consumedGone: new Map() }
     const skipped = new Set(beyond)
     return {
         rows: incoming.filter((message) => !skipped.has(message)),
         head: derivePosition(beyond, 'newest'),
-        consumedGone,
-        buffered: beyond
+        consumedGone
     }
+}
+
+/** Merge live rows. A row past the gap only moves the known head,
+ *  and a held prompt consumed past it leaves the window for forward paging. */
+function mergeRowsUpToForwardGap(previous: InternalState, incoming: DecryptedMessage[]): InternalState {
+    const { rows, head, consumedGone } = withoutRowsPastForwardGap(previous, incoming)
+    let base = previous
+    if (consumedGone.size > 0) {
+        let pendingPromptAcks = previous.pendingPromptAcks
+        const messages = previous.messages.filter((held) => {
+            const echo = consumedGone.get(held.id)
+            if (!echo) return true
+            if (held.localId && echo.invokedAt != null) {
+                pendingPromptAcks = rememberPendingPromptAck(pendingPromptAcks, held.localId, {
+                    invokedAt: echo.invokedAt,
+                    steered: held.steered === true || echo.steered === true
+                })
+            }
+            return false
+        })
+        base = buildState(previous, { messages, pendingPromptAcks })
+    }
+    const merged = mergeIntoWindow(base, rows, { advanceTailRevision: true })
+    if (rows.length === incoming.length) return merged
+    const newest = newerPosition(getNewestCursor(merged), head)
+    return buildState(merged, {
+        tailRevision: previous.tailRevision + 1,
+        newestPositionAt: newest?.at ?? null,
+        newestPositionSeq: newest?.seq ?? null,
+        ...(previous.isSyncingTail ? { newerRowsMissed: merged.newerRowsMissed + 1 } : {})
+    })
 }
 
 function pagePosition(at: number | null, seq: number | null): MessagePosition | null {
     return at !== null && seq !== null ? { at, seq } : null
-}
-
-function findBufferedRow(buffer: PastForwardCursorRows, row: DecryptedMessage): DecryptedMessage | undefined {
-    return buffer.find((known) => known.id === row.id || (row.localId !== null && known.localId === row.localId))
-}
-
-/** The newer event wins; client-only fields (`steered`, `invokedAt`) survive. */
-function bufferRowPastCursor(buffer: PastForwardCursorRows, row: DecryptedMessage): PastForwardCursorRows {
-    const known = findBufferedRow(buffer, row)
-    if (!known) return [...buffer, row]
-    return [...buffer.filter((entry) => entry.id !== known.id), mergeMessages([known], [row])[0]!]
-}
-
-/**
- * Apply a response's rows against the buffer: the buffered version of each
- * known row wins over the response's copy (an optimistic buffered row
- * collapses into the response's stored row), then every row splits by the
- * window's new forward cursor — rows at or before it (all rows without a gap)
- * join `messages`, a non-queued row past it stays buffered, prompts are
- * exempt. An unlisted row older than the whole response is dropped: rows
- * between the two are not loaded, and paging delivers it in order.
- */
-function applyRowsPastForwardCursor(
-    buffer: PastForwardCursorRows,
-    responseRows: DecryptedMessage[],
-    cursor: MessagePosition | null = null
-): { rows: DecryptedMessage[]; buffer: PastForwardCursorRows } {
-    const buffered = [...buffer]
-    const combined: DecryptedMessage[] = []
-    for (const row of responseRows) {
-        const known = findBufferedRow(buffered, row)
-        if (known) buffered.splice(buffered.indexOf(known), 1)
-        combined.push(known
-            ? known.id === row.id ? mergeMessages([row], [known])[0]! : mergeMessages([known], [row])[0]!
-            : row)
-    }
-    const oldest = derivePosition(responseRows.filter((row) => !isQueuedForInvocation(row)), 'oldest')
-    combined.push(...buffered.filter((row) => {
-        const position = messagePosition(row)
-        return !oldest || !position || comparePosition(position, oldest) >= 0
-    }))
-    const rest: PastForwardCursorRows = cursor === null ? [] : combined.filter((row) => (
-        !isQueuedForInvocation(row) && isPositionPastForwardCursor(row, cursor)
-    ))
-    const heldIds = new Set(rest.map((row) => row.id))
-    return { rows: combined.filter((row) => !heldIds.has(row.id)), buffer: rest }
 }
 
 function applyLatestResponse(
@@ -1104,11 +1111,6 @@ function applyLatestResponse(
                 ? { ...message, queueDismissed: true }
                 : message
         ))
-    // Nothing pages forward from the latest window: buffered rows — including
-    // ones this response does not list — apply as incoming rows whose newer
-    // version wins over a stale copy.
-    const { rows: responseRows } = applyRowsPastForwardCursor(
-        previous.rowsPastForwardCursor, retainedResponseMessages)
     const concurrentServerRows = previous.messages.filter((message) => (
         !optimisticMessage(message)
         && options.requestBaseline.get(message.id) !== message
@@ -1119,15 +1121,20 @@ function applyLatestResponse(
             || options.requestBaseline.get(message.id) !== message
         ))
         : previous.messages
-    const authoritative = mergeMessages(preserved, responseRows)
+    const authoritative = mergeMessages(preserved, retainedResponseMessages)
     const incoming = mergeMessages(authoritative, concurrentServerRows)
     const { kept, oldest: oldestKept } = trimPreservingQueued(incoming, options.trimLimit ?? VISIBLE_WINDOW_SIZE, 'append')
+    const epochChanged = previous.epoch !== null && response.page.epoch !== previous.epoch
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
     const newestKept = derivePosition(kept, 'newest')
-    const newest = snapshotHead && newestKept
-        ? (comparePosition(snapshotHead, newestKept) >= 0 ? snapshotHead : newestKept)
-        : snapshotHead ?? newestKept
+    const previousNewest = (epochChanged || response.page.reset)
+        ? null
+        : readPosition(previous.newestPositionAt, previous.newestPositionSeq)
+    const newest = [snapshotHead, newestKept, previousNewest].reduce<MessagePosition | null>(
+        (best, candidate) => newerPosition(best, candidate),
+        null
+    )
     const responseOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
     const previousOldest = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     const oldest = oldestKept
@@ -1156,9 +1163,7 @@ function applyLatestResponse(
         ...(options.replaceServerRows
             ? { contextNewestAt: null, contextNewestSeq: null, hasMoreNewer: false }
             : {}),
-        // The latest window holds every buffered row a late response could
-        // still name; from here on a fresh response is authoritative.
-        rowsPastForwardCursor: [],
+        ...(epochChanged || response.page.reset ? { pendingPromptAcks: new Map() } : {}),
         isLoadingMore: options.replaceServerRows ? false : previous.isLoadingMore,
         olderGeneration: options.replaceServerRows
             ? previous.olderGeneration + 1
@@ -1289,7 +1294,6 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
         }
 
         if (!canIncrement) {
-            const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
             // Cold windows and cached re-entry prioritize the newest usable
             // messages for first paint. Structural resets and cursor-backed
             // non-activation synchronization use the full page so their
@@ -1304,37 +1308,52 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     : isColdWindow
                         ? INITIAL_PAGE_SIZE
                         : PAGE_SIZE
-            const response = await api.getMessages(sessionId, { limit: latestPageSize })
-            if (!isCurrentTailSync(sessionId, generation)) return
-            const context = isColdWindow
-                ? await fetchInitialContextPage(api, sessionId, response)
-                : null
-            if (!isCurrentTailSync(sessionId, generation)) return
-            updateState(sessionId, (previous) => {
-                if (previous.syncGeneration !== generation) return previous
-                const next = applyLatestResponse(previous, response, {
-                    // Gap recovery reconciles by id so already-loaded history
-                    // outside the latest page survives; only a structural
-                    // reset, a server reset verdict, or an epoch change (a
-                    // remote rewind whose messages-invalidated event was
-                    // missed can have deleted held rows) may replace rows.
-                    replaceServerRows: initial.requiresLatestReset
-                        || response.page.reset
-                        || (initial.epoch !== null && response.page.epoch !== initial.epoch)
-                        || (preferLatestOnActivation && !pendingGapRecovery),
-                    requestBaseline
+            let allowContext = isColdWindow
+            const fetchLatest = async (): Promise<boolean> => {
+                const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+                const response = await api.getMessages(sessionId, { limit: latestPageSize })
+                if (!isCurrentTailSync(sessionId, generation)) return false
+                const context = allowContext
+                    ? await fetchInitialContextPage(api, sessionId, response)
+                    : null
+                allowContext = false
+                if (!isCurrentTailSync(sessionId, generation)) return false
+                updateState(sessionId, (previous) => {
+                    if (previous.syncGeneration !== generation) return previous
+                    const next = applyLatestResponse(previous, response, {
+                        // Gap recovery reconciles by id so already-loaded history
+                        // outside the latest page survives; only a structural
+                        // reset, a server reset verdict, or an epoch change (a
+                        // remote rewind whose messages-invalidated event was
+                        // missed can have deleted held rows) may replace rows.
+                        replaceServerRows: initial.requiresLatestReset
+                            || response.page.reset
+                            || (initial.epoch !== null && response.page.epoch !== initial.epoch)
+                            || (preferLatestOnActivation && !pendingGapRecovery),
+                        requestBaseline
+                    })
+                    if (!context) {
+                        return buildState(next, { preferLatestOnActivation: false, pendingGapRecovery: false })
+                    }
+                    return buildState(mergeIntoWindow(next, context.messages, { mode: 'prepend' }), {
+                        preferLatestOnActivation: false,
+                        pendingGapRecovery: false,
+                        hasMore: context.page.hasMore,
+                        oldestPositionAt: context.page.nextBeforeAt,
+                        oldestPositionSeq: context.page.nextBeforeSeq
+                    })
                 })
-                if (!context) {
-                    return buildState(next, { preferLatestOnActivation: false, pendingGapRecovery: false })
-                }
-                return buildState(mergeIntoWindow(next, context.messages, { mode: 'prepend' }), {
-                    preferLatestOnActivation: false,
-                    pendingGapRecovery: false,
-                    hasMore: context.page.hasMore,
-                    oldestPositionAt: context.page.nextBeforeAt,
-                    oldestPositionSeq: context.page.nextBeforeSeq
-                })
-            })
+                return true
+            }
+            // A row that arrived past the gap meanwhile was not kept and may be
+            // missing from this page. The first pass closes the gap, so one
+            // more is enough.
+            const beforeFirst = getState(sessionId)
+            if (!await fetchLatest()) return
+            const afterFirst = getState(sessionId)
+            if (beforeFirst.hasMoreNewer && (afterFirst.newerRowsMissed !== beforeFirst.newerRowsMissed || headAdvancedInFlight(beforeFirst, afterFirst))) {
+                if (!await fetchLatest()) return
+            }
             finishTailSync(sessionId, generation, null)
             return
         }
@@ -1374,17 +1393,11 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
 
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
-                const { rows: responseRows, buffer } = applyRowsPastForwardCursor(
-                    previous.rowsPastForwardCursor, response.messages,
-                    previous.hasMoreNewer ? readPosition(previous.contextNewestAt, previous.contextNewestSeq) : null)
-                const merged = mergeIntoWindow({ ...previous, rowsPastForwardCursor: buffer }, responseRows, {
+                const merged = mergeIntoWindow(previous, response.messages, {
                     advanceTailRevision: true
                 })
                 if (merged.requiresLatestReset) {
-                    return buildState(merged, {
-                        epoch: response.page.epoch,
-                        warning: null
-                    })
+                    return buildState(merged, { epoch: response.page.epoch, warning: null })
                 }
                 const currentNewest = getNewestCursor(merged)
                 const newest = nextAfter && currentNewest
@@ -1855,9 +1868,7 @@ export async function fetchOlderMessages(
                 return buildState(previous, { isLoadingMore: false, warning: null })
             }
             // An older page never moves the cursor; its gap holds rows back.
-            const { rows: responseRows, buffer } = applyRowsPastForwardCursor(
-                previous.rowsPastForwardCursor, response.messages,
-                previous.hasMoreNewer ? readPosition(previous.contextNewestAt, previous.contextNewestSeq) : null)
+            const responseRows = response.messages.filter(shouldRetainWindowMessage)
             addedRenderableCount = countNewRenderableMessages(previous, responseRows)
             const nextHistoryVersion = previous.historyVersion + 1
             if (options.onBeforeApply && !options.onBeforeApply(nextHistoryVersion)) {
@@ -1868,7 +1879,7 @@ export async function fetchOlderMessages(
                     warning: null
                 })
             }
-            const merged = mergeIntoWindow({ ...previous, rowsPastForwardCursor: buffer }, responseRows, {
+            const merged = mergeIntoWindow(previous, responseRows, {
                 mode: 'prepend',
                 regularLimit: OLDER_LOAD_WINDOW_SIZE
             })
@@ -2020,32 +2031,28 @@ export async function loadMessageContext(
             const contextNewest = derivePosition(contiguous, 'newest')
             const responseHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
             const snapshotHead = newerPosition(responseHead, headAdvancedInFlight(initial, previous))
-            const gapCursor = contextNewest && responseHead && comparePosition(contextNewest, responseHead) < 0
-                ? contextNewest
-                : null
-            // The context's own newest row is the window's new forward
-            // cursor; a prompt consumed in flight cannot come back as queued.
             const forwardGap = contextNewest !== null
                 && (previous.newerRowsMissed !== newerRowsMissedAtRequestStart
-                    || (snapshotHead !== null && comparePosition(contextNewest, snapshotHead) < 0))
-            let { rows: retainedRows, buffer: rowsPastForwardCursor } = applyRowsPastForwardCursor(
-                previous.rowsPastForwardCursor, responseRows, forwardGap ? contextNewest : null)
+                    || (responseHead !== null && comparePosition(contextNewest, responseHead) < 0))
+            const liveAhead = contextNewest !== null
+                && snapshotHead !== null
+                && comparePosition(contextNewest, snapshotHead) < 0
             const concurrentMessages = previous.messages.filter((message) => (
                 requestBaseline.get(message.id) !== message
             ))
-            const mergedAll = mergeMessages(
-                mergeMessages(preservedLocalMessages, retainedRows),
-                concurrentMessages
+            const mergedAll = applyPendingPromptAcks(
+                mergeMessages(
+                    mergeMessages(preservedLocalMessages, responseRows),
+                    concurrentMessages
+                ),
+                previous.pendingPromptAcks
             )
-            // Rows that changed meanwhile continue a context that reaches the
-            // head of its own response; across a gap the buffer holds them
-            // instead of gluing them to old history.
-            const overflow = gapCursor ? mergedAll.filter((message) => (
+            // A gap means rows that arrived meanwhile are not shown until fetched.
+            const overflow = forwardGap && contextNewest ? mergedAll.filter((message) => (
                 !isQueuedForInvocation(message)
                 && requestBaseline.get(message.id) !== message
-                && isPositionPastForwardCursor(message, gapCursor)
+                && isPositionPastForwardCursor(message, contextNewest)
             )) : []
-            for (const message of overflow) rowsPastForwardCursor = bufferRowPastCursor(rowsPastForwardCursor, message)
             const overflowIds = new Set(overflow.map((message) => message.id))
             const merged = mergedAll.filter((message) => !overflowIds.has(message.id))
             const { kept } = trimPreservingQueued(merged, OLDER_LOAD_WINDOW_SIZE, 'prepend')
@@ -2061,11 +2068,10 @@ export async function loadMessageContext(
                 newestPositionSeq: snapshotHead?.seq ?? null,
                 contextNewestAt: contextNewest?.at ?? null,
                 contextNewestSeq: contextNewest?.seq ?? null,
-                hasMoreNewer: forwardGap,
+                hasMoreNewer: forwardGap || liveAhead,
                 requiresLatestReset: true,
                 isLoadingMore: false,
                 historyVersion: previous.historyVersion + 1,
-                rowsPastForwardCursor,
                 warning: null
             })
         }, true)
@@ -2166,9 +2172,6 @@ export async function fetchNewerMessages(
                 response.page.nextAfterAt,
                 response.page.nextAfterSeq
             ) ?? derivePosition(responseRows, 'newest') ?? after
-            // The buffered version of a row the page also lists wins.
-            const { rows: pagedRows, buffer } = applyRowsPastForwardCursor(
-                previous.rowsPastForwardCursor, responseRows, contextNewest)
             // The session can grow after the context was loaded, so trust the
             // head this response reports over the one recorded back then. A
             // page that says there is more is never "caught up", whatever an
@@ -2185,14 +2188,10 @@ export async function fetchNewerMessages(
                 ? (comparePosition(responseHead, recordedHead) > 0 ? responseHead : recordedHead)
                 : responseHead ?? recordedHead
             const liveHead = headAdvancedInFlight(initial, previous)
-            // A window has caught up only when the page says there is no
-            // more, the cursor reached the known live head, and no buffered
-            // row except a steered one still lies past the cursor.
             const caughtUp = previous.newerRowsMissed === newerRowsMissedAtRequestStart
                 && !response.page.hasMore
                 && (!liveHead || comparePosition(contextNewest, liveHead) >= 0)
-                && !buffer.some((row) => !row.steered)
-            const merged = mergeMessages(previous.messages, caughtUp ? [...pagedRows, ...buffer] : pagedRows)
+            const merged = mergeMessages(previous.messages, responseRows)
             // Trim from the old end: the reader is moving forward, so the
             // newly appended rows are the ones that must survive — unless the
             // reader is anchored in the rows that would go, in which case keep
@@ -2223,7 +2222,6 @@ export async function fetchNewerMessages(
                 ...(head ? { newestPositionAt: head.at, newestPositionSeq: head.seq } : {}),
                 hasMoreNewer: !caughtUp,
                 historyVersion: previous.historyVersion + 1,
-                rowsPastForwardCursor: caughtUp ? [] : buffer,
                 warning: null
             })
         }, true)
@@ -2281,28 +2279,9 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
     updateState(sessionId, (previous) => {
-        const { rows, head, consumedGone, buffered } = withoutRowsPastForwardGap(previous, incoming)
-        const base = consumedGone.size > 0
-            ? buildState(previous, { messages: previous.messages.filter((message) => !consumedGone.has(message.id)) })
-            : previous
-        let rowsPastForwardCursor = previous.rowsPastForwardCursor
-        for (const row of buffered) rowsPastForwardCursor = bufferRowPastCursor(rowsPastForwardCursor, row)
-        let merged = mergeIntoWindow(base, rows, {
-            advanceTailRevision: true
-        })
-        if (head || buffered.length > 0) {
-            const newestHead = newerPosition(
-                readPosition(merged.newestPositionAt, merged.newestPositionSeq),
-                head
-            )
-            merged = buildState(merged, {
-                tailRevision: previous.tailRevision + 1,
-                newestPositionAt: newestHead?.at ?? null,
-                newestPositionSeq: newestHead?.seq ?? null
-            })
-        }
+        const merged = mergeRowsUpToForwardGap(previous, incoming)
         if (merged.epoch === null || merged.requiresLatestReset) {
-            return buildState(merged, { rowsPastForwardCursor })
+            return merged
         }
         const incomingNewest = derivePosition(incoming, 'newest')
         const currentNewest = getNewestCursor(merged)
@@ -2313,8 +2292,7 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
             readThroughRevision: merged.readThroughRevision === undefined ? undefined
                 : Math.max(merged.readThroughRevision, ...incoming.map(message => message.contentRevision ?? 0)),
             newestPositionAt: newest?.at ?? null,
-            newestPositionSeq: newest?.seq ?? null,
-            rowsPastForwardCursor
+            newestPositionSeq: newest?.seq ?? null
         })
     })
 }
@@ -2382,10 +2360,8 @@ function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedM
         warning: null,
         syncGeneration: previous.syncGeneration + 1,
         olderGeneration: previous.olderGeneration + 1,
-        // The reset may have removed both these buffered rows and the prompt a
-        // pending steered ack names.
-        rowsPastForwardCursor: [],
-        steeredAckLocalIds: new Set<string>()
+        // The reset may have removed the prompt a pending ack names.
+        pendingPromptAcks: new Map()
     }), true)
 }
 
@@ -2579,6 +2555,7 @@ export function markMessagesConsumed(
         let changed = false
         const consumed: DecryptedMessage[] = []
         const matchedLocalIds = new Set<string>()
+        let pendingPromptAcks = previous.pendingPromptAcks
         const updated = previous.messages.map((message) => {
             if (!message.localId || !idSet.has(message.localId)) {
                 return message
@@ -2591,35 +2568,35 @@ export function markMessagesConsumed(
             const needsClearDismiss = message.queueDismissed === true || message.deliveryState !== undefined || message.deliveryPending === true
             if (!needsStatus && !needsInvokedAt && !needsSteered && !needsClearDismiss) return message
             changed = true
-            const { deliveryState: _deliveryState,
-                deliveryPending: _deliveryPending, queueDismissed: _queueDismissed, ...withoutClientHold } = message
             const stamped = {
-                ...withoutClientHold,
+                ...clearClientHold(message),
                 ...(needsStatus ? { status: 'sent' as MessageStatus } : {}),
                 ...(needsInvokedAt ? { invokedAt } : {}),
                 ...(needsSteered ? { steered: true } : {})
             }
-            if (consumedHeldRowPastForwardGap(previous, message, stamped)) consumed.push(stamped)
+            if (consumedHeldRowPastForwardGap(previous, message, stamped)) {
+                consumed.push(stamped)
+                pendingPromptAcks = rememberPendingPromptAck(pendingPromptAcks, message.localId, {
+                    invokedAt,
+                    steered: steered === true || message.steered === true
+                })
+            }
             return stamped
         })
-        // No row to mark: keep the ack for buildState to apply on re-entry.
-        let steeredAcks: ReadonlySet<string> = previous.steeredAckLocalIds
-        if (steered === true) {
-            const unmatched = [...idSet].filter((localId) => !matchedLocalIds.has(localId))
-            if (unmatched.some((localId) => !steeredAcks.has(localId))) {
-                const nextAcks = new Set(steeredAcks)
-                for (const localId of unmatched) nextAcks.add(localId)
-                let overflow = nextAcks.size - MAX_STEERED_ACK_LOCAL_IDS
-                for (const localId of nextAcks) {
-                    if (overflow <= 0) break
-                    nextAcks.delete(localId)
-                    overflow -= 1
-                }
-                steeredAcks = nextAcks
+        // Acks for prompts not in the window must survive so a stale response
+        // cannot bring them back as queued.
+        const unmatched = [...idSet].filter((localId) => !matchedLocalIds.has(localId))
+        for (const localId of unmatched) {
+            const nextAcks = rememberPendingPromptAck(pendingPromptAcks, localId, {
+                invokedAt,
+                steered: steered === true
+            })
+            if (nextAcks !== pendingPromptAcks) {
+                pendingPromptAcks = nextAcks
                 changed = true
             }
         }
-        if (!changed) return previous
+        if (!changed && pendingPromptAcks === previous.pendingPromptAcks) return previous
         const messages = consumed.length === 0
             ? updated
             : updated.filter((message) => !consumed.some((row) => row.id === message.id))
@@ -2627,14 +2604,11 @@ export function markMessagesConsumed(
             readPosition(previous.newestPositionAt, previous.newestPositionSeq),
             derivePosition(consumed, 'newest')
         )
-        let rowsPastForwardCursor = previous.rowsPastForwardCursor
-        for (const row of consumed) rowsPastForwardCursor = bufferRowPastCursor(rowsPastForwardCursor, row)
         return buildState(previous, {
             messages: mergeMessages([], messages),
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null,
-            ...(steeredAcks !== previous.steeredAckLocalIds ? { steeredAckLocalIds: steeredAcks } : {}),
-            rowsPastForwardCursor,
+            ...(pendingPromptAcks !== previous.pendingPromptAcks ? { pendingPromptAcks } : {}),
             tailRevision: previous.tailRevision + 1
         })
     })

@@ -2987,8 +2987,20 @@ describe('paging evicted newer rows back into ordinary history', () => {
             await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
 
             const state = getMessageWindowState(id)
-            expect(state.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
-            expect(state.messages.at(-1)?.steered).toBe(true)
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(afterResponse([promptEcho], {
+                epoch: 7,
+                hasMore: false,
+                nextAfterAt: 1_601_000,
+                nextAfterSeq: 1_601,
+                snapshotHeadAt: 1_601_000,
+                snapshotHeadSeq: 1_601
+            }))
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.find((message) => message.localId === 'prompt-local')?.steered).toBe(true)
         })
 
         it('stamps a buffered prompt when the steered ack lands mid-page', async () => {
@@ -3193,20 +3205,25 @@ describe('paging evicted newer rows back into ordinary history', () => {
             expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
         })
 
-        it('keeps a prompt queued when a context load requested after the consumption lists it as queued', async () => {
+        it('does not queue a consumed prompt again when a context load still lists it as queued', async () => {
             const id = sessionId('consumed-prompt-authoritative-context')
             const getMessages = vi.fn()
             const api = await openGapWindowWithHeldPrompt(id, getMessages)
             markMessagesConsumed(id, ['prompt-local'], 1_601_000)
             expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
 
-            // A request that starts after the consumption is authoritative.
+            // The recorded ack keeps the prompt from returning as queued.
             api.getMessageContext = vi.fn(async () => gapContext([prompt()]))
             await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
             const state = getMessageWindowState(id)
-            expect(state.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
-            expect(state.messages.at(-1)?.status).toBe('queued')
-            expect(state.messages.at(-1)?.invokedAt).toBeNull()
+            expect(state.messages.map((message) => message.id)).toEqual(['target'])
+            expect(state.messages.some((message) => message.status === 'queued')).toBe(false)
+            expect(state.hasMoreNewer).toBe(true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.find((message) => message.id === 'prompt')?.invokedAt).toBe(1_601_000)
         })
 
         it('matches a consumed optimistic prompt through its localId when the response uses the server id', async () => {
@@ -3374,6 +3391,175 @@ describe('paging evicted newer rows back into ordinary history', () => {
         expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
         expect(seqs(id).at(-1)).toBe(TOTAL)
         expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+    })
+
+    it('does not resurrect a consumed prompt deleted by a rewind on epoch change', async () => {
+        const id = sessionId('rewind-deletes-consumed-prompt')
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+        ingestIncomingMessages(id, [prompt()])
+        markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+        // Missed rewind: server moved to a new epoch and the prompt is gone.
+        getMessages.mockResolvedValueOnce(latestResponse([target], { epoch: 8 }))
+        await syncTailMessages(api, id)
+
+        const state = getMessageWindowState(id)
+        expect(state.messages.map((message) => message.id)).toEqual(['target'])
+        expect(state.messages.some((message) => message.localId === 'prompt-local')).toBe(false)
+    })
+
+    it('withholds a live row that arrives after a missed reconnect during a context load', async () => {
+        const id = sessionId('context-missed-reconnect-live-row')
+        const context = deferred<MessageContextResponse>()
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => await context.promise)
+        setMessageWindowTargetLock(id, true)
+
+        const loading = loadMessageContext(api, id, 'row-500')
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledWith(id, 'row-500'))
+        await syncTailMessages(api, id)
+
+        // A newer live row arrives while the context request is still in flight.
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000 })])
+
+        context.resolve(contextResponse(range(480, 520), {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: 520_000,
+            snapshotHeadSeq: 520,
+            targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(true)
+        const state = getMessageWindowState(id)
+        expect(state.hasMoreNewer).toBe(true)
+        expect(state.messages.map((message) => message.id)).not.toContain('row-521')
+
+        getMessages.mockResolvedValueOnce(afterResponse([makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000 })], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 521_000,
+            nextAfterSeq: 521,
+            snapshotHeadAt: 521_000,
+            snapshotHeadSeq: 521
+        }))
+        expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'caught-up', added: 1 })
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('row-521')
+    })
+
+    it('keeps a steered badge when the ack moves a held prompt out of the window', async () => {
+        const id = sessionId('steered-ack-held-prompt-navigation')
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const prompt = () => makeUserMessage({
+            id: 'prompt',
+            localId: 'prompt-local',
+            seq: 1_601,
+            createdAt: 1_601_000,
+            invokedAt: null,
+            status: 'queued'
+        })
+        const promptEcho = (): DecryptedMessage => ({ ...prompt(), invokedAt: 1_601_000, status: 'sent' })
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+        ingestIncomingMessages(id, [prompt()])
+
+        markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+        expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['target'])
+
+        // The latest page includes the prompt but without the client-only marker.
+        getMessages.mockResolvedValueOnce(latestResponse([target, promptEcho()], { epoch: 7 }))
+        await syncTailMessages(api, id)
+        expect(getMessageWindowState(id).messages.find((message) => message.localId === 'prompt-local')?.steered).toBe(true)
+
+        // A later navigation fetches the prompt again from the server.
+        api.getMessageContext = vi.fn(async () => contextResponse([target, promptEcho()], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+
+        const state = getMessageWindowState(id)
+        const restored = state.messages.find((message) => message.localId === 'prompt-local')
+        expect(restored?.invokedAt).toBe(1_601_000)
+        expect(restored?.steered).toBe(true)
+    })
+
+    it('leaves rows a catch-up lists past a gap that opened meanwhile to forward paging', async () => {
+        const id = sessionId('catch-up-gap-opened-in-flight')
+        const { api, getMessages, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        const prompt = (invokedAt: number | null) => makeUserMessage({
+            id: 'prompt', localId: 'prompt-local', seq: TOTAL + 3, createdAt: (TOTAL + 3) * 1_000,
+            invokedAt, status: invokedAt === null ? 'queued' : 'sent'
+        })
+        ingestIncomingMessages(id, [prompt(null)])
+        const catchUp = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await catchUp.promise)
+        const syncing = syncTailMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(true))
+
+        // Live rows overflow the full history window, so its newest rows go.
+        ingestIncomingMessages(id, [row(TOTAL + 1), row(TOTAL + 2)])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        const shown = () => getMessageWindowState(id).messages.map((message) => message.id)
+        const before = shown().filter((messageId) => messageId !== 'prompt')
+        expect(before).not.toContain(row(TOTAL + 2).id)
+
+        server.head = TOTAL + 4
+        const at = (TOTAL + 4) * 1_000
+        catchUp.resolve(afterResponse([row(TOTAL + 1), row(TOTAL + 2), prompt((TOTAL + 3) * 1_000), row(TOTAL + 4)], {
+            epoch: 0,
+            hasMore: false,
+            nextAfterAt: at,
+            nextAfterSeq: TOTAL + 4,
+            snapshotHeadAt: at,
+            snapshotHeadSeq: TOTAL + 4
+        }))
+        await syncing
+        expect(shown()).toEqual(before)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        await fetchNewerMessages(api, id)
+        expect(shown()).toContain(row(TOTAL + 4).id)
     })
 
     it('keeps a live row reachable when it overflows a caught-up history window', async () => {
@@ -5119,14 +5305,20 @@ describe('live events while a page request is in flight', () => {
      * A hub holding rows 1..head plus consumed prompt echoes, answering
      * before/after pages by position.
      */
-    function createMatrixApi(server: { head: number; extra: DecryptedMessage[] }) {
+    function createMatrixApi(server: { head: number; extra: DecryptedMessage[]; editedSeq?: number }) {
         const byPosition = (left: DecryptedMessage, right: DecryptedMessage) =>
             (left.invokedAt ?? left.createdAt) - (right.invokedAt ?? right.createdAt)
-        const rowsAfter = (seq: number) => [
+        const withEdits = (rows: DecryptedMessage[]) => rows.map((message) => {
+            if (server.editedSeq != null && message.id === `row-${server.editedSeq}`) {
+                return { ...message, content: { role: 'agent', content: { type: 'text', text: `row-${server.editedSeq}-edited` } } } as DecryptedMessage
+            }
+            return message
+        })
+        const rowsAfter = (seq: number) => withEdits([
             ...range(seq + 1, server.head),
             ...server.extra.filter((message) => (message.seq ?? 0) > seq)
-        ].sort(byPosition)
-        const rowsBefore = (seq: number) => range(1, Math.min(server.head, seq - 1))
+        ]).sort(byPosition)
+        const rowsBefore = (seq: number) => withEdits(range(1, Math.min(server.head, seq - 1)))
         const getMessages = vi.fn(async (_id: string, query: {
             afterAt?: number | null
             afterSeq?: number | null
@@ -5147,7 +5339,12 @@ describe('live events while a page request is in flight', () => {
                     snapshotHeadSeq: server.head
                 })
             }
-            const rows = rowsBefore(query.beforeSeq ?? server.head)
+            if (query.beforeSeq == null) {
+                const all = withEdits([...range(21, server.head), ...server.extra]).sort(byPosition)
+                const pageRows = all.slice(-limit)
+                return latestResponse(pageRows, { epoch: 0, hasMore: false })
+            }
+            const rows = rowsBefore(query.beforeSeq)
             return beforeResponse(rows, {
                 epoch: 0,
                 hasMore: false,
@@ -5323,7 +5520,7 @@ describe('live events while a page request is in flight', () => {
         const newRow = event === 'new row past the head'
         // A gap window reaches the head at 40; a catch-up window at 45/46.
         // Everything else sits at 40, plus the live row for that cell.
-        const server = {
+        const server: { head: number; extra: DecryptedMessage[]; editedSeq?: number } = {
             head: kind === 'tail catch-up' ? (newRow ? 46 : 45) : (newRow ? 41 : 40),
             extra: consumed ? [promptEcho(steered)] : []
         }
@@ -5334,6 +5531,7 @@ describe('live events while a page request is in flight', () => {
                 return
             }
             if (event === 'edit of a listed row') {
+                server.editedSeq = listedRow[kind]
                 ingestIncomingMessages(id, [editedRow(listedRow[kind])])
                 return
             }
@@ -5380,11 +5578,9 @@ describe('live events while a page request is in flight', () => {
 
         if (event === 'edit of a listed row') {
             const held = getMessageWindowState(id).messages.find((message) => message.id === `row-${listedRow[kind]}`)
-            // An SSE edit of a row that an older page or a tail catch-up
-            // lists still loses to the stale response copy on upstream main
-            // as well; the buffer-backed paths are held to the newest
-            // content here.
-            if (kind !== 'older page' && kind !== 'tail catch-up') {
+            // An SSE edit of a row that an older page, a forward page, or a tail
+            // catch-up lists can lose to the stale response copy on main as well.
+            if (kind === 'context jump' || kind === 'latest replacement') {
                 expect(textOf(held)).toBe(`row-${listedRow[kind]}-edited`)
             }
         }
