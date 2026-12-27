@@ -162,8 +162,8 @@ describe('runHappyMcpStdioProxy', () => {
                 '-e',
                 [
                     "const fs = require('node:fs');",
-                    "process.stdout.write('READY\\n');",
                     'fs.closeSync(0);',
+                    "process.stdout.write('READY\\n');",
                     'setTimeout(() => process.exit(0), 200);'
                 ].join('')
             ]
@@ -174,12 +174,12 @@ describe('runHappyMcpStdioProxy', () => {
         const origStderrWrite = process.stderr.write.bind(process.stderr);
         const stderrWrites: string[] = [];
 
-        let ready = false;
-        let fed = false;
+        let sawReady = false;
+        let sentPayload = false;
 
         const feedPayload = () => {
-            if (fed) return;
-            fed = true;
+            if (sentPayload) return;
+            sentPayload = true;
             const payload = Buffer.from('{"jsonrpc":"2.0"}\n'.repeat(2048));
             process.stdin.emit('data', payload);
             process.stdin.emit('end');
@@ -187,8 +187,8 @@ describe('runHappyMcpStdioProxy', () => {
 
         process.stdout.write = ((chunk: unknown, ...args: unknown[]) => {
             const text = String(chunk);
-            if (!ready && text.includes('READY')) {
-                ready = true;
+            if (!sawReady && text.includes('READY')) {
+                sawReady = true;
                 queueMicrotask(feedPayload);
             }
             return (origStdoutWrite as (...a: unknown[]) => boolean)(chunk, ...args);
@@ -201,6 +201,8 @@ describe('runHappyMcpStdioProxy', () => {
 
         try {
             await runHappyMcpStdioProxy(['--spec', specPath]);
+            expect(sawReady).toBe(true);
+            expect(sentPayload).toBe(true);
             expect(process.exitCode).toBe(0);
             expect(stderrWrites.join('')).not.toContain('EPIPE');
             expect(stderrWrites.join('')).not.toContain('Unhandled');
@@ -209,6 +211,119 @@ describe('runHappyMcpStdioProxy', () => {
             process.stdout.write = origStdoutWrite;
             process.stderr.write = origStderrWrite;
             process.stdin.resume();
+        }
+    });
+
+    it('preserves child exit code when stdout backs up and reader disconnects after child closes', async () => {
+        const specPath = await createTempSpec({
+            command: process.execPath,
+            args: [
+                '-e',
+                [
+                    "const payload = Buffer.alloc(1024 * 1024, 'A');",
+                    'process.stdout.write(payload, () => {',
+                    "  process.stderr.write('DONE_WRITING\\n');",
+                    '  process.exit(7);',
+                    '});'
+                ].join('')
+            ]
+        });
+
+        const runnerCode = [
+            "import { runHappyMcpStdioProxy } from './src/codex/happyMcpStdioProxy.ts';",
+            `await runHappyMcpStdioProxy(${JSON.stringify(['--spec', specPath])});`
+        ].join('\n');
+
+        const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string }>((resolve, reject) => {
+            const child = spawn('bun', ['-e', runnerCode], {
+                cwd: join(import.meta.dirname, '..', '..'),
+                env: { ...process.env },
+                stdio: ['pipe', 'pipe', 'pipe']
+            });
+
+            let stderr = '';
+            let sawDoneWriting = false;
+            child.stdout.pause();
+            child.stderr.setEncoding('utf8');
+            child.stderr.on('data', (chunk: string) => {
+                stderr += chunk;
+                if (!sawDoneWriting && chunk.includes('DONE_WRITING')) {
+                    sawDoneWriting = true;
+                    setTimeout(() => {
+                        child.stdout.destroy();
+                    }, 30);
+                }
+            });
+            child.on('error', reject);
+            child.on('close', (code, signal) => {
+                resolve({ code, signal, stderr });
+            });
+            child.stdin.end();
+        });
+
+        expect(result.signal).toBeNull();
+        expect(result.code).toBe(7);
+        expect(result.stderr).not.toContain('EPIPE');
+        expect(result.stderr).not.toContain('Unhandled');
+    });
+
+    it('keeps stdout error handler attached until pending writes settle and cleans up listener', async () => {
+        const specPath = await createTempSpec({
+            command: process.execPath,
+            args: [
+                '-e',
+                [
+                    "process.stdout.write('CHUNK_1\\n');",
+                    'setTimeout(() => process.exit(7), 30);'
+                ].join('')
+            ]
+        });
+
+        const baseline = process.stdout.listenerCount('error');
+        const prevExitCode = process.exitCode;
+        const origStdoutWrite = process.stdout.write.bind(process.stdout);
+        const origStderrWrite = process.stderr.write.bind(process.stderr);
+        const stderrWrites: string[] = [];
+
+        let heldCallback: ((err?: Error | null) => void) | null = null;
+        let heldChunk = false;
+
+        process.stdout.write = ((chunk: unknown, ...args: unknown[]) => {
+            const text = String(chunk);
+            const cb = args.find((a): a is (err?: Error | null) => void => typeof a === 'function');
+            if (!heldChunk && text.includes('CHUNK_1') && cb) {
+                heldChunk = true;
+                heldCallback = cb;
+                return true;
+            }
+            return (origStdoutWrite as (...a: unknown[]) => boolean)(chunk, ...args);
+        }) as typeof process.stdout.write;
+
+        process.stderr.write = ((chunk: unknown) => {
+            stderrWrites.push(String(chunk));
+            return true;
+        }) as typeof process.stderr.write;
+
+        try {
+            await runHappyMcpStdioProxy(['--spec', specPath]);
+            expect(process.exitCode).toBe(7);
+            expect(heldCallback).not.toBeNull();
+            expect(process.stdout.listenerCount('error')).toBe(baseline + 1);
+
+            const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+            process.stdout.emit('error', epipe);
+            heldCallback!(epipe);
+
+            expect(process.exitCode).toBe(7);
+            expect(stderrWrites.join('')).not.toContain('EPIPE');
+            expect(stderrWrites.join('')).not.toContain('Unhandled');
+
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(process.stdout.listenerCount('error')).toBe(baseline);
+        } finally {
+            process.exitCode = prevExitCode;
+            process.stdout.write = origStdoutWrite;
+            process.stderr.write = origStderrWrite;
         }
     });
 });

@@ -97,9 +97,30 @@ export async function runHappyMcpStdioProxy(argv: string[]): Promise<void> {
     let inputEnded = false;
     let settled = false;
 
+    let pendingStdoutWrites = 0;
+    let proxyFinished = false;
+    let detachScheduled = false;
+
+    const scheduleDetachStdoutError = () => {
+        if (!proxyFinished || pendingStdoutWrites > 0 || detachScheduled) {
+            return;
+        }
+        detachScheduled = true;
+        const timer = setImmediate(() => {
+            detachScheduled = false;
+            if (proxyFinished && pendingStdoutWrites === 0) {
+                process.stdout.off('error', handleStdoutError);
+            }
+        });
+        timer.unref?.();
+    };
+
     const handleStdoutError = (error: Error) => {
         if (!isIgnorableStreamError(error)) {
             process.stderr.write(`[hapi-mcp-proxy] stdout error: ${error.message}\n`);
+        }
+        if (proxyFinished && (process.stdout.destroyed || process.stdout.writableEnded || pendingStdoutWrites === 0)) {
+            scheduleDetachStdoutError();
         }
     };
     process.stdout.on('error', handleStdoutError);
@@ -160,7 +181,17 @@ export async function runHappyMcpStdioProxy(argv: string[]): Promise<void> {
             };
             handleChildStdoutData = (chunk: Buffer | Uint8Array) => {
                 if (canWriteStream(process.stdout)) {
-                    process.stdout.write(chunk);
+                    pendingStdoutWrites += 1;
+                    let settledWrite = false;
+                    const onWriteComplete = () => {
+                        if (settledWrite) {
+                            return;
+                        }
+                        settledWrite = true;
+                        pendingStdoutWrites = Math.max(0, pendingStdoutWrites - 1);
+                        scheduleDetachStdoutError();
+                    };
+                    process.stdout.write(chunk, onWriteComplete);
                 }
             };
             handleChildStderrData = (chunk: Buffer | Uint8Array) => {
@@ -221,9 +252,10 @@ export async function runHappyMcpStdioProxy(argv: string[]): Promise<void> {
             }
             process.stdin.off('data', forwardInput);
             process.stdin.off('end', endChildInput);
-            process.stdout.off('error', handleStdoutError);
             process.off('SIGTERM', forwardSignal);
             process.off('SIGINT', forwardSignal);
             process.stdin.pause();
+            proxyFinished = true;
+            scheduleDetachStdoutError();
         }
 }
