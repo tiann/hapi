@@ -65,6 +65,7 @@ function areRoundSummariesEqual(left?: RoundSummary, right?: RoundSummary): bool
         && left.durationMs === right.durationMs
         && left.generationMs === right.generationMs
         && left.generationOutputTokens === right.generationOutputTokens
+        && JSON.stringify(left.segment) === JSON.stringify(right.segment)
         && areUsageDataEqual(left.usage, right.usage)
         && leftModels.length === rightModels.length
         && leftModels.every(model => right.modelUsage[model] !== undefined
@@ -115,6 +116,7 @@ function arePermissionsEqual(left?: ToolPermission, right?: ToolPermission): boo
     if (left === right) return true
     if (!left || !right) return false
     return left.id === right.id
+        && left.instanceId === right.instanceId
         && left.status === right.status
         && left.reason === right.reason
         && left.mode === right.mode

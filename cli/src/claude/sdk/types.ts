@@ -28,6 +28,8 @@ export interface SDKUserMessage extends SDKMessage {
     uuid?: string
     /** Set on the `--replay-user-messages` echo of a stdin message. */
     isReplay?: boolean
+    /** Structured result of the tool call; the transcript file calls it `toolUseResult`. */
+    tool_use_result?: unknown
     message: {
         role: 'user'
         content: string | Array<{
@@ -163,6 +165,8 @@ export interface CanUseToolRequest extends ControlRequest {
     subtype: 'can_use_tool'
     tool_name: string
     input: unknown
+    /** Id of the tool_use block this request is for. Absent on older Claude Code builds. */
+    tool_use_id?: string
 }
 
 export interface CanUseToolControlRequest {
@@ -207,7 +211,7 @@ export type PermissionResult = {
  * Callback function for tool permission checks
  */
 export interface CanCallToolCallback {
-    (toolName: string, input: unknown, options: { signal: AbortSignal }): Promise<PermissionResult>
+    (toolName: string, input: unknown, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult>
 }
 
 /**

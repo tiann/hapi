@@ -31,10 +31,13 @@ jobs:
                   share-turn.spec.ts
                   share-turn-blob-export.spec.ts
                   composer-attachment-controls.spec.ts
+                  composer-long-paste.spec.ts
                   image-preview-back.spec.ts
                   opencode-fork-buttons.spec.ts
                   auth-network-recovery.spec.ts
+                  machine-cache.spec.ts
                   session-list-blocked.spec.ts
+                  session-list-filter.spec.ts
                   session-row-density.spec.ts
                   lightbox-state.spec.ts
             # playwright.config.ts already sets `trace: 'retain-on-failure'` and

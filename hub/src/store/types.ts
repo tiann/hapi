@@ -72,6 +72,8 @@ export type StoredMessage = {
     receivedAt?: number | null
     /** 1 if the delivery reached the agent, 0 if handled locally, NULL if unknown (#1717). */
     agentDelivered?: number | null
+    /** 1 if the prompt joined a running turn, 0 if it did not as far as the CLI knows, NULL if unknown. */
+    joinedTurn?: number | null
     scheduledAt: number | null
     /** Omitted for ordinary queued/delivered rows; set when steer outcome is unknown. */
     deliveryState?: MessageDeliveryState
