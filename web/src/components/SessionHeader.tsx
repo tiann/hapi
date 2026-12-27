@@ -2,11 +2,10 @@ import { isLiveLifecycleState } from '@hapi/protocol/sessionLifecycle'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { NativeAppPromoButton } from '@/components/NativeAppPromo'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
-import type { ReopenSessionResponse } from '@hapi/protocol/apiTypes'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { isTelegramApp } from '@/hooks/useTelegram'
-import { sessionArchiveMutationKey, sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
+import { sessionArchiveMutationKey, sessionModelMutationKey, sessionReopenMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionRestartButton } from '@/components/SessionRestartButton'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
@@ -16,7 +15,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ArchiveSessionDialog } from '@/components/ArchiveSessionDialog'
 import { DeleteSessionDialog } from '@/components/DeleteSessionDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
-import { formatReopenError } from '@/lib/reopenError'
+import { reopenErrorFeedback } from '@/lib/reopenError'
 import { formatReasoningLabel, getReasoningEffortForFlavor } from '@/lib/codexStatusLabels'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -293,8 +292,9 @@ export function SessionHeader(props: {
         session.metadata?.flavor ?? null
     )
     const isArchiving = useIsMutating({ mutationKey: sessionArchiveMutationKey(session.id), exact: true }) > 0
+    const isReopening = useIsMutating({ mutationKey: sessionReopenMutationKey(session.id), exact: true }) > 0
     const isPending = isActionPending || isArchiving
-    const [reopenError, setReopenError] = useState<string | null>(null)
+    const [reopenError, setReopenError] = useState<{ title: string; description: string } | null>(null)
 
     const handleSetPinMode = async (mode: 'none' | 'project' | 'global') => {
         try {
@@ -332,19 +332,17 @@ export function SessionHeader(props: {
         onSessionDeleted?.()
     }
 
-    const followReopened = async (result: ReopenSessionResponse) => {
-        if (result.sessionId && result.sessionId !== session.id) {
-            retargetSharePendingTransfer(session.id, result.sessionId)
-            await onSessionReopened?.(result.sessionId)
-        }
+    const followReopened = (targetId: string) => {
+        retargetSharePendingTransfer(session.id, targetId)
+        return onSessionReopened?.(targetId)
     }
 
     const handleReopen = async () => {
         setReopenError(null)
         try {
-            await followReopened(await reopenSession())
+            await reopenSession(followReopened)
         } catch (error) {
-            setReopenError(formatReopenError(error))
+            setReopenError(reopenErrorFeedback(error, t))
         }
     }
 
@@ -568,7 +566,7 @@ export function SessionHeader(props: {
                         api={api}
                         session={session}
                         machine={machines.find((machine) => machine.id === session.metadata?.machineId)}
-                        onRestarted={followReopened}
+                        onRestarted={({ sessionId }) => { if (sessionId !== session.id) return followReopened(sessionId) }}
                     />
 
                     {props.onToggleFiles ? (
@@ -662,7 +660,7 @@ export function SessionHeader(props: {
                 onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
                 onArchive={() => setArchiveOpen(true)}
                 onReopen={props.canReopen === false ? undefined : handleReopen}
-                reopenDisabledReason={props.reopenDisabledReason}
+                reopenDisabledReason={isReopening ? t('session.reopen.pending') : props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onDelete={() => setDeleteOpen(true)}
                 anchorPoint={menuAnchorPoint}
@@ -673,8 +671,8 @@ export function SessionHeader(props: {
                 <ConfirmDialog
                     isOpen={true}
                     onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
+                    title={reopenError.title}
+                    description={reopenError.description}
                     confirmLabel={t('dialog.reopen.dismiss')}
                     confirmingLabel={t('dialog.reopen.dismiss')}
                     onConfirm={async () => setReopenError(null)}

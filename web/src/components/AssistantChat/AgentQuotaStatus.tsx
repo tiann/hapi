@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AgentQuotaBucket, AgentQuotasResponse } from '@hapi/protocol/apiTypes'
+import type { AgentQuotaAccount, AgentQuotaBucket, AgentQuotasResponse } from '@hapi/protocol/apiTypes'
 import * as Popover from '@radix-ui/react-popover'
 import { useQuery } from '@tanstack/react-query'
 import { useAppContext } from '@/lib/app-context'
@@ -18,18 +18,172 @@ const WINDOW_SHORT_LABELS: Record<string, string> = {
     billing: 'Plan'
 }
 
-/** The account-wide 5h, weekly and billing-cycle windows for this agent, in that order. */
-export function selectComposerQuotaBuckets(
-    response: AgentQuotasResponse | undefined,
-    agentFlavor: string | null | undefined
-): AgentQuotaBucket[] {
-    if (!response || !agentFlavor) return []
-    const account = response.accounts.find((entry) => entry.agent === agentFlavor)
-    if (!account || account.status !== 'ok') return []
-    return Object.keys(WINDOW_SHORT_LABELS).flatMap((window) => {
-        const bucket = account.buckets.find((entry) => !entry.group && entry.window === window)
+const WINDOW_ORDER = Object.keys(WINDOW_SHORT_LABELS)
+
+const AGY_MODEL_STOP_WORDS = new Set([
+    'default', 'model', 'models', 'pro', 'flash', 'mini', 'nano', 'ultra',
+    'low', 'medium', 'high', 'xhigh', 'max', 'thinking', 'preview', 'exp',
+    'latest', 'oss', 'and', 'the'
+])
+
+type AgyQuotaGroup = {
+    group: string
+    buckets: AgentQuotaBucket[]
+    chipBuckets: AgentQuotaBucket[]
+}
+
+function orderWindowBuckets(buckets: readonly AgentQuotaBucket[]): AgentQuotaBucket[] {
+    return WINDOW_ORDER.flatMap((window) => {
+        const bucket = buckets.find((entry) => entry.window === window)
         return bucket ? [bucket] : []
     })
+}
+
+function orderGroupBucketsForPopover(buckets: readonly AgentQuotaBucket[]): AgentQuotaBucket[] {
+    const ordered = orderWindowBuckets(buckets)
+    const seen = new Set(ordered)
+    return [...ordered, ...buckets.filter((bucket) => !seen.has(bucket))]
+}
+
+function collectAgyQuotaGroups(buckets: readonly AgentQuotaBucket[]): AgyQuotaGroup[] {
+    const byGroup = new Map<string, AgentQuotaBucket[]>()
+    for (const bucket of buckets) {
+        const group = bucket.group?.trim()
+        if (!group) continue
+        const existing = byGroup.get(group)
+        if (existing) {
+            existing.push(bucket)
+        } else {
+            byGroup.set(group, [bucket])
+        }
+    }
+    const groups: AgyQuotaGroup[] = []
+    for (const [group, groupBuckets] of byGroup) {
+        const chipBuckets = orderWindowBuckets(groupBuckets)
+        if (chipBuckets.length > 0) {
+            groups.push({ group, buckets: groupBuckets, chipBuckets })
+        }
+    }
+    return groups
+}
+
+function hasBucketIdPrefix(buckets: readonly AgentQuotaBucket[], prefix: string): boolean {
+    return buckets.some((bucket) => {
+        const id = bucket.id.toLowerCase()
+        return id === prefix || id.startsWith(`${prefix}-`) || id.startsWith(`${prefix}_`)
+    })
+}
+
+function pickAgyQuotaGroup(groups: readonly AgyQuotaGroup[], model: string | null | undefined): AgyQuotaGroup | null {
+    if (groups.length === 0) return null
+    const normalized = model?.trim().toLowerCase()
+    if (!normalized || normalized === 'default') return groups[0]
+
+    const isClaude = normalized.includes('claude')
+    const isGpt = normalized.includes('gpt') || /^o[134](?:[-_]|$)/.test(normalized) || normalized.includes('openai')
+    const isGemini = normalized.includes('gemini') || normalized.includes('orchestrator')
+
+    // Pass 1: explicit family match against group name or specific bucket id prefix.
+    if (isClaude) {
+        const direct = groups.find((entry) =>
+            entry.group.toLowerCase().includes('claude') || hasBucketIdPrefix(entry.buckets, 'claude')
+        )
+        if (direct) return direct
+    }
+    if (isGpt) {
+        const direct = groups.find((entry) => {
+            const lowerGroup = entry.group.toLowerCase()
+            return lowerGroup.includes('gpt') || lowerGroup.includes('openai') || hasBucketIdPrefix(entry.buckets, 'gpt')
+        })
+        if (direct) return direct
+    }
+    if (isGemini) {
+        const direct = groups.find((entry) =>
+            entry.group.toLowerCase().includes('gemini') || hasBucketIdPrefix(entry.buckets, 'gemini')
+        )
+        if (direct) return direct
+    }
+
+    // Pass 2: third-party models share the `3p-*` bucket id in agy usage output.
+    if (isClaude || isGpt) {
+        const thirdParty = groups.find((entry) => hasBucketIdPrefix(entry.buckets, '3p'))
+        if (thirdParty) return thirdParty
+    }
+
+    // Pass 3: generic token match for any future model families.
+    const tokens = normalized
+        .split(/[^a-z0-9]+/)
+        .filter((token) => token.length >= 2 && !/^\d+$/.test(token) && !AGY_MODEL_STOP_WORDS.has(token))
+    if (tokens.length > 0) {
+        const tokenMatch = groups.find((entry) => {
+            const lowerGroup = entry.group.toLowerCase()
+            return tokens.some((token) => lowerGroup.includes(token) || hasBucketIdPrefix(entry.buckets, token))
+        })
+        if (tokenMatch) return tokenMatch
+    }
+
+    return groups[0]
+}
+
+type ComposerQuotaSelection = {
+    chipBuckets: AgentQuotaBucket[]
+    popoverBuckets: AgentQuotaBucket[]
+    activeGroup: string | null
+    planLabel: string | null
+    creditsLabel: string | null
+}
+
+function selectComposerQuotaDetails(
+    response: AgentQuotasResponse | undefined,
+    agentFlavor: string | null | undefined,
+    model?: string | null
+): ComposerQuotaSelection {
+    const empty: ComposerQuotaSelection = {
+        chipBuckets: [],
+        popoverBuckets: [],
+        activeGroup: null,
+        planLabel: null,
+        creditsLabel: null
+    }
+    if (!response || !agentFlavor) return empty
+    const account: AgentQuotaAccount | undefined = response.accounts.find((entry) => entry.agent === agentFlavor)
+    if (!account || account.status !== 'ok') return empty
+
+    const ungrouped = orderWindowBuckets(account.buckets.filter((entry) => !entry.group))
+    if (ungrouped.length > 0 || agentFlavor !== 'agy') {
+        return {
+            chipBuckets: ungrouped,
+            popoverBuckets: ungrouped,
+            activeGroup: null,
+            planLabel: account.planLabel ?? null,
+            creditsLabel: account.creditsLabel ?? null
+        }
+    }
+
+    const groups = collectAgyQuotaGroups(account.buckets)
+    const active = pickAgyQuotaGroup(groups, model)
+    if (!active) return empty
+
+    const orderedGroups = [active, ...groups.filter((entry) => entry.group !== active.group)]
+    return {
+        chipBuckets: active.chipBuckets,
+        popoverBuckets: orderedGroups.flatMap((entry) => orderGroupBucketsForPopover(entry.buckets)),
+        activeGroup: active.group,
+        planLabel: account.planLabel ?? null,
+        creditsLabel: account.creditsLabel ?? null
+    }
+}
+
+/**
+ * The quota windows shown on the composer chip: ungrouped 5h / weekly / billing
+ * windows for account-wide providers, or the active model group's windows for agy.
+ */
+export function selectComposerQuotaBuckets(
+    response: AgentQuotasResponse | undefined,
+    agentFlavor: string | null | undefined,
+    model?: string | null
+): AgentQuotaBucket[] {
+    return selectComposerQuotaDetails(response, agentFlavor, model).chipBuckets
 }
 
 /** The two most significant units of a duration: days+hours, hours+minutes, or minutes. */
@@ -91,7 +245,11 @@ function useNow(intervalMs: number): number {
 }
 
 /** Compact plan-quota readout (5h / 7d used + reset countdown) shown next to the context meter. */
-export function AgentQuotaStatus(props: { machineId: string; agentFlavor: string | null | undefined }) {
+export function AgentQuotaStatus(props: {
+    machineId: string
+    agentFlavor: string | null | undefined
+    model?: string | null
+}) {
     const { api } = useAppContext()
     const { t, locale } = useTranslation()
     const now = useNow(COUNTDOWN_TICK_MS)
@@ -103,8 +261,11 @@ export function AgentQuotaStatus(props: { machineId: string; agentFlavor: string
         retry: false
     })
     // A failed refetch keeps the previous data; hide it rather than show stale numbers.
-    const buckets = query.isError ? [] : selectComposerQuotaBuckets(query.data, props.agentFlavor)
-    if (buckets.length === 0) return null
+    const selection = query.isError
+        ? null
+        : selectComposerQuotaDetails(query.data, props.agentFlavor, props.model)
+    const buckets = selection?.chipBuckets ?? []
+    if (!selection || buckets.length === 0) return null
 
     const parts = buckets.map((bucket) => {
         const head = `${WINDOW_SHORT_LABELS[bucket.window ?? '']} ${Math.round(bucket.usedPercent)}%`
@@ -117,6 +278,7 @@ export function AgentQuotaStatus(props: { machineId: string; agentFlavor: string
     })
     const summary = parts.map((part) => part.text).join(' · ')
     const minRemaining = Math.min(...buckets.map((bucket) => bucket.remainingPercent))
+    const showAccountBadges = props.agentFlavor === 'agy' && Boolean(selection.planLabel || selection.creditsLabel)
 
     return (
         <Popover.Root>
@@ -124,6 +286,7 @@ export function AgentQuotaStatus(props: { machineId: string; agentFlavor: string
                 <button
                     type="button"
                     aria-label={summary}
+                    title={selection.activeGroup ?? undefined}
                     className={`min-w-0 shrink-[1000] cursor-pointer overflow-x-clip text-ellipsis whitespace-nowrap rounded-sm bg-transparent p-0 text-[10px] leading-4 outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-link)] ${quotaToneClass(minRemaining)}`}
                 >
                     {/* When the row is too narrow this chip absorbs the shrinking (flex-shrink 1000 vs the
@@ -152,31 +315,52 @@ export function AgentQuotaStatus(props: { machineId: string; agentFlavor: string
                     className="z-50 w-[min(18rem,calc(100vw-1rem))] rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2 shadow-lg"
                 >
                     <div className="flex flex-col gap-3 text-xs leading-tight text-[var(--app-fg)]">
-                        {buckets.map((bucket) => (
-                            <div key={bucket.id} className="flex flex-col gap-1">
-                                <div className="flex items-baseline justify-between gap-2">
-                                    <span className="font-medium">{bucket.label}</span>
-                                    <span className="text-[var(--app-hint)]">
-                                        {t('settings.usage.quotas.used', { used: String(Math.round(bucket.usedPercent)) })}
+                        {showAccountBadges ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                {selection.planLabel ? (
+                                    <span className="rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--app-fg)]">
+                                        {selection.planLabel}
                                     </span>
-                                </div>
-                                <div className="h-1.5 overflow-hidden rounded-full bg-[var(--app-subtle-bg)]">
-                                    <div
-                                        className={`h-full rounded-full ${quotaBarClass(bucket.remainingPercent)}`}
-                                        style={{ width: `${Math.max(0, Math.min(100, bucket.usedPercent))}%` }}
-                                    />
-                                </div>
-                                {bucket.resetsAt ? (
-                                    <span className="text-[11px] text-[var(--app-hint)]">
-                                        {bucket.resetsAt > now
-                                            ? t('settings.usage.quotas.resetsIn', { time: formatLongCountdown(bucket.resetsAt - now, locale) })
-                                            : t('settings.usage.quotas.resetsSoon')}
-                                        {' · '}
-                                        {formatResetTime(bucket.resetsAt)}
+                                ) : null}
+                                {selection.creditsLabel ? (
+                                    <span className="rounded-full bg-[var(--app-subtle-bg)] px-2 py-0.5 text-[11px] text-[var(--app-link)]">
+                                        {selection.creditsLabel}
                                     </span>
                                 ) : null}
                             </div>
-                        ))}
+                        ) : null}
+                        {selection.popoverBuckets.map((bucket, index) => {
+                            const prevGroup = index > 0 ? selection.popoverBuckets[index - 1]?.group : undefined
+                            const startsNewGroup = index > 0 && Boolean(bucket.group) && bucket.group !== prevGroup
+                            return (
+                                <div
+                                    key={bucket.id}
+                                    className={`flex flex-col gap-1${startsNewGroup ? ' border-t border-[var(--app-divider)] pt-2.5' : ''}`}
+                                >
+                                    <div className="flex items-baseline justify-between gap-2">
+                                        <span className="font-medium">{bucket.label}</span>
+                                        <span className="text-[var(--app-hint)]">
+                                            {t('settings.usage.quotas.used', { used: String(Math.round(bucket.usedPercent)) })}
+                                        </span>
+                                    </div>
+                                    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--app-subtle-bg)]">
+                                        <div
+                                            className={`h-full rounded-full ${quotaBarClass(bucket.remainingPercent)}`}
+                                            style={{ width: `${Math.max(0, Math.min(100, bucket.usedPercent))}%` }}
+                                        />
+                                    </div>
+                                    {bucket.resetsAt ? (
+                                        <span className="text-[11px] text-[var(--app-hint)]">
+                                            {bucket.resetsAt > now
+                                                ? t('settings.usage.quotas.resetsIn', { time: formatLongCountdown(bucket.resetsAt - now, locale) })
+                                                : t('settings.usage.quotas.resetsSoon')}
+                                            {' · '}
+                                            {formatResetTime(bucket.resetsAt)}
+                                        </span>
+                                    ) : null}
+                                </div>
+                            )
+                        })}
                     </div>
                 </Popover.Content>
             </Popover.Portal>

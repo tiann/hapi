@@ -16,8 +16,11 @@ import {
 import { useLongPress } from '@/hooks/useLongPress'
 import { useLowRateAnimation } from '@/hooks/useLowRateAnimation'
 import { usePlatform } from '@/hooks/usePlatform'
-import { sessionArchiveMutationKey, sessionPinMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
-import { useMutationState } from '@tanstack/react-query'
+import {
+    archiveToastId, sessionArchiveMutationKey, sessionPinMutationKey,
+    sessionReopenMutationPrefix, useSessionActions
+} from '@/hooks/mutations/useSessionActions'
+import { useIsMutating, useMutationState } from '@tanstack/react-query'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
@@ -145,7 +148,7 @@ import {
     useSessionLastSeenVersion
 } from '@/lib/sessionLastSeen'
 import { useSessionRowTooltipIds } from '@/components/HoverTooltip'
-import { formatReopenError } from '@/lib/reopenError'
+import { reopenErrorFeedback } from '@/lib/reopenError'
 import { resolveCursorReopenGate } from '@/lib/sessionResume'
 import { getSessionTitle, hasSessionTitleSignal } from '@/lib/sessionTitle'
 import { isMentionableSession, SESSION_MENTION_DRAG_MIME } from '@/lib/sessionReference'
@@ -180,7 +183,7 @@ import { useScratchlistSessionIds } from '@/hooks/queries/useScratchlistSessionI
 import { CalendarIcon, formatDateValue, parseLocalDate, SessionDateRangePicker } from '@/components/SessionDateFilter'
 import { UnblockReasonDialog } from '@/components/UnblockReasonDialog'
 import { Spinner } from '@/components/Spinner'
-import { transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
+import { composerDraftWasHandedOff, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { useAddToast } from '@/lib/toast-context'
 import {
     shedToolbarSlots,
@@ -2016,7 +2019,12 @@ const UnblockDialogRequestContext = createContext<((target: UnblockDialogTarget)
 const BlockedDialogOpenContext = createContext<string | null>(null)
 const CollapsiblePanelOpenContext = createContext(true)
 
-type QuickUnpinFocusTarget = { sessionId: string; pending: boolean }
+type QuickUnpinFocusTarget = {
+    sessionId: string
+    pending: boolean
+    /** The list has shown the row unpinned; until then it is still in its old place. */
+    unpinned: boolean
+}
 const QuickUnpinFocusContext = createContext<{ current: QuickUnpinFocusTarget | null } | null>(null)
 const QUICK_ACTION_BUTTON_CLASS_NAME = 'flex h-7 w-7 items-center justify-center rounded-md text-[var(--app-hint)] transition-colors hover:bg-[var(--app-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] disabled:cursor-wait'
 
@@ -2052,62 +2060,40 @@ function CollapsiblePanel(props: { open: boolean; children: ReactNode }) {
 
 const SESSION_PIN_MUTATION_KEY_PREFIX = sessionPinMutationKey(null)[0]
 const SESSION_ARCHIVE_MUTATION_KEY_PREFIX = sessionArchiveMutationKey(null)[0]
-const EMPTY_SESSION_ID_SET: ReadonlySet<string> = new Set()
-
-function extractExactSessionMutationId(
-    mutationKey: readonly unknown[] | undefined,
-    prefix: string
-): string | null {
-    if (!Array.isArray(mutationKey) || mutationKey.length !== 2) {
-        return null
-    }
-    if (mutationKey[0] !== prefix || typeof mutationKey[1] !== 'string') {
-        return null
-    }
-    return mutationKey[1]
-}
-
 // Subscribe at the list level rather than inside each SessionItem row so
 // mutation cache notifications stay O(1) instead of scaling with row count.
 // Reading from the shared mutation cache also preserves spinners when a row
 // remounts across sections (e.g. leaving Pinned or Active) before settling.
-function usePendingSessionQuickActions(): {
-    quickUnpinPendingIds: ReadonlySet<string>
-    quickArchivePendingIds: ReadonlySet<string>
-} {
-    const pendingUnpinIds = useMutationState({
+function usePendingSessionQuickActions() {
+    const pendingKeys = useMutationState({
         filters: {
-            mutationKey: [SESSION_PIN_MUTATION_KEY_PREFIX],
             status: 'pending',
-            predicate: (mutation) =>
-                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_PIN_MUTATION_KEY_PREFIX) !== null
-                && mutation.state.variables === 'none',
+            predicate: (mutation) => {
+                const key = mutation.options.mutationKey
+                if (key?.length !== 2 || typeof key[1] !== 'string') return false
+                return key[0] === SESSION_ARCHIVE_MUTATION_KEY_PREFIX
+                    || key[0] === sessionReopenMutationPrefix[0]
+                    || (key[0] === SESSION_PIN_MUTATION_KEY_PREFIX && mutation.state.variables === 'none')
+            },
         },
-        select: (mutation) => mutation.options.mutationKey?.[1] as string,
-    })
-    const pendingArchiveIds = useMutationState({
-        filters: {
-            mutationKey: [SESSION_ARCHIVE_MUTATION_KEY_PREFIX],
-            status: 'pending',
-            predicate: (mutation) =>
-                extractExactSessionMutationId(mutation.options.mutationKey, SESSION_ARCHIVE_MUTATION_KEY_PREFIX) !== null,
-        },
-        select: (mutation) => mutation.options.mutationKey?.[1] as string,
+        select: (mutation) => mutation.options.mutationKey as readonly [string, string],
     })
 
-    const quickUnpinPendingIds = useMemo(
-        () => (pendingUnpinIds.length > 0 ? new Set(pendingUnpinIds) : EMPTY_SESSION_ID_SET),
-        [pendingUnpinIds]
-    )
-    const quickArchivePendingIds = useMemo(
-        () => (pendingArchiveIds.length > 0 ? new Set(pendingArchiveIds) : EMPTY_SESSION_ID_SET),
-        [pendingArchiveIds]
-    )
-
-    return { quickUnpinPendingIds, quickArchivePendingIds }
+    return useMemo(() => {
+        const quickUnpinPendingIds = new Set<string>()
+        const quickArchivePendingIds = new Set<string>()
+        const reopeningIds = new Set<string>()
+        for (const [action, id] of pendingKeys) {
+            if (action === SESSION_PIN_MUTATION_KEY_PREFIX) quickUnpinPendingIds.add(id)
+            if (action === SESSION_ARCHIVE_MUTATION_KEY_PREFIX) quickArchivePendingIds.add(id)
+            if (action === sessionReopenMutationPrefix[0]) reopeningIds.add(id)
+        }
+        return { quickUnpinPendingIds, quickArchivePendingIds, reopeningIds }
+    }, [pendingKeys])
 }
 
 type SessionItemProps = {
+    getSelectedSessionId: () => string | null | undefined
     onRequestDelete: (session: SessionSummary) => void
     session: SessionSummary
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2137,6 +2123,7 @@ type SessionItemProps = {
     groupMembers?: readonly SessionSummary[]
     onToggleGroup?: (leaderId: string, open: boolean) => void
     quickUnpinPending: boolean
+    reopening: boolean
     quickArchivePending: boolean
 }
 
@@ -2249,6 +2236,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         groupMembers,
         onToggleGroup,
         quickUnpinPending,
+        reopening,
         quickArchivePending
     } = props
     const { haptic, isTouch } = usePlatform()
@@ -2326,12 +2314,11 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         s.id,
         s.metadata?.flavor ?? null
     )
-    const [reopenError, setReopenError] = useState<string | null>(null)
     const holdPanel = useContext(CollapsiblePanelHoldContext)
     // `unblockOpen` belongs here with the other dialogs: without it, a row
     // revealed by the jump exemption unmounted two seconds later and took the
     // open Mark-unblocked dialog with it, mid-entry.
-    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen || reopenError !== null
+    const overlayOpen = menuOpen || renameOpen || linkPrOpen || exportOpen || archiveOpen || dissolveOpen || forkFlowOpen || unblockOpen
     useEffect(() => {
         if (!overlayOpen || !holdPanel) return
         holdPanel(true)
@@ -2351,23 +2338,39 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         }
     }
 
-    const handleReopen = async (onError: (message: string) => void = setReopenError) => {
-        setReopenError(null)
+    const handleReopen = async () => {
+        // An archive toast can outlive its row, so check the shared state at click time.
+        if (composerDraftWasHandedOff(s.id)) return
+        let targetId: string
         try {
-            const result = await reopenSession()
-            // resumeSession may merge the row into a freshly-spawned sessionId.
-            // Follow it so the operator lands on the live session.
-            if (result.sessionId && result.sessionId !== s.id) {
-                retargetSharePendingTransfer(s.id, result.sessionId)
-                await transferComposerDraftThenNavigate(
-                    s.id,
-                    result.sessionId,
-                    () => onSelect(result.sessionId),
-                )
-            }
+            const result = await reopenSession((id) => {
+                retargetSharePendingTransfer(s.id, id)
+                return transferComposerDraftThenNavigate(s.id, id, () => {
+                    if (props.getSelectedSessionId() === s.id) onSelect(id)
+                })
+            })
+            if (!result) return
+            targetId = result.sessionId
         } catch (error) {
-            onError(formatReopenError(error))
+            const feedback = reopenErrorFeedback(error, t)
+            addToast({
+                title: `${sessionName} · ${feedback.title}`,
+                body: feedback.description,
+                sessionId: '', url: ''
+            })
+            return
         }
+
+        const currentId = props.getSelectedSessionId()
+        addToast({
+            title: t('session.reopen.success'),
+            body: sessionName,
+            sessionId: '', url: '',
+            action: currentId === s.id || currentId === targetId ? undefined : {
+                label: t('session.reopen.enter'),
+                onClick: () => onSelect(targetId)
+            }
+        })
     }
 
     const isPinned = Boolean(s.pinned || s.globalPinned)
@@ -2376,28 +2379,38 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
     const showQuickUnpin = isPinned || quickUnpinPending
     const handleQuickUnpin = async (event: MouseEvent<HTMLButtonElement>) => {
         const hadFocus = rowRef.current?.contains(document.activeElement) ?? false
+        let focusTarget: QuickUnpinFocusTarget | null = null
+        // A later unpin installs its own target, which this one must not clear.
+        const dropFocusTarget = () => {
+            if (focusTarget && quickUnpinFocusRef?.current === focusTarget) {
+                quickUnpinFocusRef.current = null
+            }
+        }
         if (event.detail === 0 && hadFocus && quickUnpinFocusRef) {
-            quickUnpinFocusRef.current = { sessionId: s.id, pending: true }
+            focusTarget = { sessionId: s.id, pending: true, unpinned: false }
+            quickUnpinFocusRef.current = focusTarget
             // Keep focus on the row button before disabling or removing the
             // unpin button drops focus to document.body.
             rowButtonRef.current?.focus({ preventScroll: true })
         }
         try {
-            await setPinMode('none')
-        } catch (error) {
-            if (quickUnpinFocusRef?.current?.sessionId === s.id) {
-                quickUnpinFocusRef.current = null
+            const { pinnedAfterRefresh } = await setPinMode('none')
+            if (focusTarget) {
+                focusTarget.pending = false
+                // Re-pinned elsewhere, or the refresh failed: stop following,
+                // so a much later unpin cannot open a section or move focus.
+                void pinnedAfterRefresh.then((pinned) => {
+                    if (pinned) dropFocusTarget()
+                })
             }
+        } catch (error) {
+            dropFocusTarget()
             addToast({
                 title: t('session.action.pinFailed'),
                 body: error instanceof Error ? error.message : t('dialog.error.default'),
                 sessionId: s.id,
                 url: `/sessions/${s.id}`
             })
-        } finally {
-            if (quickUnpinFocusRef?.current?.sessionId === s.id) {
-                quickUnpinFocusRef.current.pending = false
-            }
         }
     }
 
@@ -2444,14 +2457,9 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 url: `/sessions/${s.id}`,
                 action: {
                     label: t('session.action.reopen'),
-                    onClick: () => void handleReopen((message) => addToast({
-                        title: t('dialog.reopen.errorTitle'),
-                        body: message,
-                        sessionId: s.id,
-                        url: `/sessions/${s.id}`
-                    }))
+                    onClick: () => void handleReopen()
                 }
-            })
+            }, archiveToastId(s.id))
         } catch (error) {
             addToast({
                 title: t('dialog.archive.error'),
@@ -2636,6 +2644,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         trailingClassName={hasQuickAction ? 'session-row-trailing' : undefined}
                         showStoppedTime={showStoppedTime}
                     />
+                    {reopening ? <Spinner size="sm" label={t('session.reopen.pending')} className="text-[var(--app-link)]" /> : null}
                 </button>
                 {githubPrAwarenessEnabled && primaryPrRef ? (
                     <div
@@ -2729,7 +2738,7 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                 onArchive={() => setArchiveOpen(true)}
                 onDissolveGroup={canDissolve ? () => setDissolveOpen(true) : undefined}
                 onReopen={cursorReopenDisabledReason ? undefined : () => void handleReopen()}
-                reopenDisabledReason={cursorReopenDisabledReason}
+                reopenDisabledReason={reopening ? t('session.reopen.pending') : cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}
                 onDelete={() => props.onRequestDelete(s)}
                 anchorPoint={menuAnchorPoint}
@@ -2778,20 +2787,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         if (forkFlow.errorWasConnectFailure) forkFlow.retryPreview()
                         else forkFlow.closePreview()
                     }}
-                />
-            ) : null}
-
-            {reopenError ? (
-                <ConfirmDialog
-                    isOpen={true}
-                    onClose={() => setReopenError(null)}
-                    title={t('dialog.reopen.errorTitle')}
-                    description={reopenError}
-                    confirmLabel={t('dialog.reopen.dismiss')}
-                    confirmingLabel={t('dialog.reopen.dismiss')}
-                    onConfirm={async () => setReopenError(null)}
-                    isPending={false}
-                    centerTitle
                 />
             ) : null}
 
@@ -2902,6 +2897,18 @@ function PullRefreshIcon(props: { rotation: number }) {
     )
 }
 
+// Reopen can outlive the source row and the sidebar can be hidden while switching chats.
+export function ReopenStatus({ className }: { className?: string }) {
+    const { t } = useTranslation()
+    const reopening = useIsMutating({ mutationKey: sessionReopenMutationPrefix }) > 0
+    if (!reopening) return null
+    return (
+        <div role="status" className={cn('shrink-0 px-3 py-1 text-xs text-[var(--app-link)]', className)}>
+            {t('session.reopen.pending')}
+        </div>
+    )
+}
+
 export function SessionList(props: {
     sessions: SessionSummary[]
     onSelect: (sessionId: string, targetMessageId?: string, targetMessageQuery?: string, pendingRequestId?: string) => void
@@ -2930,6 +2937,13 @@ export function SessionList(props: {
         machinesById = {},
         onNewSessionInDirectory
     } = props
+    // A row may move or disappear while the request or draft transfer is in flight.
+    const selectedIdRef = useRef(selectedSessionId)
+    useLayoutEffect(() => {
+        selectedIdRef.current = selectedSessionId
+        return () => { selectedIdRef.current = null }
+    }, [selectedSessionId])
+    const getSelectedSessionId = useCallback(() => selectedIdRef.current, [])
     const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null)
     const { features } = useFeatures(api)
     const githubPrAwarenessEnabled = Boolean(features?.githubPrAwareness.enabled)
@@ -2955,7 +2969,7 @@ export function SessionList(props: {
         [listView]
     )
     const lastSeenVersion = useSessionLastSeenVersion()
-    const { quickUnpinPendingIds, quickArchivePendingIds } = usePendingSessionQuickActions()
+    const { quickUnpinPendingIds, quickArchivePendingIds, reopeningIds } = usePendingSessionQuickActions()
 
     // Date, scratchlist, active, and working are transient; unread uses the
     // upstream view store. showActiveOnly is deliberately independent of
@@ -4127,6 +4141,7 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -4147,6 +4162,7 @@ export function SessionList(props: {
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
                                             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            reopening={reopeningIds.has(s.id)}
                                             quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
@@ -4286,6 +4302,7 @@ export function SessionList(props: {
             onRequestDelete={setDeleteTarget}
             session={s}
             onSelect={props.onSelect}
+            getSelectedSessionId={getSelectedSessionId}
             showPath={false}
             api={api}
             features={features}
@@ -4304,6 +4321,7 @@ export function SessionList(props: {
             // Labels are passed for nested members only; members never lead here.
             {...(labels ? {} : getGroupRowProps(s))}
             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+            reopening={reopeningIds.has(s.id)}
             quickArchivePending={quickArchivePendingIds.has(s.id)}
         />
     )
@@ -4567,8 +4585,15 @@ export function SessionList(props: {
             return
         }
 
+        // The request can settle before the refetched list renders. Keep the
+        // target until the list shows the row unpinned; if the refresh leaves
+        // it pinned, `handleQuickUnpin` drops the target instead.
+        const targetSession = props.sessions.find((session) => session.id === target.sessionId)
+        if (targetSession && !targetSession.pinned && !targetSession.globalPinned) target.unpinned = true
+        const settled = !target.pending && target.unpinned
+
         if (globalPinnedSessions.some((session) => session.id === target.sessionId)) {
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -4588,7 +4613,7 @@ export function SessionList(props: {
                 return
             }
             if (globalPinnedSessions.some((session) => session.id === targetLeaderId)) {
-                if (!target.pending) quickUnpinFocusRef.current = null
+                if (settled) quickUnpinFocusRef.current = null
                 return
             }
         }
@@ -4612,7 +4637,7 @@ export function SessionList(props: {
                     row.focus({ preventScroll: true })
                 }
             }
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -4646,7 +4671,7 @@ export function SessionList(props: {
                     row.focus({ preventScroll: true })
                 }
             }
-            if (!target.pending) quickUnpinFocusRef.current = null
+            if (settled) quickUnpinFocusRef.current = null
             return
         }
 
@@ -4673,7 +4698,7 @@ export function SessionList(props: {
                     return next
                 })
             }
-            if (!expanding && !target.pending) {
+            if (!expanding && settled) {
                 quickUnpinFocusRef.current = null
             }
             return
@@ -5632,6 +5657,7 @@ export function SessionList(props: {
             ) : singleMachineItem ? (
                 <MachineSummaryRow machine={singleMachineItem} />
             ) : null}
+            <ReopenStatus />
             </div>
 
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -5759,6 +5785,7 @@ export function SessionList(props: {
                                             onRequestDelete={setDeleteTarget}
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -5780,6 +5807,7 @@ export function SessionList(props: {
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
                                             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            reopening={reopeningIds.has(s.id)}
                                             quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}
@@ -5834,6 +5862,7 @@ export function SessionList(props: {
                                         <SessionItem
                                             session={s}
                                             onSelect={props.onSelect}
+                                            getSelectedSessionId={getSelectedSessionId}
                                             showPath={false}
                                             api={api}
                                             features={features}
@@ -5859,6 +5888,7 @@ export function SessionList(props: {
                                             showStoppedTime={stoppedTimeShown}
                                             {...getGroupRowProps(s)}
                                             quickUnpinPending={quickUnpinPendingIds.has(s.id)}
+                                            reopening={reopeningIds.has(s.id)}
                                             quickArchivePending={quickArchivePendingIds.has(s.id)}
                                         />
                                         {renderGroupMembers(s)}

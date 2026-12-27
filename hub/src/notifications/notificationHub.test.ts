@@ -38,6 +38,11 @@ class FakeSyncEngine {
         return this.sessions.get(sessionId)
     }
 
+    queuedPrompt = false
+    hasQueuedPrompt(): boolean {
+        return this.queuedPrompt
+    }
+
     getSessions(): Session[] {
         return Array.from(this.sessions.values())
     }
@@ -166,6 +171,56 @@ describe('NotificationHub', () => {
         await sleep(25)
 
         expect(channel.permissionSessions).toHaveLength(2)
+
+        hub.stop()
+    })
+
+    it('sends the ready push for a Pi session when it stops thinking', async () => {
+        const engine = new FakeSyncEngine()
+        const channel = new StubChannel()
+        const hub = new NotificationHub(engine as unknown as SyncEngine, [channel], {
+            permissionDebounceMs: 1,
+            readyCooldownMs: 1
+        })
+        const update = (overrides: Partial<Session>) => {
+            engine.setSession(createSession(overrides))
+            engine.emit({ type: 'session-updated', sessionId: 'session-1' })
+        }
+        const pi = { metadata: { path: '/p', host: 'h', flavor: 'pi' } } as Partial<Session>
+
+        update({ ...pi, thinking: false })
+        update({ ...pi, thinking: true })
+        update({ ...pi, thinking: true })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(0)
+        update({ ...pi, thinking: false })
+        update({ ...pi, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+
+        // A queued prompt Pi never started: the hub's own flag expires and sends nothing.
+        update({ ...pi, thinking: true, thinkingConfirmed: false })
+        update({ ...pi, thinking: false, thinkingConfirmed: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+
+        // Idle between two queued prompts: only the last one sends the push.
+        update({ ...pi, thinking: true })
+        engine.queuedPrompt = true
+        update({ ...pi, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(1)
+        engine.queuedPrompt = false
+        update({ ...pi, thinking: true })
+        update({ ...pi, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(2)
+
+        // Other flavors post a `ready` row instead; their thinking flag alone sends nothing.
+        update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: true })
+        update({ id: 'session-1', metadata: { path: '/p', host: 'h', flavor: 'claude' }, thinking: false })
+        await sleep(5)
+        expect(channel.readySessions).toHaveLength(2)
 
         hub.stop()
     })
