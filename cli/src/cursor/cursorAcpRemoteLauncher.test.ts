@@ -3879,6 +3879,85 @@ describe('cursorAcpRemoteLauncher', () => {
         await runPromise;
     });
 
+    it('restores the previous picker mode when Cursor refuses the new one', async () => {
+        const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
+        const client = {
+            rpcHandlerManager: { registerHandler: vi.fn() },
+            updateMetadata: vi.fn(),
+            getMetadata: vi.fn(() => null),
+            flushMetadata: vi.fn(async () => true),
+            sendSessionEvent: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            keepAlive: vi.fn(),
+        emitSessionReady: vi.fn()
+        } as unknown as ApiSessionClient;
+
+        const session = new CursorSession({
+            api: {} as never,
+            client,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: null,
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            permissionMode: 'default'
+        });
+        session.onSessionFoundWithProtocol = vi.fn();
+        queue.push('hold-open', { permissionMode: 'default' });
+
+        const runPromise = cursorAcpRemoteLauncher(session);
+        await vi.waitFor(() => expect(harness.newSessionCalled).toBe(true));
+
+        const backend = vi.mocked(createCursorAcpBackend).mock.results.at(-1)!.value as {
+            setConfigOption: ReturnType<typeof vi.fn>;
+            setMode: ReturnType<typeof vi.fn>;
+        };
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(1));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockRejectedValueOnce(new Error('rejected'));
+
+        const refused = session.applyPermissionMode('plan');
+        expect(session.getPermissionMode()).toBe('plan');
+        await expect(refused).rejects.toThrow('Cursor did not accept plan mode');
+        expect(session.getPermissionMode()).toBe('default');
+
+        // YOLO and Default are the same native mode, so Cursor cannot keep YOLO on.
+        await session.applyPermissionMode('yolo');
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockRejectedValueOnce(new Error('rejected'));
+        await session.applyPermissionMode('default');
+        expect(session.getPermissionMode()).toBe('default');
+        await vi.waitFor(() => expect(backend.setMode).toHaveBeenCalledTimes(2));
+
+        // Two clients pick the same mode: the first is refused, the second is accepted.
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockRejectedValueOnce(new Error('rejected'));
+        const older = session.applyPermissionMode('ask');
+        await session.applyPermissionMode('ask');
+        await older;
+        expect(session.getPermissionMode()).toBe('ask');
+
+        // A prompt gets the picked mode accepted before the picker's own request is refused.
+        let refuse!: (error: Error) => void;
+        backend.setConfigOption.mockRejectedValueOnce(new Error('rejected'));
+        backend.setMode.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { refuse = reject; }));
+        const late = session.applyPermissionMode('plan');
+        await vi.waitFor(() => expect(refuse).toBeDefined());
+        queue.push('meanwhile', { permissionMode: 'plan' });
+        await vi.waitFor(() => expect(harness.promptCalls).toBe(2));
+        await vi.waitFor(() => expect(session.thinking).toBe(false));
+        refuse(new Error('rejected'));
+        await late;
+        expect(session.getPermissionMode()).toBe('plan');
+
+        queue.close();
+        await runPromise;
+    });
+
     it('syncs spawn model to hub via keepAlive after initial ACP apply', async () => {
         const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
         const keepAlive = vi.fn();

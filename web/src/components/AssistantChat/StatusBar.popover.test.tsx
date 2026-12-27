@@ -38,11 +38,11 @@ describe('StatusBar context details popover', () => {
 
         rerender(
             <I18nProvider>
-                <StatusBar active thinking agentState={null} />
+                <StatusBar active thinking agentState={null} workingLabel="Working" />
             </I18nProvider>
         )
 
-        const thinkingLabel = screen.getByText(/…$/)
+        const thinkingLabel = screen.getByText('Working').parentElement!.parentElement!
         expect(thinkingLabel.className.split(' ')).not.toContain('top-px')
         expect(thinkingLabel.previousElementSibling?.className.split(' ')).not.toContain('top-px')
         expect(thinkingLabel.parentElement?.className.split(' ')).toContain('top-px')

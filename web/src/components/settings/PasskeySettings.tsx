@@ -10,10 +10,16 @@ import { queryKeys } from '@/lib/query-keys'
 import { formatRelativeTime, formatSessionListDate } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
 
-function PasskeyRow(props: { passkey: PasskeySummary; onDelete: () => void; deleting: boolean }) {
+export function PasskeyRow(props: { passkey: PasskeySummary; onDelete: () => void; deleting: boolean }) {
     const { t } = useTranslation()
     const { passkey } = props
-    const lastUsed = passkey.lastUsedAt ? formatRelativeTime(passkey.lastUsedAt, t) : null
+    const lastUsedRelative = passkey.lastUsedAt ? formatRelativeTime(passkey.lastUsedAt, t) : null
+    const lastUsedAbsolute = passkey.lastUsedAt ? formatSessionListDate(new Date(passkey.lastUsedAt)) : null
+    // formatRelativeTime falls back to the same absolute date past its own
+    // 1-year window, so only append it when it would otherwise be missing.
+    const lastUsed = lastUsedRelative && lastUsedRelative !== lastUsedAbsolute
+        ? `${lastUsedRelative} (${lastUsedAbsolute})`
+        : lastUsedRelative
     return (
         <li className="flex items-center gap-3 py-2">
             <div className="min-w-0 flex-1">
@@ -24,8 +30,12 @@ function PasskeyRow(props: { passkey: PasskeySummary; onDelete: () => void; dele
                     {passkey.rpId}
                     {' · '}
                     {t('settings.passkeys.created', { date: formatSessionListDate(new Date(passkey.createdAt)) })}
-                    {lastUsed ? ` · ${t('settings.passkeys.lastUsed', { time: lastUsed })}` : ''}
                 </div>
+                {lastUsed && (
+                    <div className="break-words text-xs text-[var(--app-hint)]">
+                        {t('settings.passkeys.lastUsed', { time: lastUsed })}
+                    </div>
+                )}
                 {!passkey.valid && (
                     <div className="text-xs text-red-500">{t('settings.passkeys.revoked')}</div>
                 )}

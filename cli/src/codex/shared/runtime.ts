@@ -1,4 +1,4 @@
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdir, mkdtemp, chmod, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
 import { bootstrapSession, bootstrapExistingSession, isPreSharedCodexRow } from '@/agent/sessionFactory';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
+import { runGit } from '@/utils/git';
 import { getProcessStartMarker, killProcessByChildProcess } from '@/utils/process';
 import { logger } from '@/ui/logger';
 import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerClient';
@@ -14,16 +15,14 @@ import { codexHome, saveRuntime, runtimeDirectory, runtimeAuthHash, findColdBind
 import { startCodexGateway, record, string, type Envelope } from './gateway';
 import { resolveSharedCodex, sharedLaunchConfig, initializeSharedClient, checkSharedCapabilities, takeReservedSessionId, type SharedLaunchOptions } from './launch';
 import { SharedCodexRoot } from './root';
+import { createRootArchive } from './archive';
 import { buildForkSessionSummary } from '@hapi/protocol';
 
 export type RuntimeReady = { sessionId: string; runtime: CodexRuntimeRecord };
 type Reservation = { root: SharedCodexRoot; resumeId?: string };
 
 function gitInfo(cwd: string): { sha: string | null; branch: string | null; originUrl: string | null } {
-    const git = (...args: string[]) => {
-        try { return execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 3_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; }
-        catch { return null; }
-    };
+    const git = (...args: string[]) => runGit(args, cwd, 3_000);
     let originUrl = git('remote', 'get-url', 'origin');
     if (originUrl && /^https?:/.test(originUrl)) {
         try { const url = new URL(originUrl); url.username = ''; url.password = ''; url.search = ''; url.hash = ''; originUrl = url.toString(); }
@@ -71,7 +70,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     };
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
-    const ending = new Set<SharedCodexRoot>();
+    const archived = new WeakSet<SharedCodexRoot>();
     const roots = new Map<string, SharedCodexRoot>();
     const prepared = new Set<SharedCodexRoot>();
     const reservations = new Map<string, Reservation>();
@@ -130,7 +129,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
                 await Promise.race([
-                    Promise.allSettled([...prepared].filter(root => !ending.has(root)).map(root => root.suspend())),
+                    Promise.allSettled([...prepared].filter(root => !archived.has(root)).map(root => root.suspend())),
                     new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); })
                 ]);
             } finally { clearTimeout(timer); }
@@ -147,17 +146,13 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             failure ??= error;
             logger.debug('[Codex shared] shutdown', error);
         }).finally(async () => {
-            await Promise.allSettled([...prepared].map(root => root.close(ending.has(root))));
+            await Promise.allSettled([...prepared].map(root => root.close(archived.has(root))));
             await rm(sockets, { recursive: true, force: true }).catch(error => logger.debug('[Codex shared] socket cleanup', error));
             finish();
         });
         return shutdownPromise;
     };
-    const end = async (root: SharedCodexRoot, nativeArchive = true): Promise<void> => {
-        if (!roots.has(root.threadId) || ending.has(root)) return;
-        ending.add(root);
-        try { if (nativeArchive) await root.client.request('thread/archive', { threadId: root.threadId }); } catch (error) { ending.delete(root); throw error; }
-        roots.delete(root.threadId);
+    const { end, confirmPendingArchive } = createRootArchive(roots, archived, async root => {
         runtime.sessions[root.session.sessionId].active = false; await persist();
         // Let the RPC acknowledgement leave both gateway and hub sockets before detach.
         setTimeout(() => {
@@ -167,7 +162,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 if (roots.size === 0 && reservations.size === 0) await shutdown();
             }).catch(error => logger.debug('[Codex shared] root cleanup', error));
         }, 100);
-    };
+    });
     const prepare = async (cwd: string, existingSessionId?: string, parent?: SharedCodexRoot): Promise<SharedCodexRoot> => {
         assertRunning();
         // Seed the generated title before Shared Codex replays inherited history.
@@ -200,7 +195,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 agentState: { controlledByUser: false },
             });
         const root = new SharedCodexRoot(bootstrap, { directory: join(runtimeDirectory(), 'queues'), generation: id, endpoint: upstream, token: upstreamToken,
-            settingsFor: threadId => nativeSettings.get(threadId), create, end });
+            settingsFor: threadId => nativeSettings.get(threadId), create, end, confirmPendingArchive });
         prepared.add(root);
         try { assertRunning(); await root.prepare(); assertRunning(); return root; }
         catch (error) { await root.close(!stopping && !existingSessionId); prepared.delete(root); throw error; }
