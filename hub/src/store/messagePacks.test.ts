@@ -78,10 +78,11 @@ describe('message packs', () => {
         const before = rows(id)
         const active = newSession('active')
         fill(active, 5)
-        store.sessions.setSessionActive(active, true, Date.now(), 'default')
-
         expect(await packIdleSessions(db)).toMatchObject({ packs: 0 })
-        expect(await pack()).toMatchObject({ packs: 2, messages: 2 })
+        // Agent output alone does not update the session row.
+        db.exec('UPDATE sessions SET updated_at = 0, active_at = 0')
+        expect(await packIdleSessions(db)).toMatchObject({ packs: 0 })
+        expect(await pack({ isActive: (sessionId) => sessionId === active })).toMatchObject({ packs: 2, messages: 2 })
         expect(rows(id)).toEqual(before)
         expectConsistent(2)
     })
@@ -159,14 +160,14 @@ describe('message packs', () => {
         fill(id, 120)
         const before = rows(id)
         const done = new Map<string, string>()
-        const packing = pack({ done })
+        let active = false
+        const packing = pack({ done, isActive: () => active })
         while (!db.prepare('SELECT 1 FROM message_packs').get()) await Bun.sleep(0)
-        store.sessions.setSessionActive(id, true, Date.now() + 1000, 'default')
+        active = true
         expect((await packing).messages).toBeLessThan(120)
         expect(rows(id)).toEqual(before)
         expectConsistent(1)
 
-        store.sessions.setSessionActive(id, false, Date.now() + 1000, 'default')
         await pack({ done })
         expect(db.prepare("SELECT 1 FROM messages WHERE substr(content, 1, 5) <> 'pack:' AND seq > 1").get()).toBeNull()
         expect(await pack({ done })).toMatchObject({ messages: 0 })
@@ -254,6 +255,9 @@ describe('message packs on disk', () => {
             const partlyPacked: number[] = []
             // A child packs and is killed later each time; the last one finishes.
             for (const killAfterCommits of [1, 3, Infinity]) {
+                // close() leaves the connection to the garbage collector, and its
+                // late close can lock the file while the child opens it.
+                Bun.gc(true)
                 const child = Bun.spawn([process.execPath, join(import.meta.dir, 'messagePacks.kill.fixture.ts'), path, String(NEXT_MONTH), String(killAfterCommits)], { stdout: 'ignore', stderr: 'inherit' })
                 await child.exited
                 expect(child.signalCode).toBe(killAfterCommits === Infinity ? null : 'SIGKILL')

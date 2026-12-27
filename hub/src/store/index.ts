@@ -8,7 +8,7 @@ import { MessageStore } from './messageStore'
 import { addMessage } from './messages'
 import { decodeMessageContent } from './contentCodec'
 import { createMessagePackTables } from './messagePacks'
-import { startMessagePacker } from './messagePacker'
+import { startMessagePacker, type PackHooks } from './messagePacker'
 import { isUserInputMessage } from './sessionUserActivity'
 import { clearCachedStatements } from './statementCache'
 import { backfillLastUserMessageAt } from './sessionUserActivity'
@@ -397,8 +397,8 @@ export class Store {
     }
 
     /** Packs idle sessions in the background until the returned function is called. */
-    startMessagePacker(): () => void {
-        return startMessagePacker(this.db)
+    startMessagePacker(hooks: PackHooks): () => void {
+        return startMessagePacker(this.db, hooks)
     }
 
     close(): void {

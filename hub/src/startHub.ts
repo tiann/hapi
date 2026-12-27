@@ -434,7 +434,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
         void announceTunnelAccess()
     }
-    stopMessagePacker = store.startMessagePacker()
+    stopMessagePacker = store.startMessagePacker({
+        isActive: (sessionId) => syncEngine?.isSessionActive(sessionId) === true,
+        beforePacking: (sessionId) => syncEngine?.backfillTodosBeforePacking(sessionId)
+    })
 
     console.log('')
     console.log('HAPI Hub is ready!')

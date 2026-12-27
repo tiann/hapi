@@ -40,7 +40,13 @@ type SourceRow = {
 type PackedRow = { id: string; type: string; stored: Uint8Array; offset: number; length: number }
 type Cursor = { seq: number; rowId: number }
 export type PackTotals = { packs: number; messages: number; bytesBefore: number; bytesAfter: number }
-export type PackOptions = {
+export type PackHooks = {
+    /** Only the hub's memory knows whether an agent is connected; the sessions table does not. */
+    isActive?: (sessionId: string) => boolean
+    /** Called before messages of a session are packed. */
+    beforePacking?: (sessionId: string) => void
+}
+export type PackOptions = PackHooks & {
     now?: number
     isStopped?: () => boolean
     /** Sessions finished by earlier passes, with their state at that time. */
@@ -68,11 +74,27 @@ class Pacer {
     }
 }
 
-const LAST_ACTIVITY = 'MAX(updated_at, COALESCE(active_at, 0))'
+/**
+ * What tells one idle state of a session from the next, or null while it is not
+ * idle. Imports and merges add messages without counting as activity, so this
+ * includes the newest seq. Agent output does not count as activity either, so
+ * the newest message must be old as well.
+ */
+type IdleState = (sessionId: string) => string | null
 
-function isIdle(db: Database, sessionId: string, cutoff: number): boolean {
-    return Boolean(prepareCached(db, `SELECT 1 FROM sessions WHERE id = ? AND active = 0 AND ${LAST_ACTIVITY} < ?`)
-        .get(sessionId, cutoff))
+function createIdleState(db: Database, cutoff: number, isActive: (sessionId: string) => boolean): IdleState {
+    return (sessionId) => {
+        if (isActive(sessionId)) return null
+        const row = prepareCached(db, `
+            SELECT MAX(updated_at, COALESCE(active_at, 0)) AS lastActivity,
+                (SELECT COALESCE(invoked_at, created_at) FROM messages WHERE session_id = sessions.id
+                    ORDER BY COALESCE(invoked_at, created_at) DESC, seq DESC LIMIT 1) AS lastMessage,
+                (SELECT MAX(seq) FROM messages WHERE session_id = sessions.id) AS lastSeq
+            FROM sessions WHERE id = ?
+        `).get(sessionId) as { lastActivity: number; lastMessage: number | null; lastSeq: number | null } | null
+        if (!row || Math.max(row.lastActivity, row.lastMessage ?? 0) >= cutoff) return null
+        return `${row.lastActivity}:${row.lastSeq}`
+    }
 }
 
 /** The raw JSON to pack for a row, or null when the row must stay as it is. */
@@ -141,11 +163,12 @@ async function collectRows(
 /**
  * Points unchanged rows at the pack, in batches that are each complete on
  * their own: the count grows in the same transaction as the rows switch, so a
- * hub killed between two batches leaves a smaller but valid pack.
+ * hub killed between two batches leaves a smaller but valid pack. `complete` is
+ * false when it had to stop before the last batch.
  */
 async function replaceRows(
-    db: Database, sessionId: string, cutoff: number, data: Buffer, rows: PackedRow[], pacer: Pacer, isStopped: () => boolean
-): Promise<number> {
+    db: Database, sessionId: string, idleState: IdleState, data: Buffer, rows: PackedRow[], pacer: Pacer, isStopped: () => boolean
+): Promise<{ replaced: number; complete: boolean }> {
     const replace = prepareCached(db, `
         UPDATE messages SET content = ?
         WHERE id = ? AND session_id = ? AND invoked_at IS NOT NULL AND typeof(content) = ? AND CAST(content AS BLOB) = ?
@@ -157,15 +180,15 @@ async function replaceRows(
     const mergePages = prepareCached(db, 'UPDATE messages SET rowid = rowid WHERE id = ?')
     let packId = 0
     let replaced = 0
-    for (let start = 0; start < rows.length && !isStopped(); start += REPLACE_BATCH) {
+    for (let start = 0; start < rows.length; start += REPLACE_BATCH) {
+        if (isStopped() || idleState(sessionId) === null) return { replaced, complete: false }
         const changed = db.transaction(() => {
-            if (!isIdle(db, sessionId, cutoff)) return 0
             if (start === 0) {
                 packId = Number(prepareCached(db, 'INSERT INTO message_packs (data) VALUES (?)').run(data).lastInsertRowid)
                 prepareCached(db, 'INSERT INTO message_pack_refs (pack_id, refs) VALUES (?, 0)').run(packId)
             } else if (!prepareCached(db, 'SELECT 1 FROM message_pack_refs WHERE pack_id = ?').get(packId)) {
-                // Everything switched so far was deleted meanwhile, and the pack with it.
-                return 0
+                // No row refers to the pack any more, so it is gone.
+                return null
             }
             const switched = rows.slice(start, start + REPLACE_BATCH).filter((row) => replace.run(
                 formatPackReference(packId, row.offset, row.length), row.id, sessionId, row.type, row.stored
@@ -175,24 +198,28 @@ async function replaceRows(
             prepareCached(db, 'UPDATE message_pack_refs SET refs = refs + ? WHERE pack_id = ?').run(switched.length, packId)
             return switched.length
         })()
-        if (changed === 0) break
+        if (changed === null) return { replaced, complete: false }
         replaced += changed
         await pacer.rest()
     }
-    return replaced
+    return { replaced, complete: true }
 }
 
+/** Returns whether every message that can be packed was looked at. */
 async function packSession(
-    db: Database, sessionId: string, cutoff: number, buffer: Buffer, pacer: Pacer, isStopped: () => boolean, totals: PackTotals
-): Promise<void> {
+    db: Database, sessionId: string, idleState: IdleState, beforePacking: (sessionId: string) => void,
+    buffer: Buffer, pacer: Pacer, isStopped: () => boolean, totals: PackTotals
+): Promise<boolean> {
     const openingSeq = findFirstConversationSeq(db, sessionId)
-    if (openingSeq === null) return
+    if (openingSeq === null) return true
     const cursor: Cursor = { seq: openingSeq, rowId: Number.MAX_SAFE_INTEGER }
     let atEnd = false
-    while (!atEnd && !isStopped() && isIdle(db, sessionId, cutoff)) {
+    while (!atEnd) {
+        if (isStopped() || idleState(sessionId) === null) return false
         const group = await collectRows(db, sessionId, cursor, buffer, pacer, isStopped)
         atEnd = group.atEnd
-        if (group.rows.length === 0 || isStopped()) continue
+        if (isStopped()) return false
+        if (group.rows.length === 0) continue
 
         const raw = buffer.subarray(0, group.size)
         const data = await pacer.offThread(compress(raw, PACK_OPTIONS))
@@ -202,48 +229,51 @@ async function packSession(
         if (bytesAfter >= bytesBefore) continue
         const unpacked = await pacer.offThread(decompress(data))
         if (!unpacked.equals(raw)) throw new Error('compressed pack does not match its messages')
-        if (isStopped()) return
+        if (isStopped()) return false
+        beforePacking(sessionId)
+        await pacer.restIfDue()
 
-        const messages = await replaceRows(db, sessionId, cutoff, data, group.rows, pacer, isStopped)
-        if (messages === 0) continue
-        totals.packs += 1
-        totals.messages += messages
-        totals.bytesBefore += bytesBefore
-        totals.bytesAfter += bytesAfter
+        const { replaced, complete } = await replaceRows(db, sessionId, idleState, data, group.rows, pacer, isStopped)
+        if (replaced > 0) {
+            totals.packs += 1
+            totals.messages += replaced
+            totals.bytesBefore += bytesBefore
+            totals.bytesAfter += bytesAfter
+        }
+        if (!complete) return false
     }
+    return true
 }
 
 /** Packs every session idle for a week, least recently used first. */
 export async function packIdleSessions(db: Database, options: PackOptions = {}): Promise<PackTotals> {
-    const { isStopped = () => false, done = new Map<string, string>() } = options
+    const { isStopped = () => false, isActive = () => false, beforePacking = () => {}, done = new Map<string, string>() } = options
     const cutoff = (options.now ?? Date.now()) - IDLE_MS
+    const idleState = createIdleState(db, cutoff, isActive)
     const totals: PackTotals = { packs: 0, messages: 0, bytesBefore: 0, bytesAfter: 0 }
     const pacer = new Pacer()
     const buffer = Buffer.allocUnsafe(PACK_RAW_BYTES)
     const sessions = prepareCached(db, `
-        SELECT id, ${LAST_ACTIVITY} || ':' || COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0) AS state
-        FROM sessions
-        WHERE active = 0 AND ${LAST_ACTIVITY} < ?
-        ORDER BY ${LAST_ACTIVITY} ASC
-    `).all(cutoff) as Array<{ id: string; state: string }>
-    for (const session of sessions) {
+        SELECT id FROM sessions WHERE updated_at < ? ORDER BY updated_at ASC
+    `).all(cutoff) as Array<{ id: string }>
+    for (const { id } of sessions) {
+        await pacer.restIfDue()
         if (isStopped()) break
-        if (done.get(session.id) === session.state) continue
         try {
-            await packSession(db, session.id, cutoff, buffer, pacer, isStopped, totals)
-            // Imports and merges add messages without counting as activity, so
-            // the state includes the newest seq. A failed session is retried.
-            done.set(session.id, session.state)
+            const state = idleState(id)
+            if (state === null || done.get(id) === state) continue
+            // A session that failed or was interrupted is tried again in the next pass.
+            if (await packSession(db, id, idleState, beforePacking, buffer, pacer, isStopped, totals)) done.set(id, state)
         } catch (error) {
             if (isStopped()) break
-            console.error(`[Store] Could not pack session ${session.id}:`, error)
+            console.error(`[Store] Could not pack session ${id}:`, error)
         }
     }
     return totals
 }
 
 /** Runs a pass shortly after startup and then every hour. */
-export function startMessagePacker(db: Database): () => void {
+export function startMessagePacker(db: Database, hooks: PackHooks): () => void {
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
     const done = new Map<string, string>()
@@ -251,7 +281,7 @@ export function startMessagePacker(db: Database): () => void {
     const schedule = (delay: number) => {
         timer = setTimeout(async () => {
             try {
-                const { packs, messages, bytesBefore, bytesAfter } = await packIdleSessions(db, { isStopped, done })
+                const { packs, messages, bytesBefore, bytesAfter } = await packIdleSessions(db, { ...hooks, isStopped, done })
                 if (packs > 0) {
                     const mb = (bytes: number) => (bytes / 1e6).toFixed(1)
                     console.log(`[Store] Packed ${messages} idle messages: ${mb(bytesBefore)} MB to ${mb(bytesAfter)} MB`)
