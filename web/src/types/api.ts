@@ -79,6 +79,40 @@ export type {
 } from '@hapi/protocol/apiTypes'
 
 export type {
+    AiSearchAgent,
+    AiSearchAgentSetting,
+    AiSearchAgentStatus,
+    AiSearchAgentsResponse
+} from '@hapi/protocol'
+
+export type AiSessionSearchMatch = {
+    messageId: string
+    role: 'user' | 'assistant'
+    seq: number
+    createdAt: number
+    snippet: string
+    truncated: boolean
+}
+
+export type AiSessionSearchResult = {
+    session: SessionSummary
+    score: number
+    reason: string
+    match: AiSessionSearchMatch | null
+}
+
+export type AiSessionSearchResponse = {
+    query: string
+    agent: string
+    model?: string | null
+    machineId: string
+    keywords: string[]
+    candidateCount: number
+    contentMatchCount: number
+    results: AiSessionSearchResult[]
+}
+
+export type {
     AgentState,
     AttachmentMetadata,
     BackgroundTask,

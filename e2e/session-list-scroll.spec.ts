@@ -82,3 +82,26 @@ for (const nativeAnchoring of [true, false]) {
 
     })
 }
+
+test('keeps the AI search recipient in view while its results are scrolled', async ({ page }) => {
+    await page.goto('/e2e-fixtures/session-list-scroll-fixture.html?ai')
+    await page.getByRole('button', { name: /^Search sessions/ }).click()
+    const scope = page.getByTestId('session-list-search-scope')
+    await scope.click()
+    await scope.click()
+    const search = page.getByRole('searchbox')
+    await search.fill('race')
+    const recipient = page.getByTestId('ai-search-disclosure')
+    await expect(recipient).toContainText('first-model')
+    await search.press('Enter')
+    await expect(page.getByTestId('ai-search-results')).toBeVisible()
+
+    const scroller = page.locator('.session-list-scrollbar-left')
+    await scroller.evaluate(element => { element.scrollTop = element.scrollHeight })
+    expect(await scroller.evaluate(element => element.scrollTop)).toBeGreaterThan(200)
+    await page.evaluate(() => window.changeAiRanker('second-model'))
+
+    await expect(recipient).toContainText('second-model')
+    await expect(recipient).toBeInViewport({ ratio: 1 })
+    await expect(page.getByTestId('session-list-ai-search-submit')).toBeInViewport()
+})

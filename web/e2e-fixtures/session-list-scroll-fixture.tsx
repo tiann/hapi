@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SessionList } from '../src/components/SessionList'
 import { I18nProvider } from '../src/lib/i18n-context'
 import { ToastProvider } from '../src/lib/toast-context'
+import type { ApiClient } from '../src/api/client'
 import type { SessionSummary } from '../src/types/api'
 import '../src/index.css'
 
@@ -25,8 +26,28 @@ if (new URLSearchParams(location.search).has('mixed')) {
 declare global {
     interface Window {
         updateSession: (id: string, patch: Partial<SessionSummary>) => void
+        changeAiRanker: (model: string) => Promise<void>
     }
 }
+
+const queryClient = new QueryClient()
+let aiModel = 'first-model'
+window.changeAiRanker = async (model) => {
+    aiModel = model
+    await queryClient.invalidateQueries()
+}
+// `?ai` adds an AI search that ranks every session.
+const api = new URLSearchParams(location.search).has('ai') ? {
+    getAiSearchAgents: async () => ({
+        configuredAgent: 'auto', resolvedAgent: 'provider', resolvedModel: aiModel,
+        agents: [{ agent: 'provider', available: true, endpointId: 'e1', endpointHost: 'llm.example' }],
+    }),
+    aiSearchSessions: async (query: string) => ({
+        query, agent: 'provider', model: aiModel, machineId: 'hub', keywords: [],
+        candidateCount: initialSessions.length, contentMatchCount: 0,
+        results: initialSessions.map(session => ({ session, score: 0.5, reason: 'match' })),
+    }),
+} as unknown as ApiClient : null
 
 function Fixture() {
     const [sessions, setSessions] = useState(initialSessions)
@@ -34,12 +55,12 @@ function Fixture() {
         session.id === id ? { ...session, ...patch } : session))
     return <div style={{ width: 360, height: 600, display: 'flex', flexDirection: 'column' }}>
         <SessionList sessions={sessions} onSelect={() => {}} onNewSession={() => {}}
-            isLoading={false} renderHeader={false} api={null} />
+            isLoading={false} renderHeader={false} api={api} />
     </div>
 }
 
 createRoot(document.getElementById('root')!).render(
-    <React.StrictMode><QueryClientProvider client={new QueryClient()}>
+    <React.StrictMode><QueryClientProvider client={queryClient}>
         <ToastProvider><I18nProvider><Fixture /></I18nProvider></ToastProvider>
     </QueryClientProvider></React.StrictMode>,
 )

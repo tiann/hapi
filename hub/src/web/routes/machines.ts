@@ -531,7 +531,10 @@ export function createMachinesRoutes(
         }
 
         try {
-            const result = await engine.listPiModelsForMachine(machineId)
+            // `isolated=1` lists what AI search can use: no extension models.
+            const result = await engine.listPiModelsForMachine(machineId, {
+                isolated: c.req.query('isolated') === '1'
+            })
             return c.json(result)
         } catch (error) {
             if (error instanceof RpcTargetMissingError) {
@@ -591,7 +594,10 @@ export function createMachinesRoutes(
         }
 
         try {
-            const result = await engine.listCodexModelsForMachine(machineId)
+            const result = await engine.listCodexModelsForMachine(machineId, {
+                // What AI search can use: no models from the user's config.
+                isolated: c.req.query('isolated') === '1'
+            })
             return c.json(result)
         } catch (error) {
             if (error instanceof RpcTargetMissingError) {

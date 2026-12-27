@@ -44,6 +44,7 @@ const updateHubSettings = vi.fn().mockResolvedValue({
     ...hubSettingsFixture,
     sessionSummaryContract: true
 })
+const getAiSearchAgents = vi.fn().mockRejectedValue(new Error('unavailable'))
 const getUsageSummary = vi.fn().mockResolvedValue({
     range: { from: null, to: null },
     totals: {
@@ -249,6 +250,8 @@ vi.mock('@/lib/app-context', () => ({
         api: {
             getHubSettings,
             updateHubSettings,
+            getAiSearchAgents,
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
             getUsageSummary,
             getUsageQuotas,
             getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
@@ -445,6 +448,63 @@ describe('responsive settings pages', () => {
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
         expect(screen.getByText('选择是否让受支持的智能体输出状态摘要，以及是否在聊天中显示。')).toBeInTheDocument()
+    })
+
+    it('restores automatic AI-search ranker selection after a disconnected pin', async () => {
+        getHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchAgent: 'pi' })
+        updateHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchAgent: 'auto' })
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'pi', resolvedAgent: null,
+            agents: [{ agent: 'provider', available: false }, { agent: 'claude', available: false }, { agent: 'pi', available: false }]
+        })
+        renderPage(<SettingsGeneralPage />)
+
+        const pinned = await screen.findByRole('radio', { name: 'pi (unavailable)' })
+        expect(pinned).toHaveAttribute('aria-checked', 'true')
+        fireEvent.click(within(pinned.closest<HTMLElement>('[role="radiogroup"]')!).getByRole('radio', { name: 'Auto' }))
+        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ aiSearchAgent: 'auto' }))
+    })
+
+    it('can undo an offline AI search machine when no ranker is left', async () => {
+        getHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchMachineId: 'gone' })
+        updateHubSettings.mockResolvedValue({ ...hubSettingsFixture, aiSearchMachineId: null })
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'auto', resolvedAgent: null, configuredMachineId: 'gone', machines: [],
+            agents: [{ agent: 'codex', available: false, reason: 'machine_unavailable' }]
+        })
+        renderPage(<SettingsGeneralPage />)
+
+        fireEvent.change(await screen.findByTestId('ai-search-machine'), { target: { value: '' } })
+        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ aiSearchMachineId: null }))
+    })
+
+    it('restores the saved AI search model and says so when a save fails', async () => {
+        const saved = { ...hubSettingsFixture, aiSearchAgent: 'provider', aiSearchModels: { provider: 'old-model' } }
+        getHubSettings.mockResolvedValue(saved)
+        getAiSearchAgents.mockResolvedValue({
+            configuredAgent: 'provider', resolvedAgent: 'provider', resolvedModel: 'old-model',
+            agents: [{ agent: 'provider', available: true, model: 'old-model' }]
+        })
+        updateHubSettings.mockRejectedValueOnce(new Error('offline'))
+        renderPage(<SettingsGeneralPage />)
+        // Where Auto sends session history has to be visible next to the choice.
+        expect(await screen.findByText(/Auto uses the hub provider if one is configured/)).toBeInTheDocument()
+        const editModel = async () => {
+            const input = await screen.findByTestId('ai-search-model-provider')
+            fireEvent.change(input, { target: { value: 'new-model' } })
+            fireEvent.blur(input)
+        }
+
+        await editModel()
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not save this change')
+        await waitFor(() => expect(screen.getByTestId('ai-search-model-provider')).toHaveValue('old-model'))
+
+        updateHubSettings.mockResolvedValue({ ...saved, aiSearchModels: { provider: 'new-model' } })
+        await waitFor(() => expect(screen.getByTestId('ai-search-model-provider')).toBeEnabled())
+        await editModel()
+        await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+        expect(updateHubSettings).toHaveBeenCalledTimes(2)
+        await waitFor(() => expect(screen.getByTestId('ai-search-model-provider')).toHaveValue('new-model'))
     })
 
     it('explains and keeps summary generation separate from chat display', async () => {

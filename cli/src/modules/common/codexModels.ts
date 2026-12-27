@@ -10,6 +10,8 @@ import { getErrorMessage } from './rpcResponses';
 
 export interface ListCodexModelsRequest {
     includeHidden?: boolean;
+    /** List only what the AI search ranker, which ignores config.toml, can offer. */
+    isolated?: boolean;
 }
 
 export type ListCodexModelsResponse = CodexModelsResponse;

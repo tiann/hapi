@@ -7,6 +7,16 @@ export function getMachineTitle(machine: Machine): string {
     return machine.id.slice(0, 8)
 }
 
+/**
+ * A label that identifies one machine: its ID prefix is added when the machine
+ * has no known label or shares it with another.
+ */
+export function getDistinctMachineLabel(machineId: string, labelsById: Record<string, string>): string {
+    const label = labelsById[machineId]
+    const isShared = Object.entries(labelsById).some(([id, other]) => id !== machineId && other === label)
+    return label && !isShared ? label : [label, machineId.slice(0, 8)].filter(Boolean).join(' ')
+}
+
 const STORAGE_KEY = 'hapi-machine-labels'
 
 function isBrowser(): boolean {

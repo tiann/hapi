@@ -642,6 +642,39 @@ describe('ApiClient session content search', () => {
         }
     })
 
+    it('sends an oversized AI-search scope as one ranking request', async () => {
+        const results = [{ session: { id: 'a' }, score: 0.2 }, { session: { id: 'b' }, score: 0.9 }]
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(JSON.stringify({ results }), { status: 200 })
+        )
+        try {
+            const sessionIds = Array.from({ length: 7_000 }, (_, index) => `session-${index}-${'x'.repeat(32)}`)
+            const expectedRanker = { agent: 'claude' as const, model: null, machineId: 'm1' }
+            const response = await new ApiClient('test-token').aiSearchSessions('cache', { sessionIds, expectedRanker })
+
+            expect(fetchMock).toHaveBeenCalledTimes(1)
+            expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ query: 'cache', sessionIds, expectedRanker })
+            expect(response.results.map(result => result.session.id)).toEqual(['a', 'b'])
+        } finally {
+            fetchMock.mockRestore()
+        }
+    })
+
+    it('keeps an empty AI-search scope explicit', async () => {
+        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            new Response(JSON.stringify({ results: [] }), { status: 200 })
+        )
+        try {
+            await new ApiClient('test-token').aiSearchSessions('cache', {
+                sessionIds: [],
+                expectedRanker: { agent: 'pi', model: null }
+            })
+            expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ query: 'cache', sessionIds: [] })
+        } finally {
+            fetchMock.mockRestore()
+        }
+    })
+
     it('requests an encoded message context endpoint', async () => {
         const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
             new Response(JSON.stringify(null), { status: 200 })

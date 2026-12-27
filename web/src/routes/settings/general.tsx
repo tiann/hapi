@@ -5,6 +5,7 @@ import {
     getPermissionModesForFlavor,
     getPermissionModeLabel,
     type AgentFlavor,
+    type AiSearchAgentSetting,
     type PermissionMode
 } from '@hapi/protocol'
 import type { UpdateHubSettingsRequest } from '@hapi/protocol/apiTypes'
@@ -12,11 +13,15 @@ import type { PeerSpawnDefaults } from '@hapi/protocol/peerSpawnDefaults'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
 import { CompanionPairing } from '@/components/settings/CompanionPairing'
+import { AiSearchMachineSetting } from '@/components/settings/AiSearchMachineSetting'
+import { AiSearchModelSettings } from '@/components/settings/AiSearchModelSettings'
 import { PasskeySettings } from '@/components/settings/PasskeySettings'
 import { PeerDefaultModels } from '@/components/settings/PeerDefaultModels'
 import { PushNotificationsControl } from '@/components/settings/PushNotificationsControl'
 import { SettingsChoiceGroup, SettingsPageContent, SettingsSection, SettingsSwitch } from '@/components/settings/SettingsPrimitives'
 import { useFeatures, usePatchFeatures } from '@/hooks/queries/useFeatures'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { queryKeys } from '@/lib/query-keys'
 
 const locales: ReadonlyArray<{ value: Locale; label: string }> = [
@@ -37,6 +42,12 @@ function getNamespace(token: string | null): string | null {
     } catch {
         return null
     }
+}
+
+function isAiSearchPatch(patch: UpdateHubSettingsRequest): boolean {
+    return patch.aiSearchAgent !== undefined
+        || patch.aiSearchModels !== undefined
+        || patch.aiSearchMachineId !== undefined
 }
 
 export default function SettingsGeneralPage() {
@@ -61,6 +72,21 @@ export default function SettingsGeneralPage() {
         retry: false,
     })
 
+    const aiSearchAgentsQuery = useQuery({
+        queryKey: queryKeys.aiSearchAgents,
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getAiSearchAgents()
+        },
+        enabled: Boolean(api) && isOwner,
+        staleTime: 15_000,
+        retry: false,
+    })
+
+    const { machines } = useMachines(api, isOwner)
+    const machineLabelsById = useMachineLabels(machines)
+
+    const [aiSearchSave, setAiSearchSave] = useState({ failures: 0, failed: false })
     const hubSettingsMutation = useMutation({
         // Each response is a full snapshot, so PUTs run one at a time in edit order.
         scope: { id: 'hub-settings' },
@@ -68,13 +94,46 @@ export default function SettingsGeneralPage() {
             if (!api) throw new Error('API unavailable')
             return await api.updateHubSettings(patch)
         },
+        onMutate: (patch) => {
+            if (isAiSearchPatch(patch)) setAiSearchSave((state) => ({ ...state, failed: false }))
+        },
+        onError: (_error, patch) => {
+            if (isAiSearchPatch(patch)) setAiSearchSave((state) => ({ failures: state.failures + 1, failed: true }))
+        },
         onSuccess: (data) => {
             queryClient.setQueryData(queryKeys.hubSettings, data)
+            void queryClient.invalidateQueries({ queryKey: queryKeys.aiSearchAgents })
         },
     })
 
     const peerDefaults = hubSettingsQuery.data?.peerSpawnDefaults
     const agentOptions = CREATABLE_AGENT_FLAVORS.map((value) => ({ value, label: value }))
+    const aiSearchAgents = aiSearchAgentsQuery.data?.agents ?? []
+    const aiSearchAvailableAgents = aiSearchAgents.filter((entry) => entry.available)
+    const aiSearchResolvedAgent = aiSearchAgentsQuery.data?.resolvedAgent ?? null
+    const configuredAiSearchAgent: AiSearchAgentSetting = hubSettingsQuery.data?.aiSearchAgent ?? 'auto'
+    const aiSearchChoiceOptions: Array<{ value: AiSearchAgentSetting; label: string }> = [
+        {
+            value: 'auto',
+            label: configuredAiSearchAgent === 'auto' && aiSearchResolvedAgent
+                ? t('settings.general.aiSearch.agent.autoResolved', { agent: aiSearchResolvedAgent })
+                : t('settings.general.aiSearch.agent.auto')
+        },
+        ...aiSearchAvailableAgents.map((entry) => ({ value: entry.agent, label: entry.agent }))
+    ]
+    // Keep a disconnected pin visible, so it is clear why search is unavailable.
+    if (!aiSearchChoiceOptions.some((option) => option.value === configuredAiSearchAgent)) {
+        aiSearchChoiceOptions.push({
+            value: configuredAiSearchAgent,
+            label: t('settings.general.aiSearch.agent.unavailable', { agent: configuredAiSearchAgent })
+        })
+    }
+    const configuredAiSearchMachineId = hubSettingsQuery.data?.aiSearchMachineId ?? null
+    const aiSearchColumns: 2 | 3 | 4 = aiSearchChoiceOptions.length >= 4
+        ? 4
+        : aiSearchChoiceOptions.length === 3
+            ? 3
+            : 2
     const permissionOptions = getPermissionModesForFlavor(peerDefaults?.agent).map((mode) => ({
         value: mode,
         label: getPermissionModeLabel(mode)
@@ -188,6 +247,71 @@ export default function SettingsGeneralPage() {
                         />
                     ) : null}
                 </SettingsSection>
+            ) : null}
+            {isOwner ? (
+                <div id="ai-search">
+                    <SettingsSection
+                        title={t('settings.general.aiSearch.title')}
+                        description={t('settings.general.aiSearch.description')}
+                    >
+                        {hubSettingsQuery.data ? (
+                            aiSearchAgentsQuery.data
+                                && (aiSearchChoiceOptions.length > 1 || configuredAiSearchMachineId) ? (
+                                <>
+                                    <SettingsChoiceGroup
+                                        label={t('settings.general.aiSearch.agent.label')}
+                                        description={t('settings.general.aiSearch.agent.desc')}
+                                        value={configuredAiSearchAgent}
+                                        options={aiSearchChoiceOptions}
+                                        columns={aiSearchColumns}
+                                        onChange={(value) => {
+                                            if (hubSettingsMutation.isPending) return
+                                            hubSettingsMutation.mutate({
+                                                aiSearchAgent: value
+                                            })
+                                        }}
+                                    />
+                                    <AiSearchMachineSetting
+                                        configuredAgent={configuredAiSearchAgent}
+                                        discovery={aiSearchAgentsQuery.data}
+                                        configuredMachineId={configuredAiSearchMachineId}
+                                        machineLabelsById={machineLabelsById}
+                                        disabled={hubSettingsMutation.isPending}
+                                        onChange={(machineId) => {
+                                            hubSettingsMutation.mutate({ aiSearchMachineId: machineId })
+                                        }}
+                                    />
+                                    <AiSearchModelSettings
+                                        // A failed save remounts the field, so it shows the saved model again.
+                                        key={aiSearchSave.failures}
+                                        api={api}
+                                        configuredAgent={configuredAiSearchAgent}
+                                        resolvedAgent={aiSearchResolvedAgent}
+                                        agents={aiSearchAgents}
+                                        models={hubSettingsQuery.data.aiSearchModels ?? {}}
+                                        disabled={hubSettingsMutation.isPending}
+                                        onChangeModel={(agent, model) => {
+                                            hubSettingsMutation.mutate({
+                                                aiSearchModels: { [agent]: model }
+                                            })
+                                        }}
+                                    />
+                                    {aiSearchSave.failed ? (
+                                        <p role="alert" className="px-3 pb-3 text-xs text-[var(--app-danger)]">
+                                            {t('settings.general.aiSearch.saveFailed')}
+                                        </p>
+                                    ) : null}
+                                </>
+                            ) : (
+                                <div className="px-3 py-3 text-sm text-[var(--app-hint)]">
+                                    {aiSearchAgentsQuery.isLoading
+                                        ? t('settings.general.aiSearch.model.loading')
+                                        : t('settings.general.aiSearch.agent.noneAvailable')}
+                                </div>
+                            )
+                        ) : null}
+                    </SettingsSection>
+                </div>
             ) : null}
             {isOwner ? (
                 <SettingsSection
