@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
-import { Database } from 'bun:sqlite'
+import { Database, constants } from 'bun:sqlite'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -65,6 +65,20 @@ describe('incremental vacuum', () => {
 
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
         expect(fs.statSync(path).mode & 0o777).toBe(process.platform === 'win32' ? 0o666 : 0o600)
+        expect(autoVacuum()).toBe(2)
+        expectIntact(id)
+    })
+
+    it('leaves no old WAL beside the new file where SQLite keeps it, as on macOS', () => {
+        const id = createOldDatabase()
+        const exec = spyOn(Database.prototype, 'exec').mockImplementationOnce(function (this: Database, sql: string) {
+            this.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1)
+            return this.run(sql)
+        })
+        convertToIncrementalVacuum(path)
+        exec.mockRestore()
+
+        expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
         expect(autoVacuum()).toBe(2)
         expectIntact(id)
     })

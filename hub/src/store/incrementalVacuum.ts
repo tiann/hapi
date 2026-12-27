@@ -53,16 +53,16 @@ export function convertToIncrementalVacuum(dbPath: string): void {
         pragma(db, 'schema_version')
         if (statSync(path).ino !== ino) throw new Error('Another hub has just rewritten the database')
 
-        // Leaving WAL mode fails while any other process has the database open.
-        // It also checkpoints and removes -wal and -shm, so that neither can
-        // be applied to the new file. The exclusive lock then keeps others
+        // Leaving WAL mode writes the WAL back, and fails while any other
+        // process has the database open. The exclusive lock then keeps others
         // from even reading.
         pragma(db, 'journal_mode = DELETE')
         db.exec('BEGIN EXCLUSIVE; COMMIT')
-        // While locks are kept, SQLite leaves its finished journal in place. That
-        // one must not end up next to the new file either. Nothing below writes.
-        pragma(db, 'journal_mode = MEMORY')
-        rmSync(`${path}-journal`, { force: true })
+        // None of the old file's companions may end up next to the new one.
+        // SQLite keeps its finished journal while locks are kept, and on macOS
+        // also the WAL. All are finished with, and nothing below writes.
+        if (pragma(db, 'journal_mode = MEMORY') !== 'memory') throw new Error('Could not leave WAL mode')
+        for (const suffix of ['-journal', '-wal', '-shm']) rmSync(`${path}${suffix}`, { force: true })
 
         copyPath = `${path}.vacuum`
         removeCopy(copyPath)
@@ -84,7 +84,7 @@ export function convertToIncrementalVacuum(dbPath: string): void {
         const copy = new Database(copyPath, { readonly: true })
         try {
             const check = pragma(copy, 'quick_check(1)')
-            if (check !== 'ok') throw new Error(`Copy is damaged: ${check}`)
+            if (check !== 'ok') throw new Error(`The copy did not pass its check: ${check}`)
             if (pragma(copy, 'auto_vacuum') !== AUTO_VACUUM_INCREMENTAL
                 || pragma(copy, 'user_version') !== pragma(db, 'user_version')) {
                 throw new Error('Copy does not match the original')
@@ -102,8 +102,9 @@ export function convertToIncrementalVacuum(dbPath: string): void {
     } catch (error) {
         console.warn('[Store] Could not make the database shrinkable; continuing:', error)
     } finally {
+        // Before the lock goes, or this could be another hub's copy.
+        if (copyPath) removeCopy(copyPath)
         // Not a lazy close: a connection waiting for GC would keep its lock.
         db?.close(true)
-        if (copyPath) removeCopy(copyPath)
     }
 }
