@@ -53,7 +53,7 @@ import { MessageService, type RetryIndeterminateMessageResult } from './messageS
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { createInputTranslationService, type InputTranslationService } from './inputTranslation'
 import { createPromptTitle } from './promptTitle'
-import { resolveForkBoundary, resolveRewindBoundary, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
+import { resolveForkBoundary, resolveRewindBoundary, invokedTailRows, sameInvokedTailRows, invokedTailSeq, type ResolvedBoundary } from './forkBoundary'
 import { buildForkSessionSummary } from './forkSessionSummary'
 import { isMachineSpawnPreallocatedStub } from '../store/sessions'
 import {
@@ -4357,11 +4357,11 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is missing machine or path metadata' }
         }
 
-        // Rows added while the runtime copies the conversation may be missing
-        // from its copy, so such a fork is refused below.
-        const tailSeqBeforeFork = messageLocalId === undefined
+        // Rows added or edited while the runtime copies the conversation may be
+        // missing from its copy, so such a fork is refused below.
+        const tailRowsBeforeFork = messageLocalId === undefined
             && getForkChild(this.resolveFlavor(source))?.stableTranscriptTail === true
-            ? invokedTailSeq(this.store.messages.getAllMessages(sessionId))
+            ? invokedTailRows(this.store.messages.getAllMessages(sessionId))
             : null
 
         let rpcResult: Awaited<ReturnType<RpcGateway['forkConversation']>>
@@ -4423,7 +4423,7 @@ export class SyncEngine {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
         const rowsAfterFork = this.store.messages.getAllMessages(sessionId)
-        if (tailSeqBeforeFork !== null && invokedTailSeq(rowsAfterFork) > tailSeqBeforeFork) {
+        if (tailRowsBeforeFork !== null && !sameInvokedTailRows(tailRowsBeforeFork, invokedTailRows(rowsAfterFork))) {
             return { type: 'error', message: 'Session is busy' }
         }
         const childId = randomUUID()

@@ -1,12 +1,34 @@
 import { describe, expect, it } from 'bun:test'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from './syncEngine'
 
 describe('agy native fork child', () => {
+    function toolCallContent(callId: string, fields: { input?: unknown; status?: string } = {}): unknown {
+        return {
+            role: 'agent',
+            content: {
+                type: AGENT_MESSAGE_PAYLOAD_TYPE,
+                data: {
+                    type: 'tool-call',
+                    callId,
+                    name: 'Bash',
+                    ...(fields.input !== undefined ? { input: fields.input } : {}),
+                    ...(fields.status !== undefined ? { status: fields.status } : {})
+                }
+            }
+        }
+    }
+
     // agy starts a new conversation when it cannot resume one, so a child
     // counts only once it is ready on the forked id.
-    async function fork(childAgySessionId: string, opts: { messageLocalId?: string; addRowDuringFork?: boolean } = {}) {
+    async function fork(childAgySessionId: string, opts: {
+        messageLocalId?: string
+        addRowDuringFork?: boolean
+        updateToolCallDuringFork?: boolean
+        addQueuedDuringFork?: boolean
+    } = {}) {
         const store = new Store(':memory:')
         const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
         const source = engine.getOrCreateSession('agy-fork-source', {
@@ -20,6 +42,10 @@ describe('agy native fork child', () => {
             store.messages.addMessage(source.id, { role: 'user', content: localId }, localId)
             store.messages.markMessagesInvoked(source.id, [localId], Date.now())
         }
+        if (opts.updateToolCallDuringFork) {
+            store.messages.addMessage(source.id, toolCallContent('call-1', { status: 'in_progress' }), 'call-1')
+            store.messages.markMessagesInvoked(source.id, ['call-1'], Date.now())
+        }
         const rpc = (engine as any).rpcGateway
         rpc.forkConversation = async () => {
             if (opts.addRowDuringFork) {
@@ -27,6 +53,15 @@ describe('agy native fork child', () => {
                 // native copy and the RPC answer.
                 store.messages.addMessage(source.id, { role: 'agent', content: 'late row' }, 'm4')
                 store.messages.markMessagesInvoked(source.id, ['m4'], Date.now())
+            }
+            if (opts.updateToolCallDuringFork) {
+                // An in-place tool-call update: the row's content changes
+                // without a new seq.
+                store.messages.upsertToolCallMessage(source.id, toolCallContent('call-1', { status: 'completed' }), 'call-1')
+            }
+            if (opts.addQueuedDuringFork) {
+                // A queued row is not part of the native history being copied.
+                store.messages.addMessage(source.id, { role: 'user', content: 'queued only' }, 'm-queued')
             }
             return { nativeSessionId: 'agy-child' }
         }
@@ -84,5 +119,17 @@ describe('agy native fork child', () => {
         const { result, rows } = await fork('agy-child', { messageLocalId: 'm3', addRowDuringFork: true })
         expect(result.type).toBe('success')
         expect(rows).toEqual(['m1', 'm2'])
+    })
+
+    it('refuses a latest-turn fork when an existing tool-call row is edited during the copy', async () => {
+        const { result, children } = await fork('agy-child', { updateToolCallDuringFork: true })
+        expect(result).toEqual({ type: 'error', message: 'Session is busy' })
+        expect(children).toEqual([])
+    })
+
+    it('keeps forking when only a queued row appears during the copy', async () => {
+        const { result, rows } = await fork('agy-child', { addQueuedDuringFork: true })
+        expect(result.type).toBe('success')
+        expect(rows).toEqual(['m1', 'm2', 'm3'])
     })
 })
