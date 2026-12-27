@@ -14,6 +14,7 @@ import { ClaudeBackgroundWorkTracker } from "./utils/backgroundWork";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { claudeProcessModeKey, claudeBatchModeHash, EnhancedMode } from "./loop";
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
+import { TURN_ABORTED_MESSAGE } from "@hapi/protocol";
 import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
@@ -969,7 +970,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         if (this.restartRequested) {
                             this.restartRequested = false;
                         } else {
-                            session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
+                            session.client.sendSessionEvent({ type: 'message', message: TURN_ABORTED_MESSAGE });
                         }
                     }
 

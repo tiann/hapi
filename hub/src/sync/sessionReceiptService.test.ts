@@ -1764,6 +1764,48 @@ describe('SessionReceiptService: several messages answered by one turn', () => {
         expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.'])
     })
 
+    it('a receipt registered after the user stopped the turn does not take the next prompt for part of it', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Halfway.'], 500)
+        // Claude writes no turn_duration for a stopped turn.
+        h.store.messages.addMessage('worker', {
+            role: 'agent', content: { type: 'event', data: { type: 'message', message: 'Aborted by user' } }
+        }, undefined, null, 510)
+        h.service.register('worker', task(1))
+        childTakes(h, 'worker', 'from-someone-else', ['Answer to someone else.'], 600)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 610)
+        endTurn(h, 611)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['Halfway.'])
+    })
+
+    it('quotes replies in the order they were said when an earlier message also reports the latest one', async () => {
+        let awake = false
+        const h = makeHarness({ wake: () => awake })
+        session(h, 'home', { active: false })
+        session(h, 'worker', { flavor: 'grok' })
+        h.service.register('worker', task(2))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['First answer.'], 500)
+        childTakes(h, 'worker', 'task-2', ['Second answer.'], 600)
+        // Idle between queued turns: the second answer is settled, but the parent cannot be woken.
+        beat(h, 'worker', false)
+        await settle()
+        expect(h.sent).toHaveLength(0)
+        h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'from-someone-else', ['Third answer.'], 700)
+        awake = true
+        endTurn(h, 710)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.', 'Third answer.'])
+    })
+
     describe('across a hub restart', () => {
         const dirs: string[] = []
         const dbPathIn = (): string => {
