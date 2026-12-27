@@ -1968,6 +1968,59 @@ describe('sessions routes', () => {
         expect(resumeInputs).toEqual([])
     })
 
+    it('accepts a resume body echoing the stored agy mode the CLI no longer advertises', async () => {
+        const session = createSession({
+            active: false,
+            permissionMode: 'auto',
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'plan'] }
+        })
+        const resumeInputs: Array<unknown> = []
+        const { app } = createApp(session, {
+            resumeSession: async (sessionId, _namespace, resumeOpts) => {
+                resumeInputs.push(resumeOpts)
+                return { type: 'success', sessionId }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/resume', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ permissionMode: 'auto' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(resumeInputs).toEqual([{ permissionMode: 'auto' }])
+    })
+
+    it('accepts a resume body echoing the preferred agy mode stored in metadata', async () => {
+        const session = createSession({
+            active: false,
+            permissionMode: undefined,
+            metadata: {
+                path: '/tmp/project',
+                host: 'localhost',
+                flavor: 'agy',
+                preferredPermissionMode: 'auto'
+            }
+        })
+        const resumeInputs: Array<unknown> = []
+        const { app } = createApp(session, {
+            resumeSession: async (sessionId, _namespace, resumeOpts) => {
+                resumeInputs.push(resumeOpts)
+                return { type: 'success', sessionId }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/resume', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ permissionMode: 'auto' })
+        })
+
+        expect(response.status).toBe(200)
+        expect(resumeInputs).toEqual([{ permissionMode: 'auto' }])
+    })
+
     it('passes permissionMode from resume body to resumeSession', async () => {
         const session = createSession({
             active: false,

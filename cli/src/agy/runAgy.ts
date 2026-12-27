@@ -20,6 +20,8 @@ import { parseAgySwarmBoardCommand } from './agySwarmBoard';
 import { normalizeAgyModelSelection } from './utils/agyModelSelection';
 import { agyImageAttachmentsFor } from './utils/agyPromptContent';
 
+const AGY_AUTO_UNAVAILABLE_MESSAGE = 'Antigravity no longer offers Auto mode; this session now uses Request Review.';
+
 export async function runAgy(opts: {
     startedBy?: 'runner' | 'terminal';
     startingMode?: 'local' | 'remote';
@@ -149,6 +151,11 @@ export async function runAgy(opts: {
                 }
                 if (config.permissionMode !== undefined) {
                     currentPermissionMode = config.permissionMode;
+                    // Stored before agy answers: the launcher switches agy right
+                    // away when no turn is running and reports a failure instead
+                    // of throwing out of this request.
+                    await sessionWrapperRef.current?.applyPermissionMode(config.permissionMode)
+                        .catch((error: unknown) => logger.debug('[agy] Failed to apply the selected mode to agy', error));
                 }
                 if (selection) {
                     sessionModel = selection.model;
@@ -205,6 +212,16 @@ export async function runAgy(opts: {
                     // A requested effort still applies on top of the default's base.
                     sessionModel = sessionEffort ? (splitAgyModelSelection(modelId).model ?? modelId) : modelId;
                     syncSessionMode();
+                };
+                instance.onAgyModesReported = (modes) => {
+                    if (currentPermissionMode !== 'auto' || modes.includes('auto')) return;
+                    // agy stopped advertising Auto: keep the stored selection
+                    // launchable and tell the user once.
+                    currentPermissionMode = 'request-review';
+                    instance.sendSessionEvent({ type: 'message', message: AGY_AUTO_UNAVAILABLE_MESSAGE });
+                    instance.applyPermissionMode('request-review')
+                        .then(() => syncSessionMode())
+                        .catch((error) => logger.debug('[agy] Failed to switch after losing Auto mode', error));
                 };
                 syncSessionMode();
             }

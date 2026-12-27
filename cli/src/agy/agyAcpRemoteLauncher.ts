@@ -713,6 +713,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private messagesSinceContextUsage = 0;
     private turnPermissionMode: PermissionMode | undefined = undefined;
     private turn: AgyTurn | null = null;
+    // Null until HAPI sent this backend a mode.
+    private lastSentAcpMode: string | null = null;
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
     // Stop discards the activity that owns the handler: its later command starts are dropped
@@ -762,6 +764,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             maxIdleMs: opts.reactiveMaxIdleMs ?? REACTIVE_MAX_IDLE_MS
         };
         this.session.setKillHandler(() => this.handleKill());
+        this.session.applyPermissionMode = async (mode: PermissionMode): Promise<void> => {
+            this.session.setPermissionMode(mode);
+            await this.syncIdleMode();
+        };
     }
 
     async launch(): Promise<RemoteLauncherExitReason> {
@@ -812,6 +818,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const wakeupRun = this.runReactiveWakeup();
                 this.turnSettled = wakeupRun.then(() => {}, () => {});
                 await wakeupRun;
+                await this.syncIdleMode();
                 continue;
             }
             const batch = nextWork.batch;
@@ -825,6 +832,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
             this.turnSettled = turnRun.then(() => {}, () => {});
             await turnRun;
+            await this.syncIdleMode();
         }
     }
 
@@ -1467,6 +1475,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const { agyAvailableModes: _modes, ...rest } = metadata;
             return rest;
         });
+        this.session.onAgyModesReported(reported ?? []);
     }
 
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
@@ -1645,6 +1654,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messagesSinceContextUsage = 0;
             }
             this.acpSessionId = acpSessionId;
+            this.lastSentAcpMode = null;
             const reportedCommands = backend.getAvailableCommands?.(acpSessionId) ?? [];
             if (reportedCommands.length > 0) {
                 this.recordAvailableCommands(reportedCommands);
@@ -1784,13 +1794,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
-        const acpMode = agyAcpModeForPermission(mode.permissionMode);
-        try {
-            await backend.setMode(acpSessionId, acpMode);
-        } catch (error) {
-            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
-            return false;
-        }
+        if (!await this.sendAcpMode(backend, acpSessionId, agyAcpModeForPermission(mode.permissionMode))) return false;
 
         const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
         if (modelId && modelId !== this.currentModelId) {
@@ -1804,6 +1808,32 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
         }
         return true;
+    }
+
+    /** Sends one `session/set_mode`; false when agy refused. */
+    private async sendAcpMode(backend: AcpSdkBackend, acpSessionId: string, acpMode: string): Promise<boolean> {
+        try {
+            await backend.setMode(acpSessionId, acpMode);
+            this.lastSentAcpMode = acpMode;
+            return true;
+        } catch (error) {
+            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+            return false;
+        }
+    }
+
+    /**
+     * Keeps an idle agy in the selected mode: a wakeup agy starts by itself
+     * must not run in the mode of the last prompt. A turn keeps its own mode
+     * until it ends.
+     */
+    private async syncIdleMode(): Promise<void> {
+        const { backend, acpSessionId } = this;
+        // A queued prompt brings its own mode and starts next.
+        if (this.turn || this.shouldExit || this.session.queue.size() > 0) return;
+        if (this.backendLost || !backend?.isTransportAlive() || !acpSessionId) return;
+        const acpMode = agyAcpModeForPermission(this.session.getPermissionMode() as PermissionMode | undefined);
+        if (acpMode !== this.lastSentAcpMode) await this.sendAcpMode(backend, acpSessionId, acpMode);
     }
 
     private async runTurn(

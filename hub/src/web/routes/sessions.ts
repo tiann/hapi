@@ -787,9 +787,14 @@ export function createSessionsRoutes(
         if (permissionMode !== undefined) {
             // The body carries the session's current mode (the web resumes an
             // inactive session with it); the engine resolves it onto a
-            // launchable mode before spawn.
+            // launchable mode before spawn. An echo of that stored mode stays
+            // acceptable after the CLI stopped advertising it (agy `auto`) —
+            // the engine downgrades the launch onto a launchable mode.
             const flavor = sessionResult.session.metadata?.flavor ?? 'claude'
-            if (!isPermissionModeAvailableForSession(permissionMode, {
+            const storedMode = sessionResult.session.permissionMode
+                ?? sessionResult.session.metadata?.preferredPermissionMode
+            const isStoredEcho = permissionMode === storedMode
+            if (!isStoredEcho && !isPermissionModeAvailableForSession(permissionMode, {
                 flavor,
                 agyAvailableModes: sessionResult.session.metadata?.agyAvailableModes
             })) {
