@@ -44,7 +44,6 @@ describe('SessionCache.deleteSession', () => {
         const kept = addSession('kept', 3)
         const large = addSession('large', 300)
         const small = addSession('small', 1)
-        store.messages.addMessage(large, { role: 'user' }, 'scheduled', Date.now() + 1_000)
         store.scratchlist.create(large, 'note', { entryId: 'entry' })
 
         await cache.deleteSession(large)
@@ -58,8 +57,8 @@ describe('SessionCache.deleteSession', () => {
         expect(store.sessions.getSessions().map((session) => session.id)).toEqual([kept])
         expect(store.messages.searchContent('needle', 'default').every((match) => match.sessionId === kept)).toBe(true)
         expect(() => store.addMessageForCurrentSession(large, { role: 'user' })).toThrow('not found')
-        expect(store.messages.getMatureScheduledMessages(Date.now() + 10_000)).toEqual([])
         expect(store.scratchlist.update(large, 'entry', { text: 'late' })).toBeNull()
+        expect(store.scratchlist.create(large, 'late').outcome).toBe('session-not-found')
         expect(() => store.sessions.getOrCreateSession('new', {}, null, 'default', undefined, undefined, undefined, large))
             .toThrow(SessionIdentityConflictError)
         await expect(cache.deleteSession(large)).rejects.toThrow('Session not found')
@@ -68,6 +67,23 @@ describe('SessionCache.deleteSession', () => {
         expect(rows('sessions')).toBe(1)
         expect(rows('messages')).toBe(3)
         expect(rows('message_content_search')).toBe(3)
+    })
+
+    it('does not send scheduled prompts, and a later small delete picks up a failed purge', async () => {
+        const { store, cache, addSession, rows } = setup()
+        const large = addSession('large', 1)
+        const small = addSession('small', 1)
+        store.messages.addMessage(large, { role: 'user' }, 'scheduled', Date.now() + 1_000)
+        const scheduled = () => store.messages.getMatureScheduledMessages(Date.now() + 10_000)
+        expect(scheduled()).toHaveLength(1)
+
+        store.sessions.markSessionDeleted(large, 'default')
+        expect(rows('messages')).toBe(3)
+        expect(scheduled()).toEqual([])
+
+        await cache.deleteSession(small)
+        while (store.sessions.getDeletedSessionId()) await Bun.sleep(1)
+        expect(rows('messages')).toBe(0)
     })
 
     it('finishes an interrupted delete when the hub starts again', async () => {
