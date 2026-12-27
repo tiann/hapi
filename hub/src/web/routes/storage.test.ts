@@ -149,7 +149,9 @@ describe('storage usage and clean-up', () => {
         hub.store.sessionJobs.upsert(kept[5], 'import', { label: 'Import', status: 'running' })
         const agentMessage = { role: 'agent', content: 'still working' }
         hub.store.messages.addMessage(kept[7], agentMessage)
-        await hub.poll((usage) => usage.scan === 'done')
+        const { usage } = await hub.poll((response) => response.scan === 'done')
+        expect(usage!.groups.find((group) => group.age === 'over90' && group.agent === 'codex')).toMatchObject({ deletableSessions: 3 })
+        expect(usage!.groups.find((group) => group.age === 'under7')).toMatchObject({ sessions: 2 })
         hub.store.messages.addMessage(kept[8], agentMessage)
         const deleteSession = hub.engine.deleteSession.bind(hub.engine)
         hub.engine.deleteSession = async (id) => {
