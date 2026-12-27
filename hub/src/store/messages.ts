@@ -707,7 +707,12 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
 
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
-    for (const row of withoutSettledPackedRows(db, sessionId, rows)) {
+    let reachedPacked = false
+    for (const [index, row] of rows.entries()) {
+        if (!reachedPacked && isPacked(row)) {
+            reachedPacked = true
+            if (!hasRewrittenRow(db, sessionId, rows.slice(index))) return false
+        }
         const decoded = decodeMessageContent(db, row.content)
         // A human turn (web prompt, native user row) starts a new round and
         // closes every tool call older than it — stop, nothing is open.
@@ -1668,15 +1673,13 @@ function isPacked(row: Pick<DbMessageRow, 'content'>): boolean {
     return typeof row.content === 'string' && isPackReference(row.content)
 }
 
-/** Drops the packed rows that end `rows` (newest first): they were settled when
- *  the session had been idle for a week. They stay when a resumed agent has
- *  rewritten a message among them, whose state then depends on its neighbours. */
-function withoutSettledPackedRows<T extends Pick<DbMessageRow, 'seq' | 'content'>>(db: Database, sessionId: string, rows: T[]): T[] {
-    const newestPacked = rows.findIndex(isPacked)
-    if (newestPacked === -1) return rows
+/** Packed rows were settled when the session had been idle for a week. That no
+ *  longer holds once a resumed agent has rewritten a message among them, whose
+ *  state then depends on its neighbours. `rows` starts at the newest packed row;
+ *  messages up to the opening one are never packed, so they do not count. */
+function hasRewrittenRow(db: Database, sessionId: string, rows: Array<Pick<DbMessageRow, 'seq' | 'content'>>): boolean {
     const openingSeq = findFirstConversationSeq(db, sessionId) ?? 0
-    const rewritten = rows.slice(newestPacked).some((row) => !isPacked(row) && row.seq > openingSeq)
-    return rewritten ? rows : rows.slice(0, newestPacked)
+    return rows.some((row) => !isPacked(row) && row.seq > openingSeq)
 }
 
 export function endsInPack(db: Database, sessionId: string): boolean {
