@@ -11,8 +11,8 @@ import { safeJsonParse } from './json'
 import { updateVersionedField } from './versionedUpdates'
 import {
     invalidateMessageContentSearchInjectedTurnCache,
-    removeMessageContentSearchForMessages,
-    removeMessageContentSearchForSession
+    removeMessageContentSearchForSession,
+    removeMessageContentSearchIndex
 } from './messageContentSearch'
 import { findStoredClaudeToolUseIds, invalidateClaudeToolUseScans } from './messages'
 import { SUPPORTED_LIVE_DISMISSAL_CAP } from '@hapi/protocol'
@@ -1351,10 +1351,8 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
  * containing ':', so moving a session here removes it for every client at once.
  */
 export const DELETED_NAMESPACE = ':deleted'
-// Rows differ in cost by more than 100x (long texts have many search rows), so
-// a batch is limited by time and only its smallest unit by count.
+// By time, because rows differ in cost by more than 100x (long texts have many search rows).
 const DELETE_BATCH_MS = 20
-const DELETE_CHUNK_SIZE = 10
 
 /**
  * Deletes the session as far as anyone can tell, in one small write. Its rows
@@ -1386,15 +1384,16 @@ export function purgeDeletedSessionBatch(db: Database, id: string): boolean {
     const deadline = performance.now() + DELETE_BATCH_MS
     return runInTransaction(db, () => {
         do {
-            const messageIds = (prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? LIMIT ?')
-                .all(id, DELETE_CHUNK_SIZE) as Array<{ id: string }>).map((row) => row.id)
-            removeMessageContentSearchForMessages(db, messageIds)
-            prepareCached(db, 'DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?))')
-                .run(JSON.stringify(messageIds))
-            const removed = [messageIds.length, ...['usage_events', 'session_turns'].map((table) => prepareCached(db, `
-                DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id = ? LIMIT ?)
-            `).run(id, DELETE_CHUNK_SIZE).changes)]
-            if (!removed.includes(DELETE_CHUNK_SIZE)) {
+            const message = prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? LIMIT 1')
+                .get(id) as { id: string } | undefined
+            if (message) {
+                removeMessageContentSearchIndex(db, message.id)
+                prepareCached(db, 'DELETE FROM messages WHERE id = ?').run(message.id)
+            }
+            const [usageEvents, turns] = ['usage_events', 'session_turns'].map((table) => prepareCached(db, `
+                DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id = ? LIMIT 10)
+            `).run(id).changes)
+            if (!message && !usageEvents && !turns) {
                 prepareCached(db, 'DELETE FROM sessions WHERE id = ? AND namespace = ?').run(id, DELETED_NAMESPACE)
                 return true
             }

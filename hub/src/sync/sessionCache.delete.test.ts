@@ -31,11 +31,11 @@ function setup(path = ':memory:') {
 }
 
 describe('SessionCache.deleteSession', () => {
-    // Every look at the clock takes 10 ms, so that no batch can finish a large session.
+    // Every look at the clock takes 1 ms, so that no batch can finish a large session.
     let clock: ReturnType<typeof spyOn>
     beforeEach(() => {
         let now = 0
-        clock = spyOn(performance, 'now').mockImplementation(() => now += 10)
+        clock = spyOn(performance, 'now').mockImplementation(() => ++now)
     })
     afterEach(() => clock.mockRestore())
 
