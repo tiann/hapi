@@ -12,7 +12,8 @@ vi.mock('@/configuration', async () => {
 })
 vi.mock('@/persistence', () => ({ readSettings: async () => ({ cliApiToken: 'token' }) }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: () => {} } }))
-vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: vi.fn(() => ({ kill: () => {} })) }))
+const kill = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: vi.fn(() => ({ kill })) }))
 // Nothing listens on the default port.
 vi.mock('node:net', async () => {
     const { EventEmitter } = await import('node:events')
@@ -34,11 +35,12 @@ afterEach(() => {
     rmSync(configuration.happyHomeDir, { recursive: true, force: true })
 })
 
-it('waits for a hub that rewrites its database, and starts its own only if that one ends', async () => {
+it('waits for a hub that rewrites its database, starts its own only if that one ends, and does not kill it', async () => {
     vi.stubEnv('HAPI_API_URL', '')
     let healthy = false
     vi.stubGlobal('fetch', async () => ({ ok: healthy }))
     vi.useFakeTimers()
+    const processOn = vi.spyOn(process, 'on')
 
     writeFileSync(marker, String(process.pid))
     let started = maybeAutoStartServer({ quiet: true })
@@ -49,11 +51,21 @@ it('waits for a hub that rewrites its database, and starts its own only if that 
     expect(spawnHappyCLI).not.toHaveBeenCalled()
 
     healthy = false
-    started = maybeAutoStartServer({ quiet: true, waitForReady: false })
+    started = maybeAutoStartServer({ quiet: true })
     await vi.advanceTimersByTimeAsync(60_000)
     // Killed: no process has this id.
     writeFileSync(marker, String(2 ** 30))
     await vi.advanceTimersByTimeAsync(30_000)
     await started
     expect(spawnHappyCLI).toHaveBeenCalledOnce()
+
+    // This CLI exits: its hub stays until the rewrite is done.
+    const onExit = processOn.mock.calls.find(([event]) => event === 'exit')![1] as () => void
+    process.off('exit', onExit)
+    writeFileSync(marker, String(process.pid))
+    onExit()
+    expect(kill).not.toHaveBeenCalled()
+    rmSync(marker)
+    onExit()
+    expect(kill).toHaveBeenCalledOnce()
 })

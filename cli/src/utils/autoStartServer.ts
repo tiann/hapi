@@ -68,8 +68,7 @@ async function checkServerHealth(url: string): Promise<boolean> {
 
 /**
  * Wait for hub to become ready. The time limit does not run while a hub
- * rewrites its database: giving up ends the CLI, and with it the hub it
- * started, so a large database would never get finished.
+ * rewrites its database, which can take minutes.
  */
 async function waitForServerReady(
     url: string,
@@ -129,7 +128,7 @@ async function shouldAutoStartServer(): Promise<boolean> {
 }
 
 /**
- * Start hub as a child process (will exit when CLI exits)
+ * Start hub as a child process (will exit when CLI exits, unless it is rewriting its database)
  */
 function startServerAsChild(): void {
     const serverProcess = spawnHappyCLI(['hub'], {
@@ -140,9 +139,10 @@ function startServerAsChild(): void {
 
     logger.debug(`[AUTO-START] Hub process spawned with PID ${serverProcess.pid}`)
 
-    // Ensure hub is killed when CLI exits
+    // Ensure hub is killed when CLI exits. Not during the rewrite of its
+    // database: with CLIs that do not wait for it, that would never get finished.
     process.on('exit', () => {
-        serverProcess.kill()
+        if (getRewritingHubPid(configuration.happyHomeDir) === null) serverProcess.kill()
     })
 }
 
@@ -161,6 +161,7 @@ export async function maybeAutoStartServer(options?: {
 
         if (getRewritingHubPid(configuration.happyHomeDir) !== null) {
             logger.debug('[AUTO-START] Another hub is rewriting its database')
+            if (options?.waitForReady === false) return
             if (!options?.quiet) {
                 console.log(chalk.gray('Waiting for the HAPI hub to rewrite its database...'))
             }
