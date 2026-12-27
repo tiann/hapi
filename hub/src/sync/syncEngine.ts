@@ -23,7 +23,7 @@ import type { AgentFlavor, BackgroundTask, CodexCollaborationMode, CopilotAgentM
 import { hasConversationMessageContent, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { createHash, randomUUID } from 'node:crypto'
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
 import { branchSessionId, buildBranchPrompt } from './branchTranscript'
 import type { Store, CancelQueuedMessageResult } from '../store'
@@ -587,7 +587,12 @@ export class SyncEngine {
         this.releasingFreePages = true
         try {
             if (this.store.freePageCount() < FREE_PAGES_MIN) return
-            while (this.freePagesTimer && this.store.releaseFreePages(FREE_PAGES_PER_STEP)) await yieldToEventLoop()
+            let startedAt = performance.now()
+            while (this.freePagesTimer && this.store.releaseFreePages(FREE_PAGES_PER_STEP)) {
+                // Pause for as long as the step took, so other work gets half the time.
+                await delay(performance.now() - startedAt)
+                startedAt = performance.now()
+            }
             this.store.checkpoint()
         } catch (error) {
             console.warn('[Hub] Failed to release free database pages', error)
