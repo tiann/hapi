@@ -19,9 +19,14 @@ function fsyncPath(path: string, flags: string): void {
     }
 }
 
+/** Never throws: a copy that cannot be removed now is removed at the next attempt. */
 function removeCopy(copyPath: string): void {
-    rmSync(copyPath, { force: true })
-    rmSync(`${copyPath}-journal`, { force: true })
+    try {
+        rmSync(copyPath, { force: true })
+        rmSync(`${copyPath}-journal`, { force: true })
+    } catch (error) {
+        console.warn(`[Store] Could not remove ${copyPath}:`, error)
+    }
 }
 
 function formatMb(bytes: number): string {
@@ -60,7 +65,8 @@ export function convertToIncrementalVacuum(dbPath: string): void {
         db.exec('BEGIN EXCLUSIVE; COMMIT')
         // None of the old file's companions may end up next to the new one.
         // SQLite keeps its finished journal while locks are kept, and on macOS
-        // also the WAL. All are finished with, and nothing below writes.
+        // also the WAL. All rows are in the main file by now, and nothing below
+        // writes.
         if (pragma(db, 'journal_mode = MEMORY') !== 'memory') throw new Error('Could not leave WAL mode')
         for (const suffix of ['-journal', '-wal', '-shm']) rmSync(`${path}${suffix}`, { force: true })
 

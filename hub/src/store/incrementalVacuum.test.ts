@@ -83,7 +83,7 @@ describe('incremental vacuum', () => {
         expectIntact(id)
     })
 
-    it('keeps the original when the disk is too full or the copy cannot be swapped in', () => {
+    it('keeps the original when the disk is too full or the copy cannot be made or swapped in', () => {
         const id = createOldDatabase()
         const statfs = spyOn(fs, 'statfsSync').mockReturnValue({ bavail: 1, bsize: 1 } as never)
         convertToIncrementalVacuum(path)
@@ -91,6 +91,10 @@ describe('incremental vacuum', () => {
         const rename = spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('rename failed') })
         convertToIncrementalVacuum(path)
         rename.mockRestore()
+        // Something else at the path of the copy, which cannot be removed either.
+        fs.mkdirSync(`${path}.vacuum`)
+        convertToIncrementalVacuum(path)
+        fs.rmdirSync(`${path}.vacuum`)
 
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
         expect(autoVacuum()).toBe(0)
