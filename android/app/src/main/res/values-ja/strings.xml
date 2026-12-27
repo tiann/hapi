@@ -842,6 +842,17 @@
     <string name="chat_translated_label">翻訳済み</string>
     <string name="chat_translated_show_sent">エージェントに送った英語を表示</string>
     <string name="chat_translated_show_original">原文を表示</string>
+    <string name="chat_receipt_label">%1$s からの返信</string>
+    <plurals name="chat_receipt_covers">
+        <item quantity="other">%1$d 件のメッセージへの返信</item>
+    </plurals>
+    <string name="chat_receipt_earlier">以前の返信（%1$d）</string>
+    <string name="chat_receipt_no_reply">返信のなかったメッセージがあります。</string>
+    <string name="chat_receipt_canceled">実行前にキャンセルされたメッセージがあります。</string>
+    <string name="chat_receipt_died">完了前にセッションが終了しました（%1$s）。</string>
+    <string name="chat_receipt_truncated">返信が長いため、残りは省略されています。</string>
+    <string name="chat_receipt_show_more">もっと見る</string>
+    <string name="chat_receipt_show_less">折りたたむ</string>
     <string name="chat_full_message">メッセージ全文</string>
     <string name="chat_previous_part">前のパート</string>
     <string name="chat_next_part">次のパート</string>
