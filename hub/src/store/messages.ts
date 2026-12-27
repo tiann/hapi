@@ -5,12 +5,13 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
-import { hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
+import { hasConversationMessageContent, hasUnreadMessageContent, getLiveReasoningStreamId, getReasoningStreamId, getTextLiveStreamId, getTextStreamId, getToolCallId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { mergeBackgroundWorkRef } from '@hapi/protocol/backgroundWork'
 
 import type { StoredMessage } from './types'
 import { decodeMessageContent, decodeMessageContents, encodeMessageContent, TRUNCATE_MARKER, truncateOversizedMessageContent } from './contentCodec'
+import { packIdOf } from './messagePacks'
 import {
     indexMessageContent,
     invalidateMessageContentSearchInjectedTurnCache,
@@ -707,6 +708,8 @@ export function getLiveToolWork(db: Database, sessionId: string): boolean {
     const settledAcpCallIds = new Set<string>()
     const settledClaudeToolUseIds = new Set<string>()
     for (const row of rows) {
+        // Packed when the session was idle for a week: no call this old runs.
+        if (packIdOf(row.content) !== 0) return false
         const decoded = decodeMessageContent(db, row.content)
         // A human turn (web prompt, native user row) starts a new round and
         // closes every tool call older than it — stop, nothing is open.
@@ -1629,6 +1632,31 @@ export function getMaxSeq(db: Database, sessionId: string): number {
         'SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM messages WHERE session_id = ?'
     ).get(sessionId) as { maxSeq: number } | undefined
     return row?.maxSeq ?? 0
+}
+
+/** The message that makes a session count as a conversation, or null without one.
+ *  Every hub start asks this for every session, so the packer leaves the rows up
+ *  to this one unpacked. */
+// ponytail: scans through leading bookkeeping; index content if that prefix becomes costly.
+export function findFirstConversationSeq(db: Database, sessionId: string): number | null {
+    const statement = prepareCached(db,
+        'SELECT seq, content FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq ASC LIMIT 16'
+    )
+    let afterSeq = -1
+    while (true) {
+        const rows = statement.all(sessionId, afterSeq) as Array<Pick<DbMessageRow, 'seq' | 'content'>>
+        for (const row of rows) {
+            if (hasConversationMessageContent(decodeMessageContent(db, row.content))) return row.seq
+        }
+        if (rows.length < 16) return null
+        afterSeq = rows[rows.length - 1]!.seq
+    }
+}
+
+export function endsInPack(db: Database, sessionId: string): boolean {
+    const row = prepareCached(db, 'SELECT content FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1')
+        .get(sessionId) as Pick<DbMessageRow, 'content'> | null
+    return row !== null && packIdOf(row.content) !== 0
 }
 
 /** Lowest seq still stored for the session (null when the session is empty). */

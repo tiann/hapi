@@ -56,14 +56,14 @@ describe('message packs', () => {
 
         const totals = await pack()
 
-        expect(totals).toMatchObject({ packs: 1, messages: 121 })
+        expect(totals).toMatchObject({ packs: 1, messages: 120 })
         expect(totals.bytesAfter).toBeLessThan(totals.bytesBefore / 2)
         expect(rows(id)).toEqual(before)
         expectConsistent(1)
         const { data } = db.prepare('SELECT data FROM message_packs').get() as { data: Uint8Array }
         expect((data[4]! >> 2) & 1).toBe(1)
         const lines = zstdDecompressSync(data).toString('utf8').trimEnd().split('\n').map((line) => JSON.parse(line) as unknown)
-        expect(lines).toEqual(before.map((message) => message.content))
+        expect(lines).toEqual(before.slice(1).map((message) => message.content))
         // Nothing is left to do, and new messages are written as before.
         expect(await pack()).toMatchObject({ packs: 0 })
         store.messages.addMessage(id, long(1))
@@ -73,8 +73,8 @@ describe('message packs', () => {
     it('splits at 4 MB and leaves out larger messages, active sessions and recent sessions', async () => {
         const id = newSession('a')
         const user = (length: number) => ({ role: 'user', content: 'x'.repeat(length) })
-        for (const length of [3e6, 3e6, 5e6]) store.messages.addMessage(id, user(length))
-        db.prepare("UPDATE messages SET content = json_object('role', 'user', 'content', printf('%.*c', 3000000, 'x')) WHERE seq < 3").run()
+        for (const length of [1, 3e6, 3e6, 5e6]) store.messages.addMessage(id, user(length))
+        db.prepare("UPDATE messages SET content = json_object('role', 'user', 'content', printf('%.*c', 3000000, 'x')) WHERE seq IN (2, 3)").run()
         const before = rows(id)
         const active = newSession('active')
         fill(active, 5)
@@ -93,7 +93,7 @@ describe('message packs', () => {
         store.messages.addMessage(id, long(7), 'scheduled', NEXT_MONTH * 2)
         const live = { role: 'agent', content: { type: 'codex', data: { type: 'message', id: 's', live: true, message: 'x'.repeat(300) } } }
         store.messages.addMessage(id, live)
-        expect(await pack()).toMatchObject({ messages: 5 })
+        expect(await pack()).toMatchObject({ messages: 4 })
         expect(store.messages.getUninvokedLocalMessages(id).map((row) => row.content)).toEqual([long(6), long(7)])
         expect(rows(id).at(-1)?.content).toEqual(live)
         expect(store.messages.getMatureScheduledMessages(NEXT_MONTH * 3).map((row) => row.content)).toEqual([long(7)])
@@ -168,7 +168,7 @@ describe('message packs', () => {
 
         store.sessions.setSessionActive(id, false, Date.now() + 1000, 'default')
         await pack({ done })
-        expect(db.prepare("SELECT 1 FROM messages WHERE substr(content, 1, 5) <> 'pack:'").get()).toBeNull()
+        expect(db.prepare("SELECT 1 FROM messages WHERE substr(content, 1, 5) <> 'pack:' AND seq > 1").get()).toBeNull()
         expect(await pack({ done })).toMatchObject({ messages: 0 })
         // A merge or import adds rows without touching the activity time.
         const other = newSession('b')
@@ -192,7 +192,8 @@ describe('message packs', () => {
             db.exec("UPDATE message_packs SET data = x'00'")
             const reopened = Database.deserialize(db.serialize())
             const contents = decodeMessageContents(reopened, reopened.prepare('SELECT content FROM messages ORDER BY seq').all() as Array<{ content: string }>)
-            expect(contents).toEqual(Array(120).fill(null))
+            // The first message of each session was never packed.
+            expect(contents.filter((content) => content === null)).toHaveLength(114)
             expect(error).toHaveBeenCalledTimes(6)
             reopened.close()
         } finally {
@@ -209,12 +210,18 @@ describe('message packs', () => {
             fill(intact, 20)
             const before = rows(intact)
             await pack()
-            const row = db.prepare("SELECT CAST(substr(content, 6) AS INTEGER) AS id FROM messages WHERE session_id = ?").get(damaged) as { id: number }
+            const row = db.prepare("SELECT CAST(substr(content, 6) AS INTEGER) AS id FROM messages WHERE session_id = ? AND seq = 2").get(damaged) as { id: number }
             const { data } = db.prepare('SELECT data FROM message_packs WHERE id = ?').get(row.id) as { data: Uint8Array }
             data[data.length >> 1]! ^= 1
             db.prepare('UPDATE message_packs SET data = ? WHERE id = ?').run(data, row.id)
 
-            expect(rows(damaged).map((message) => message.content)).toEqual(Array(20).fill(null))
+            // What every hub start and every sweep asks must not unpack anything.
+            expect(store.messages.hasConversationContent(damaged)).toBe(true)
+            expect(store.messages.endsInPack(damaged)).toBe(true)
+            expect(store.messages.getLiveToolWork(damaged)).toBe(false)
+            expect(error).not.toHaveBeenCalled()
+
+            expect(rows(damaged).map((message) => message.content)).toEqual([long(0), ...Array(19).fill(null)])
             expect(error).toHaveBeenCalledTimes(1)
             expect(rows(intact)).toEqual(before)
             store.sessions.deleteSession(damaged, 'default')
@@ -260,7 +267,7 @@ describe('message packs on disk', () => {
             }
             expect(partlyPacked[0]).toBeGreaterThan(0)
             expect(partlyPacked[0]).toBeLessThan(400)
-            expect(partlyPacked.at(-1)).toBe(400)
+            expect(partlyPacked.at(-1)).toBe(399)
         } finally {
             log.mockRestore()
             rmSync(dir, { recursive: true, force: true })

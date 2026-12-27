@@ -4,6 +4,7 @@ import { constants, zstdCompress, zstdDecompress, zstdDecompressSync } from 'nod
 
 import { getLiveReasoningStreamId, getTextLiveStreamId } from '@hapi/protocol/messages'
 import { formatPackReference } from './messagePacks'
+import { findFirstConversationSeq } from './messages'
 import { prepareCached } from './statementCache'
 
 const IDLE_MS = 7 * 24 * 60 * 60 * 1000
@@ -15,7 +16,7 @@ const PASS_INTERVAL_MS = 60 * 60 * 1000
 const SLICE_MS = 8
 const REST_RATIO = 3
 /** Rows looked at per query; rows that are already packed are passed over in bulk. */
-const SCAN_BATCH = 100
+const SCAN_BATCH = 25
 /** Rows switched to a pack per transaction. */
 const REPLACE_BATCH = 50
 const MERGE_PAGES_EVERY = 3
@@ -184,7 +185,9 @@ async function replaceRows(
 async function packSession(
     db: Database, sessionId: string, cutoff: number, buffer: Buffer, pacer: Pacer, isStopped: () => boolean, totals: PackTotals
 ): Promise<void> {
-    const cursor: Cursor = { seq: -1, rowId: 0 }
+    const openingSeq = findFirstConversationSeq(db, sessionId)
+    if (openingSeq === null) return
+    const cursor: Cursor = { seq: openingSeq, rowId: Number.MAX_SAFE_INTEGER }
     let atEnd = false
     while (!atEnd && !isStopped() && isIdle(db, sessionId, cutoff)) {
         const group = await collectRows(db, sessionId, cursor, buffer, pacer, isStopped)

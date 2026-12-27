@@ -340,7 +340,8 @@ Sessions idle for more than 7 days are packed in the background
 (`src/store/messagePacker.ts`): consecutive messages move into
 `message_packs.data`, one zstd frame (level 9, with checksum) of up to 4 MB of
 JSON lines, and their `content` becomes `pack:<pack id>:<byte offset>:<byte length>`.
-Every read goes through `decodeMessageContent`, so nothing else changes. Triggers
+Messages up to the first conversation message stay as they are, because every
+hub start reads them. Every read goes through `decodeMessageContent`, so nothing else changes. Triggers
 delete a pack with the last message that refers to it. To read a pack without HAPI:
 
 ```bash

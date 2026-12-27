@@ -529,7 +529,10 @@ export class SessionCache {
 
         const existing = this.sessions.get(sessionId)
 
-        if (stored.todos === null && !this.todoBackfillAttemptedSessionIds.has(sessionId)) {
+        // A packed session was searched when its messages were still unpacked;
+        // unpacking every idle session again would stall each hub start.
+        if (stored.todos === null && !this.todoBackfillAttemptedSessionIds.has(sessionId)
+            && !this.store.messages.endsInPack(sessionId)) {
             this.todoBackfillAttemptedSessionIds.add(sessionId)
             const messages = this.store.messages.getMessages(sessionId, 200)
             for (let i = messages.length - 1; i >= 0; i -= 1) {
