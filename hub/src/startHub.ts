@@ -192,7 +192,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // drift surfaces on its own rather than only at the next settings visit.
     stopGithubCredentialRecheck = startGithubCredentialRecheckTimer(config.dataDir)
 
-    convertToIncrementalVacuum(config.dbPath)
+    convertToIncrementalVacuum(config.dbPath, config.dataDir)
     const store = new Store(config.dbPath)
     const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()

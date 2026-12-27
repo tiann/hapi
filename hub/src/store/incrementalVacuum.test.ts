@@ -3,6 +3,7 @@ import { Database, constants } from 'bun:sqlite'
 import * as fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { databaseRewriteMarker, isDatabaseRewriting } from '@hapi/protocol/databaseRewrite'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { SyncEngine } from '../sync/syncEngine'
 import { Store } from './index'
@@ -61,7 +62,11 @@ describe('incremental vacuum', () => {
         const { ino } = fs.statSync(path)
         const originalExec = Database.prototype.exec
         let otherWrite: unknown
+        // Left by a killed hub.
+        fs.writeFileSync(databaseRewriteMarker(dir), 'none')
+        const announced: boolean[] = []
         const exec = spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, sql: string) {
+            announced.push(isDatabaseRewriting(dir))
             const result = originalExec.call(this, sql)
             if (sql === 'VACUUM') {
                 const other = new Database(path)
@@ -74,14 +79,12 @@ describe('incremental vacuum', () => {
             }
             return result
         })
-        convertToIncrementalVacuum(path)
+        convertToIncrementalVacuum(path, dir)
         exec.mockRestore()
 
+        expect(announced.every(Boolean)).toBe(true)
         expect(String(otherWrite)).toContain('database is locked')
         expect(fs.statSync(path).ino).toBe(ino)
-        // A kill after the rewrite leaves its marker, which the next start removes.
-        fs.writeFileSync(`${path}.vacuum`, '')
-        convertToIncrementalVacuum(path)
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
         expect(autoVacuum()).toBe(2)
         expectIntact(id)
@@ -93,7 +96,7 @@ describe('incremental vacuum', () => {
             this.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 1)
             return this.run(sql)
         })
-        convertToIncrementalVacuum(path)
+        convertToIncrementalVacuum(path, dir)
         exec.mockRestore()
 
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
@@ -104,12 +107,12 @@ describe('incremental vacuum', () => {
     it('keeps the database as it was when the disk is too full or the rewrite cannot start', () => {
         const id = createOldDatabase()
         const statfs = spyOn(fs, 'statfsSync').mockReturnValue({ bavail: 1, bsize: 1 } as never)
-        convertToIncrementalVacuum(path)
+        convertToIncrementalVacuum(path, dir)
         statfs.mockRestore()
         // Something else at the path of the marker, which cannot be removed either.
-        fs.mkdirSync(`${path}.vacuum`)
-        convertToIncrementalVacuum(path)
-        fs.rmdirSync(`${path}.vacuum`)
+        fs.mkdirSync(databaseRewriteMarker(dir))
+        convertToIncrementalVacuum(path, dir)
+        fs.rmdirSync(databaseRewriteMarker(dir))
 
         expect(fs.readdirSync(dir)).toEqual(['hapi.db'])
         expect(autoVacuum()).toBe(0)
@@ -119,7 +122,7 @@ describe('incremental vacuum', () => {
     it('leaves a database alone while another connection has it open', () => {
         createOldDatabase()
         new Store(path)
-        convertToIncrementalVacuum(path)
+        convertToIncrementalVacuum(path, dir)
         detach()
         expect(autoVacuum()).toBe(0)
     })

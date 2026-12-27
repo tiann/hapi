@@ -9,11 +9,8 @@
  */
 
 import chalk from 'chalk'
-import type { ChildProcess } from 'node:child_process'
-import { realpathSync, statSync } from 'node:fs'
 import { createConnection } from 'node:net'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isDatabaseRewriting } from '@hapi/protocol/databaseRewrite'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
@@ -69,33 +66,13 @@ async function checkServerHealth(url: string): Promise<boolean> {
     }
 }
 
-/** How long to wait for another hub's rewrite. Its marker may also have been left by a kill. */
-const OTHER_REWRITE_LIMIT_MS = 5 * 60_000
-
 /**
- * True while a hub rewrites its database, which it does once and before it
- * listens (hub/src/store/incrementalVacuum.ts). Giving up then would end the
- * CLI, and the hub with it, so that a large database never gets finished.
- * If our own hub has exited, another one may hold the database.
- */
-function isDatabaseRewriting(ownHubRunning: boolean, waitingSince: number): boolean {
-    const dbPath = process.env.DB_PATH
-        ? process.env.DB_PATH.replace(/^~/, homedir())
-        : join(configuration.happyHomeDir, 'hapi.db')
-    try {
-        const { mtimeMs } = statSync(`${realpathSync(dbPath)}.vacuum`)
-        return (ownHubRunning && mtimeMs >= waitingSince) || Date.now() - mtimeMs < OTHER_REWRITE_LIMIT_MS
-    } catch {
-        return false
-    }
-}
-
-/**
- * Wait for hub to become ready
+ * Wait for hub to become ready. The time limit does not run while a hub
+ * rewrites its database: giving up ends the CLI, and with it the hub it
+ * started, so a large database would never get finished.
  */
 export async function waitForServerReady(
     url: string,
-    hub: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
     maxWaitMs: number = SERVER_STARTUP_TIMEOUT_MS,
     pollIntervalMs: number = POLL_INTERVAL_MS
 ): Promise<boolean> {
@@ -107,8 +84,7 @@ export async function waitForServerReady(
             logger.debug(`[AUTO-START] Server ready after ${Date.now() - startTime}ms`)
             return true
         }
-        const hubRunning = hub.exitCode === null && hub.signalCode === null
-        if (isDatabaseRewriting(hubRunning, startTime)) {
+        if (isDatabaseRewriting(configuration.happyHomeDir)) {
             deadline = Date.now() + maxWaitMs
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs))
@@ -155,7 +131,7 @@ async function shouldAutoStartServer(): Promise<boolean> {
 /**
  * Start hub as a child process (will exit when CLI exits)
  */
-function startServerAsChild(): ChildProcess {
+function startServerAsChild(): void {
     const serverProcess = spawnHappyCLI(['hub'], {
         detached: false,
         stdio: 'ignore',
@@ -168,7 +144,6 @@ function startServerAsChild(): ChildProcess {
     process.on('exit', () => {
         serverProcess.kill()
     })
-    return serverProcess
 }
 
 /**
@@ -184,18 +159,20 @@ export async function maybeAutoStartServer(options?: {
             return
         }
 
-        logger.debug('[AUTO-START] Starting hub automatically...')
+        // Another hub, maybe with its own DB_PATH, that will listen when it is done.
+        const rewriting = isDatabaseRewriting(configuration.happyHomeDir)
+        logger.debug(`[AUTO-START] ${rewriting ? 'Another hub is rewriting its database' : 'Starting hub automatically'}...`)
         if (!options?.quiet) {
-            console.log(chalk.gray('Starting HAPI hub in background...'))
+            console.log(chalk.gray(rewriting ? 'Waiting for the HAPI hub to rewrite its database...' : 'Starting HAPI hub in background...'))
         }
 
-        const hub = startServerAsChild()
+        if (!rewriting) startServerAsChild()
 
         if (options?.waitForReady === false) {
             return
         }
 
-        const isReady = await waitForServerReady(configuration.apiUrl, hub)
+        const isReady = await waitForServerReady(configuration.apiUrl)
 
         if (!isReady) {
             if (!options?.quiet) {

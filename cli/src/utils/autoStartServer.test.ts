@@ -1,39 +1,53 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rmSync, writeFileSync } from 'node:fs'
+import { databaseRewriteMarker } from '@hapi/protocol/databaseRewrite'
 import { afterEach, expect, it, vi } from 'vitest'
-import { waitForServerReady } from './autoStartServer'
+import { configuration } from '@/configuration'
+import { spawnHappyCLI } from '@/utils/spawnHappyCLI'
+import { maybeAutoStartServer, waitForServerReady } from './autoStartServer'
+
+vi.mock('@/configuration', async () => {
+    const { mkdtempSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    return { configuration: { apiUrl: 'http://hub', happyHomeDir: mkdtempSync(`${tmpdir()}/hapi-autostart-`) } }
+})
+vi.mock('@/persistence', () => ({ readSettings: async () => ({ cliApiToken: 'token' }) }))
+vi.mock('@/ui/logger', () => ({ logger: { debug: () => {} } }))
+vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: vi.fn(() => ({ kill: () => {} })) }))
+// Nothing listens on the default port.
+vi.mock('node:net', async () => {
+    const { EventEmitter } = await import('node:events')
+    return {
+        createConnection: () => {
+            const socket = Object.assign(new EventEmitter(), { setTimeout: () => {}, destroy: () => {} })
+            setImmediate(() => socket.emit('error', new Error('refused')))
+            return socket
+        }
+    }
+})
+
+const marker = databaseRewriteMarker(configuration.happyHomeDir)
 
 afterEach(() => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
+    rmSync(configuration.happyHomeDir, { recursive: true, force: true })
 })
 
-it('keeps waiting while the database is rewritten, by our hub or another one', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hapi-autostart-'))
-    mkdirSync(join(dir, 'data'))
-    writeFileSync(join(dir, 'data', 'hapi.db'), '')
-    symlinkSync(join(dir, 'data', 'hapi.db'), join(dir, 'hapi.db'))
-    const markerPath = join(dir, 'data', 'hapi.db.vacuum')
-    vi.stubEnv('DB_PATH', join(dir, 'hapi.db'))
+it('waits for a hub that rewrites its database instead of giving up or starting another', async () => {
+    vi.stubEnv('HAPI_API_URL', '')
     let healthy = false
     vi.stubGlobal('fetch', async () => ({ ok: healthy }))
-    const running = { exitCode: null, signalCode: null }
-    const exited = { exitCode: 1, signalCode: null }
 
-    for (const hub of [running, exited]) {
-        healthy = false
-        writeFileSync(markerPath, '')
-        setTimeout(() => { rmSync(markerPath); healthy = true }, 200)
-        expect(await waitForServerReady('http://hub', hub, 50, 5)).toBe(true)
-    }
+    writeFileSync(marker, String(process.pid))
+    await maybeAutoStartServer({ waitForReady: false, quiet: true })
+    expect(spawnHappyCLI).not.toHaveBeenCalled()
+    setTimeout(() => { rmSync(marker); healthy = true }, 200)
+    expect(await waitForServerReady('http://hub', 50, 5)).toBe(true)
 
-    // Left behind by a kill, and nobody is working on it.
+    // Left by a killed hub: no process has this id.
     healthy = false
-    writeFileSync(markerPath, '')
-    utimesSync(markerPath, 0, 0)
-    for (const hub of [running, exited]) {
-        expect(await waitForServerReady('http://hub', hub, 50, 5)).toBe(false)
-    }
-    rmSync(dir, { recursive: true })
+    writeFileSync(marker, String(2 ** 30))
+    expect(await waitForServerReady('http://hub', 50, 5)).toBe(false)
+    await maybeAutoStartServer({ waitForReady: false, quiet: true })
+    expect(spawnHappyCLI).toHaveBeenCalledOnce()
 })

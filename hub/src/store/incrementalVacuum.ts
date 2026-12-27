@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { existsSync, realpathSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { databaseRewriteMarker, isDatabaseRewriting } from '@hapi/protocol/databaseRewrite'
 
 const AUTO_VACUUM_INCREMENTAL = 2
 
@@ -8,7 +9,7 @@ function pragma(db: Database, name: string): unknown {
     return Object.values(db.query(`PRAGMA ${name}`).get() as Record<string, unknown>)[0]
 }
 
-/** Never throws: a marker that cannot be removed now is removed at the next start. */
+/** Never throws, so that it cannot keep the hub from starting. */
 function removeMarker(path: string): void {
     try {
         rmSync(path, { force: true })
@@ -31,18 +32,21 @@ function formatMb(bytes: number): string {
  *
  * Only for the hub's own startup, before it opens its `Store`.
  */
-export function convertToIncrementalVacuum(dbPath: string): void {
+export function convertToIncrementalVacuum(dbPath: string, hapiHome: string): void {
     if (dbPath.startsWith('file:') || !existsSync(dbPath) || statSync(dbPath).size === 0) return
     let db: Database | null = null
     let markerPath: string | null = null
     try {
+        // Tells the CLI to keep waiting (cli/src/utils/autoStartServer.ts). First,
+        // as undoing a killed rewrite or writing back a large WAL is slow too.
+        if (!isDatabaseRewriting(hapiHome)) {
+            markerPath = databaseRewriteMarker(hapiHome)
+            writeFileSync(markerPath, String(process.pid))
+        }
+
         const path = realpathSync(dbPath)
         db = new Database(path, { readwrite: true })
-        if (pragma(db, 'auto_vacuum') === AUTO_VACUUM_INCREMENTAL) {
-            // Left by a kill right after the rewrite.
-            removeMarker(`${path}.vacuum`)
-            return
-        }
+        if (pragma(db, 'auto_vacuum') === AUTO_VACUUM_INCREMENTAL) return
 
         // Leaving WAL mode writes the WAL back, and fails while any other
         // process has the database open. The exclusive lock then keeps others
@@ -66,9 +70,6 @@ export function convertToIncrementalVacuum(dbPath: string): void {
         const oldBytes = statSync(path).size
         const startedAt = Date.now()
         console.log(`[Store] Rewriting the database once so that deleted data frees disk space (${formatMb(liveBytes)}). This can take a few minutes...`)
-        // Tells a waiting CLI (cli/src/utils/autoStartServer.ts) about the rewrite.
-        markerPath = `${path}.vacuum`
-        writeFileSync(markerPath, '')
         // Not in the system's temp directory, which may be small or in memory.
         db.exec(`PRAGMA temp_store_directory = '${dirname(path).replaceAll("'", "''")}'`)
         try {
