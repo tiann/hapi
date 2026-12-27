@@ -88,6 +88,8 @@ const INITIAL_CONTEXT_WAIT_MS = 500
 // rows through the message-context endpoint (newest first). Live calls are a
 // handful; the bound keeps a pathological window from fanning out requests.
 const GAP_ROW_REFRESH_LIMIT = 20
+// Bounds the remembered `steered` acks of prompts outside the window.
+const MAX_STEERED_ACK_LOCAL_IDS = 256
 
 type MessagePosition = {
     at: number
@@ -120,6 +122,9 @@ type InternalState = MessageWindowState & {
     // Server rows known to lie past a window's forward cursor; the buffered
     // version corrects a stale response. Never persisted, never exposed.
     rowsPastForwardCursor: PastForwardCursorRows
+    // `steered` acks of prompts outside the window. Never persisted; cleared
+    // wherever the window is reset.
+    steeredAckLocalIds: ReadonlySet<string>
     syncGeneration: number
     olderGeneration: number
 }
@@ -469,6 +474,7 @@ function createState(sessionId: string): InternalState {
         pendingGapRecovery: false,
         newerRowsMissed: 0,
         rowsPastForwardCursor: [],
+        steeredAckLocalIds: new Set(),
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -628,6 +634,19 @@ function getNewestCursor(state: InternalState): MessagePosition | null {
     return readPosition(state.newestPositionAt, state.newestPositionSeq)
 }
 
+/** Copy the client-only `steered` marker onto rows a remembered late ack covered. */
+function stampSteeredAcks(rows: DecryptedMessage[], acks: ReadonlySet<string>): DecryptedMessage[] {
+    if (acks.size === 0) return rows
+    let changed = false
+    const stamped = rows.map((message) => {
+        if (message.steered === true) return message
+        if (!message.localId || !acks.has(message.localId)) return message
+        changed = true
+        return { ...message, steered: true }
+    })
+    return changed ? stamped : rows
+}
+
 function buildState(
     previous: InternalState,
     updates: Partial<Pick<InternalState,
@@ -651,18 +670,23 @@ function buildState(
         | 'pendingGapRecovery'
         | 'newerRowsMissed'
         | 'rowsPastForwardCursor'
+        | 'steeredAckLocalIds'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
         | 'tailRevision'
     >>
 ): InternalState {
-    const messages = updates.messages ?? previous.messages
+    const stampedMessages = updates.messages ?? previous.messages
+    const bufferedRows = updates.rowsPastForwardCursor ?? previous.rowsPastForwardCursor
+    // Every way back into the window passes here, so a prompt whose `steered`
+    // ack arrived while it was out gets its marker on any of them.
+    const messages = stampSteeredAcks(stampedMessages, previous.steeredAckLocalIds)
+    const buffered = stampSteeredAcks(bufferedRows, previous.steeredAckLocalIds)
     const bounds = deriveSeqBounds(messages)
     // While no page request is in flight the next response is authoritative
     // for everything except the client-only `steered` flag: every settle
     // prunes the buffer to those rows, as does any row buffered while idle.
-    const buffered = updates.rowsPastForwardCursor ?? previous.rowsPastForwardCursor
     const idle = !(updates.isSyncingTail ?? previous.isSyncingTail)
         && !(updates.isLoadingMore ?? previous.isLoadingMore)
     const rowsPastForwardCursor = idle && buffered.some((row) => !row.steered)
@@ -2358,8 +2382,10 @@ function markMessageWindowForLatestReset(sessionId: string, messages: DecryptedM
         warning: null,
         syncGeneration: previous.syncGeneration + 1,
         olderGeneration: previous.olderGeneration + 1,
-        // The reset may have removed these rows from the history.
-        rowsPastForwardCursor: []
+        // The reset may have removed both these buffered rows and the prompt a
+        // pending steered ack names.
+        rowsPastForwardCursor: [],
+        steeredAckLocalIds: new Set<string>()
     }), true)
 }
 
@@ -2552,10 +2578,13 @@ export function markMessagesConsumed(
     updateState(sessionId, (previous) => {
         let changed = false
         const consumed: DecryptedMessage[] = []
+        const matchedLocalIds = new Set<string>()
         const updated = previous.messages.map((message) => {
-            if (!message.localId || !idSet.has(message.localId) || message.status === 'failed') {
+            if (!message.localId || !idSet.has(message.localId)) {
                 return message
             }
+            matchedLocalIds.add(message.localId)
+            if (message.status === 'failed') return message
             const needsStatus = message.status !== 'sent'
             const needsInvokedAt = message.invokedAt === null
             const needsSteered = steered === true && message.steered !== true
@@ -2573,6 +2602,23 @@ export function markMessagesConsumed(
             if (consumedHeldRowPastForwardGap(previous, message, stamped)) consumed.push(stamped)
             return stamped
         })
+        // No row to mark: keep the ack for buildState to apply on re-entry.
+        let steeredAcks: ReadonlySet<string> = previous.steeredAckLocalIds
+        if (steered === true) {
+            const unmatched = [...idSet].filter((localId) => !matchedLocalIds.has(localId))
+            if (unmatched.some((localId) => !steeredAcks.has(localId))) {
+                const nextAcks = new Set(steeredAcks)
+                for (const localId of unmatched) nextAcks.add(localId)
+                let overflow = nextAcks.size - MAX_STEERED_ACK_LOCAL_IDS
+                for (const localId of nextAcks) {
+                    if (overflow <= 0) break
+                    nextAcks.delete(localId)
+                    overflow -= 1
+                }
+                steeredAcks = nextAcks
+                changed = true
+            }
+        }
         if (!changed) return previous
         const messages = consumed.length === 0
             ? updated
@@ -2587,6 +2633,7 @@ export function markMessagesConsumed(
             messages: mergeMessages([], messages),
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null,
+            ...(steeredAcks !== previous.steeredAckLocalIds ? { steeredAckLocalIds: steeredAcks } : {}),
             rowsPastForwardCursor,
             tailRevision: previous.tailRevision + 1
         })

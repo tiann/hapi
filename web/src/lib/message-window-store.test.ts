@@ -2934,6 +2934,114 @@ describe('paging evicted newer rows back into ordinary history', () => {
             expect(state.messages.at(-1)?.invokedAt).toBe(1_601_000)
         })
 
+        it('restores the steered badge when a late ack follows rest consumption', async () => {
+            const id = sessionId('steered-ack-forward-page')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+
+            // The REST readback consumes the prompt without the live `steered`
+            // marker, which evicts it behind the forward gap.
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            expect(getMessageWindowState(id).messages.map((message) => message.id)).not.toContain('prompt')
+
+            // A later `messages-consumed` ack carries the marker; the prompt is
+            // not loaded anymore, so the ack has to be remembered.
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+
+            const caught = getMessageWindowState(id)
+            expect(caught.messages.map((message) => message.id)).toContain('prompt')
+            expect(caught.messages.find((message) => message.id === 'prompt')?.steered).toBe(true)
+        })
+
+        it('applies the steered ack to a prompt a context jump restores', async () => {
+            const id = sessionId('steered-ack-context-jump')
+            const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+            const getMessages = vi.fn()
+            const api = createApi(getMessages)
+            api.getMessageContext = vi.fn(async () => contextResponse([target], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 100_000,
+                snapshotHeadSeq: 100,
+                targetMessageId: 'target'
+            }))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+            ingestIncomingMessages(id, [prompt()])
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+
+            api.getMessageContext = vi.fn(async () => contextResponse([target, prompt()], {
+                epoch: 7,
+                hasMore: false,
+                nextBeforeAt: 40_000,
+                nextBeforeSeq: 40,
+                snapshotHeadAt: 100_000,
+                snapshotHeadSeq: 100,
+                targetMessageId: 'target'
+            }))
+            await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.map((message) => message.id)).toEqual(['target', 'prompt'])
+            expect(state.messages.at(-1)?.steered).toBe(true)
+        })
+
+        it('stamps a buffered prompt when the steered ack lands mid-page', async () => {
+            const id = sessionId('steered-ack-buffered')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+            const page = deferred<MessagesResponse>()
+            getMessages.mockImplementationOnce(async () => await page.promise)
+            const loading = fetchNewerMessages(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+            page.resolve(afterResponse([promptEcho], {
+                epoch: 0,
+                hasMore: false,
+                nextAfterAt: 1_601_000,
+                nextAfterSeq: 1_601,
+                snapshotHeadAt: 1_601_000,
+                snapshotHeadSeq: 1_601
+            }))
+            await loading
+
+            const state = getMessageWindowState(id)
+            const restored = state.messages.filter((message) => message.id === 'prompt')
+            expect(restored).toHaveLength(1)
+            expect(restored[0]?.steered).toBe(true)
+            expect(state.messages.at(-1)?.id).toBe('prompt')
+        })
+
+        it('drops a remembered steered ack when the window resets', async () => {
+            const id = sessionId('steered-ack-window-reset')
+            const { api, getMessages } = await openAndLoadOlder(id, 5)
+            ingestIncomingMessages(id, [prompt()])
+
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000)
+            markMessagesConsumed(id, ['prompt-local'], 1_601_000, true)
+
+            // The remembered ack is live while no reset happened.
+            getMessages.mockResolvedValueOnce(forwardPage())
+            expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'prompt')?.steered).toBe(true)
+
+            // A rewind/invalidation resets the window and drops the ack.
+            invalidateMessageWindow(id)
+            getMessages.mockResolvedValueOnce(latestResponse([...range(1, TOTAL), promptEcho], { epoch: 0 }))
+            await syncTailMessages(api, id)
+
+            const state = getMessageWindowState(id)
+            expect(state.messages.find((message) => message.id === 'prompt')).toBeDefined()
+            expect(state.messages.find((message) => message.id === 'prompt')?.steered).not.toBe(true)
+        })
+
         it('keeps an edit of a prompt that is still queued', async () => {
             const id = sessionId('queued-edit-gap')
             await openAndLoadOlder(id, 5)
