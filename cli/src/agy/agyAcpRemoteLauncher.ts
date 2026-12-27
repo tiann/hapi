@@ -70,7 +70,14 @@ import type { AgyMode, PermissionMode } from './types';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
-import { agyStepBeforePrompt, agyStepMessageId, withAgyConversationHistory, withAgyHistoryPoint } from './agyConversationHistory';
+import {
+    agyReplacedConversationExtras,
+    agyStepBeforePrompt,
+    agyStepMessageId,
+    emitAgySessionReady,
+    withAgyConversationHistory,
+    withAgyHistoryPoint
+} from './agyConversationHistory';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, agyHapiMcpToolsFor, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { applyAgySessionTitleFallback } from './agySessionTitle';
@@ -90,8 +97,6 @@ type UsageMessage = Extract<AgentMessage, { type: 'usage' }>;
 const STEER_CANCEL_GRACE_MS = 3_000;
 const CANCEL_HARD_STOP_MS = 10_000;
 const PROMPT_SEND_POLL_MS = 50;
-/** As long as the hub waits for a fork child to become ready. */
-const REPLACED_CONVERSATION_ACK_MS = 60_000;
 const ECHO_BUFFER_LIMIT = 64 * 1024;
 const REACTIVE_POLL_MS = 350;
 // Cold web opens load only the latest 20 messages; re-emit an unchanged
@@ -1374,20 +1379,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.recordAvailableCommands(reportedCommands);
             }
             this.syncTranscriptCursor();
-            session.onSessionFound(acpSessionId);
             const supportsFork = backend.supportsSessionFork();
             const replaced = resumeSessionId !== null && acpSessionId !== resumeSessionId;
-            session.client.updateMetadata((metadata) =>
-                withAgyConversationHistory(metadata, { supportsFork, replaced }));
-            if (replaced) {
-                // The hub accepts a fork child once it is ready and still bound to
-                // the forked conversation, so it must learn of a replacement first.
-                void session.client.flushMetadata(REPLACED_CONVERSATION_ACK_MS).then((stored) => {
-                    if (stored && this.acpSessionId === acpSessionId) session.client.emitSessionReady();
-                });
-            } else {
-                session.client.emitSessionReady();
+            session.onSessionFound(
+                acpSessionId,
+                replaced ? agyReplacedConversationExtras(session.client.getMetadata()) : undefined
+            );
+            if (!replaced) {
+                session.client.updateMetadata((metadata) =>
+                    withAgyConversationHistory(metadata, { supportsFork, replaced: false }));
             }
+            emitAgySessionReady(session.client, replaced, () => this.acpSessionId === acpSessionId);
             if (resumeSessionId === acpSessionId) {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
                 if (this.shouldExit || signal.aborted) {
@@ -1842,11 +1844,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (!backend || !acpSessionId || this.backendLost || !backend.isTransportAlive()) {
             throw new Error('Antigravity session is not ready');
         }
+        // A latest-turn fork copies the conversation as it stands when agy forks
+        // it, while the hub copies the newer HAPI transcript once this returns;
+        // a wakeup that starts in between would leave the child with messages
+        // its native copy never saw.
+        const stepIndexAtFork = messageLocalId === undefined
+            ? readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId)
+            : null;
         const nativeSessionId = await this.forkConversation(backend, acpSessionId, messageLocalId);
         // The hub starts the child in its own agy process.
         await backend.closeSession(nativeSessionId).catch((error: unknown) => {
             logger.debug('[agy-acp] closing the forked session failed', error);
         });
+        if (stepIndexAtFork !== null && (this.turn || this.reactiveWakeupAbort
+            || readLatestAgyTranscriptStepIndex(this.brainDir, acpSessionId) > stepIndexAtFork)) {
+            throw new Error('Session is busy');
+        }
         return { nativeSessionId };
     }
 

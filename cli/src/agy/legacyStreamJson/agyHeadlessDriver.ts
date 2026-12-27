@@ -15,7 +15,7 @@ import { createNativeSessionTitleMetadataSync } from '@/agent/nativeSessionTitle
 import { readAgyConversationTitle } from './agySessionTitle';
 import { isHistoricalAgyError } from './agyHistoricalError';
 import { applyAgySessionTitleFallback } from '../agySessionTitle';
-import { withAgyConversationReplaced } from '../agyConversationHistory';
+import { agyReplacedConversationExtras, emitAgySessionReady } from '../agyConversationHistory';
 import { resolveAgyTurnModels } from './agyConversationModel';
 import { AgyStreamProcess } from './agyStreamProcess';
 import { sendAgyTranscriptEntry } from './agyTranscript';
@@ -578,14 +578,16 @@ export class AgyHeadlessDriver extends RemoteLauncherBase {
                 if (!id || id === this.conversationId) return;
                 const replaced = this.conversationId !== null;
                 this.conversationId = id;
-                this.session.onSessionFound(id);
-                if (replaced) this.session.client.updateMetadata(withAgyConversationReplaced);
+                this.session.onSessionFound(
+                    id,
+                    replaced ? agyReplacedConversationExtras(this.session.client.getMetadata()) : undefined
+                );
                 // emitSessionReady signals transport/session readiness (hub
                 // row resolvable); the user-facing 'ready' chat event is
                 // sent AFTER the turn completes (see runMainLoop) — sending
                 // it here fires while thinking is still active and would
                 // never fire on later turns (same conversation id).
-                this.session.client.emitSessionReady();
+                emitAgySessionReady(this.session.client, replaced, () => this.conversationId === id);
                 void this.syncTitleIfKnown();
             };
             switch (event.kind) {

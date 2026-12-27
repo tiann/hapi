@@ -4087,6 +4087,12 @@ describe('agy conversation history', () => {
         return { backend, client, metadata: () => metadata, turn, rpc, stop, started };
     }
 
+    /** The metadata state after each individual `updateMetadata` write. */
+    function metadataWrites(client: ReturnType<typeof makeClient>, base: object): object[] {
+        let current = base;
+        return client.updateMetadata.mock.calls.map(([update]) => (current = (update as (m: object) => object)(current)));
+    }
+
     it('forks after the turn before the selected message', async () => {
         const h = startHistorySession();
         await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
@@ -4153,8 +4159,8 @@ describe('agy conversation history', () => {
             await h.turn('m4', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
             expect(h.metadata()).toMatchObject({ agySessionId: 'agy-conv-new', conversationHistoryDiverged: true, capabilities: {} });
             expect(h.metadata().capabilities).not.toHaveProperty('conversationHistory');
-            expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
-            expect(h.metadata()).not.toHaveProperty('conversationHistoryIndexes');
+            expect(h.metadata().conversationHistoryPoints).toBeUndefined();
+            expect(h.metadata().conversationHistoryIndexes).toBeUndefined();
             await h.stop();
         });
 
@@ -4175,6 +4181,19 @@ describe('agy conversation history', () => {
             const h = startReplaced(async () => false);
             await h.turn('m3', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
             expect(h.client.emitSessionReady).not.toHaveBeenCalled();
+            await h.stop();
+        });
+
+        it('publishes the new id, the divergence flag, and the cleared points in one write', async () => {
+            const h = startReplaced(async () => true);
+            await h.started();
+            const idWrite = metadataWrites(h.client, {
+                conversationHistoryPoints: { m2: true },
+                conversationHistoryIndexes: { m2: 2 }
+            }).find((m) => (m as { agySessionId?: string }).agySessionId === 'agy-conv-new');
+            expect(idWrite).toMatchObject({ conversationHistoryDiverged: true });
+            expect((idWrite as Record<string, unknown>).conversationHistoryPoints).toBeUndefined();
+            expect((idWrite as Record<string, unknown>).conversationHistoryIndexes).toBeUndefined();
             await h.stop();
         });
     });
@@ -4214,5 +4233,60 @@ describe('agy conversation history', () => {
         await pending;
         expect(h.backend.forkCalls).toEqual([]);
         await h.stop();
+    });
+
+    describe('when the source advances while a latest-turn fork copies', () => {
+        function gateFork(h: ReturnType<typeof startHistorySession>, duringCopy: () => void, payload: unknown = {}): {
+            pendingFork: Promise<unknown>;
+            release: () => void;
+        } {
+            let release!: () => void;
+            const gate = new Promise<void>((resolve) => { release = resolve; });
+            const originalFork = h.backend.forkSession.bind(h.backend);
+            h.backend.forkSession = async (config: { sessionId: string }, afterMessageId?: string) => {
+                duringCopy();
+                await gate;
+                return originalFork(config, afterMessageId);
+            };
+            return { pendingFork: h.rpc(RPC_METHODS.ForkConversation, payload), release };
+        }
+
+        it('rejects the fork when a turn starts during the copy', async () => {
+            const h = startHistorySession();
+            await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            const { pendingFork, release } = gateFork(h, () => {});
+            const turnDone = h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+            await vi.waitFor(() => expect(h.backend.prompts).toHaveLength(2));
+            release();
+            await expect(pendingFork).rejects.toThrow('Session is busy');
+            // The copied native session must not be left behind in agy.
+            expect(h.backend.closeCalls).toEqual(['agy-conv-fork']);
+            await turnDone;
+            await h.stop();
+        });
+
+        it('rejects the fork when agy writes new steps during the copy', async () => {
+            const h = startHistorySession();
+            await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            const { pendingFork, release } = gateFork(h, () => {
+                writeTranscript('agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+            });
+            release();
+            await expect(pendingFork).rejects.toThrow('Session is busy');
+            expect(h.backend.closeCalls).toEqual(['agy-conv-fork']);
+            await h.stop();
+        });
+
+        it('still forks before a chosen message when agy writes new steps', async () => {
+            const h = startHistorySession();
+            await h.turn('m1', 'agy-conv-new', [PROMPT(0), REPLY(2)]);
+            await h.turn('m2', 'agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4)]);
+            const { pendingFork, release } = gateFork(h, () => {
+                writeTranscript('agy-conv-new', [PROMPT(0), REPLY(2), PROMPT(3), REPLY(4), PROMPT(5), REPLY(6)]);
+            }, { messageLocalId: 'm2' });
+            release();
+            await expect(pendingFork).resolves.toEqual({ nativeSessionId: 'agy-conv-fork' });
+            await h.stop();
+        });
     });
 });
