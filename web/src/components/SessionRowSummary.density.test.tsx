@@ -381,6 +381,58 @@ describe('SessionRowSummary density', () => {
         expect(container.querySelector('.session-row-header [data-testid="session-row-age"]')).not.toBeNull()
     })
 
+    it('omits the metadata line when it would be empty', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary session={makeSummary()} showPath={false} />
+            </I18nProvider>
+        )
+        expect(container.querySelector('.session-row-header')).not.toBeNull()
+        expect(container.querySelector('.session-row-meta')).toBeNull()
+    })
+
+    it.each<[string, Partial<SessionSummary>]>([
+        ['todos', { todoProgress: { completed: 0, total: 1 } }],
+        ['a pending request', { pendingRequestsCount: 1, pendingRequestKinds: ['permission'] }],
+        ['a scheduled message', { futureScheduledMessageCount: 1, nextScheduledAt: Date.now() + 60_000 }],
+    ])('keeps the metadata line for %s without a path', (_, overrides) => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary session={makeSummary(overrides)} showPath={false} />
+            </I18nProvider>
+        )
+        expect(container.querySelector('.session-row-meta')?.textContent || container.querySelector('.session-row-meta svg')).toBeTruthy()
+    })
+
+    it('keeps the metadata line under a PR chip that the list draws itself', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({
+                        metadata: {
+                            path: '/demo/status',
+                            name: 'demo',
+                            flavor: 'claude',
+                            externalRefs: [{
+                                kind: 'github_pr',
+                                repo: 'tiann/hapi',
+                                number: 1,
+                                url: 'https://github.com/tiann/hapi/pull/1',
+                                role: 'primary',
+                                source: 'user',
+                                linkedAt: 1,
+                            }],
+                        },
+                    })}
+                    showPath={false}
+                    githubPrAwarenessEnabled
+                    showPrChip={false}
+                />
+            </I18nProvider>
+        )
+        expect(container.querySelector('.session-row-meta')).not.toBeNull()
+    })
+
     it('keeps metadata on the second line above the job meter and search excerpt', () => {
         const { container } = render(
             <I18nProvider>

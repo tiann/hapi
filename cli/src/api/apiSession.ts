@@ -227,6 +227,7 @@ export class ApiSessionClient extends EventEmitter {
     /** Latest background-task snapshot, replayed on (re)connect. */
     private backgroundTasksSnapshot: Parameters<ClientToServerEvents['message']>[0] | null = null
     private peerReplyWaits = 0
+    private lastSentKeepAlive: string | null = null
     /**
      * Set once session-end is sent. The hub marks a session active on every
      * session-alive, so nothing may send one afterwards: not a late heartbeat,
@@ -234,6 +235,7 @@ export class ApiSessionClient extends EventEmitter {
      * a session-end buffered while offline.
      */
     private sessionEnded = false
+    private holdUndelivered = false
     readonly rpcHandlerManager: RpcHandlerManager
     private readonly terminalManager: TerminalManager
     private agentTerminalResize: ((cols: number, rows: number) => void) | null = null
@@ -345,6 +347,7 @@ if (isReconnect) {
             // on change, so a restarted hub would read this session as idle.
             // Sent before the heartbeat that marks the session active.
             if (this.backgroundTasksSnapshot) this.socket.emit('message', this.backgroundTasksSnapshot)
+            this.lastSentKeepAlive = JSON.stringify(this.latestKeepAlive)
             this.socket.emit('session-alive', {
                 sid: this.sessionId,
                 time: Date.now(),
@@ -1426,7 +1429,13 @@ if (isReconnect) {
         if (this.sessionEnded || this.state !== 'active' || !this.socket.connected) {
             return
         }
-        this.socket.volatile.emit('session-alive', {
+        // Volatile packets are discarded whenever the transport is mid-write, which is
+        // usual at a turn's start and end. Only an unchanged repeat may be lost.
+        const key = JSON.stringify(this.latestKeepAlive)
+        const unchanged = key === this.lastSentKeepAlive
+        this.lastSentKeepAlive = key
+        const target = unchanged ? this.socket.volatile : this.socket
+        target.emit('session-alive', {
             sid: this.sessionId,
             time: Date.now(),
             ...this.latestKeepAlive
@@ -1504,14 +1513,19 @@ if (isReconnect) {
         }))
     }
 
+    /** The hub can accept more rows until session-end, after local upload cleanup. */
+    holdUndeliveredOnEnd(): void {
+        this.holdUndelivered = true
+    }
+
     sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
         if (this.state === 'active') {
-            if (options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
+            if (this.holdUndelivered || options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
         this.sessionEnded = true
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason })
+            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, holdUndelivered: this.holdUndelivered || undefined })
         })
     }
 
@@ -1546,13 +1560,15 @@ if (isReconnect) {
         this.updateMetadata((metadata) => ({ ...metadata, waiting: null }), options)
     }
 
-    updateMetadata(handler: (metadata: Metadata) => Metadata, options?: { signal?: AbortSignal }): void {
+    updateMetadata(handler: (metadata: Metadata) => Metadata, options?: { signal?: AbortSignal; skipUnchanged?: boolean }): void {
         const signal = options?.signal
         if (signal?.aborted) return
         if (this.state !== 'active') {
             if (this.state === 'closed') return
             const current = this.metadata ?? ({} as Metadata)
-            this.metadata = handler(current)
+            const updated = handler(current)
+            if (options?.skipUnchanged && updated === current) return
+            this.metadata = updated
             if (this.state === 'materializing') {
                 this.metadataChangedDuringAttempt = true
             }
@@ -1570,6 +1586,7 @@ if (isReconnect) {
 
                 const current = this.metadata ?? ({} as Metadata)
                 const updated = handler(current)
+                if (options?.skipUnchanged && updated === current) return
                 if (!this.socket.connected) {
                     throw new Error('Socket not connected')
                 }

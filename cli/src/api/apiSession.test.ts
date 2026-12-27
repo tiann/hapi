@@ -14,6 +14,7 @@ const socketHarness = vi.hoisted(() => ({
     sockets: [] as Array<{
         connected: boolean
         connectCalls: number
+        dropVolatile?: boolean
         connectImmediately: boolean
         emitted: Array<{ event: string; args: unknown[] }>
         listeners: Map<string, Array<(...args: any[]) => void>>
@@ -108,7 +109,11 @@ vi.mock('socket.io-client', () => ({
             }
         }
         Object.assign(socket, {
-            volatile: socket,
+            volatile: {
+                emit: (event: string, ...args: unknown[]) => {
+                    if (!state.dropVolatile) state.emitted.push({ event, args })
+                }
+            },
             io: { opts: { reconnection: true } }
         })
         socketHarness.sockets.push(state)
@@ -2101,6 +2106,29 @@ describe('ApiSessionClient runtime heartbeat', () => {
         client.close()
     })
 
+    it('delivers state changes when the transport is busy, and only lets repeated heartbeats drop', () => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets.at(-1)!
+        socket.connected = true
+        socket.dropVolatile = true
+        socket.emitted.length = 0
+
+        client.keepAlive(false, 'remote')
+        client.keepAlive(true, 'remote')
+        client.keepAlive(true, 'remote')
+        client.keepAlive(false, 'remote')
+        // A turn that starts offline is replayed on connect; its end must still arrive.
+        socket.connected = false
+        client.keepAlive(true, 'remote')
+        socket.triggerConnect()
+        client.keepAlive(false, 'remote')
+
+        expect(socket.emitted
+            .filter((entry) => entry.event === 'session-alive')
+            .map((entry) => (entry.args[0] as { thinking: boolean }).thinking)).toEqual([false, true, false, true, false])
+        client.close()
+    })
+
     it('releases queued messages, latestKeepAlive, and terminal replay buffer on close()', () => {
         const client = new ApiSessionClient('token', createSession())
         client.emitAgentTerminalOutput('x'.repeat(4096))
@@ -2136,6 +2164,20 @@ describe('ApiSessionClient durable status identity', () => {
 });
 
 describe('ApiSessionClient metadata cancellation and reconnect ordering', () => {
+    it('skips an opted-in no-op without emitting a metadata update', async () => {
+        const client = new ApiSessionClient('token', createSession({
+            namespace: 'default', metadata: { path: '/tmp', host: 'fixture' }
+        }))
+        const socket = socketHarness.sockets.at(-1)!
+        try {
+            client.updateMetadata(current => current, { skipUnchanged: true })
+            expect(await client.flushMetadata()).toBe(true)
+            expect(socket.timeoutEmits.some(({ event }) => event === 'update-metadata')).toBe(false)
+        } finally {
+            client.close()
+        }
+    })
+
     it('abandons a retrying updateMetadata write without sending when signal aborts', async () => {
         socketHarness.sockets.length = 0
         axiosHarness.get.mockResolvedValue({ data: { messages: [] } })
@@ -2508,6 +2550,19 @@ describe('ApiSessionClient after session-end', () => {
                 ? { data: { messages: [] } }
                 : { data: { session: { metadataVersion: 0, metadata: null } } }
         ))
+    })
+
+    it('requests a hold on the final session-end after a child exit', () => {
+        const client = new ApiSessionClient('token', createSession())
+        const socket = socketHarness.sockets[0]!
+        try {
+            client.holdUndeliveredOnEnd()
+            client.sendSessionDeath('error')
+            expect(socket.emitted.find(e => e.event === 'session-end')?.args[0])
+                .toMatchObject({ reason: 'error', holdUndelivered: true })
+        } finally {
+            client.close()
+        }
     })
 
     it('does not announce the session alive when it reconnects after session-end', () => {
