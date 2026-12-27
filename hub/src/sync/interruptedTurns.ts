@@ -57,7 +57,7 @@ export class InterruptedTurnContinuer {
         for (const [sessionId, turn] of this.pending) {
             if (turn.machineId !== machineId || turn.retryAt > this.now()) continue
             try {
-                if (!this.shouldContinue(sessionId, turn) || await this.continueTurn(sessionId)) {
+                if (!this.shouldContinue(sessionId, turn) || await this.continueTurn(sessionId, turn)) {
                     this.pending.delete(sessionId)
                     continue
                 }
@@ -89,9 +89,11 @@ export class InterruptedTurnContinuer {
         return prompts.length < MAX_IN_A_ROW || prompts.some((id) => !id.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))
     }
 
-    private async continueTurn(sessionId: string): Promise<boolean> {
+    private async continueTurn(sessionId: string, turn: PendingTurn): Promise<boolean> {
         const activeSessionId = await this.deps.wake(sessionId)
         if (!activeSessionId) return false
+        // Somebody may have picked it up while it was starting.
+        if (!this.shouldContinue(activeSessionId, turn)) return true
         await this.deps.sendMessage(activeSessionId, {
             text: CONTINUE_PROMPT,
             localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`

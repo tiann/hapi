@@ -24,8 +24,9 @@ function harness() {
         now: () => state.now
     })
     return {
-        state, prompts, sent, woken,
+        state, sessions, prompts, sent, woken,
         setWake: (next: typeof wake) => { wake = next },
+        rename: (from: string, to: string) => { sessions.set(to, { ...sessions.get(from)!, id: to }); sessions.delete(from) },
         cutOff: (id: string, session: Partial<Session> = {}) => {
             sessions.set(id, { id, activeAt: state.now, metadata: {}, agentState: null, ...session } as Session)
             continuer.add(id, MACHINE)
@@ -53,10 +54,20 @@ describe('InterruptedTurnContinuer', () => {
 
     it('posts into the session a resume merged it into', async () => {
         const h = harness()
-        h.setWake(async () => 'merged')
+        h.setWake(async (id) => { h.rename(id, 'merged'); return 'merged' })
         h.cutOff('a')
         await h.tick()
         expect(h.sent).toEqual(['merged'])
+    })
+
+    it('stays quiet when somebody sent a prompt while the session was starting', async () => {
+        const h = harness()
+        h.setWake(async (id) => { h.sessions.get(id)!.lastUserMessageAt = h.state.now + 1; return id })
+        h.cutOff('a')
+        await h.tick()
+        await h.tick()
+        expect(h.woken).toEqual(['a'])
+        expect(h.sent).toHaveLength(0)
     })
 
     it('waits for the machine, retries with a growing delay, then gives up', async () => {
