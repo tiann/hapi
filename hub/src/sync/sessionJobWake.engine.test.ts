@@ -486,6 +486,7 @@ describe('SyncEngine wake requeue on machine-updated (#1489)', () => {
                 // Out of retries: the wake is still owed, but no timer is left for it.
                 store.sessionJobs.upsert(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
                 engine.patchSessionJob(id, 'other', { status: 'running' })
+                engine.upsertSessionJob(id, 'other', { label: 'renamed', status: 'running' })
                 await new Promise(resolve => setImmediate(resolve))
                 expect(sent).toEqual([])
                 if (finish === 'complete') engine.patchSessionJob(id, 'other', { status: 'completed' })

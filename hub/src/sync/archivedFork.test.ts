@@ -143,6 +143,25 @@ describe('archived Codex fork coordination', () => {
         } finally { f.engine.stop() }
     })
 
+    it('finishes an interrupted archive of a terminal session with an unconfirmed start', async () => {
+        const f = fixture()
+        try {
+            const row = f.store.sessions.getSession(f.source.id)!
+            f.store.sessions.updateSessionMetadata(f.source.id, { ...row.metadata as object, startedBy: 'terminal',
+                codexResumePending: { machineId: f.machineId, nativeSessionId: 'native-source' } }, row.metadataVersion, 'ns')
+            ;(f.engine as unknown as { sessionCache: { refreshSession(id: string): void } }).sessionCache.refreshSession(f.source.id)
+            expect(f.engine.getSession(f.source.id)?.metadata?.lifecycleState).toBe('archived')
+            f.rpc.killSession = async () => ({})
+            f.rpc.stopRunnerSession = async () => 'already_gone'
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'ns'); await next() })
+            app.route('/api', createSessionsRoutes(() => f.engine))
+            const response = await app.request(`/api/sessions/${f.source.id}/archive`, { method: 'POST' })
+            expect(response.status).toBe(200)
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
+        } finally { f.engine.stop() }
+    })
+
     it('keeps an unconfirmed resume fenced until archive proves Runner termination', async () => {
         const f = fixture()
         try {

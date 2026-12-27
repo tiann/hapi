@@ -1233,7 +1233,8 @@ export function createSessionsRoutes(
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived'
+            && !sessionResult.session.metadata?.codexResumePending) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 

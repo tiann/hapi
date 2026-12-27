@@ -2533,6 +2533,7 @@ export class SyncEngine {
         | { outcome: 'upserted'; job: import('@hapi/protocol').AttachedJob }
         | { outcome: 'session-not-found' }
         | { outcome: 'run-conflict'; job?: import('@hapi/protocol').AttachedJob } {
+        const wasRunning = this.store.sessionJobs.getPrimaryRunning(sessionId)
         const result = this.store.sessionJobs.upsert(sessionId, jobKey, body)
         if (result.outcome === 'session-not-found') {
             return result
@@ -2545,7 +2546,7 @@ export class SyncEngine {
         const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
         this.sessionCache.emitAttachedJobChanged(sessionId, primary)
         this.maybeScheduleJobTerminalWake(sessionId, jobKey)
-        if (!primary) this.retryDeferredJobWakes(sessionId)
+        if (wasRunning && !primary) this.retryDeferredJobWakes(sessionId)
         return {
             outcome: 'upserted',
             job: toAttachedJob(result.job)
@@ -2560,6 +2561,7 @@ export class SyncEngine {
         | { outcome: 'patched'; job: import('@hapi/protocol').AttachedJob }
         | { outcome: 'not-found' }
         | { outcome: 'run-mismatch' } {
+        const wasRunning = this.store.sessionJobs.getPrimaryRunning(sessionId)
         const result = this.store.sessionJobs.patch(sessionId, jobKey, patch)
         if (result.outcome !== 'patched') {
             return result
@@ -2567,7 +2569,7 @@ export class SyncEngine {
         const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
         this.sessionCache.emitAttachedJobChanged(sessionId, primary)
         this.maybeScheduleJobTerminalWake(sessionId, jobKey)
-        if (!primary) this.retryDeferredJobWakes(sessionId)
+        if (wasRunning && !primary) this.retryDeferredJobWakes(sessionId)
         return {
             outcome: 'patched',
             job: toAttachedJob(result.job)
@@ -2670,8 +2672,7 @@ export class SyncEngine {
      * by the time the last job ends.
      */
     private retryDeferredJobWakes(sessionId: string): void {
-        for (const job of this.store.sessionJobs.listPendingTerminalWakes()) {
-            if (job.sessionId !== sessionId) continue
+        for (const job of this.store.sessionJobs.listPendingTerminalWakes(sessionId)) {
             this.clearJobTerminalWakeRetry(sessionId, job.key)
             this.maybeScheduleJobTerminalWake(sessionId, job.key)
         }
@@ -2885,11 +2886,12 @@ export class SyncEngine {
         | { outcome: 'deleted' }
         | { outcome: 'not-found' }
         | { outcome: 'run-mismatch' } {
+        const wasRunning = this.store.sessionJobs.getPrimaryRunning(sessionId)
         const result = this.store.sessionJobs.delete(sessionId, jobKey, expectedRunId)
         if (result.outcome === 'deleted') {
             const primary = this.store.sessionJobs.getPrimaryRunning(sessionId)
             this.sessionCache.emitAttachedJobChanged(sessionId, primary)
-            if (!primary) this.retryDeferredJobWakes(sessionId)
+            if (wasRunning && !primary) this.retryDeferredJobWakes(sessionId)
         }
         return result
     }
