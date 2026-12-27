@@ -87,6 +87,7 @@ describe('storage usage and clean-up', () => {
             db.prepare('UPDATE sessions SET updated_at = ?, last_user_message_at = ? WHERE id = ?').run(usedAt, usedAt, id)
             engine.getSession(id)!.updatedAt = usedAt
             engine.getSession(id)!.lastUserMessageAt = usedAt
+            engine.getSession(id)!.activeAt = usedAt
             return id
         }
         const poll = async (done: (usage: StorageUsageResponse) => boolean): Promise<StorageUsageResponse> => {
@@ -136,8 +137,10 @@ describe('storage usage and clean-up', () => {
             hub.addSession('unarchived', 100, { archived: false }),
             hub.addSession('pinned', 100),
             hub.addSession('active', 100),
-            hub.addSession('job', 100)
+            hub.addSession('job', 100),
+            hub.addSession('agent worked today', 100)
         ]
+        hub.engine.getSession(kept[6])!.activeAt = Date.now()
         hub.engine.getSession(kept[3])!.globalPinned = true
         hub.engine.getSession(kept[4])!.active = true
         hub.store.sessionJobs.upsert(kept[5], 'import', { label: 'Import', status: 'running' })

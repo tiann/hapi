@@ -16,7 +16,8 @@ const SCAN_MAX_AGE_MS = 60_000
 const LARGEST_SESSIONS = 20
 
 function lastUsedAt(session: Session): number {
-    return Math.max(session.updatedAt, session.lastUserMessageAt ?? 0)
+    // Agent output does not move updatedAt; activeAt is when the session was last running.
+    return Math.max(session.updatedAt, session.activeAt, session.lastUserMessageAt ?? 0)
 }
 
 function unusedForDays(session: Session, days: number, now: number): boolean {
