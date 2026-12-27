@@ -260,6 +260,15 @@ function findSessionReceiptReply(
     // The latest reply a `ready` row closed: a finished turn's, whatever was said after it.
     let closedReply: { text: string; replyId: string | null } | undefined
     const taskAt = task.invokedAt ?? task.createdAt
+    // Claude's rows carry the runner's clock and prompts the hub's. With the runner's behind, a turn end can sort
+    // before the task it belongs to, so when it reached the hub counts as well.
+    let checkedUntil = taskAt
+    const turnEndArrivedBy = (until: number): boolean => {
+        const since = checkedUntil
+        checkedUntil = Math.max(since, until)
+        return store.messages.getMessagesReceivedBetween(childSessionId, { afterSeq: taskSeq, since, until })
+            .some((row) => turnEndKind(row.content) !== null)
+    }
     for (const row of rowsInTurnOrder(rowsAfter(store, childSessionId, { at: taskAt, seq: taskSeq }), taskAt)) {
         if (isTranscriptEcho(row.content)) continue
         const turnEnd = turnEndKind(row.content)
@@ -272,7 +281,8 @@ function findSessionReceiptReply(
         // A prompt with no searchable text counts too (attachments only).
         if (extracted?.role === 'user' || unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user') {
             if (row.invokedAt == null || row.invokedAt === task.invokedAt) continue
-            if (turnEnded || (input.turnOverAt != null && row.invokedAt > input.turnOverAt)) {
+            if (turnEnded || (input.turnOverAt != null && row.invokedAt > input.turnOverAt)
+                || (marksEveryTurnEnd && turnEndArrivedBy(row.invokedAt))) {
                 sawLaterPrompt = true
                 break
             }

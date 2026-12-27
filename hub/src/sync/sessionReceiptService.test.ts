@@ -1753,6 +1753,27 @@ describe('SessionReceiptService: several messages answered by one turn', () => {
         expect(quotes(h.sent[0].text)).toEqual(['Halfway.'])
     })
 
+    it("does not give one caller another's answer when the runner's clock is behind the hub's", async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', [], 5_000)
+        // Written at 5.5s by the hub's clock; the runner's, four seconds behind, says before the task was taken.
+        const runnerRow = (content: unknown, at: number) =>
+            h.store.messages.addMessage('worker', content, undefined, null, at - 4_000, at)
+        runnerRow(claudeAssistantRow('First answer.'), 5_490)
+        runnerRow(claudeTurnDuration, 5_500)
+        childTakes(h, 'worker', 'from-someone-else', [], 5_500)
+        h.service.register('worker', task(1))
+        runnerRow(claudeAssistantRow('Answer to someone else.'), 9_900)
+        runnerRow(claudeTurnDuration, 9_910)
+        endTurn(h, 9_911)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(h.sent[0].text).not.toContain('Answer to someone else.')
+    })
+
     it('quotes replies in the order they were said when an earlier message also reports the latest one', async () => {
         let awake = false
         const h = makeHarness({ wake: () => awake })
