@@ -10,7 +10,7 @@
 
 import chalk from 'chalk'
 import type { ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -69,14 +69,26 @@ async function checkServerHealth(url: string): Promise<boolean> {
     }
 }
 
+/** Checking the finished copy does not write to it, so it may look idle for this long. */
+const REWRITE_IDLE_LIMIT_MS = 5 * 60_000
+
 /**
- * True while the hub rewrites its database, which it does once and before it
+ * True while a hub rewrites its database, which it does once and before it
  * listens (hub/src/store/incrementalVacuum.ts). Giving up then would end the
  * CLI, and the hub with it, so that a large database never gets finished.
+ * If our own hub has exited, another one may hold the database; a recent copy
+ * tells that apart from one left by a kill.
  */
-function isHubRewritingDatabase(): boolean {
-    const dbPath = process.env.DB_PATH?.replace(/^~/, homedir()) ?? join(configuration.happyHomeDir, 'hapi.db')
-    return existsSync(`${dbPath}.vacuum`)
+function isDatabaseRewriting(ownHubRunning: boolean): boolean {
+    const dbPath = process.env.DB_PATH
+        ? process.env.DB_PATH.replace(/^~/, homedir())
+        : join(configuration.happyHomeDir, 'hapi.db')
+    try {
+        const { mtimeMs } = statSync(`${realpathSync(dbPath)}.vacuum`)
+        return ownHubRunning || Date.now() - mtimeMs < REWRITE_IDLE_LIMIT_MS
+    } catch {
+        return false
+    }
 }
 
 /**
@@ -97,7 +109,7 @@ export async function waitForServerReady(
             return true
         }
         const hubRunning = hub.exitCode === null && hub.signalCode === null
-        if (hubRunning && isHubRewritingDatabase()) {
+        if (isDatabaseRewriting(hubRunning)) {
             deadline = Date.now() + maxWaitMs
         }
         await new Promise(resolve => setTimeout(resolve, pollIntervalMs))

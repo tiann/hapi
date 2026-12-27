@@ -139,12 +139,12 @@ export class Store {
         }
 
         this.db = new Database(dbPath, { create: true, readwrite: true, strict: true })
+        this.db.exec('PRAGMA busy_timeout = 5000')
         // Only takes effect on a new database, and only before the first write.
         this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
         this.db.exec('PRAGMA journal_mode = WAL')
         this.db.exec('PRAGMA synchronous = NORMAL')
         this.db.exec('PRAGMA foreign_keys = ON')
-        this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
         // Only in-flight usage scans need to distinguish display-order changes
         // from transcript rewrites. Valid persisted cursors move with append epochs.

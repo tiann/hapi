@@ -110,7 +110,7 @@ import { getSettingsFile, readSettingsOrThrowCached } from '../config/settings'
 const FREE_PAGES_CHECK_INTERVAL_MS = 60_000
 /** Fewer free pages (about 10 MB) are left for new messages to reuse. */
 const FREE_PAGES_MIN = 2_500
-const FREE_PAGES_PER_STEP = 200
+const FREE_PAGES_STEP_MS = 20
 
 /** Startup notify backfill bounds (#1717) — see `backfillRecentNotifySignals`. */
 const NOTIFY_BACKFILL_MAX_SESSIONS = 200
@@ -587,11 +587,15 @@ export class SyncEngine {
         this.releasingFreePages = true
         try {
             if (this.store.freePageCount() < FREE_PAGES_MIN) return
-            let startedAt = performance.now()
-            while (this.freePagesTimer && this.store.releaseFreePages(FREE_PAGES_PER_STEP)) {
+            // A page costs more the longer the free list is, so size the steps by time.
+            let pages = 100
+            while (this.freePagesTimer) {
+                const startedAt = performance.now()
+                if (!this.store.releaseFreePages(pages)) break
+                const elapsed = performance.now() - startedAt
+                pages = elapsed > FREE_PAGES_STEP_MS ? Math.max(1, pages >> 1) : Math.min(500, pages * 2)
                 // Pause for as long as the step took, so other work gets half the time.
-                await delay(performance.now() - startedAt)
-                startedAt = performance.now()
+                await delay(elapsed)
             }
             this.store.checkpoint()
         } catch (error) {
