@@ -66,7 +66,12 @@ public final class MarkdownRenderCache: @unchecked Sendable {
     private var totalCost = 0
     private let maxCost: Int
 
-    public init(maxCost: Int = 8 * 1024 * 1024) { self.maxCost = maxCost }
+    public let workspacePath: String?
+
+    public init(maxCost: Int = 8 * 1024 * 1024, workspacePath: String? = nil) {
+        self.maxCost = maxCost
+        self.workspacePath = workspacePath
+    }
 
     /// Count of settled entries retained in the shared LRU cache (for diagnostics / tests).
     public var settledEntryCount: Int {
@@ -170,7 +175,7 @@ public final class MarkdownRenderCache: @unchecked Sendable {
                     blocks = promoted.0
                     segments = promoted.1
                 } else {
-                    blocks = MarkdownBlockTree.build(from: text)
+                    blocks = MarkdownBlockTree.build(from: text, workspacePath: workspacePath)
                     segments = MarkdownSegment.segments(of: blocks)
                 }
                 storeSettled(text: text, blocks: blocks, segments: segments)
@@ -233,13 +238,13 @@ public final class MarkdownRenderCache: @unchecked Sendable {
             let fromIdx = utf8.index(utf8.startIndex, offsetBy: sealedOffset)
             let toIdx = utf8.index(utf8.startIndex, offsetBy: nextSeal)
             let newlyClosed = String(text[fromIdx..<toIdx])
-            sealedBlocks.append(contentsOf: MarkdownBlockTree.build(from: newlyClosed))
+            sealedBlocks.append(contentsOf: MarkdownBlockTree.build(from: newlyClosed, workspacePath: workspacePath))
             sealedOffset = nextSeal
         }
 
         let tailStart = utf8.index(utf8.startIndex, offsetBy: sealedOffset)
         let tailSource = String(text[tailStart...])
-        let tailBlocks = tailSource.isEmpty ? [] : MarkdownBlockTree.build(from: tailSource)
+        let tailBlocks = tailSource.isEmpty ? [] : MarkdownBlockTree.build(from: tailSource, workspacePath: workspacePath)
         let combined = sealedBlocks + tailBlocks
         let combinedSegments = MarkdownSegment.segments(of: combined)
         let openFence = StreamingMarkdownSplitter.hasUnclosedCodeFence(tailSource)
@@ -284,7 +289,7 @@ public struct CachedMarkdownView: View {
     @Environment(\.hapiMarkdownCache) private var cache
     /// Keyed by source text so a recycled hosting cell never displays another
     /// message's fallback blocks.
-    @State private var prepared: (source: String, segments: [MarkdownSegment])?
+    @State private var prepared: (source: String, workspacePath: String?, segments: [MarkdownSegment])?
 
     public init(markdown: String, isStreaming: Bool = false) {
         self.markdown = markdown
@@ -299,7 +304,10 @@ public struct CachedMarkdownView: View {
 
     public var body: some View {
         let cachedSegments = cache?.cachedSegments(markdown)
-        let resolvedSegments = cachedSegments ?? (prepared?.source == markdown ? prepared?.segments : nil)
+        let workspacePath = cache?.workspacePath
+        let resolvedSegments = cachedSegments ?? (
+            prepared?.source == markdown && prepared?.workspacePath == workspacePath ? prepared?.segments : nil
+        )
         Group {
             if cache != nil {
                 if let resolvedSegments {
@@ -311,7 +319,7 @@ public struct CachedMarkdownView: View {
                 MarkdownView(markdown: markdown, deferTrailingCodeHighlight: deferTrailingCodeHighlight)
             }
         }
-        .task(id: markdown) {
+        .task(id: [markdown, workspacePath]) {
             guard let cache else { return }
             // Cache hit: skip mutating `@State` so scrolling cells do not pay
             // a redundant second SwiftUI/UIKit layout pass after dequeue.
@@ -321,21 +329,23 @@ public struct CachedMarkdownView: View {
             }
             if isStreaming {
                 let source = markdown
+                let workspacePath = cache.workspacePath
                 let segments = await Task.detached {
-                    MarkdownSegment.segments(of: MarkdownBlockTree.build(from: source))
+                    MarkdownSegment.segments(of: MarkdownBlockTree.build(from: source, workspacePath: workspacePath))
                 }.value
-                if !Task.isCancelled { prepared = (source, segments) }
+                if !Task.isCancelled { prepared = (source, workspacePath, segments) }
             } else {
                 await cache.prepare([markdown])
                 guard !Task.isCancelled else { return }
                 if let segments = cache.cachedSegments(markdown) {
-                    prepared = (markdown, segments)
+                    prepared = (markdown, cache.workspacePath, segments)
                 } else {
                     let source = markdown
+                    let workspacePath = cache.workspacePath
                     let segments = await Task.detached {
-                        MarkdownSegment.segments(of: MarkdownBlockTree.build(from: source))
+                        MarkdownSegment.segments(of: MarkdownBlockTree.build(from: source, workspacePath: workspacePath))
                     }.value
-                    if !Task.isCancelled { prepared = (source, segments) }
+                    if !Task.isCancelled { prepared = (source, workspacePath, segments) }
                 }
             }
         }

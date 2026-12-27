@@ -4,6 +4,19 @@ import Testing
 
 @Suite("Chat markdown cache")
 struct MarkdownRenderCacheTests {
+    @Test func fileURLContainmentIsScopedToEachChatCache() async {
+        let text = "[file](file:///workspace/docs/a.md)"
+        let inside = MarkdownRenderCache(workspacePath: "/workspace")
+        let outside = MarkdownRenderCache(workspacePath: "/elsewhere")
+        await inside.prepare([text])
+        await outside.prepare([text])
+        #expect(inside.cached(text) != outside.cached(text))
+        for source in [text, text + "\n\nTail"] {
+            await inside.prepare(settled: [], streaming: [.init(id: "file", text: source)])
+            #expect(inside.cached(source) == MarkdownBlockTree.build(from: source, workspacePath: "/workspace"))
+        }
+    }
+
     @Test func prewarmingMatchesTheExistingRenderer() async {
         let cache = MarkdownRenderCache()
         let text = "## History\n\n```swift\nlet stable = true\n```"

@@ -244,7 +244,7 @@ final class ChatModel {
     @ObservationIgnored private let pipeline = ChatPipeline()
     @ObservationIgnored let mediaLoader: GeneratedMediaLoader
     @ObservationIgnored let presentationState = ChatPresentationState()
-    @ObservationIgnored let markdownCache = MarkdownRenderCache()
+    private(set) var markdownCache = MarkdownRenderCache()
     @ObservationIgnored private var previousMarkdownSources: Set<String> = []
     @ObservationIgnored private var lastFooterBlocks: [VisibleChatBlock] = []
     @ObservationIgnored private var cachedFooters: [String: MessageFooter] = [:]
@@ -795,6 +795,11 @@ final class ChatModel {
                     default: return []
                     }
                 })
+                let workspacePath = detail?.metadata?.path ?? summary?.metadata?.path
+                if markdownCache.workspacePath != workspacePath {
+                    markdownCache = MarkdownRenderCache(workspacePath: workspacePath)
+                    previousMarkdownSources.removeAll()
+                }
                 await markdownCache.prepare(
                     settled: Array(settledSources.subtracting(previousMarkdownSources)),
                     streaming: streamingEntries

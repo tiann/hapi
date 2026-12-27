@@ -180,18 +180,20 @@ public enum MarkdownBlockTree {
     /// swift-markdown (GFM tables/strikethrough/task lists; smart-quote
     /// substitution disabled to match remark output), and folds the tree
     /// into renderer-ready blocks.
-    public static func build(from markdown: String) -> [MarkdownBlockNode] {
+    public static func build(from markdown: String, workspacePath: String? = nil) -> [MarkdownBlockNode] {
         let prepared = MarkdownTransforms.disableIndentedCode(
             MarkdownTransforms.repairTables(markdown)
         )
         let document = Document(parsing: prepared, options: [.disableSmartOpts])
-        var builder = BlockBuilder()
+        var builder = BlockBuilder(workspacePath: workspacePath)
         return builder.visit(document)
     }
 }
 
 struct BlockBuilder: MarkupVisitor {
     typealias Result = [MarkdownBlockNode]
+
+    var workspacePath: String? = nil
 
     mutating func defaultVisit(_ markup: Markup) -> [MarkdownBlockNode] {
         // Unknown containers (custom blocks, directives): flatten children.
@@ -205,16 +207,16 @@ struct BlockBuilder: MarkupVisitor {
     mutating func visitParagraph(_ paragraph: Paragraph) -> [MarkdownBlockNode] {
         let children = Array(paragraph.children)
         if children.count == 1, let image = children[0] as? Markdown.Image {
-            var inline = InlineBuilder(insideLink: true)
+            var inline = InlineBuilder(insideLink: true, workspacePath: workspacePath)
             let alt = String(inline.content(of: image).characters)
             return [.image(alt: alt, destination: image.source)]
         }
-        var inline = InlineBuilder()
+        var inline = InlineBuilder(workspacePath: workspacePath)
         return [.paragraph(inline.content(of: paragraph))]
     }
 
     mutating func visitHeading(_ heading: Heading) -> [MarkdownBlockNode] {
-        var inline = InlineBuilder()
+        var inline = InlineBuilder(workspacePath: workspacePath)
         let level = min(max(heading.level, 1), 6)
         return [.heading(level: level, inline.content(of: heading))]
     }
@@ -297,7 +299,7 @@ struct BlockBuilder: MarkupVisitor {
 
     mutating func visitTable(_ table: Markdown.Table) -> [MarkdownBlockNode] {
         let columnCount = max(table.maxColumnCount, 1)
-        var inline = InlineBuilder()
+        var inline = InlineBuilder(workspacePath: workspacePath)
 
         var header: [AttributedString] = []
         for cell in table.head.cells {
@@ -371,9 +373,11 @@ struct InlineBuilder: MarkupVisitor {
     /// Inside a link (or alt text) no nested autolinking happens — mirrors
     /// the web plugin skipping `link` parents.
     var insideLink: Bool
+    var workspacePath: String?
 
-    init(insideLink: Bool = false) {
+    init(insideLink: Bool = false, workspacePath: String? = nil) {
         self.insideLink = insideLink
+        self.workspacePath = workspacePath
     }
 
     /// Concatenated visit of all children.
@@ -390,7 +394,7 @@ struct InlineBuilder: MarkupVisitor {
     }
 
     mutating func visitText(_ text: Markdown.Text) -> AttributedString {
-        insideLink ? AttributedString(text.string) : Self.linkified(text.string)
+        insideLink ? AttributedString(text.string) : Self.linkified(text.string, workspacePath: workspacePath)
     }
 
     mutating func visitSoftBreak(_ softBreak: SoftBreak) -> AttributedString {
@@ -457,15 +461,15 @@ struct InlineBuilder: MarkupVisitor {
         var result = label
         if target.isEmpty {
             // No destination — plain text.
+        } else if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: target, workspacePath: workspacePath),
+                  let url = fileLink.url {
+            result.link = url
         } else if !HrefPolicy.hasScheme(target) {
-            // Scheme-less: session citations (`/sessions/<id>`) and repo-relative
-            // workspace files become in-app links; everything else path-like
-            // renders inert (web #1452 rule).
+            // Scheme-less: session citations (`/sessions/<id>`) become in-app
+            // links; everything else path-like renders inert (web #1452 rule).
+            // Repo-relative and local file URLs are resolved by fileLinkTarget above.
             if let sessionLink = MarkdownTransforms.sessionLinkTarget(forExplicitHref: target),
                let url = sessionLink.url {
-                result.link = url
-            } else if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: target),
-                      let url = fileLink.url {
                 result.link = url
             }
         } else {
@@ -526,7 +530,7 @@ struct InlineBuilder: MarkupVisitor {
         return output
     }
 
-    static func linkified(_ string: String) -> AttributedString {
+    static func linkified(_ string: String, workspacePath: String? = nil) -> AttributedString {
         var output = AttributedString()
         var cursor = string.startIndex
         for hit in MarkdownTransforms.detectAutolinkRanges(in: string) {
@@ -535,7 +539,10 @@ struct InlineBuilder: MarkupVisitor {
             }
             var piece = AttributedString(hit.url)
             let scheme = HrefPolicy.normalizedScheme(of: hit.url)
-            if scheme != SessionPathLink.urlScheme,
+            if let fileLink = MarkdownTransforms.fileLinkTarget(forExplicitHref: hit.url, workspacePath: workspacePath),
+               let url = fileLink.url {
+                piece.link = url
+            } else if scheme != SessionPathLink.urlScheme,
                scheme != FilePathLink.urlScheme,
                HrefPolicy.classify(hit.url) != .blocked,
                let url = makeURL(from: hit.url) {
