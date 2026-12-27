@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import type { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,6 +31,14 @@ function setup(path = ':memory:') {
 }
 
 describe('SessionCache.deleteSession', () => {
+    // Every look at the clock takes 10 ms, so that no batch can finish a large session.
+    let clock: ReturnType<typeof spyOn>
+    beforeEach(() => {
+        let now = 0
+        clock = spyOn(performance, 'now').mockImplementation(() => now += 10)
+    })
+    afterEach(() => clock.mockRestore())
+
     it('removes a large session at once and empties it in batches', async () => {
         const { store, events, cache, addSession, rows } = setup()
         const kept = addSession('kept', 3)

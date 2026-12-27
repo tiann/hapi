@@ -1351,8 +1351,10 @@ export function deleteSession(db: Database, id: string, namespace: string): bool
  * containing ':', so moving a session here removes it for every client at once.
  */
 export const DELETED_NAMESPACE = ':deleted'
-/** Small, because removing the search rows of a long message is slow. */
-const DELETE_BATCH_SIZE = 100
+// Rows differ in cost by more than 100x (long texts have many search rows), so
+// a batch is limited by time and only its smallest unit by count.
+const DELETE_BATCH_MS = 20
+const DELETE_CHUNK_SIZE = 10
 
 /**
  * Deletes the session as far as anyone can tell, in one small write. Its rows
@@ -1381,18 +1383,23 @@ export function getDeletedSessionId(db: Database): string | null {
 
 /** Removes one batch of a deleted session's rows; true once the session itself is gone. */
 export function purgeDeletedSessionBatch(db: Database, id: string): boolean {
+    const deadline = performance.now() + DELETE_BATCH_MS
     return runInTransaction(db, () => {
-        const messageIds = (prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? LIMIT ?')
-            .all(id, DELETE_BATCH_SIZE) as Array<{ id: string }>).map((row) => row.id)
-        removeMessageContentSearchForMessages(db, messageIds)
-        prepareCached(db, 'DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?))')
-            .run(JSON.stringify(messageIds))
-        const removed = [messageIds.length, ...['usage_events', 'session_turns'].map((table) => prepareCached(db, `
-            DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id = ? LIMIT ?)
-        `).run(id, DELETE_BATCH_SIZE).changes)]
-        if (removed.includes(DELETE_BATCH_SIZE)) return false
-        prepareCached(db, 'DELETE FROM sessions WHERE id = ? AND namespace = ?').run(id, DELETED_NAMESPACE)
-        return true
+        do {
+            const messageIds = (prepareCached(db, 'SELECT id FROM messages WHERE session_id = ? LIMIT ?')
+                .all(id, DELETE_CHUNK_SIZE) as Array<{ id: string }>).map((row) => row.id)
+            removeMessageContentSearchForMessages(db, messageIds)
+            prepareCached(db, 'DELETE FROM messages WHERE id IN (SELECT value FROM json_each(?))')
+                .run(JSON.stringify(messageIds))
+            const removed = [messageIds.length, ...['usage_events', 'session_turns'].map((table) => prepareCached(db, `
+                DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE session_id = ? LIMIT ?)
+            `).run(id, DELETE_CHUNK_SIZE).changes)]
+            if (!removed.includes(DELETE_CHUNK_SIZE)) {
+                prepareCached(db, 'DELETE FROM sessions WHERE id = ? AND namespace = ?').run(id, DELETED_NAMESPACE)
+                return true
+            }
+        } while (performance.now() < deadline)
+        return false
     })
 }
 
