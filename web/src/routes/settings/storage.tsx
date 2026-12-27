@@ -150,7 +150,7 @@ function CleanupSection(props: {
     const [days, setDays] = useState(90)
     const [chosenAgent, setAgent] = useState('')
     // Fixed when the dialog opens, so exactly what it shows is deleted.
-    const [confirming, setConfirming] = useState<{ sessions: StorageUsageSession[]; lastUsedBefore: number } | null>(null)
+    const [confirming, setConfirming] = useState<{ sessions: StorageUsageSession[]; agent: string; lastUsedBefore: number } | null>(null)
     const [starting, setStarting] = useState(false)
     const agents = [...new Set(props.sessions.map((session) => session.agent))].sort()
     // The chosen agent is gone once its last session is deleted.
@@ -203,7 +203,7 @@ function CleanupSection(props: {
                         variant="destructive"
                         size="sm"
                         disabled={matches.length === 0 || props.status?.running}
-                        onClick={() => setConfirming({ sessions: matches, lastUsedBefore })}
+                        onClick={() => setConfirming({ sessions: matches, agent, lastUsedBefore })}
                     >
                         {t('settings.storage.cleanupAction')}
                     </Button>
@@ -216,7 +216,7 @@ function CleanupSection(props: {
                 title={t('settings.storage.confirmTitle')}
                 description={t('settings.storage.confirmDescription', {
                     age: t('settings.storage.days', { n: days }),
-                    agent: agent ? agentLabel(agent) : t('settings.storage.allAgents'),
+                    agent: confirming?.agent ? agentLabel(confirming.agent) : t('settings.storage.allAgents'),
                     n: (confirming?.sessions.length ?? 0).toLocaleString(),
                     size: formatFileSize(sumBytes(confirming?.sessions ?? [])) ?? '',
                 })}
@@ -381,6 +381,7 @@ export default function SettingsStoragePage() {
                                     // An older response must not overwrite the new status.
                                     await queryClient.cancelQueries({ queryKey })
                                     queryClient.setQueryData(queryKey, { ...data, cleanup })
+                                    void queryClient.invalidateQueries({ queryKey })
                                 }}
                             />
                             <LargestSessions api={api} sessions={data.sessions} refresh={query.refetch} />
