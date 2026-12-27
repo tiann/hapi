@@ -701,7 +701,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private reactiveWakeupAbort: AbortController | null = null;
     private lastTurnMode: AgyMode | null = null;
     private lastSessionModeSnapshot: {
-        permissionMode: PermissionMode | undefined;
         model: SessionModel | undefined;
         effort: SessionEffort | undefined;
     } | null = null;
@@ -715,6 +714,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private turn: AgyTurn | null = null;
     // Null until HAPI sent this backend a mode.
     private lastSentAcpMode: string | null = null;
+    // Mode writes between turns run one after another; a turn waits for them
+    // before it sends its own mode.
+    private idleModeWrites: Promise<void> = Promise.resolve();
     // The turn whose handler still receives live wakeup updates between prompts.
     private handlerOwnerTurn: AgyTurn | null = null;
     // Stop discards the activity that owns the handler: its later command starts are dropped
@@ -818,7 +820,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 const wakeupRun = this.runReactiveWakeup();
                 this.turnSettled = wakeupRun.then(() => {}, () => {});
                 await wakeupRun;
-                await this.syncIdleMode();
+                await this.restoreIdleMode();
                 continue;
             }
             const batch = nextWork.batch;
@@ -832,7 +834,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const turnRun = this.runTurn(batch.message, batch.mode, batch.hash, localIds);
             this.turnSettled = turnRun.then(() => {}, () => {});
             await turnRun;
-            await this.syncIdleMode();
+            await this.restoreIdleMode();
         }
     }
 
@@ -1243,9 +1245,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const sessionModel = this.session.getModel();
         const sessionEffort = this.session.getEffort();
         const snap = this.lastSessionModeSnapshot;
-        const permissionMode = snap && sessionPerm !== snap.permissionMode
-            ? sessionPerm
-            : (this.lastTurnMode?.permissionMode ?? sessionPerm);
         const model = snap && sessionModel !== snap.model
             ? sessionModel
             : (this.lastTurnMode?.model ?? sessionModel);
@@ -1253,7 +1252,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             ? sessionEffort
             : (this.lastTurnMode?.effort ?? sessionEffort);
         const mode: AgyMode = {
-            permissionMode: permissionMode ?? 'request-review'
+            // Always the selection: a finished prompt may have been queued in another mode.
+            permissionMode: sessionPerm ?? 'request-review'
         };
         if (model !== undefined) mode.model = model;
         if (effort !== undefined) mode.effort = effort;
@@ -1794,7 +1794,14 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
         // Sent every turn: agy can change its mode on its own (current_mode_update),
         // which HAPI does not track.
-        if (!await this.sendAcpMode(backend, acpSessionId, agyAcpModeForPermission(mode.permissionMode))) return false;
+        await this.idleModeWrites;
+        if (this.turn?.aborted) return false;
+        try {
+            await this.sendAcpMode(backend, acpSessionId, agyAcpModeForPermission(mode.permissionMode));
+        } catch (error) {
+            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+            return false;
+        }
 
         const modelId = resolveAgyAcpModelId(mode.model, mode.effort, this.defaultModelId);
         if (modelId && modelId !== this.currentModelId) {
@@ -1810,30 +1817,39 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return true;
     }
 
-    /** Sends one `session/set_mode`; false when agy refused. */
-    private async sendAcpMode(backend: AcpSdkBackend, acpSessionId: string, acpMode: string): Promise<boolean> {
-        try {
-            await backend.setMode(acpSessionId, acpMode);
-            this.lastSentAcpMode = acpMode;
-            return true;
-        } catch (error) {
-            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
-            return false;
-        }
+    /** Sends one `session/set_mode`; throws when agy did not confirm it. */
+    private async sendAcpMode(backend: AcpSdkBackend, acpSessionId: string, acpMode: string): Promise<void> {
+        // Unknown until agy answers: a timed-out write may still take effect.
+        this.lastSentAcpMode = null;
+        await backend.setMode(acpSessionId, acpMode);
+        this.lastSentAcpMode = acpMode;
     }
 
     /**
      * Keeps an idle agy in the selected mode: a wakeup agy starts by itself
      * must not run in the mode of the last prompt. A turn keeps its own mode
-     * until it ends.
+     * until it ends. Throws when agy did not confirm the mode.
      */
-    private async syncIdleMode(): Promise<void> {
-        const { backend, acpSessionId } = this;
-        // A queued prompt brings its own mode and starts next.
-        if (this.turn || this.shouldExit || this.session.queue.size() > 0) return;
-        if (this.backendLost || !backend?.isTransportAlive() || !acpSessionId) return;
-        const acpMode = agyAcpModeForPermission(this.session.getPermissionMode() as PermissionMode | undefined);
-        if (acpMode !== this.lastSentAcpMode) await this.sendAcpMode(backend, acpSessionId, acpMode);
+    private syncIdleMode(): Promise<void> {
+        const write = this.idleModeWrites.then(async () => {
+            const { backend, acpSessionId } = this;
+            // A queued prompt brings its own mode and starts next.
+            if (this.turn || this.shouldExit || this.session.queue.size() > 0) return;
+            if (this.backendLost || !backend?.isTransportAlive() || !acpSessionId) return;
+            // Read here, not when the write was queued: the latest selection wins.
+            const acpMode = agyAcpModeForPermission(this.session.getPermissionMode() as PermissionMode | undefined);
+            if (acpMode !== this.lastSentAcpMode) await this.sendAcpMode(backend, acpSessionId, acpMode);
+        });
+        this.idleModeWrites = write.catch(() => {});
+        return write;
+    }
+
+    private async restoreIdleMode(): Promise<void> {
+        try {
+            await this.syncIdleMode();
+        } catch (error) {
+            this.reportTurnError(`Failed to switch Antigravity mode: ${errorMessage(error)}`);
+        }
     }
 
     private async runTurn(
@@ -1852,7 +1868,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             this.lastTurnMode = mode;
             this.lastSessionModeSnapshot = {
-                permissionMode: session.getPermissionMode() as PermissionMode | undefined,
                 model: session.getModel(),
                 effort: session.getEffort()
             };

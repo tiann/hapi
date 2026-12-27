@@ -1215,6 +1215,44 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         await runPromise;
     });
 
+    it('continues a parked wakeup in the selected mode, not in the mode of the last queued prompt', async () => {
+        const backend = new WakeupTestBackend();
+        const { session, queue, client } = makeHarness('request-review');
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'text', text: 'Waiting...' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            writeTranscript(tempBrainDir, backend.sessionIdToCreate, [
+                { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'audit' },
+                { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Waiting...' }
+            ]);
+        });
+        backend.promptScripts.push(async (onUpdate) => {
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: () => backend as unknown as AcpSdkBackend,
+            brainDir: tempBrainDir,
+            reactivePollMs: 15,
+            reactiveSettleMs: 25,
+            reactiveToolParkMs: 40
+        });
+        const runPromise = launcher.launch();
+        // Queued before the user went back to Request Review.
+        queue.push('audit', { permissionMode: 'acceptEdits' }, 'msg-1');
+        await vi.waitFor(() => expect(client.sendSessionEvent).toHaveBeenCalledWith({ type: 'ready' }));
+
+        const { compactPath } = agyTranscriptPaths(tempBrainDir, backend.sessionIdToCreate)!;
+        appendFileSync(compactPath, [
+            { step_index: 2, source: 'SYSTEM', type: 'SYSTEM_MESSAGE', status: 'DONE', content: '<SYSTEM_MESSAGE>Report ready</SYSTEM_MESSAGE>' },
+            { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'run_command', args: { CommandLine: '"ls"' } }] }
+        ].map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8');
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(2));
+        queue.close();
+        await runPromise;
+
+        expect(backend.setModeCalls).toEqual(['accept-edits', 'default', 'default']);
+    });
+
     it('yields immediately to a real user message queued while reactive wakeup is settling', async () => {
         const backend = new WakeupTestBackend();
         const { session, queue, client } = makeHarness('always-proceed');

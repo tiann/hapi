@@ -191,25 +191,30 @@ describe('runAgy model and effort config', () => {
         await runAgy({ workingDirectory: '/tmp' })
     })
 
-    it('keeps the stored selection when the session hook reports a failed switch', async () => {
+    it('fails the request and returns to the previous mode when agy refuses the switch', async () => {
         const instance = {
             setPermissionMode: vi.fn(), setModel: vi.fn(), setEffort: vi.fn(), pushKeepAlive: vi.fn(),
-            applyPermissionMode: vi.fn(async () => { throw new Error('agy refused') }),
+            applyPermissionMode: vi.fn(async (mode: string) => { if (mode === 'plan') throw new Error('agy refused') }),
         }
         mocks.loop.mockImplementation(async ({ messageQueue, onSessionReady }: {
             messageQueue: MessageQueue2<AgyMode>
             onSessionReady: (session: typeof instance) => void
         }) => {
             onSessionReady(instance)
-            // The selection was stored before the switch; the failure must not
-            // throw out of the config request.
-            await expect(getConfigHandler()({ permissionMode: 'plan' })).resolves.toEqual({
-                applied: { permissionMode: 'plan' },
-            })
-            expect(instance.applyPermissionMode).toHaveBeenCalledWith('plan')
+            await getConfigHandler()({ permissionMode: 'acceptEdits' })
+
+            // Two refused requests at once: neither may become the mode the other returns to.
+            const refused = await Promise.allSettled([
+                getConfigHandler()({ permissionMode: 'plan' }),
+                getConfigHandler()({ permissionMode: 'plan' }),
+            ])
+
+            expect(refused.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+            expect(instance.applyPermissionMode.mock.calls.map(([mode]) => mode))
+                .toEqual(['acceptEdits', 'plan', 'acceptEdits', 'plan', 'acceptEdits'])
             mocks.onUserMessage.mock.calls[0]![0]({ content: { text: 'go' } }, 'first')
             expect((await messageQueue.waitForMessagesAndGetAsString())?.mode)
-                .toMatchObject({ permissionMode: 'plan' })
+                .toMatchObject({ permissionMode: 'acceptEdits' })
         })
         await runAgy({ workingDirectory: '/tmp' })
     })

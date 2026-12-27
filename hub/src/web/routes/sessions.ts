@@ -1500,7 +1500,9 @@ export function createSessionsRoutes(
 
         const availability = {
             flavor,
-            agyAvailableModes: sessionResult.session.metadata?.agyAvailableModes
+            // The list belongs to the running agy process: the next one starts
+            // without Auto and advertises its own modes.
+            agyAvailableModes: sessionResult.session.active ? sessionResult.session.metadata?.agyAvailableModes : undefined
         }
         const allowedModes = getPermissionModesForSession(availability)
         if (allowedModes.length === 0) {

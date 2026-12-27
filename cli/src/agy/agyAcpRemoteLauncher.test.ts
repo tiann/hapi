@@ -150,8 +150,10 @@ class FakeAgyBackend {
     async setMode(_sessionId: string, modeId: string): Promise<void> {
         if (this.setModeError) throw this.setModeError;
         this.setModeCalls.push(modeId);
+        await this.setModeGate;
     }
     setModeError: Error | null = null;
+    setModeGate: Promise<void> | null = null;
     setModelGate: Promise<void> | null = null;
     async setModel(_sessionId: string, modelId: string): Promise<void> {
         if (this.setModelGate) await this.setModelGate;
@@ -1241,21 +1243,109 @@ describe('AgyAcpRemoteLauncher', () => {
         expect(backend.setModeCalls).toEqual(['default', 'auto', 'default']);
     });
 
-    it('reports a failed idle mode switch without throwing', async () => {
+    it('ends in the latest selection when it arrives while agy still confirms the previous one', async () => {
+        const { session, queue } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.availableModes = ['default', 'auto'];
+        let confirm!: () => void;
+        backend.promptScripts.push(async (onUpdate) => {
+            await session.applyPermissionMode('auto');
+            // agy answers the switch that follows this turn only on `confirm`.
+            backend.setModeGate = new Promise<void>((resolve) => { confirm = resolve; });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const { run } = launch(session, [backend]);
+        queue.push('hello', REVIEW, 'a');
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['default', 'auto']));
+
+        const selected = session.applyPermissionMode('request-review');
+        backend.setModeGate = null;
+        confirm();
+        await selected;
+
+        expect(backend.setModeCalls).toEqual(['default', 'auto', 'default']);
+        queue.close();
+        await run;
+    });
+
+    it('sends the mode of a prompt only after a pending idle switch', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
+        let confirm!: () => void;
+        backend.setModeGate = new Promise<void>((resolve) => { confirm = resolve; });
+        const selected = session.applyPermissionMode('plan');
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['plan']));
+
+        queue.push('queued earlier', REVIEW, 'a');
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(backend.setModeCalls).toEqual(['plan']);
+
+        backend.setModeGate = null;
+        confirm();
+        await selected;
+        await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+        queue.close();
+        await run;
+        // The turn ran in its own mode and agy went back to the selection.
+        expect(backend.setModeCalls).toEqual(['plan', 'default', 'plan']);
+    });
+
+    it('does not send the mode of a prompt stopped while an idle switch was pending', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        const { run } = launch(session, [backend]);
+        await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
+        let confirm!: () => void;
+        backend.setModeGate = new Promise<void>((resolve) => { confirm = resolve; });
+        const selected = session.applyPermissionMode('plan');
+        await vi.waitFor(() => expect(backend.setModeCalls).toEqual(['plan']));
+
+        queue.push('stopped early', REVIEW, 'a');
+        await vi.waitFor(() => expect(queue.size()).toBe(0));
+        await client.rpcHandlerManager.handlers.get(RPC_METHODS.Abort)!({});
+
+        backend.setModeGate = null;
+        confirm();
+        await selected;
+        queue.close();
+        await run;
+        expect(backend.setModeCalls).toEqual(['plan']);
+        expect(backend.prompts).toHaveLength(0);
+    });
+
+    it('rejects a selection agy refuses while idle', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();
         const { run } = launch(session, [backend]);
         await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalled());
         backend.setModeError = new Error('agy refused');
 
-        await expect(session.applyPermissionMode('plan')).resolves.toBeUndefined();
+        await expect(session.applyPermissionMode('plan')).rejects.toThrow('agy refused');
 
-        expect(backend.setModeCalls).toEqual([]);
-        expect(sessionEvents(client)).toContainEqual({
+        // A refused write does not block the next one.
+        backend.setModeError = null;
+        await session.applyPermissionMode('acceptEdits');
+        expect(backend.setModeCalls).toEqual(['accept-edits']);
+        queue.close();
+        await run;
+    });
+
+    it('reports it when agy refuses the selected mode after a turn', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            await session.applyPermissionMode('plan');
+            backend.setModeError = new Error('agy refused');
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        const { run } = launch(session, [backend]);
+        queue.push('hello', REVIEW, 'a');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({
             type: 'error',
             message: 'Failed to switch Antigravity mode: agy refused'
-        });
-
+        }));
         queue.close();
         await run;
     });

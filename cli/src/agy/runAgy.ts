@@ -129,6 +129,28 @@ export async function runAgy(opts: {
         });
         session.onRetryQueuedMessage((localId) => messageQueue.releaseIndeterminateReservation(localId));
 
+        // One change at a time, so a refused one returns to the mode agy confirmed.
+        let permissionModeChange: Promise<void> = Promise.resolve();
+        const changePermissionMode = (mode: PermissionMode): Promise<void> => {
+            const change = permissionModeChange.then(async () => {
+                const previous = currentPermissionMode;
+                currentPermissionMode = mode;
+                try {
+                    await sessionWrapperRef.current?.applyPermissionMode(mode);
+                } catch (error) {
+                    if (currentPermissionMode === mode) {
+                        currentPermissionMode = previous;
+                        // Sent again: agy may have switched without answering.
+                        await sessionWrapperRef.current?.applyPermissionMode(previous)
+                            .catch((restoreError: unknown) => logger.debug('[agy] Failed to restore the previous mode', restoreError));
+                    }
+                    throw error;
+                }
+            });
+            permissionModeChange = change.catch(() => {});
+            return change;
+        };
+
         registerSessionConfigRpc<PermissionMode>({
             rpcHandlerManager: session.rpcHandlerManager,
             flavor: 'agy',
@@ -150,12 +172,7 @@ export async function runAgy(opts: {
                     selection = normalizeAgyModelSelection(model, effort, models.availableModels ?? []);
                 }
                 if (config.permissionMode !== undefined) {
-                    currentPermissionMode = config.permissionMode;
-                    // Stored before agy answers: the launcher switches agy right
-                    // away when no turn is running and reports a failure instead
-                    // of throwing out of this request.
-                    await sessionWrapperRef.current?.applyPermissionMode(config.permissionMode)
-                        .catch((error: unknown) => logger.debug('[agy] Failed to apply the selected mode to agy', error));
+                    await changePermissionMode(config.permissionMode);
                 }
                 if (selection) {
                     sessionModel = selection.model;

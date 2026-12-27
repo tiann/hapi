@@ -1903,7 +1903,7 @@ describe('sessions routes', () => {
 
     it('applies agy Auto once the CLI publishes it in session metadata', async () => {
         const session = createSession({
-            active: false,
+            active: true,
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
         })
         const { app, applySessionConfigCalls } = createApp(session)
@@ -1919,6 +1919,23 @@ describe('sessions routes', () => {
         expect(applySessionConfigCalls).toEqual([
             ['session-1', { permissionMode: 'auto' }]
         ])
+    })
+
+    it('rejects agy Auto for an inactive session that advertised it before it ended', async () => {
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'agy', agyAvailableModes: ['default', 'auto'] }
+        })
+        const { app, applySessionConfigCalls } = createApp(session)
+
+        const response = await app.request('/api/sessions/session-1/permission-mode', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ mode: 'auto' })
+        })
+
+        expect(response.status).toBe(400)
+        expect(applySessionConfigCalls).toEqual([])
     })
 
     it('passes an advertised agy Auto resume body through (the engine resolves it to a launchable mode)', async () => {

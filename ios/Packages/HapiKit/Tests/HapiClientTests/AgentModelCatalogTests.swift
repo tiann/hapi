@@ -244,6 +244,12 @@ struct AgentSessionConfigTests {
         )
         #expect(advertised.permissionModes.map(\.mode) == [.requestReview, .acceptEdits, .auto, .plan, .alwaysProceed])
 
+        let inactive = buildSessionConfigState(
+            detail: detail(flavor: "agy", active: false, agyAvailableModes: ["default", "auto"]),
+            summary: nil, codexModels: .idle
+        )
+        #expect(!inactive.permissionModes.map(\.mode).contains(.auto))
+
         // Other flavors ignore the advertised list entirely.
         let claude = buildSessionConfigState(
             detail: detail(flavor: "claude", agyAvailableModes: ["auto"]),
