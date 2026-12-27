@@ -124,7 +124,7 @@ import { ACP_INDETERMINATE_SYMBOL } from '@/agent/backends/acp/AcpStdioTransport
 function createSession(keepQueueOpen = false) {
     const queue = new MessageQueue2<GrokMode>((mode) => JSON.stringify(mode))
     if (!keepQueueOpen) {
-        queue.pushIsolateAndClear('first', { permissionMode: 'default', model: 'grok-a', effort: 'low' })
+        queue.pushIsolated('first', { permissionMode: 'default', model: 'grok-a', effort: 'low' })
         queue.push('second', { permissionMode: 'default', model: 'grok-b', effort: 'medium' })
         queue.close()
     }

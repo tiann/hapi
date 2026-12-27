@@ -161,6 +161,7 @@ export function agyTranscriptPaths(brainDir: string, sessionId: string): {
 interface JsonlCacheEntry {
     ino: number;
     mtimeMs: number;
+    ctimeMs: number;
     size: number;
     parsedOffset: number;
     head: Buffer;
@@ -170,6 +171,10 @@ interface JsonlCacheEntry {
 const JSONL_CACHE_LIMIT = 8;
 const JSONL_HEAD_CHECK_BYTES = 128;
 const jsonlFileCache = new Map<string, JsonlCacheEntry>();
+
+type JsonlReadResult =
+    | { ok: true; steps: AgyTranscriptStep[]; complete: boolean }
+    | { ok: false; fallbackSteps: AgyTranscriptStep[] };
 
 function parseJsonlChunk(raw: string, out: AgyTranscriptStep[]): void {
     for (const line of raw.split('\n')) {
@@ -189,31 +194,47 @@ function parseJsonlChunk(raw: string, out: AgyTranscriptStep[]): void {
 /**
  * Incrementally reads newline-terminated JSONL steps from `filePath`.
  * Unchanged files cost a single `statSync` (0 bytes read); appended turns read
- * and parse only the newly written tail bytes.
+ * and parse only the newly written tail bytes. Distinguishes a verified empty
+ * or absent file (`ENOENT`, size 0) from stat/open/read failures.
  */
-function readCompleteJsonlSteps(filePath: string): AgyTranscriptStep[] {
+function readCompleteJsonlStepsDetailed(filePath: string): JsonlReadResult {
     let stat: ReturnType<typeof statSync>;
     try {
         stat = statSync(filePath);
-    } catch {
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') {
+            jsonlFileCache.delete(filePath);
+            return { ok: true, steps: [], complete: true };
+        }
         jsonlFileCache.delete(filePath);
-        return [];
+        return { ok: false, fallbackSteps: [] };
+    }
+    if (!stat.isFile()) {
+        jsonlFileCache.delete(filePath);
+        return { ok: false, fallbackSteps: [] };
     }
     if (stat.size === 0) {
         jsonlFileCache.delete(filePath);
-        return [];
+        return { ok: true, steps: [], complete: true };
     }
 
     const cached = jsonlFileCache.get(filePath);
-    if (cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
-        return cached.steps;
+    if (
+        cached
+        && cached.ino === stat.ino
+        && cached.size === stat.size
+        && cached.mtimeMs === stat.mtimeMs
+        && cached.ctimeMs === stat.ctimeMs
+    ) {
+        return { ok: true, steps: cached.steps, complete: cached.parsedOffset === stat.size };
     }
 
     let fd: number;
     try {
         fd = openSync(filePath, 'r');
     } catch {
-        return cached?.steps ?? [];
+        return { ok: false, fallbackSteps: cached?.steps ?? [] };
     }
 
     try {
@@ -258,15 +279,23 @@ function readCompleteJsonlSteps(filePath: string): AgyTranscriptStep[] {
         jsonlFileCache.set(filePath, {
             ino: stat.ino,
             mtimeMs: stat.mtimeMs,
+            ctimeMs: stat.ctimeMs,
             size: stat.size,
             parsedOffset,
             head,
             steps
         });
-        return steps;
+        return { ok: true, steps, complete: parsedOffset === stat.size };
+    } catch {
+        return { ok: false, fallbackSteps: cached?.steps ?? [] };
     } finally {
         closeSync(fd);
     }
+}
+
+function readCompleteJsonlSteps(filePath: string): AgyTranscriptStep[] {
+    const result = readCompleteJsonlStepsDetailed(filePath);
+    return result.ok ? result.steps : result.fallbackSteps;
 }
 
 /** Reads the highest `step_index` currently persisted in `transcript.jsonl` (-1 when absent). */
@@ -279,6 +308,60 @@ export function readLatestAgyTranscriptStepIndex(brainDir: string, sessionId: st
         if (step.step_index > maxStep) maxStep = step.step_index;
     }
     return maxStep;
+}
+
+/**
+ * Reads the highest persisted `step_index` from a verified-fresh snapshot of
+ * `transcript.jsonl`. Returns `-1` when the transcript is verified absent or
+ * empty, and `null` when the file cannot be stat'd or read or ends with a
+ * partial line (never falling back to a stale cache or claiming empty on I/O error).
+ */
+export function readFreshAgyTranscriptLatestStepIndex(brainDir: string, sessionId: string): number | null {
+    const paths = agyTranscriptPaths(brainDir, sessionId);
+    if (!paths) return null;
+    const result = readCompleteJsonlStepsDetailed(paths.compactPath);
+    if (!result.ok || !result.complete) return null;
+    let maxStep = -1;
+    for (const step of result.steps) {
+        if (step.step_index > maxStep) maxStep = step.step_index;
+    }
+    return maxStep;
+}
+
+/**
+ * Reads steps with `step_index > afterStepIndex` from a verified-fresh snapshot,
+ * upgrading truncated rows from `transcript_full.jsonl` when available.
+ * Returns `{ ok: false }` if `transcript.jsonl` cannot be read cleanly.
+ */
+export function readFreshAgyTranscriptStepsAfter(
+    brainDir: string,
+    sessionId: string,
+    afterStepIndex: number
+): { ok: true; steps: AgyTranscriptStep[] } | { ok: false } {
+    const paths = agyTranscriptPaths(brainDir, sessionId);
+    if (!paths) return { ok: false };
+    const compact = readCompleteJsonlStepsDetailed(paths.compactPath);
+    if (!compact.ok) return { ok: false };
+    const compactSteps = compact.steps.filter((step) => step.step_index > afterStepIndex);
+    if (compactSteps.length === 0) return { ok: true, steps: [] };
+
+    const needsFull = compactSteps.some(
+        (step) => Array.isArray(step.truncated_fields) && step.truncated_fields.length > 0
+    );
+    if (!needsFull) return { ok: true, steps: compactSteps };
+
+    const full = readCompleteJsonlStepsDetailed(paths.fullPath);
+    if (!full.ok || full.steps.length === 0) return { ok: true, steps: compactSteps };
+    const fullByIndex = new Map<number, AgyTranscriptStep>();
+    for (const step of full.steps) {
+        if (step.step_index > afterStepIndex) {
+            fullByIndex.set(step.step_index, step);
+        }
+    }
+    return {
+        ok: true,
+        steps: compactSteps.map((step) => fullByIndex.get(step.step_index) ?? step)
+    };
 }
 
 /**
@@ -488,6 +571,45 @@ export function inspectAgyReactiveSteps(
     }
 
     return { state: 'running', latestStepIndex: last.step_index };
+}
+
+/** Tools whose work agy keeps `session/prompt` open for after its final reply. */
+const AGY_PROMPT_HOLDING_TOOLS = new Set([
+    'invoke_subagent',
+    'manage_task',
+    'run_workflow',
+    'schedule',
+    'swarm',
+    'swarm_wait'
+]);
+
+/**
+ * True when the user prompt after `turnStartStepIndex` ends in a finished
+ * reply that leaves agy nothing to wait for: the turn has its own user input
+ * and ends in a DONE reply without tool calls, and nothing in the whole
+ * conversation is still RUNNING or ran a subagent, swarm, workflow, task or
+ * schedule, work agy may still keep in its process. Unexpected rows count
+ * as not done.
+ */
+export function isAgyTurnDoneInTranscript(steps: AgyTranscriptStep[], turnStartStepIndex: number): boolean {
+    if (steps.some((step) => step.tool_calls !== undefined && !Array.isArray(step.tool_calls))) return false;
+    const turnSteps = steps.filter((step) => step.step_index > turnStartStepIndex);
+    const last = turnSteps.at(-1);
+    if (!last || last.source !== 'MODEL' || last.type !== 'PLANNER_RESPONSE' || last.status !== 'DONE') return false;
+    if (last.tool_calls?.length) return false;
+    // Not a wakeup reply written before agy recorded this prompt.
+    if (!turnSteps.some((step) => step.source === 'USER_EXPLICIT' && step.type === 'USER_INPUT')) return false;
+    // The row of a background command says nothing about its end; agy reports that in its own row.
+    const ended = (step: AgyTranscriptStep): boolean => {
+        const isCommandRow = step.source === 'MODEL' && (step.type === 'RUN_COMMAND' || step.type === 'GENERIC');
+        const taskId = isCommandRow ? extractAgyBackgroundTaskId(step.content) : undefined;
+        if (taskId === undefined) return step.status !== 'RUNNING';
+        return steps.some((other) => other.type === 'SYSTEM_MESSAGE'
+            && parseCompletedBackgroundTasks(other.content, taskId.slice(0, taskId.lastIndexOf('/')))
+                .some((task) => task.taskId === taskId));
+    };
+    return steps.every((step) => ended(step)
+        && !step.tool_calls?.some((call) => AGY_PROMPT_HOLDING_TOOLS.has(call.name)));
 }
 
 function stripAgyStepTimestamps(content: string): string {

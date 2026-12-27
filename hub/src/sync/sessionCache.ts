@@ -156,10 +156,38 @@ export function mergeSessionMetadataForSessionMerge(
         changed = true
     }
 
+    // canonicalProjectKey is resolveProjectCanonicalKey(path)
+    // (cli/src/agent/sessionFactory.ts) — a function of `path` alone, not
+    // `worktree`, which plays no part in the basis. So
+    // this only follows the `path` carry-forward below, not the `worktree`
+    // one above: carrying `worktree` forward while `path` stays the new
+    // row's own value must leave canonicalProjectKey as the new row's own
+    // value too, or the merged pair would describe two different
+    // directories. tiann/hapi#2978.
+    //
+    // The machineId check is semantic, not defensive: canonicalProjectKey
+    // means "this directory, on this machine". A value computed on one
+    // machine is wrong by definition for a row now associated with another
+    // — not merely possibly stale — so this guard can never become
+    // unnecessary and must not be read as exercised-only-in-theory.
     if (typeof oldObj.path === 'string' && typeof newObj.path !== 'string') {
         merged.path = oldObj.path
         changed = true
+
+        const machineMatches = oldObj.machineId === merged.machineId
+        const oldCanonical = machineMatches && typeof oldObj.canonicalProjectKey === 'string'
+            ? oldObj.canonicalProjectKey
+            : undefined
+        if (merged.canonicalProjectKey !== oldCanonical) {
+            if (oldCanonical !== undefined) {
+                merged.canonicalProjectKey = oldCanonical
+            } else {
+                delete merged.canonicalProjectKey
+            }
+            changed = true
+        }
     }
+
     if (typeof oldObj.host === 'string' && typeof newObj.host !== 'string') {
         merged.host = oldObj.host
         changed = true
@@ -604,7 +632,11 @@ export class SessionCache {
             modelReasoningEffort: stored.modelReasoningEffort,
             effort: stored.effort,
             serviceTier: stored.serviceTier,
-            permissionMode: existing?.permissionMode ?? metadata?.preferredPermissionMode,
+            // No process owns the mode while inactive, so the stored choice wins:
+            // a Codex re-import changes it there, and clients send back what they see.
+            permissionMode: existing?.active
+                ? existing.permissionMode ?? metadata?.preferredPermissionMode
+                : metadata?.preferredPermissionMode ?? existing?.permissionMode,
             collaborationMode: existing?.collaborationMode,
             copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode
         }
@@ -1193,6 +1225,10 @@ export class SessionCache {
     // value, defeating a strict `>` ordering check on it. This counter
     // cannot collide: every call increments it regardless of what wall-clock
     // time reads.
+    //
+    // Clients order `active` by this revision too, so every patch that carries
+    // it must send `active` and `thinking`. Without them, they keep the old
+    // state when such a patch overtakes the update that changed it (#2710).
     private bumpThinkingRevision(session: Session): void {
         session.thinkingRevision = (session.thinkingRevision ?? 0) + 1
     }
@@ -1448,6 +1484,10 @@ export class SessionCache {
             type: 'session-updated',
             sessionId,
             data: {
+                active: session.active,
+                thinking: session.thinking,
+                thinkingAt: session.thinkingAt,
+                thinkingConfirmed: session.thinkingConfirmed,
                 activeTurnStartedAt: deliveredAt,
                 thinkingRevision: session.thinkingRevision,
                 hubGeneration: this.hubGeneration
@@ -1491,6 +1531,7 @@ export class SessionCache {
                 type: 'session-updated',
                 sessionId: session.id,
                 data: {
+                    active: session.active,
                     thinking: true,
                     thinkingAt: session.thinkingAt,
                     thinkingRevision: session.thinkingRevision,
