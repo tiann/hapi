@@ -45,6 +45,7 @@ type SessionAlivePayload = {
 }
 
 type SessionEndPayload = {
+    holdUndelivered?: boolean
     sid: string
     time: number
     reason?: SessionEndReason
@@ -132,12 +133,12 @@ export type SessionHandlersDeps = {
     /** tiann/hapi#1820: any message is agent progress, either direction. */
     onAgentProgress?: (sessionId: string, at: number) => void
     /** Delegates session-end immediate-queue sweep to the MessageService layer. */
-    onSweepImmediateQueued?: (sessionId: string, now: number) => void
+    onSweepImmediateQueued?: (sessionId: string, now: number, holdUndelivered?: boolean) => void
     /** Drops the queued-thinking grace so synchronous CLI handlers (e.g. slash
      *  commands) don't leave the spinner stuck for the full grace window. */
     onMessagesConsumed?: (sessionId: string) => void
     /** Fired on CONFIRMED prompt consumption (#1717). */
-    onPromptDelivered?: (sessionId: string, deliveredAt: number) => void
+    onPromptDelivered?: (sessionId: string, deliveredAt: number, steered: boolean) => void
     /** #1717: the next turn is maintenance, so it must not clear the footer. */
     onMaintenanceTurn?: (sessionId: string) => void
 }
@@ -594,7 +595,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             && data.clearQueuedThinkingGrace !== true
             && data.maintenance !== true) {
             try {
-                onPromptDelivered?.(data.sid, confirmedAt)
+                onPromptDelivered?.(data.sid, confirmedAt, data.steered === true)
             } catch (err) {
                 console.error('onPromptDelivered failed', err)
             }
@@ -619,7 +620,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
-        const localIds = data.localIds.filter((id): id is string => typeof id === 'string')
+        let localIds = data.localIds.filter((id): id is string => typeof id === 'string')
         if (localIds.length === 0) return
         const sessionAccess = resolveSessionAccess(data.sid)
         if (!sessionAccess.ok) {
@@ -627,6 +628,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         try {
+            if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'opencode') {
+                // An unwritten prompt can include due scheduled rows. Keep those queued for the scheduler.
+                localIds = localIds.filter(id => {
+                    const row = store.messages.lookupQueuedMessage(data.sid, id)
+                    return row.status !== 'queued' || row.scheduledAt == null
+                })
+                if (!localIds.length) return
+            }
             store.recordMessagesIndeterminate(data.sid, localIds, sessionAccess.value.namespace)
         } catch (err) {
             console.error('recordMessagesIndeterminate failed', err)
@@ -712,7 +721,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const sharedCodex = (sessionAccess.value.metadata as Metadata | null)?.capabilities?.concurrentClients
         if (data.reason !== 'cleared' && !sharedCodex) {
             try {
-                onSweepImmediateQueued?.(data.sid, Date.now())
+                onSweepImmediateQueued?.(data.sid, Date.now(), data.holdUndelivered === true)
             } catch (err) {
                 console.error('session-end sweep failed', err)
             }
