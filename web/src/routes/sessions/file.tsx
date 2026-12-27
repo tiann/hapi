@@ -287,7 +287,10 @@ export default function FilePage() {
         if (!pdfBlob) return
         const url = URL.createObjectURL(pdfBlob)
         setPdfPreview({ blob: pdfBlob, url })
-        return () => URL.revokeObjectURL(url)
+        return () => {
+            URL.revokeObjectURL(url)
+            setPdfPreview(null)
+        }
     }, [pdfBlob])
 
     const language = useMemo(() => imageMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType])
@@ -390,7 +393,7 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType || pdfFile) {
+        if (imageMimeType || pdfBlob) {
             setDisplayMode('file')
             // The next file opened in this page starts from its diff again.
             return () => setDisplayMode('diff')
@@ -403,7 +406,7 @@ export default function FilePage() {
             setDisplayMode('file')
         }
         return
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType, pdfFile])
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, pdfBlob])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@/lib/i18n-context'
 import { encodeBase64 } from '@/lib/utils'
@@ -18,7 +18,7 @@ vi.mock('@/lib/app-context', () => ({
         api: {
             getGitDiffFile: async (_sessionId: string, path: string) => ({
                 success: true,
-                stdout: path.endsWith('.pdf')
+                stdout: path === 'docs/report.pdf'
                     ? `Binary files a/${path} and b/${path} differ`
                     : '@@ -1 +1 @@\n-old line\n+new line'
             }),
@@ -108,10 +108,22 @@ describe('FilePage PDF preview', () => {
         expect(await screen.findByText('+new line')).toBeInTheDocument()
     })
 
+    it('keeps the diff first for text that only has a .pdf name', async () => {
+        route.path = 'docs/text.pdf'
+        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('plain text') })
+        renderPage()
+
+        expect(await screen.findByText('+new line')).toBeInTheDocument()
+        expect(screen.queryByText('plain text')).toBeNull()
+    })
+
     it('does not open other content as a PDF', async () => {
         readSessionFileMock.mockResolvedValue({ success: true, content: btoa('<script>alert(1)</script>') })
         renderPage()
 
+        // Without a PDF signature the page starts from the diff, like any other file.
+        await screen.findByText(/^Binary files/)
+        fireEvent.click(screen.getByRole('button', { name: 'File' }))
         await waitFor(() => {
             expect(screen.getByText('<script>alert(1)</script>')).toBeInTheDocument()
         })
