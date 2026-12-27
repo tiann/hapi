@@ -74,6 +74,17 @@ describe('shared native queue', () => {
         await restarted.enqueue('history-only', input);
         expect(rpc).not.toHaveBeenCalled(); expect(consumed).toHaveBeenCalledWith(['history-only']);
     });
+    it('acknowledges a message as steered when it is in a turn another one started, also after a restart', async () => {
+        const { queue, client, dir, consumed, uncertain } = await fixture();
+        await queue.committed('first', input);
+        await queue.committed('first', input, 'first');
+        expect(consumed.mock.calls).toEqual([[['first']], [['first']]]);
+        await queue.committed('second', input, 'first');
+        expect(consumed).toHaveBeenLastCalledWith(['second'], true);
+        const restarted = new SharedCodexQueue(client, 'thread', join(dir, 'ledger.json'), consumed, uncertain); await restarted.load();
+        await restarted.enqueue('second', input);
+        expect(consumed).toHaveBeenLastCalledWith(['second'], true);
+    });
     it('adopts native queued input, mirrors edits and withdraws only after a proven native delete', async () => {
         const { rpc, client, dir, consumed, uncertain } = await fixture(); const mirror = vi.fn();
         const queue = new SharedCodexQueue(client, 'thread', join(dir, 'native.json'), consumed, uncertain, mirror); await queue.load();

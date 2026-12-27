@@ -543,6 +543,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 // transcript position, so a send-time stamp cannot backdate it.
                 {
                     agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true,
+                    joinedTurn: data.steered === true,
                     activityAt: confirmedAt
                 }
             )
@@ -611,8 +612,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         // Emit only after the DB transaction succeeds. This is an ACK-level
         // batch contract, so preserve its original timestamp even when IDs are
-        // heterogeneous, replayed, or unknown. `steered` is a live-only signal
-        // (never persisted) that marks mid-turn delivery for the web badge.
+        // heterogeneous, replayed, or unknown. `steered` marks mid-turn delivery
+        // for the web badge; clients get it live only.
         onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
     })
 
