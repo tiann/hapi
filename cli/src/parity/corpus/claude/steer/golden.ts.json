@@ -798,6 +798,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -849,6 +850,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
