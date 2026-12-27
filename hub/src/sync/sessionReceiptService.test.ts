@@ -1558,17 +1558,23 @@ describe('SessionReceiptService: several messages answered by one turn', () => {
         expect(h.service.watchedChildrenOf('home')).toEqual([])
     })
 
-    it("goes by a missing turn end for Codex, which can leave out that a message was steered", async () => {
+    it.each([
+        ['it started a turn of its own', 0, 'First answer.'],
+        ['it was steered in', 1, 'Second answer.'],
+        ['nothing was reported on it', null, 'Second answer.']
+    ])('Codex, no turn end recorded between two messages and %s', async (_case, joinedTurn, reply) => {
         const h = makeHarness()
         session(h, 'home')
         session(h, 'worker', { flavor: 'codex' })
         h.service.register('worker', task(1))
         beat(h, 'worker', true)
-        childTakes(h, 'worker', 'task-1', ['Looking into it.'], 500)
-        childTakes(h, 'worker', 'a-note', ['All done.'], 600)
+        childTakes(h, 'worker', 'task-1', ['First answer.'], 500)
+        childTakes(h, 'worker', 'a-note', ['Second answer.'], 600)
+        const db = (h.store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } }).db
+        db.prepare("UPDATE messages SET joined_turn = ? WHERE local_id = 'a-note'").run(joinedTurn)
         endTurn(h, 610)
         await settle()
-        expect(quotes(h.sent[0].text)).toEqual(['All done.'])
+        expect(quotes(h.sent[0].text)).toEqual([reply])
     })
 
     it('quotes each answer when queued messages ran as turns of their own before the worker went idle', async () => {

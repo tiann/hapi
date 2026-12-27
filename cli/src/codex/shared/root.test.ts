@@ -744,6 +744,16 @@ describe('compaction delivery confirmation', () => {
         expect(f.state()).toMatchObject({ codexCompactionPendingMessageIds: [] });
     });
 
+    it('reports a message as steered when its native event shows a turn another message started', async () => {
+        const f = await fixture();
+        const user = (turnId: string, clientId: string) => f.native.notify('item/started', { threadId: 'thread', turnId,
+            item: { id: `item-${clientId}`, type: 'userMessage', clientId, content: [] } });
+        user('turn-1', 'first'); user('turn-1', 'steer'); user('turn-2', 'queued');
+        await vi.waitFor(() => expect(f.consumed.mock.calls).toEqual([
+            [['first'], { steered: undefined }], [['steer'], { steered: true }], [['queued'], { steered: undefined }]
+        ]));
+    });
+
     it.each(['completed', 'interrupted', 'failed'])('restores uncertainty when the turn is %s without consumption', async status => {
         const f = await fixture();
         const turn = await startCompaction(f);

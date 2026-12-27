@@ -144,15 +144,12 @@ function turnEndKind(content: unknown): 'ready' | 'duration' | null {
 
 /**
  * Whether a prompt taken after a task, with no turn end seen in between, went
- * into the task's turn. The CLI says so when it steers one in. Codex can leave
- * that out when the native event comes first, but it posts a `ready` for every
- * turn, so there the missing turn end is the answer. A prompt of Claude's that
- * no CLI reported on (typed in its terminal, or taken before the hub stored
- * this) is judged by the missing `turn_duration`.
+ * into the task's turn. The CLI says so when it steers one in. A prompt that no
+ * CLI reported on (typed in the agent's own terminal, or taken before the hub
+ * stored this) is judged by the missing turn end, for agents that post one.
  */
 function joinedRunningTurn(prompt: StoredMessage, childFlavor: string | null | undefined): boolean {
-    if (prompt.joinedTurn === 1 || childFlavor === 'codex') return true
-    return childFlavor === 'claude' && prompt.joinedTurn == null
+    return prompt.joinedTurn === 1 || (prompt.joinedTurn == null && (childFlavor === 'claude' || childFlavor === 'codex'))
 }
 
 /** Rows after a position, in display order. */
