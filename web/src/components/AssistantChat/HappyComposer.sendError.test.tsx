@@ -967,6 +967,18 @@ describe('dictation Send with attachments', () => {
     })
 
     it.each([
+        ['text', (controls: HarnessControls) => controls.programmaticSetText('queued message being edited')],
+        ['attachments', (controls: HarnessControls) => controls.removeAttachments()],
+    ])('keeps the draft when its %s changed while transcribing', (_name, change) => {
+        const controls = startSend()
+        act(() => change(controls.current!))
+        act(() => runtime.onDictatedText!(`${input().value} spoken`))
+        setStatus(controls, 'disconnected')
+        expect(runtime.sentIntents).toEqual([])
+        expect(input().value).toContain('spoken')
+    })
+
+    it.each([
         ['clears', Date.now() + 3_600_000, true],
         ['expires', 1234, false],
     ])('keeps the draft when the schedule %s while transcribing', (_name, ms, clear) => {

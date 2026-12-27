@@ -587,27 +587,24 @@ export function HappyComposer(props: {
     const composerTextRef = useRef(composerText)
     composerTextRef.current = composerText
     const getCurrentComposerText = useCallback(() => composerTextRef.current, [])
-    // Send pressed during dictation: submit once the transcript is in the composer.
-    // The composer store renders asynchronously, so the dictation status can
-    // settle before the inserted transcript is visible in the editor.
+    // Send pressed during dictation: the draft as it was then, submitted once the
+    // transcript has been added to it. `submitText` is null until that happens.
     const submitAfterDictationRef = useRef<{
         intent: ComposerSendIntent
+        text: string
+        attachmentIds: string
         scratchlistMode: boolean
         pendingSchedule: PendingSchedule | null
-        transcript: 'waiting' | 'inserted' | 'rendered'
+        submitText: string | null
     } | null>(null)
     const setComposerText = useCallback((text: string) => {
-        // Unchanged text means nothing was recognized; the request keeps waiting.
-        if (submitAfterDictationRef.current && text !== composerTextRef.current) {
-            submitAfterDictationRef.current.transcript = 'inserted'
+        const pending = submitAfterDictationRef.current
+        // Unchanged text means nothing was recognized.
+        if (pending && composerTextRef.current === pending.text && text !== pending.text) {
+            pending.submitText = text
         }
         api.composer().setText(text)
     }, [api])
-    useEffect(() => {
-        if (submitAfterDictationRef.current?.transcript === 'inserted') {
-            submitAfterDictationRef.current.transcript = 'rendered'
-        }
-    }, [composerText])
     const voiceInput = useVoiceInputPreferences(props.voiceTranscriptionApi ?? null)
     const dictationConfig = useMemo(() => ({
         api: props.voiceTranscriptionApi ?? null,
@@ -669,6 +666,7 @@ export function HappyComposer(props: {
     const trimmed = composerText.trim()
     const hasText = trimmed.length > 0
     const hasAttachments = attachments.length > 0
+    const attachmentIdsKey = attachmentIds.join()
     const attachmentsReady = !hasAttachments || attachments.every((attachment) => {
         if (attachment.status.type === 'complete') {
             return true
@@ -1294,9 +1292,11 @@ export function HappyComposer(props: {
                 // send path: insert the transcript first, then submit the draft.
                 submitAfterDictationRef.current = {
                     intent,
+                    text: richInputRef.current?.flushSerializedText() ?? composerTextRef.current,
+                    attachmentIds: attachmentIdsKey,
                     scratchlistMode: props.scratchlistMode ?? false,
                     pendingSchedule,
-                    transcript: 'waiting',
+                    submitText: null,
                 }
                 await dictation.stopAndInsert(props.sessionId ?? '')
             } else {
@@ -1405,6 +1405,7 @@ export function HappyComposer(props: {
     }, [
         api,
         attachments,
+        attachmentIdsKey,
         canSend,
         blocksScheduling,
         draftHydration.hasStoredAttachments,
@@ -1436,19 +1437,21 @@ export function HappyComposer(props: {
     useEffect(() => {
         const pending = submitAfterDictationRef.current
         if (!pending || dictation.status === 'connected' || dictation.status === 'connecting') return
-        // handleSend reads the editor back, which must already show the transcript.
-        if (pending.transcript === 'inserted') return
+        // The composer store renders after the dictation status settles, and
+        // handleSend reads the editor back, so wait for the transcript to show.
+        if (pending.submitText !== null && composerText === pending.text) return
         submitAfterDictationRef.current = null
-        // Keep the draft for a fresh Send when dictation produced no transcript, or
-        // when the destination changed or its time passed while transcribing.
+        // Submit exactly the draft Send was pressed on plus its transcript. Anything
+        // else (no transcript, an edit, a new destination) needs a fresh Send.
         const scheduleExpired = pendingSchedule?.type === 'absolute' && pendingSchedule.ms <= Date.now()
         if (dictation.status === 'disconnected'
-            && pending.transcript === 'rendered'
+            && composerText === pending.submitText
+            && attachmentIdsKey === pending.attachmentIds
             && pending.scratchlistMode === (props.scratchlistMode ?? false)
             && pending.pendingSchedule === pendingSchedule
             && !scheduleExpired
             && canSend) void handleSend(pending.intent)
-    }, [dictation.status, composerText, canSend, handleSend, pendingSchedule, props.scratchlistMode])
+    }, [dictation.status, composerText, attachmentIdsKey, canSend, handleSend, pendingSchedule, props.scratchlistMode])
 
     // Queue or Steer only differ while a turn is running; scheduled sends always queue.
     const sendMenu = Boolean(props.thinking) && !pendingSchedule
