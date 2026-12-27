@@ -83,6 +83,24 @@ function perRoundDelta(current: number, previous: number | undefined): number | 
 }
 
 /**
+ * A finished subagent's structured result, without the prompt and the detailed
+ * usage. Clients show it instead of the block content, so the results of other
+ * tools must not match.
+ */
+function subagentResult(message: SDKUserMessage): Record<string, unknown> | undefined {
+    const result = message.tool_use_result
+    if (typeof result !== 'object' || result === null) return undefined
+    const { status, agentId, content, totalTokens, totalDurationMs, totalToolUseCount } = result as Record<string, unknown>
+    if (status !== 'completed' || typeof agentId !== 'string' || !Array.isArray(content)) return undefined
+
+    // Clients apply the field to every tool_result block of the message.
+    const blocks = message.message.content
+    if (!Array.isArray(blocks) || blocks.filter((block) => block.type === 'tool_result').length !== 1) return undefined
+
+    return { agentId, content, totalTokens, totalDurationMs, totalToolUseCount }
+}
+
+/**
  * Get current git branch for the working directory
  */
 function getGitBranch(cwd: string): string | undefined {
@@ -423,6 +441,11 @@ export class SDKToLogConverter {
                     }
                 } else if (typeof userMsg.message.content === 'string') {
                     // Simple string content, no tool result
+                }
+
+                const toolUseResult = subagentResult(userMsg)
+                if (toolUseResult) {
+                    logMessage.toolUseResult = toolUseResult
                 }
                 break
             }
