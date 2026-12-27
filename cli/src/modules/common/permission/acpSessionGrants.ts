@@ -50,14 +50,13 @@ function grantFor(request: PermissionRequest, workingDirectory: string): Grant |
             : null
     }
     if (request.kind === 'execute') {
-        const command = text(input, ['command', 'CommandLine'])
+        // agy only: its commands always start in the session's directory. Requests from
+        // Cursor and OpenCode do not say where the command runs, and a `cd` in Grok
+        // lasts, so there the same text could later run somewhere else.
+        const command = text(input, ['CommandLine'])
         if (!command) return null
-        // Most agents do not say where the command runs. Then the same text can mean
-        // something else next time, for example after a `cd` in Grok.
-        const cwd = text(input, ['cwd', 'workdir', 'Cwd'])
-        if (!cwd) return null
-        // agy asks separately to run a command outside its sandbox.
-        const parts = ['execute', command, cwd, input.BypassSandbox === true]
+        // Not every agy version has these: a named directory, and leaving the sandbox.
+        const parts = ['execute', command, text(input, ['Cwd']), input.BypassSandbox === true]
         return { action: 'allow_same_request', key: JSON.stringify(parts) }
     }
     const isFetch = request.kind === 'fetch' && text(input, ['url', 'Url'])

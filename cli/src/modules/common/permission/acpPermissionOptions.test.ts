@@ -173,7 +173,7 @@ describe.each(grantHandlers)('%s HAPI session approval', (name, create) => {
         ask({ ...edit, id: 'unknown-path', paths: undefined })
         ask({ ...planReview, id: 'plan-review', kind: 'edit' })
         expect(Object.keys(state().requests ?? {})).toEqual(['command', 'plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review'])
-        for (const id of ['command', 'plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review']) {
+        for (const id of ['plan-file', 'outside', 'sibling', 'unknown-path', 'plan-review']) {
             expect(state().requests?.[id]?.options?.some((option) => option.scope === 'session')).toBe(false)
         }
     })
