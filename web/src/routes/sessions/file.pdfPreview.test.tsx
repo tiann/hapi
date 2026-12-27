@@ -6,7 +6,7 @@ import { encodeBase64 } from '@/lib/utils'
 import FilePage from './file'
 
 const readSessionFileMock = vi.hoisted(() => vi.fn())
-const route = vi.hoisted(() => ({ path: '' }))
+const route = vi.hoisted(() => ({ path: '', blob: '1111111' }))
 
 vi.mock('@tanstack/react-router', () => ({
     useParams: () => ({ sessionId: 'session-1' }),
@@ -19,7 +19,7 @@ vi.mock('@/lib/app-context', () => ({
             getGitDiffFile: async (_sessionId: string, path: string) => ({
                 success: true,
                 stdout: path === 'docs/report.pdf'
-                    ? `Binary files a/${path} and b/${path} differ`
+                    ? `index 0000000..${route.blob}\nBinary files a/${path} and b/${path} differ`
                     : '@@ -1 +1 @@\n-old line\n+new line'
             }),
             readSessionFile: readSessionFileMock
@@ -86,7 +86,7 @@ describe('FilePage PDF preview', () => {
     it('does not reuse the viewer of the previous PDF, whose URL is revoked', async () => {
         readSessionFileMock.mockImplementation(async (_sessionId: string, path: string) => ({
             success: true,
-            content: btoa(`%PDF-1.7 ${path}`)
+            content: btoa(`%PDF-1.7\n${path}`)
         }))
         const { openFile } = renderPage()
         await screen.findByTitle('report.pdf')
@@ -110,15 +110,16 @@ describe('FilePage PDF preview', () => {
     })
 
     it('stays on the diff the reader chose when the PDF changes', async () => {
-        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('%PDF-1.7 one') })
+        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('%PDF-1.7\none') })
         const { refetch } = renderPage()
         await screen.findByTitle('report.pdf')
         fireEvent.click(screen.getByRole('button', { name: 'Diff' }))
-        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('%PDF-1.7 two') })
+        readSessionFileMock.mockResolvedValue({ success: true, content: btoa('%PDF-1.7\ntwo') })
+        route.blob = '2222222'
 
         await act(refetch)
 
-        expect(screen.getByText(/^Binary files/)).toBeInTheDocument()
+        expect(await screen.findByText(/2222222$/)).toBeInTheDocument()
         expect(screen.queryByTitle('report.pdf')).toBeNull()
     })
 

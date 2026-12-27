@@ -21,9 +21,17 @@ describe('PDF detection', () => {
     })
 
     it('does not take text that mentions the marker for a PDF', async () => {
-        for (const text of ['%PDF- needs a version.', 'The file should begin with %PDF-1.7.']) {
+        for (const text of ['%PDF- needs a version.', 'The file should begin with %PDF-1.7.',
+            'Header:\n%PDF-1.7 is the expected header', '%PDF-1.7 is the expected header']) {
             expect(await asPdfBlob(new Blob([text]), 'report.pdf')).toBeNull()
             expect(base64ToPdfBlob(btoa(text))).toBeNull()
+        }
+    })
+
+    it('accepts a comment or spaces after the version', async () => {
+        for (const text of ['%PDF-1.4%\u00e2\u00e3\n1 0 obj', '%PDF-1.4 \r\n1 0 obj']) {
+            expect((await asPdfBlob(new Blob([text]), 'Report'))?.type).toBe('application/pdf')
+            expect(base64ToPdfBlob(btoa(text))?.type).toBe('application/pdf')
         }
     })
 
