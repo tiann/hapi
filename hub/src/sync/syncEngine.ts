@@ -580,6 +580,7 @@ export class SyncEngine {
                     ? {
                         id: session.id,
                         name: session.metadata?.name ?? null,
+                        flavor: session.metadata?.flavor ?? null,
                         active: session.active === true,
                         thinking: session.thinking === true,
                         ...sessionWork(session)

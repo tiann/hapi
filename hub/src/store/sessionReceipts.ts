@@ -14,6 +14,12 @@ import { prepareCached } from './statementCache'
 export type StoredSessionReceipt = SessionReceipt & {
     /** Persisted once the child's reply is settled so delivery retries survive a hub restart. */
     outcome: SessionReceiptOutcome | null
+    /**
+     * The receipt whose message answers this one: its own id, or another's
+     * when several were answered together. Null until a delivery is
+     * attempted, and for receipts delivered before replies were merged.
+     */
+    carrierId: string | null
 }
 
 type DbReceiptRow = {
@@ -53,7 +59,9 @@ function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
     try {
         const parsed = JSON.parse(raw) as Record<string, unknown> | null
         if (!parsed || typeof parsed !== 'object') return null
-        if (parsed.type === 'replied' && typeof parsed.text === 'string') return { type: 'replied', text: parsed.text }
+        if (parsed.type === 'replied' && typeof parsed.text === 'string') {
+            return { type: 'replied', text: parsed.text, ...(typeof parsed.latest === 'string' ? { latest: parsed.latest } : {}) }
+        }
         if (parsed.type === 'no-reply') return { type: 'no-reply' }
         if (parsed.type === 'canceled') return { type: 'canceled' }
         if (parsed.type === 'died' && typeof parsed.reason === 'string') return { type: 'died', reason: parsed.reason }
@@ -61,6 +69,17 @@ function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
         // Corrupt JSON falls back to recomputing from the transcript.
     }
     return null
+}
+
+/** Kept inside `outcome_json`: it only means something together with the outcome that was sent. */
+function parseCarrierId(raw: string | null): string | null {
+    if (!raw) return null
+    try {
+        const carrierId = (JSON.parse(raw) as { carrierId?: unknown } | null)?.carrierId
+        return typeof carrierId === 'string' ? carrierId : null
+    } catch {
+        return null
+    }
 }
 
 export function toPublicSessionReceipt(receipt: StoredSessionReceipt): SessionReceipt {
@@ -92,7 +111,8 @@ export function toSessionReceipt(row: DbReceiptRow): SessionReceipt {
 function toStoredSessionReceipt(row: DbReceiptRow): StoredSessionReceipt {
     return {
         ...toSessionReceipt(row),
-        outcome: parseOutcome(row.outcome_json)
+        outcome: parseOutcome(row.outcome_json),
+        carrierId: parseCarrierId(row.outcome_json)
     }
 }
 
@@ -192,7 +212,7 @@ export class SessionReceiptStore {
     updateDeliveredOutcome(id: string, outcome: SessionReceiptOutcome): boolean {
         const result = prepareCached(this.db,
             `UPDATE session_receipts SET outcome_json = ? WHERE id = ? AND state = 'delivered'`
-        ).run(JSON.stringify(outcome), id)
+        ).run(JSON.stringify({ ...outcome, carrierId: this.get(id)?.carrierId ?? id }), id)
         return result.changes > 0
     }
 
@@ -234,11 +254,16 @@ export class SessionReceiptStore {
         return rows.map((row) => row.parent_session_id)
     }
 
-    /** Compare-and-set out of `pending`: two racing triggers deliver once. */
-    claim(id: string): boolean {
+    /**
+     * Compare-and-set out of `pending`: two racing triggers deliver once.
+     * `carrierId` names the receipt whose message will answer this one, so a
+     * hub that dies while sending can tell afterwards whether it went out.
+     */
+    claim(id: string, carrierId: string = id): boolean {
         const result = prepareCached(this.db,
-            `UPDATE session_receipts SET state = 'delivering' WHERE id = ? AND state = 'pending'`
-        ).run(id)
+            `UPDATE session_receipts SET state = 'delivering', outcome_json = json_set(outcome_json, '$.carrierId', ?)
+             WHERE id = ? AND state = 'pending'`
+        ).run(carrierId, id)
         return result.changes > 0
     }
 
