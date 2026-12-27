@@ -926,6 +926,12 @@ public final class ChatInteractor {
                         requestId: requestId,
                         decision: .abort
                     )
+                case .option(let option) where option.kind != "allow":
+                    try await self.api.denyPermission(
+                        sessionId: self.sessionId,
+                        requestId: requestId,
+                        optionId: option.id
+                    )
                 default:
                     try await self.api.approvePermission(
                         sessionId: self.sessionId,

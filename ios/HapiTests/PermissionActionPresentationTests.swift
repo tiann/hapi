@@ -21,10 +21,10 @@ final class PermissionActionPresentationTests: XCTestCase {
         @ObservationIgnored var height: CGFloat = 0
         @ObservationIgnored var appearances = 0
 
-        init(flavor: String = "claude", toolName: String = "Bash") async throws {
+        init(flavor: String = "claude", toolName: String = "Bash", options: [PermissionOption]? = nil) async throws {
             let input: JSONValue = .object(["command": .string("git diff -- ios/Hapi")])
             tool = ChatToolCall(id: "tool", name: toolName, state: .pending, input: input,
-                               createdAt: 0, permission: ToolPermission(id: "approval", status: .pending))
+                               createdAt: 0, permission: ToolPermission(id: "approval", status: .pending, options: options))
             let session = Session(
                 id: "approval-test", namespace: "test", seq: 1, createdAt: 0, updatedAt: 0,
                 active: true, activeAt: 0,
@@ -416,6 +416,33 @@ final class PermissionActionPresentationTests: XCTestCase {
                 try capture(window, name: name + "-bottom")
             }
         }
+    }
+
+    func testOfferedOptionsReplaceTheBuiltInButtonsAndWrap() async throws {
+        let offered = [
+            PermissionOption(id: "once", kind: "allow", label: "Yes, proceed", scope: "once"),
+            PermissionOption(id: "session", kind: "allow", label: "", action: "allow_rules", scope: "session",
+                             rules: ["/workspace/hapi/ios/Hapi/Features/Chat/Blocks/PermissionActionViews.swift"]),
+            PermissionOption(id: "saved", kind: "allow", label: "", action: "allow_rules", scope: "permanent",
+                             rules: ["npm run *", "git diff --stat *", "xcodebuild build -project ios/Hapi.xcodeproj *"]),
+            PermissionOption(id: "no", kind: "deny", label: "", action: "deny", scope: "once"),
+        ]
+        for (name, theme, locale) in [("options", HapiTheme.light, "en"), ("options-chinese", .dark, "zh-Hans")] {
+            let driver = try await Driver(options: offered)
+            let (window, _) = try host(Specimen(driver: driver, theme: theme, locale: Locale(identifier: locale)))
+            defer { window.isHidden = true }
+            try await eventually { driver.height > 100 }
+            try await layoutSettles()
+            try capture(window, name: name)
+        }
+        func height(_ option: PermissionOption) -> CGFloat {
+            measure(PermissionOptionList(options: [option], requestId: "approval", resolving: false) { _ in }, width: 300).height
+        }
+        XCTAssertEqual(height(offered[0]), 44, accuracy: 1)
+        XCTAssertGreaterThan(height(offered[1]), 60, "A long path wraps")
+        var unsaved = offered[2]
+        unsaved.scope = nil
+        XCTAssertGreaterThan(height(offered[2]), height(unsaved), "A permanent option adds the saved hint")
     }
 
     private func measure<V: View>(_ view: V, width: CGFloat, size: DynamicTypeSize = .large) -> CGSize {

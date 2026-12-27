@@ -213,7 +213,7 @@ internal open class FakeMessagesApi : ChatSessionApi {
         messageLocalId: String,
     ): app.hapi.protocol.wire.RewindConversationResponse = error("Unexpected rewind")
     override suspend fun approvePermission(sessionId: String, requestId: String, options: ApprovePermissionRequest) {}
-    override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {}
+    override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?, optionId: String?) {}
     override suspend fun setPermissionMode(sessionId: String, mode: String) {}
     override suspend fun setModel(sessionId: String, model: String?) {}
     override suspend fun setEffort(sessionId: String, effort: String?) {}

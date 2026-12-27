@@ -457,7 +457,8 @@ wallpaper only tints accents inside a conversation (presets and OLED pass
 through). Transcript icons are Material Symbols Rounded vector drawables
 (`res/drawable/ic_sym_*`, Apache-2.0), never emoji or text glyphs. Inline
 actions (approvals, plan actions) share `ChatActionButton`: 48dp minimum,
-10dp corners, one filled primary per row.
+10dp corners, one filled primary per row. A request that lists its own
+`options` shows exactly those, one full-width row each.
 
 ### Visual specimens
 

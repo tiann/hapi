@@ -571,6 +571,11 @@
     <string name="chat_perm_allow_for_session">Allow for this session</string>
     <string name="chat_perm_allow_all_edits">Allow all edits</string>
     <string name="chat_perm_more_options">More options</string>
+    <string name="chat_perm_option_allow_rules">Don\'t ask again for %1$s</string>
+    <string name="chat_perm_option_allow_rules_session">Don\'t ask again for %1$s in this session</string>
+    <string name="chat_perm_option_allow_same_request">Don\'t ask again for this request in this session</string>
+    <string name="chat_perm_option_allow_edits">Allow all file edits in this session</string>
+    <string name="chat_perm_option_permanent_hint">Saved: later sessions will not ask either</string>
     <string name="chat_perm_already_handled">Already handled elsewhere</string>
     <string name="chat_perm_type_answer">Type your answer…</string>
     <string name="chat_perm_add_note">Add a note…</string>

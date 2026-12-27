@@ -49,6 +49,7 @@ fun getPermissions(agentState: AgentState?): LinkedHashMap<String, PermissionEnt
                     id = id,
                     status = "pending",
                     createdAt = request.createdAt,
+                    options = request.options?.filter { it.kind in setOf("allow", "deny", "abort") }?.ifEmpty { null },
                     presence = ToolPermission.PENDING_KEYS,
                 ),
             )

@@ -3452,6 +3452,29 @@
         }
       }
     },
+    "Allow all file edits in this session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションではすべてのファイル編集を許可"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Разрешить все правки файлов в этой сессии"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本会话允许所有文件编辑"
+          }
+        }
+      }
+    },
     "Allow camera access in Settings to scan the pairing QR, or go back and use manual entry." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6691,6 +6714,75 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "域名或 IP 地址"
+          }
+        }
+      }
+    },
+    "Don't ask again for %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ は今後確認しない"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Больше не спрашивать для %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再询问 %@"
+          }
+        }
+      }
+    },
+    "Don't ask again for %@ in this session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションでは %@ を確認しない"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не спрашивать для %@ в этой сессии"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本会话不再询问 %@"
+          }
+        }
+      }
+    },
+    "Don't ask again for this request in this session" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このセッションでは同じリクエストを確認しない"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не спрашивать об этом же запросе в этой сессии"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本会话不再询问相同请求"
           }
         }
       }
@@ -13453,6 +13545,29 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "保存或分享"
+          }
+        }
+      }
+    },
+    "Saved: later sessions will not ask either" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存され、以降のセッションでも確認しません"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохраняется: в следующих сессиях запроса тоже не будет"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会保存，之后的会话也不再询问"
           }
         }
       }

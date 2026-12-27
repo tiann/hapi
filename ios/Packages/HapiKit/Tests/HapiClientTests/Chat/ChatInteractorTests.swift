@@ -942,6 +942,29 @@ struct ChatInteractorTests {
         #expect(denyPaths == ["/api/sessions/sess-1/permissions/r-abort/deny"])
     }
 
+    @Test func offeredOptionsKeepTheirOrderAndReplyWithOnlyTheirId() async throws {
+        let agentState = try JSONDecoder().decode(AgentState.self, from: Data("""
+        {"requests":{"r":{"tool":"Bash","arguments":{},"options":[
+          {"id":"rule","kind":"allow","label":"English","action":"newer","scope":"permanent"},
+          {"id":"future","kind":"later","label":"Unknown kind"},
+          {"id":"no","kind":"deny","label":"No"},
+          {"id":"stop","kind":"abort","label":"Stop"}
+        ]}}}
+        """.utf8))
+        let block = try #require(reduceChatBlocks([], agentState: agentState).blocks.first)
+        guard case .toolCall(let call) = block else { Issue.record("Expected a tool call"); return }
+        let options = try #require(call.tool.permission?.options)
+        #expect(options.map(\.id) == ["rule", "no", "stop"])
+
+        for option in options {
+            let harness = try await ChatInteractionHarness(detail: chatDetail(flavor: "codex", agentState: agentState))
+            harness.interactor.resolvePermission(requestId: "r", action: .option(option))
+            let route = option.kind == "allow" ? "/approve" : "/deny"
+            #expect(await eventually { await harness.performer.count("POST", pathSuffix: route) == 1 })
+            #expect(await harness.performer.bodies("POST", pathSuffix: route) == [#"{"optionId":"\#(option.id)"}"#])
+        }
+    }
+
     @Test func answersPostFlatForAskUserQuestionAndNestedForRequestUserInput() async throws {
         let requests: [String: AgentStateRequest] = [
             "r-ask": AgentStateRequest(tool: "AskUserQuestion"),

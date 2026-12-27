@@ -1,5 +1,6 @@
 package app.hapi.protocol.chat
 
+import app.hapi.protocol.wire.PermissionOption
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -400,6 +401,8 @@ data class ToolPermission(
     val date: Double? = null,
     val createdAt: Long? = null,
     val completedAt: Long? = null,
+    /** Answers offered for a pending request; null shows the built-in buttons. */
+    val options: List<PermissionOption>? = null,
     val presence: Set<String>,
 ) {
     /** `{ ...this, ...seed }`. */
@@ -414,6 +417,7 @@ data class ToolPermission(
         date = if ("date" in seed.presence) seed.date else date,
         createdAt = if ("createdAt" in seed.presence) seed.createdAt else createdAt,
         completedAt = if ("completedAt" in seed.presence) seed.completedAt else completedAt,
+        options = seed.options ?: options,
         presence = presence + seed.presence,
     )
 

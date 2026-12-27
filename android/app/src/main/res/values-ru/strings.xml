@@ -585,6 +585,11 @@
     <string name="chat_perm_allow_for_session">Разрешить для этой сессии</string>
     <string name="chat_perm_allow_all_edits">Разрешить все правки</string>
     <string name="chat_perm_more_options">Другие варианты</string>
+    <string name="chat_perm_option_allow_rules">Больше не спрашивать для %1$s</string>
+    <string name="chat_perm_option_allow_rules_session">Не спрашивать для %1$s в этой сессии</string>
+    <string name="chat_perm_option_allow_same_request">Не спрашивать об этом же запросе в этой сессии</string>
+    <string name="chat_perm_option_allow_edits">Разрешить все правки файлов в этой сессии</string>
+    <string name="chat_perm_option_permanent_hint">Сохраняется: в следующих сессиях запроса тоже не будет</string>
     <string name="chat_perm_already_handled">Уже обработано в другом месте</string>
     <string name="chat_perm_type_answer">Введите ответ…</string>
     <string name="chat_perm_add_note">Добавить примечание…</string>

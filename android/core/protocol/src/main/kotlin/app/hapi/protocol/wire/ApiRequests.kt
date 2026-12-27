@@ -77,6 +77,8 @@ data class ApprovePermissionRequest(
     /** `'approved' | 'approved_for_session' | 'denied' | 'abort'`. */
     val decision: String? = null,
     val answers: JsonElement? = null,
+    /** Id of the chosen entry in the request's `options`; sent alone. */
+    val optionId: String? = null,
 )
 
 /** `POST /api/sessions/:id/permissions/:requestId/deny`. */
@@ -84,6 +86,8 @@ data class ApprovePermissionRequest(
 data class DenyPermissionRequest(
     /** `'approved' | 'approved_for_session' | 'denied' | 'abort'`. */
     val decision: String? = null,
+    /** Id of the chosen entry in the request's `options`; sent alone. */
+    val optionId: String? = null,
 )
 
 /** `POST /api/sessions/:id/resume` (`ResumeSessionRequestSchema`). */

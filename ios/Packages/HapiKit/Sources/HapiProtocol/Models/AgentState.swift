@@ -1,5 +1,36 @@
 import Foundation
 
+/// One answer that a pending permission request accepts, in display order
+/// (`PermissionOptionSchema`, `shared/src/schemas.ts`). Reply with its `id`.
+///
+/// `kind`, `action` and `scope` stay raw so that a value from a newer CLI
+/// cannot make the whole session undecodable.
+public struct PermissionOption: Codable, Equatable, Sendable {
+    public var id: String
+    /// `allow` replies on `/approve`; `deny` and `abort` on `/deny`.
+    public var kind: String
+    /// The agent's own wording, or English text when `action` is set.
+    public var label: String
+    /// Set when HAPI words the option, so that the app can translate it.
+    public var action: String?
+    /// `once`, `session` or `permanent`.
+    public var scope: String?
+    /// What `allow_rules` covers: command patterns or file paths.
+    public var rules: [String]?
+
+    public init(
+        id: String, kind: String, label: String,
+        action: String? = nil, scope: String? = nil, rules: [String]? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.action = action
+        self.scope = scope
+        self.rules = rules
+    }
+}
+
 /// A pending tool-approval / user-input request raised by the agent.
 ///
 /// Mirrors `AgentStateRequestSchema` (`shared/src/schemas.ts`). Permission
@@ -12,13 +43,19 @@ public struct AgentStateRequest: Codable, Equatable, Sendable {
     public var toolCallId: String?
     /// Free-form tool arguments (`z.unknown()` on the wire).
     public var arguments: JSONValue?
+    /// Absent from older CLIs and for questions; the app then shows its built-in buttons.
+    public var options: [PermissionOption]?
     /// Epoch ms when the request was raised; older CLIs omit it.
     public var createdAt: Int?
 
-    public init(tool: String, arguments: JSONValue? = nil, createdAt: Int? = nil, toolCallId: String? = nil) {
+    public init(
+        tool: String, arguments: JSONValue? = nil, createdAt: Int? = nil, toolCallId: String? = nil,
+        options: [PermissionOption]? = nil
+    ) {
         self.tool = tool
         self.toolCallId = toolCallId
         self.arguments = arguments
+        self.options = options
         self.createdAt = createdAt
     }
 }

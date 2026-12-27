@@ -56,6 +56,7 @@ import app.hapi.protocol.wire.MessagesPage
 import app.hapi.protocol.wire.MessagesResponse
 import app.hapi.protocol.wire.OpencodeReasoningEffortResponse
 import app.hapi.protocol.wire.OptionalField
+import app.hapi.protocol.wire.PermissionOption
 import app.hapi.protocol.wire.PiModelsResponse
 import app.hapi.protocol.wire.PiModelSummary
 import app.hapi.protocol.wire.PiSelectedModelRef
@@ -330,8 +331,8 @@ private class RecordingChatApi : ChatSessionApi {
         approveFailure?.let { throw it }
     }
 
-    override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?) {
-        denyCalls.value = denyCalls.value + (requestId to decision)
+    override suspend fun denyPermission(sessionId: String, requestId: String, decision: String?, optionId: String?) {
+        denyCalls.value = denyCalls.value + (requestId to (optionId ?: decision))
     }
 
     override suspend fun setPermissionMode(sessionId: String, mode: String) {
@@ -1690,6 +1691,21 @@ class ChatViewModelInteractionTest {
             approvedBodies(harness),
         )
         assertEquals(listOf("r-deny" to null), harness.api.denyCalls.value)
+    }
+
+    @Test
+    fun `an offered option replies with only its id on the route of its kind`() = runTest {
+        val requests = mapOf("r-allow" to bashRequest(), "r-deny" to bashRequest())
+        val harness = InteractionHarness(this, detail(flavor = "codex", agentState = AgentState(requests = requests)))
+        harness.viewModel.start()
+
+        harness.viewModel.resolvePermission("r-allow", PermissionAction.Option(PermissionOption("rule", "allow", "Yes")))
+        harness.api.approveCalls.first { it.size == 1 }
+        harness.viewModel.resolvePermission("r-deny", PermissionAction.Option(PermissionOption("no", "deny", "No")))
+        harness.api.denyCalls.first { it.size == 1 }
+
+        assertEquals(listOf("""{"optionId":"rule"}"""), approvedBodies(harness))
+        assertEquals(listOf("r-deny" to "no"), harness.api.denyCalls.value)
     }
 
     @Test

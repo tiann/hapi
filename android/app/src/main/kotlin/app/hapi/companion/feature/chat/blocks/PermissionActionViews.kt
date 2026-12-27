@@ -22,8 +22,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.hapi.companion.R
@@ -36,6 +38,7 @@ import app.hapi.companion.ui.theme.HapiTypography
 import app.hapi.companion.ui.theme.hapi
 import app.hapi.protocol.chat.ChatToolCall
 import app.hapi.protocol.catalog.Flavors
+import app.hapi.protocol.wire.PermissionOption
 
 /**
  * Pending-permission footers (B-M3b): the approval buttons for ordinary tool
@@ -113,6 +116,11 @@ private fun PermissionActionsRow(
         return
     }
     val resolving = override == PermissionRowOverride.Resolving
+    val options = tool.permission?.options
+    if (options != null) {
+        PermissionOptionList(options, !resolving, { onAction(requestId, PermissionAction.Option(it)) }, modifier)
+        return
+    }
     val codex = isCodexUx(flavor, tool.name)
     val canAllowForSession = !codex && tool.name !in HIDE_ALLOW_FOR_SESSION
     val canAllowAllEdits = flavor == "claude" && tool.name in EDIT_TOOLS
@@ -177,6 +185,70 @@ private fun PermissionActionsRow(
         } else {
             Spacer(Modifier.width(4.dp))
         }
+    }
+}
+
+/**
+ * The answers that the request itself offers, in its order. Labels can be long
+ * rules or paths, so each option takes a full-width row and wraps.
+ */
+@Composable
+private fun PermissionOptionList(
+    options: List<PermissionOption>,
+    enabled: Boolean,
+    onChoose: (PermissionOption) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { option ->
+            val allow = option.kind == "allow"
+            val lasting = option.scope == "session" || option.scope == "permanent"
+            ChatActionButton(
+                onClick = { onChoose(option) },
+                enabled = enabled,
+                prominence = if (allow && !lasting) ChatActionProminence.Primary else ChatActionProminence.Secondary,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = optionLabel(option),
+                        color = if (!allow && enabled) MaterialTheme.colorScheme.error else Color.Unspecified,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (option.scope == "permanent") {
+                        Text(
+                            text = stringResource(R.string.chat_perm_option_permanent_hint),
+                            style = HapiTypography.caption,
+                            color = MaterialTheme.hapi.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun optionLabel(option: PermissionOption): String {
+    val rules = option.rules.orEmpty().joinToString(", ")
+    return when (option.action) {
+        "allow" -> stringResource(R.string.chat_perm_allow)
+        "allow_rules" -> stringResource(
+            if (option.scope == "session") R.string.chat_perm_option_allow_rules_session
+            else R.string.chat_perm_option_allow_rules,
+            rules,
+        )
+        "allow_same_request" -> stringResource(R.string.chat_perm_option_allow_same_request)
+        "allow_edits" -> stringResource(R.string.chat_perm_option_allow_edits)
+        "deny" -> stringResource(R.string.chat_perm_deny)
+        "abort" -> stringResource(R.string.chat_perm_abort)
+        else -> option.label
     }
 }
 

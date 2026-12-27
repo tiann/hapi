@@ -103,12 +103,14 @@ func getPermissions(_ agentState: AgentState?) -> PermissionMap {
         for id in requests.keys.sorted(by: { $0.utf16.lexicographicallyPrecedes($1.utf16) }) {
             if agentState?.completedRequests?[id] != nil { continue }
             let request = requests[id]!
+            let options = (request.options ?? []).filter { ["allow", "deny", "abort"].contains($0.kind) }
             map.set(request.toolCallId ?? id, PermissionEntry(
                 toolName: request.tool,
                 input: request.arguments,
                 permission: ToolPermission(
                     id: id,
                     status: .pending,
+                    options: options.isEmpty ? nil : options,
                     createdAt: request.createdAt,
                     presentKeys: [.createdAt]
                 )

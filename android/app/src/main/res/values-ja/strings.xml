@@ -571,6 +571,11 @@
     <string name="chat_perm_allow_for_session">このセッションで許可</string>
     <string name="chat_perm_allow_all_edits">すべての編集を許可</string>
     <string name="chat_perm_more_options">その他のオプション</string>
+    <string name="chat_perm_option_allow_rules">%1$s は今後確認しない</string>
+    <string name="chat_perm_option_allow_rules_session">このセッションでは %1$s を確認しない</string>
+    <string name="chat_perm_option_allow_same_request">このセッションでは同じリクエストを確認しない</string>
+    <string name="chat_perm_option_allow_edits">このセッションではすべてのファイル編集を許可</string>
+    <string name="chat_perm_option_permanent_hint">保存され、以降のセッションでも確認しません</string>
     <string name="chat_perm_already_handled">他の場所で対応済みです</string>
     <string name="chat_perm_type_answer">回答を入力…</string>
     <string name="chat_perm_add_note">メモを追加…</string>

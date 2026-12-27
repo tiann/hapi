@@ -571,6 +571,11 @@
     <string name="chat_perm_allow_for_session">本会话允许</string>
     <string name="chat_perm_allow_all_edits">允许所有编辑</string>
     <string name="chat_perm_more_options">更多选项</string>
+    <string name="chat_perm_option_allow_rules">不再询问 %1$s</string>
+    <string name="chat_perm_option_allow_rules_session">本会话不再询问 %1$s</string>
+    <string name="chat_perm_option_allow_same_request">本会话不再询问相同请求</string>
+    <string name="chat_perm_option_allow_edits">本会话允许所有文件编辑</string>
+    <string name="chat_perm_option_permanent_hint">会保存，之后的会话也不再询问</string>
     <string name="chat_perm_already_handled">已在其他设备处理</string>
     <string name="chat_perm_type_answer">输入您的答案…</string>
     <string name="chat_perm_add_note">添加备注…</string>
