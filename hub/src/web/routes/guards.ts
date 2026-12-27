@@ -68,3 +68,19 @@ export function requireMachine(
     }
     return machine
 }
+
+/**
+ * Reads the body of a route whose fields are all optional. A missing body means
+ * defaults; an unparsable one is a 400, because defaults are not what the caller sent.
+ */
+export async function readOptionalJsonBody(c: Context): Promise<{ value: unknown } | Response> {
+    const raw = await c.req.text()
+    if (raw === '') {
+        return { value: {} }
+    }
+    try {
+        return { value: JSON.parse(raw) }
+    } catch {
+        return c.json({ error: 'Invalid JSON body' }, 400)
+    }
+}
