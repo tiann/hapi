@@ -3275,8 +3275,10 @@ export function SessionList(props: {
         })
     }, [listView.onlineMachinesOnly, onlineMachines])
     const machineScopedSessions = useMemo(
-        () => filterByOnlineMachine(sidebarSessions),
-        [sidebarSessions, filterByOnlineMachine]
+        () => listView.onlineMachinesOnly
+            ? prepareSidebarSessions(filterByOnlineMachine(props.sessions), selectedSessionId)
+            : sidebarSessions,
+        [listView.onlineMachinesOnly, props.sessions, selectedSessionId, sidebarSessions, filterByOnlineMachine]
     )
     const readableSessions = useMemo(
         () => props.sessions.filter(session => shouldShowSessionInSidebar(session, selectedSessionId)),
@@ -3353,7 +3355,7 @@ export function SessionList(props: {
                 const results = (contentSearchResponse?.results ?? []).map(
                     (result) => sessionsById.get(result.session.id) ?? result.session
                 )
-                const prepared = filterByOnlineMachine(prepareSidebarSessions(results, filterExemptId))
+                const prepared = prepareSidebarSessions(filterByOnlineMachine(results), filterExemptId)
                 const byStatus = filterSessionsForListStatus(prepared, listView.status, filterExemptId)
                 const unreadFiltered = listView.unreadOnly
                     ? filterUnreadSessionsOnly(byStatus, isSessionUnread, filterExemptId)

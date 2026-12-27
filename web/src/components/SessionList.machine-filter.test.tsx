@@ -888,6 +888,40 @@ describe('SessionList machine filter', () => {
         expect(screen.getByText('No sessions match your filters.')).toBeTruthy()
     })
 
+    it.each([false, true])('keeps an online Gemini archive before and during content search (offline selected=%s)', async selected => {
+        localStorage.setItem('hapi-session-list-online-machines-only', 'true')
+        const copies = multiMachineSessions.map((session, index) => makeSession({
+            id: session.id,
+            updatedAt: selected ? 100 - index : 100 + index,
+            metadata: {
+                ...session.metadata!,
+                flavor: 'gemini',
+                agentSessionId: 'shared',
+                nativeIdDedup: { field: 'geminiSessionId', value: 'shared', machineId: null, bindingId: null }
+            }
+        }))
+        const searchSessionContent = vi.fn().mockResolvedValue({
+            results: copies.map(session => ({
+                session,
+                match: { messageId: session.id, role: 'user', seq: 1, createdAt: 1, snippet: 'query result' }
+            }))
+        })
+        const api = { searchSessionContent, getScratchlistSessionIds: async () => [] } as unknown as ApiClient
+        renderSessionList(copies, api, vi.fn(), {
+            machinesById: { 'machine-1': makeMachine({ id: 'machine-1' }) },
+            selectedSessionId: selected ? 'session-m2' : null
+        })
+        expect(screen.queryByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        fireEvent.click(screen.getByTestId('session-list-search-scope'))
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+        await screen.findByText(/query result/)
+        expect(searchSessionContent.mock.calls[0][3]).toEqual(['session-m1'])
+        expect(screen.getByTitle('/work/hapi')).toBeTruthy()
+        expect(screen.queryByTitle('/work/docs')).toBeNull()
+    })
+
     it('limits content search candidates and results to online machines', async () => {
         localStorage.setItem('hapi-session-list-online-machines-only', 'true')
         const searchSessionContent = vi.fn().mockResolvedValue({
