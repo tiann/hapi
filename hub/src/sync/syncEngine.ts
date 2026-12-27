@@ -3175,6 +3175,8 @@ export class SyncEngine {
         this.machineCache.reloadAll()
         this.reconcilePendingClaudeRewinds()
         this.queuePersistedActiveCursorAutoBridgeReconcile()
+        // Finish deletes that a previous hub process did not get to complete.
+        void this.sessionCache.purgeDeletedSessions()
     }
 
     /**

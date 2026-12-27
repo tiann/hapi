@@ -7,7 +7,10 @@ import {
     clearSessionBlockedAck,
     clearSessionLastNotify,
     deleteSession,
+    getDeletedSessionId,
     getOrCreateSession,
+    markSessionDeleted,
+    purgeDeletedSessionBatch,
     adoptPreallocatedSession,
     getSession,
     getSessionByNamespace,
@@ -211,5 +214,17 @@ export class SessionStore {
 
     deleteSession(id: string, namespace: string): boolean {
         return deleteSession(this.db, id, namespace)
+    }
+
+    markSessionDeleted(id: string, namespace: string): boolean {
+        return markSessionDeleted(this.db, id, namespace)
+    }
+
+    getDeletedSessionId(): string | null {
+        return getDeletedSessionId(this.db)
+    }
+
+    purgeDeletedSessionBatch(id: string): boolean {
+        return purgeDeletedSessionBatch(this.db, id)
     }
 }

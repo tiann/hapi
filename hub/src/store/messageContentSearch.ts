@@ -607,7 +607,11 @@ export function rebuildMessageContentSearch(db: Database): void {
 function removeMessageContentSearchRowsForSessions(db: Database, sessionIds: string[]): void {
     if (sessionIds.length === 0) return
     const placeholders = sessionIds.map(() => '?').join(', ')
-    const messageIds = `SELECT id FROM messages WHERE session_id IN (${placeholders})`
+    removeMessageContentSearchRows(db, `SELECT id FROM messages WHERE session_id IN (${placeholders})`, sessionIds)
+}
+
+/** `messageIds` is a subquery yielding message ids; `params` are its bindings. */
+function removeMessageContentSearchRows(db: Database, messageIds: string, params: string[]): void {
     db.prepare(`
         DELETE FROM ${MESSAGE_CONTENT_SEARCH_SHORT_TABLE}
         WHERE search_rowid IN (
@@ -615,7 +619,7 @@ function removeMessageContentSearchRowsForSessions(db: Database, sessionIds: str
             FROM ${MESSAGE_CONTENT_SEARCH_LOOKUP_TABLE}
             WHERE target_message_id IN (${messageIds})
         )
-    `).run(...sessionIds)
+    `).run(...params)
     db.prepare(`
         DELETE FROM ${MESSAGE_CONTENT_SEARCH_TABLE}
         WHERE rowid IN (
@@ -623,11 +627,11 @@ function removeMessageContentSearchRowsForSessions(db: Database, sessionIds: str
             FROM ${MESSAGE_CONTENT_SEARCH_LOOKUP_TABLE}
             WHERE target_message_id IN (${messageIds})
         )
-    `).run(...sessionIds)
+    `).run(...params)
     db.prepare(`
         DELETE FROM ${MESSAGE_CONTENT_SEARCH_LOOKUP_TABLE}
         WHERE target_message_id IN (${messageIds})
-    `).run(...sessionIds)
+    `).run(...params)
 }
 
 function rebuildMessageContentSearchInternal(db: Database, sessionIds?: string[]): void {
@@ -755,6 +759,11 @@ export function removeMessageContentSearchForSessions(db: Database, sessionIds: 
 
 export function removeMessageContentSearchForSession(db: Database, sessionId: string): void {
     removeMessageContentSearchForSessions(db, [sessionId])
+}
+
+export function removeMessageContentSearchForMessages(db: Database, messageIds: string[]): void {
+    ensureMessageContentSearchTable(db)
+    removeMessageContentSearchRows(db, 'SELECT value FROM json_each(?)', [JSON.stringify(messageIds)])
 }
 
 function normalizeSearchQuery(query: string): string {

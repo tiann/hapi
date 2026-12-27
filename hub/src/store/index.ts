@@ -17,6 +17,7 @@ import { ScratchlistStore } from './scratchlistStore'
 import { SessionJobsStore } from './sessionJobsStore'
 import { SessionRedirectStore } from './sessionRedirectStore'
 import { SessionStore } from './sessionStore'
+import { DELETED_NAMESPACE } from './sessions'
 import { UserStore } from './userStore'
 import { PASSKEY_CREDENTIALS_TABLE_SQL, PasskeyStore } from './passkeyStore'
 import { TurnStore } from './turnStore'
@@ -289,7 +290,7 @@ export class Store {
         scheduledAt?: number | null
     ): { sessionId: string; message: StoredMessage; inserted: boolean } {
         return this.db.transaction(() => {
-            const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
+            const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ? AND namespace != ?').get(sessionId, DELETED_NAMESPACE) as { namespace: string; metadata: string | null } | undefined
             if (!row) throw new Error('Message source session not found')
             let targetSessionId = sessionId
             if (row?.metadata) {
