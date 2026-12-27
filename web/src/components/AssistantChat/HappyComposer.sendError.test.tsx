@@ -946,6 +946,7 @@ describe('dictation Send with attachments', () => {
         runtime.setSnapshot = (update) => { deferred = update }
         act(() => runtime.onDictatedText!('typed spoken'))
         setStatus(controls, 'disconnected')
+        send()
         expect(runtime.sentIntents).toEqual([])
 
         act(() => publish(deferred!))
@@ -959,14 +960,18 @@ describe('dictation Send with attachments', () => {
         expect(runtime.dictation.toggle).not.toHaveBeenCalled()
         expect(runtime.dictation.stopAndInsert).toHaveBeenCalledOnce()
 
+        act(() => runtime.onDictatedText!('typed'))
         setStatus(controls, status)
         act(() => controls.current!.programmaticSetText('next draft'))
         expect(runtime.sentIntents).toEqual([])
     })
 
-    it('keeps the draft when the schedule clears while transcribing', () => {
-        const controls = startSend({ type: 'absolute', ms: 1234 })
-        acceptAndClearSchedule(controls)
+    it.each([
+        ['clears', Date.now() + 3_600_000, true],
+        ['expires', 1234, false],
+    ])('keeps the draft when the schedule %s while transcribing', (_name, ms, clear) => {
+        const controls = startSend({ type: 'absolute', ms })
+        if (clear) acceptAndClearSchedule(controls)
         act(() => runtime.onDictatedText!('typed spoken'))
         setStatus(controls, 'disconnected')
         expect(runtime.sentIntents).toEqual([])

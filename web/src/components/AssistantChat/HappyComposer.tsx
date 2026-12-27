@@ -597,8 +597,9 @@ export function HappyComposer(props: {
         transcript: 'waiting' | 'inserted' | 'rendered'
     } | null>(null)
     const setComposerText = useCallback((text: string) => {
-        if (submitAfterDictationRef.current) {
-            submitAfterDictationRef.current.transcript = text === composerTextRef.current ? 'rendered' : 'inserted'
+        // Unchanged text means nothing was recognized; the request keeps waiting.
+        if (submitAfterDictationRef.current && text !== composerTextRef.current) {
+            submitAfterDictationRef.current.transcript = 'inserted'
         }
         api.composer().setText(text)
     }, [api])
@@ -1256,9 +1257,8 @@ export function HappyComposer(props: {
     }, [pendingSendIntentRef])
 
     const handleSend = useCallback(async (intent: ComposerSendIntent = 'default') => {
-        if (pasteUploadRef.current) return
+        if (pasteUploadRef.current || submitAfterDictationRef.current) return
         if (dictationActive && (dictation.status === 'connected' || dictation.status === 'connecting')) {
-            if (submitAfterDictationRef.current) return
             const canDirectSend = dictation.status === 'connected'
                 && dictationDirectSendEligible({
                     active,
@@ -1439,12 +1439,14 @@ export function HappyComposer(props: {
         // handleSend reads the editor back, which must already show the transcript.
         if (pending.transcript === 'inserted') return
         submitAfterDictationRef.current = null
-        // Keep the draft for a fresh Send when dictation failed or was cancelled,
-        // or when the destination changed while transcribing.
+        // Keep the draft for a fresh Send when dictation produced no transcript, or
+        // when the destination changed or its time passed while transcribing.
+        const scheduleExpired = pendingSchedule?.type === 'absolute' && pendingSchedule.ms <= Date.now()
         if (dictation.status === 'disconnected'
             && pending.transcript === 'rendered'
             && pending.scratchlistMode === (props.scratchlistMode ?? false)
             && pending.pendingSchedule === pendingSchedule
+            && !scheduleExpired
             && canSend) void handleSend(pending.intent)
     }, [dictation.status, composerText, canSend, handleSend, pendingSchedule, props.scratchlistMode])
 
