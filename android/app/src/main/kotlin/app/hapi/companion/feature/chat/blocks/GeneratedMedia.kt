@@ -63,7 +63,8 @@ val GeneratedMediaKind.labelRes: Int
 /**
  * Load-gate button label for this kind, or null when it loads on mount
  * (IMAGE shows no button). English values match the web's hardcoded
- * `Load video` / `Load audio` / `Prepare download` verbatim.
+ * `Load video` / `Load audio` / `Prepare download` verbatim. The web says
+ * `Load PDF` for .pdf files, which it previews inline; this app only saves them.
  */
 val GeneratedMediaKind.loadActionRes: Int?
     get() = when (this) {

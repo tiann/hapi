@@ -15,6 +15,7 @@ import { decodeBase64 } from '@/lib/utils'
 import { ImagePreview } from '@/components/ImagePreview'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { HtmlFilePreview } from '@/components/HtmlFilePreview'
+import { PdfPreview } from '@/components/PdfPreview'
 import { isHtmlFile } from '@/lib/file-html-preview'
 import { ExpandableErrorMessage } from '@/components/ExpandableErrorMessage'
 import { formatFileMetadata } from '@/lib/file-metadata'
@@ -26,6 +27,7 @@ import {
     type MarkdownPreviewMode,
 } from '@/lib/file-markdown-preview'
 import { downloadBase64File } from '@/lib/file-download'
+import { base64ToPdfBlob, isPdfFileName } from '@/lib/pdf'
 import { useCodeWrap } from '@/hooks/useCodeWrap'
 import { useSession } from '@/hooks/queries/useSession'
 
@@ -236,6 +238,7 @@ export default function FilePage() {
     const imageMimeType = useMemo(() => resolveImageMimeType(filePath), [filePath])
     const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
     const htmlFile = useMemo(() => isHtmlFile(filePath), [filePath])
+    const pdfFile = isPdfFileName(filePath)
     const previewableFile = markdownFile || htmlFile
 
     const diffQuery = useQuery({
@@ -277,11 +280,21 @@ export default function FilePage() {
         ? `data:${imageMimeType};base64,${fileContentResult.content}`
         : null
 
+    const pdfContent = pdfFile && fileContentResult?.success ? fileContentResult.content : undefined
+    const pdfBlob = useMemo(() => pdfContent ? base64ToPdfBlob(pdfContent) : null, [pdfContent])
+    const [pdfPreview, setPdfPreview] = useState<{ blob: Blob; url: string } | null>(null)
+    useEffect(() => {
+        if (!pdfBlob) return
+        const url = URL.createObjectURL(pdfBlob)
+        setPdfPreview({ blob: pdfBlob, url })
+        return () => URL.revokeObjectURL(url)
+    }, [pdfBlob])
+
     const language = useMemo(() => imageMimeType ? undefined : resolveLanguage(filePath), [filePath, imageMimeType])
     const [markdownMode, setMarkdownMode] = useState<MarkdownPreviewMode>(getInitialMarkdownPreviewMode)
     const showMarkdownSource = !previewableFile || markdownMode === 'source'
     const highlighted = useShikiHighlighter(
-        imageMimeType || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
+        imageMimeType || pdfBlob || (previewableFile && !showMarkdownSource) ? '' : decodedContent,
         language
     )
     const contentSizeBytes = useMemo(
@@ -377,9 +390,10 @@ export default function FilePage() {
     }
 
     useEffect(() => {
-        if (imageMimeType) {
+        if (imageMimeType || pdfFile) {
             setDisplayMode('file')
-            return
+            // The next file opened in this page starts from its diff again.
+            return () => setDisplayMode('diff')
         }
         if (diffSuccess && !diffContent) {
             setDisplayMode('file')
@@ -388,7 +402,8 @@ export default function FilePage() {
         if (diffFailed) {
             setDisplayMode('file')
         }
-    }, [diffSuccess, diffFailed, diffContent, imageMimeType])
+        return
+    }, [diffSuccess, diffFailed, diffContent, imageMimeType, pdfFile])
 
     const loading = diffQuery.isLoading || fileQuery.isLoading
     const fileError = fileContentResult && !fileContentResult.success
@@ -432,7 +447,7 @@ export default function FilePage() {
                     {canDownload ? (
                         <button
                             type="button"
-                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, imageMimeType)}
+                            onClick={() => downloadBase64File(fileName, fileContentResult!.content!, pdfBlob?.type ?? imageMimeType)}
                             className="shrink-0 rounded p-1 text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] transition-colors"
                             title={t('file.page.download')}
                         >
@@ -518,6 +533,9 @@ export default function FilePage() {
                                 label={t('file.page.imagePreviewAlt', { name: fileName })}
                                 fileSize={fileContentResult?.size}
                             />
+                        ) : pdfBlob ? (
+                            // The URL of the previous file is already revoked.
+                            pdfPreview?.blob === pdfBlob ? <PdfPreview src={pdfPreview.url} fileName={fileName} /> : null
                         ) : binaryFile ? (
                             <div className="text-sm text-[var(--app-hint)]">
                                 {t('file.page.binary')}

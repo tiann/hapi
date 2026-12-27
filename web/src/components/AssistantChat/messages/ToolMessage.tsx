@@ -16,9 +16,11 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { ImagePreview } from '@/components/ImagePreview'
 import { FileIcon } from '@/components/FileIcon'
+import { PdfPreview } from '@/components/PdfPreview'
 import { useTranslation } from '@/lib/use-translation'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
 import { inlineMediaLabelKey, isInlineAudioMimeType, isInlineImageMimeType, isInlineVideoMimeType } from '@/lib/generatedInlineMedia'
+import { asPdfBlob, isPdfFileName } from '@/lib/pdf'
 
 function isToolCallBlock(value: unknown): value is ToolCallBlock {
     if (!isObject(value)) return false
@@ -135,6 +137,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const { t } = useTranslation()
     const [objectUrl, setObjectUrl] = useState<string | null>(null)
     const [fileSize, setFileSize] = useState<number | undefined>(undefined)
+    const [isPdf, setIsPdf] = useState(false)
     const [hasError, setHasError] = useState(false)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
@@ -176,6 +179,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         }
         setObjectUrl(null)
         setFileSize(undefined)
+        setIsPdf(false)
         setImageStyle(undefined)
         setIsFetching(true)
         // Clear a previous failure only when we moved to a different block. On a
@@ -187,9 +191,10 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         }
 
         void ctx.api.getGeneratedImageBlob(ctx.sessionId, props.block.imageId)
-            .then((blob) => {
+            .then(async (blob) => {
+                const pdfBlob = isFile ? await asPdfBlob(blob, props.block.fileName) : null
                 if (disposed) return
-                const nextObjectUrl = URL.createObjectURL(blob)
+                const nextObjectUrl = URL.createObjectURL(pdfBlob ?? blob)
                 if (objectUrlRef.current) {
                     URL.revokeObjectURL(objectUrlRef.current)
                 }
@@ -202,6 +207,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     && document.activeElement === retryButtonRef.current
                 setObjectUrl(nextObjectUrl)
                 setFileSize(blob.size)
+                setIsPdf(pdfBlob !== null)
                 if (isImage) {
                     setImageStyle(undefined)
                     const probe = new Image()
@@ -231,7 +237,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         return () => {
             disposed = true
         }
-    }, [ctx.api, ctx.sessionId, props.block.imageId, isImage, shouldFetch, loadRetryCount])
+    }, [ctx.api, ctx.sessionId, props.block.imageId, props.block.fileName, isImage, isFile, shouldFetch, loadRetryCount])
 
     useEffect(() => {
         if (!objectUrl || !restoreFocusRef.current) return
@@ -253,7 +259,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     return (
         <div
             ref={cardRef}
-            className="w-fit max-w-[92%] rounded-2xl border border-[var(--app-border)] bg-[var(--app-tool-card-bg)] p-3"
+            className={`${isPdf && objectUrl ? 'w-full' : 'w-fit'} max-w-[92%] rounded-2xl border border-[var(--app-border)] bg-[var(--app-tool-card-bg)] p-3`}
             data-hapi-generated-media-id={props.block.imageId}
             data-hapi-generated-media-file-name={props.block.fileName}
             data-hapi-generated-media-loaded={isFile && objectUrl ? 'true' : undefined}
@@ -279,15 +285,18 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                         className="w-full min-w-[12rem]"
                     />
                 ) : isFile ? (
-                    <a
-                        href={objectUrl}
-                        download={props.block.fileName}
-                        data-hapi-generated-media-download="true"
-                        className="flex items-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-sm font-medium text-[var(--app-fg)]"
-                    >
-                        <FileIcon fileName={props.block.fileName} size={24} />
-                        <span className="min-w-0 truncate">Download {props.block.fileName}</span>
-                    </a>
+                    <div className="flex flex-col gap-2">
+                        <a
+                            href={objectUrl}
+                            download={props.block.fileName}
+                            data-hapi-generated-media-download="true"
+                            className="flex items-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-sm font-medium text-[var(--app-fg)]"
+                        >
+                            <FileIcon fileName={props.block.fileName} size={24} />
+                            <span className="min-w-0 truncate">Download {props.block.fileName}</span>
+                        </a>
+                        {isPdf ? <PdfPreview src={objectUrl} fileName={props.block.fileName} /> : null}
+                    </div>
                 ) : (
                     <div className="flex w-fit max-w-full items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
                         <ImagePreview
@@ -329,7 +338,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                     data-hapi-generated-media-download={isFile ? 'true' : undefined}
                     className="flex h-48 w-72 max-w-full items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-sm font-medium text-[var(--app-fg)]"
                 >
-                    {isVideo ? 'Load video' : isAudio ? 'Load audio' : 'Prepare download'}
+                    {isVideo ? 'Load video' : isAudio ? 'Load audio' : isPdfFileName(props.block.fileName) ? 'Load PDF' : 'Prepare download'}
                 </button>
             ) : (
                 <div className="h-48 w-72 max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)]" />

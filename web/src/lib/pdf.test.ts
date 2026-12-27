@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest'
+import { asPdfBlob, base64ToPdfBlob } from './pdf'
+
+const SHIFTED_PDF = '\n\n%PDF-1.7'
+
+describe('PDF detection', () => {
+    it('accepts a .pdf file with bytes before the signature', async () => {
+        expect((await asPdfBlob(new Blob([SHIFTED_PDF]), 'report.pdf'))?.type).toBe('application/pdf')
+        expect(base64ToPdfBlob(btoa(SHIFTED_PDF))?.type).toBe('application/pdf')
+    })
+
+    it('needs the signature first when the name is not .pdf', async () => {
+        expect((await asPdfBlob(new Blob(['%PDF-1.7']), 'Report'))?.type).toBe('application/pdf')
+        expect(await asPdfBlob(new Blob(["const signature = '%PDF-'"]), 'pdf.ts')).toBeNull()
+    })
+
+    it('ignores a signature past the header area', async () => {
+        const content = ' '.repeat(1024) + '%PDF-1.7'
+        expect(await asPdfBlob(new Blob([content]), 'report.pdf')).toBeNull()
+        expect(base64ToPdfBlob(btoa(content))).toBeNull()
+    })
+
+    it('returns null for invalid base64', () => {
+        expect(base64ToPdfBlob('%%%')).toBeNull()
+    })
+})
