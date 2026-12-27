@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
     existsSync,
     linkSync,
@@ -14,23 +14,34 @@ import {
     unlinkSync,
     writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { resolveHapiHomeDir } from '@/configuration';
-import { readProcessStartTime } from './cursorOverlayOwner';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { resolveHapiHomeDir } from '@/configuration';
+import { readProcessStartTime } from './cursorOverlayOwner';
 import {
     CURSOR_HAPI_MCP_SERVER_ID,
     HAPI_MCP_OVERLAY_HOME_ENV,
     HAPI_MCP_OVERLAY_PID_ENV,
     cursorHapiMcpServerId,
+    HAPI_MCP_OVERLAY_SESSION_ENV,
+    HAPI_MCP_GIT_EXCLUDE_MARKER_PREFIX,
+    appendExcludeLease,
+    appendExcludeLeaseUnlocked,
+    hapiMcpGitExcludeMarker,
     installCursorMcpOverlay,
     isProcessAlive,
     readLockOwner,
+    removeExcludeLease,
     resolveCursorMcpConfigDir,
+    resolveProjectCursorConfigDir,
+    shieldProjectMcpJsonFromGit,
     withMcpJsonLock,
     writeMcpJsonAtomic,
 } from './cursorMcpOverlay';
+
+const overlayModulePath = fileURLToPath(new URL('./cursorMcpOverlay.ts', import.meta.url));
 
 describe('installCursorMcpOverlay', () => {
     const roots: string[] = [];
@@ -89,7 +100,6 @@ describe('installCursorMcpOverlay', () => {
             const sessionDir = join(root, 'session');
             mkdirSync(sessionDir, { recursive: true });
             process.chdir(sessionDir);
-            // Absolute export must still point at the install-time tree.
             expect(resolveCursorMcpConfigDir(configDir)).toBe(configDir);
         } finally {
             process.chdir(previousCwd);
@@ -116,117 +126,57 @@ describe('installCursorMcpOverlay', () => {
         expect(resolveCursorMcpConfigDir()).toBe(custom);
     });
 
-    it('syncs CURSOR_CONFIG_DIR when installing so agent mcp enable reads the same tree', () => {
-        const custom = join(tmpdir(), `hapi-cursor-sync-${randomUUID()}`);
-        mkdirSync(custom, { recursive: true });
-        roots.push(custom);
-        delete process.env.CURSOR_CONFIG_DIR;
-        process.env.HAPI_CURSOR_MCP_CONFIG_DIR = custom;
-        const cwd = makeProjectDir();
-        let enableEnv: NodeJS.ProcessEnv | undefined;
-        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
-            serverId: 'hapi-sync-test',
-            mcpConfigDir: custom,
-            enableCursorMcp: () => {
-                enableEnv = { ...process.env };
-                return { status: 0 };
-            },
-        });
-        expect(process.env.CURSOR_CONFIG_DIR).toBe(custom);
-        expect(enableEnv?.CURSOR_CONFIG_DIR).toBe(custom);
-    });
-
-    it('passes the exact install cursorDir into enable when symlink target has trailing whitespace', () => {
-        const cwd = makeProjectDir();
-        const realCursorDir = join(cwd, 'real-cursor ');
-        mkdirSync(realCursorDir, { recursive: true });
-        const link = join(cwd, '.cursor');
-        symlinkSync(realCursorDir, link);
-        let seenDir: string | undefined;
-        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
-            serverId: 'hapi-trailing-space',
-            mcpConfigDir: link,
-            enableCursorMcp: (_cwd, _id, cursorDir) => {
-                seenDir = cursorDir;
-                return { status: 0 };
-            },
-        });
-        expect(seenDir).toBe(realpathSync(realCursorDir));
-        expect(seenDir?.endsWith(' ')).toBe(true);
-        expect(existsSync(join(seenDir!, 'mcp.json'))).toBe(true);
-    });
-
-    it('preserves CURSOR_CONFIG_DIR trailing whitespace across a second same-process install', () => {
-        const cwd = makeProjectDir();
-        const realCursorDir = join(cwd, 'real-cursor-reinstall ');
-        mkdirSync(realCursorDir, { recursive: true });
-        const link = join(cwd, '.cursor');
-        symlinkSync(realCursorDir, link);
-
-        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
-            serverId: 'hapi-reinstall-1',
-            mcpConfigDir: link,
-            enableCursorMcp: noopEnable,
-        });
-        const exported = process.env.CURSOR_CONFIG_DIR;
-        expect(exported?.endsWith(' ')).toBe(true);
-
-        let seenDir: string | undefined;
-        installCursorMcpOverlay(cwd, { command: 'echo', args: ['bridge'] }, {
-            serverId: 'hapi-reinstall-2',
-            // No mcpConfigDir — second install must honor exported CURSOR_CONFIG_DIR as-is.
-            enableCursorMcp: (_cwd, _id, cursorDir) => {
-                seenDir = cursorDir;
-                return { status: 0 };
-            },
-        });
-        expect(seenDir).toBe(exported);
-        expect(seenDir?.endsWith(' ')).toBe(true);
-        expect(existsSync(join(seenDir!, 'mcp.json'))).toBe(true);
-    });
-
     it('records an HAPI_HOME path that contains spaces as overlay configuration', () => {
-        const previousHome = process.env.HAPI_HOME
-        const spacedHome = join(tmpdir(), 'Jane Doe', '.hapi')
-        process.env.HAPI_HOME = spacedHome
+        const previousHome = process.env.HAPI_HOME;
+        const spacedHome = join(tmpdir(), 'Jane Doe', '.hapi');
+        process.env.HAPI_HOME = spacedHome;
         try {
-            const cwd = makeProjectDir()
-            const serverId = cursorHapiMcpServerId('session-spaced-home')
-            const mcpPath = join(cwd, '.cursor', 'mcp.json')
+            const cwd = makeProjectDir();
+            const serverId = CURSOR_HAPI_MCP_SERVER_ID;
+            const mcpPath = join(cwd, '.cursor', 'mcp.json');
             const handle = installCursorMcpOverlay(cwd, {
                 command: '/bin/hapi',
                 args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
-            }, { serverId, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') })
+            }, {
+                serverId,
+                overlaySessionId: 'session-spaced-home',
+                enableCursorMcp: noopEnable,
+                mcpConfigDir: join(cwd, '.cursor'),
+            });
             const merged = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
                 mcpServers: Record<string, { env?: Record<string, string> }>
-            }
-            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toBe(resolveHapiHomeDir())
-            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toContain('Jane Doe')
-            expect(merged.mcpServers[serverId]?.env?.HAPI_CURSOR_ORIGIN_SESSION_ID).toBeUndefined()
-            handle.cleanup()
+            };
+            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toBe(resolveHapiHomeDir());
+            expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_HOME_ENV]).toContain('Jane Doe');
+            expect(merged.mcpServers[serverId]?.env?.HAPI_CURSOR_ORIGIN_SESSION_ID).toBeUndefined();
+            handle.cleanup();
         } finally {
-            if (previousHome === undefined) delete process.env.HAPI_HOME
-            else process.env.HAPI_HOME = previousHome
+            if (previousHome === undefined) delete process.env.HAPI_HOME;
+            else process.env.HAPI_HOME = previousHome;
         }
-    })
+    });
 
-    it('writes per-session bridge into .cursor/mcp.json and removes only that id on cleanup', () => {
+    it('writes the stable hapi mailbox into the project mcp.json and removes it on cleanup', () => {
         const cwd = makeProjectDir(JSON.stringify({
             mcpServers: {
                 other: { command: 'echo', args: ['x'] },
             },
         }, null, 2));
-        const serverId = cursorHapiMcpServerId('session-a');
-
+        const serverId = CURSOR_HAPI_MCP_SERVER_ID;
         const mcpPath = join(cwd, '.cursor', 'mcp.json');
 
         const handle = installCursorMcpOverlay(cwd, {
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
-        }, { serverId, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') });
+        }, {
+            serverId,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+        });
 
         const merged = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
-            mcpServers: Record<string, { command: string; args: string[] }>;
+            mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
         };
         expect(merged.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });
         expect(merged.mcpServers[serverId]).toEqual({
@@ -236,9 +186,10 @@ describe('installCursorMcpOverlay', () => {
                 [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
                 HAPI_MCP_OVERLAY_PID_START: readProcessStartTime(process.pid),
                 [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
+                [HAPI_MCP_OVERLAY_SESSION_ENV]: 'session-a',
             },
         });
-        expect(merged.mcpServers[CURSOR_HAPI_MCP_SERVER_ID]).toBeUndefined();
+        expect(Object.keys(merged.mcpServers).filter((id) => id.startsWith('hapi-'))).toEqual([]);
 
         handle.cleanup();
         const after = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
@@ -248,103 +199,114 @@ describe('installCursorMcpOverlay', () => {
         expect(after.mcpServers[serverId]).toBeUndefined();
     });
 
-    it('keeps live sibling hapi overlays enabled when a second session installs', () => {
-        const cwd = makeProjectDir(JSON.stringify({
+    it('strips dead hapi-* keys from user mcp.json but keeps live sibling overlays', () => {
+        const cwd = makeProjectDir();
+        const userDir = join(cwd, 'user-cursor');
+        mkdirSync(userDir, { recursive: true });
+        const probe = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf-8' });
+        const deadPid = probe.pid;
+        expect(typeof deadPid).toBe('number');
+        expect(isProcessAlive(deadPid!)).toBe(false);
+        writeFileSync(join(userDir, 'mcp.json'), JSON.stringify({
             mcpServers: {
-                other: { command: 'echo', args: ['x'] },
-                'hapi-docs': { command: 'echo', args: ['user-owned'] },
+                playwright: { command: 'echo', args: ['pw'] },
+                [cursorHapiMcpServerId('dead')]: {
+                    command: '/bin/hapi',
+                    args: ['mcp', '--url', 'http://127.0.0.1:8888/'],
+                    env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(deadPid) },
+                },
+                [cursorHapiMcpServerId('sibling')]: {
+                    command: '/bin/hapi',
+                    args: ['mcp', '--url', 'http://127.0.0.1:9999/'],
+                    env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid) },
+                },
             },
         }, null, 2));
-        const idA = cursorHapiMcpServerId('session-a');
-        const idB = cursorHapiMcpServerId('session-b');
-        const enabled: string[] = [];
-        const recordEnable = (_cwd: string, id: string) => {
-            enabled.push(id);
-            return { status: 0 };
-        };
 
-        const handleA = installCursorMcpOverlay(cwd, {
+        installCursorMcpOverlay(cwd, {
             command: '/bin/hapi',
-            args: ['mcp', '--url', 'http://127.0.0.1:1111/'],
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
         }, {
-            serverId: idA,
-            enableCursorMcp: recordEnable,
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
             mcpConfigDir: join(cwd, '.cursor'),
-        });
+            userMcpConfigDir: userDir,
+        }).cleanup();
 
-        const handleB = installCursorMcpOverlay(cwd, {
-            command: '/bin/hapi',
-            args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
-        }, {
-            serverId: idB,
-            enableCursorMcp: recordEnable,
-            mcpConfigDir: join(cwd, '.cursor'),
-        });
-
-        const mcpPath = join(cwd, '.cursor', 'mcp.json');
-        const both = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
+        const user = JSON.parse(readFileSync(join(userDir, 'mcp.json'), 'utf-8')) as {
             mcpServers: Record<string, unknown>;
         };
-        expect(enabled).toEqual([idA, idB]);
-        expect(both.mcpServers[idA]).toBeDefined();
-        expect(both.mcpServers[idB]).toBeDefined();
-        expect(both.mcpServers['hapi-docs']).toEqual({ command: 'echo', args: ['user-owned'] });
-        expect(both.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });
-
-        handleB.cleanup();
-        const afterB = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
-            mcpServers: Record<string, unknown>;
-        };
-        expect(afterB.mcpServers[idA]).toBeDefined();
-        expect(afterB.mcpServers[idB]).toBeUndefined();
-        expect(afterB.mcpServers['hapi-docs']).toEqual({ command: 'echo', args: ['user-owned'] });
-
-        handleA.cleanup();
+        expect(user.mcpServers.playwright).toEqual({ command: 'echo', args: ['pw'] });
+        expect(user.mcpServers[cursorHapiMcpServerId('dead')]).toBeUndefined();
+        expect(user.mcpServers[cursorHapiMcpServerId('sibling')]).toBeDefined();
+        expect(user.mcpServers[CURSOR_HAPI_MCP_SERVER_ID]).toBeUndefined();
     });
 
-    it('leaves a newer session bridge intact when an older session cleans up first', () => {
-        const cwd = makeProjectDir(JSON.stringify({
-            mcpServers: {
-                other: { command: 'echo', args: ['x'] },
-            },
-        }, null, 2));
-        const mcpPath = join(cwd, '.cursor', 'mcp.json');
-        const idA = cursorHapiMcpServerId('session-a');
-        const idB = cursorHapiMcpServerId('session-b');
+    it('keeps one mailbox per project when two sessions use different cwds', () => {
+        const userDir = join(tmpdir(), `hapi-cursor-user-${randomUUID()}`);
+        mkdirSync(userDir, { recursive: true });
+        roots.push(userDir);
+        const cwdA = makeProjectDir();
+        const cwdB = makeProjectDir();
 
-        const handleA = installCursorMcpOverlay(cwd, {
+        const handleA = installCursorMcpOverlay(cwdA, {
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:1111/'],
-        }, { serverId: idA, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') });
-
-        const handleB = installCursorMcpOverlay(cwd, {
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwdA, '.cursor'),
+            userMcpConfigDir: userDir,
+        });
+        const handleB = installCursorMcpOverlay(cwdB, {
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
-        }, { serverId: idB, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') });
-
-        handleA.cleanup();
-
-        const afterA = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
-            mcpServers: Record<string, { command: string; args: string[] }>;
-        };
-        expect(afterA.mcpServers[idA]).toBeUndefined();
-        expect(afterA.mcpServers[idB]).toEqual({
-            command: '/bin/hapi',
-            args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
-            env: {
-                [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid),
-                HAPI_MCP_OVERLAY_PID_START: readProcessStartTime(process.pid),
-                [HAPI_MCP_OVERLAY_HOME_ENV]: resolveHapiHomeDir(),
-            },
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-b',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwdB, '.cursor'),
+            userMcpConfigDir: userDir,
         });
 
-        handleB.cleanup();
-
-        const afterB = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
-            mcpServers: Record<string, { command: string; args: string[] }>;
+        const a = JSON.parse(readFileSync(join(cwdA, '.cursor', 'mcp.json'), 'utf-8')) as {
+            mcpServers: Record<string, { args: string[] }>;
         };
-        expect(afterB.mcpServers[idB]).toBeUndefined();
-        expect(afterB.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });
+        const b = JSON.parse(readFileSync(join(cwdB, '.cursor', 'mcp.json'), 'utf-8')) as {
+            mcpServers: Record<string, { args: string[] }>;
+        };
+        expect(a.mcpServers.hapi.args).toContain('http://127.0.0.1:1111/');
+        expect(b.mcpServers.hapi.args).toContain('http://127.0.0.1:2222/');
+        expect(existsSync(join(userDir, 'mcp.json')) ? JSON.parse(readFileSync(join(userDir, 'mcp.json'), 'utf-8')).mcpServers : {}).toEqual({});
+
+        handleA.cleanup();
+        expect(JSON.parse(readFileSync(join(cwdB, '.cursor', 'mcp.json'), 'utf-8')).mcpServers.hapi.args).toContain('http://127.0.0.1:2222/');
+        handleB.cleanup();
+    });
+
+    it('refuses a second live mailbox in the same cwd instead of multiplex keys', () => {
+        const cwd = makeProjectDir();
+        installCursorMcpOverlay(cwd, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:1111/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+        });
+
+        expect(() => installCursorMcpOverlay(cwd, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-b',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+        })).toThrow(/second live HAPI MCP mailbox/);
     });
 
     it('preserves mcpServers keys added during the session on cleanup', () => {
@@ -424,8 +386,8 @@ describe('installCursorMcpOverlay', () => {
         });
     });
 
-    it('restores a pre-existing entry for the same server id instead of deleting it', () => {
-        const serverId = cursorHapiMcpServerId('session-a');
+    it('refuses to overwrite a user-owned entry for the same server id', () => {
+        const serverId = CURSOR_HAPI_MCP_SERVER_ID;
         const prior = { command: 'old-hapi', args: ['mcp'] };
         const cwd = makeProjectDir(JSON.stringify({
             mcpServers: {
@@ -434,12 +396,12 @@ describe('installCursorMcpOverlay', () => {
         }, null, 2));
 
         const mcpPath = join(cwd, '.cursor', 'mcp.json');
-        const handle = installCursorMcpOverlay(cwd, {
+        expect(() => installCursorMcpOverlay(cwd, {
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
-        }, { serverId, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') });
-
-        handle.cleanup();
+        }, { serverId, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') })).toThrow(
+            /already exists/,
+        );
 
         const after = JSON.parse(readFileSync(mcpPath, 'utf-8')) as {
             mcpServers: Record<string, { command: string; args: string[] }>;
@@ -567,12 +529,363 @@ describe('installCursorMcpOverlay', () => {
             mcpServers: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>;
         };
         expect(merged.mcpServers['hapi-dead']).toBeUndefined();
-        expect(merged.mcpServers['hapi-live']?.command).toBe('/bin/hapi');
+        expect(merged.mcpServers['hapi-live']).toEqual({
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:2222/'],
+            env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(process.pid) },
+        });
         expect(merged.mcpServers['hapi-user']?.command).toBe('user-owned');
         expect(merged.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });
         expect(merged.mcpServers[serverId]?.env?.[HAPI_MCP_OVERLAY_PID_ENV]).toBe(String(process.pid));
 
         handle.cleanup();
+    });
+
+    it('refuses a symlinked project .cursor directory (attacker escape to ~/.cursor)', () => {
+        const cwd = makeProjectDir();
+        const realCursorDir = join(cwd, 'real-cursor');
+        mkdirSync(realCursorDir, { recursive: true });
+        writeFileSync(join(realCursorDir, 'mcp.json'), `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`);
+        symlinkSync(realCursorDir, join(cwd, '.cursor'));
+
+        expect(() => installCursorMcpOverlay(cwd, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+        })).toThrow(/Refusing a symlinked project Cursor config dir/);
+    });
+
+    it('accepts symlink-prefix mcpConfigDir when cwd is already realpath (estate ~/coding → /work/coding)', () => {
+        // Mimic oos: session.path realpath'd under /work/..., mcpConfigDir still via ~/coding symlink.
+        const root = join(tmpdir(), `hapi-coding-link-${randomUUID()}`);
+        const workRoot = join(root, 'work', 'proj');
+        const homeCoding = join(root, 'home', 'coding');
+        mkdirSync(workRoot, { recursive: true });
+        mkdirSync(join(root, 'home'), { recursive: true });
+        symlinkSync(join(root, 'work'), homeCoding);
+        const symlinkCwd = join(homeCoding, 'proj');
+        const realCwd = workRoot;
+        const viaSymlinkCursor = join(symlinkCwd, '.cursor');
+
+        expect(resolveProjectCursorConfigDir(realCwd, viaSymlinkCursor)).toBe(join(realCwd, '.cursor'));
+
+        const handle = installCursorMcpOverlay(realCwd, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: viaSymlinkCursor,
+        });
+        expect(existsSync(join(realCwd, '.cursor', 'mcp.json'))).toBe(true);
+        const written = JSON.parse(readFileSync(join(realCwd, '.cursor', 'mcp.json'), 'utf-8')) as {
+            mcpServers: Record<string, unknown>;
+        };
+        expect(written.mcpServers[CURSOR_HAPI_MCP_SERVER_ID]).toBeTruthy();
+        handle.cleanup();
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('adds project mcp.json to .git/info/exclude so git add -A will not scoop the mailbox', () => {
+        const root = join(tmpdir(), `hapi-mcp-git-shield-${randomUUID()}`);
+        mkdirSync(root, { recursive: true });
+        spawnSync('git', ['init'], { cwd: root, encoding: 'utf-8' });
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+        spawnSync('git', ['config', 'user.name', 'test'], { cwd: root });
+        writeFileSync(join(root, 'README'), 'x\n');
+        spawnSync('git', ['add', 'README'], { cwd: root });
+        spawnSync('git', ['commit', '-m', 'init'], { cwd: root });
+
+        const handle = installCursorMcpOverlay(root, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(root, '.cursor'),
+        });
+
+        const exclude = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(exclude).toContain(HAPI_MCP_GIT_EXCLUDE_MARKER_PREFIX);
+        expect(exclude).toContain('.cursor/mcp.json');
+        const check = spawnSync('git', ['check-ignore', '-v', '--', '.cursor/mcp.json'], {
+            cwd: root,
+            encoding: 'utf-8',
+        });
+        expect(check.status).toBe(0);
+
+        handle.cleanup();
+        const after = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(after).not.toContain(HAPI_MCP_GIT_EXCLUDE_MARKER_PREFIX);
+        expect(after).not.toContain('.cursor/mcp.json');
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('preserves pre-existing .git/info/exclude rules across install and cleanup', () => {
+        const root = join(tmpdir(), `hapi-mcp-git-preserve-${randomUUID()}`);
+        mkdirSync(root, { recursive: true });
+        spawnSync('git', ['init'], { cwd: root, encoding: 'utf-8' });
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+        spawnSync('git', ['config', 'user.name', 'test'], { cwd: root });
+        writeFileSync(join(root, 'README'), 'x\n');
+        spawnSync('git', ['add', 'README'], { cwd: root });
+        spawnSync('git', ['commit', '-m', 'init'], { cwd: root });
+        mkdirSync(join(root, '.git', 'info'), { recursive: true });
+        writeFileSync(join(root, '.git', 'info', 'exclude'), 'local-secret.txt\n*.local.bak\n', 'utf-8');
+
+        const handle = installCursorMcpOverlay(root, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(root, '.cursor'),
+        });
+
+        const mid = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(mid).toContain('local-secret.txt');
+        expect(mid).toContain('*.local.bak');
+        expect(mid).toContain('.cursor/mcp.json');
+
+        handle.cleanup();
+        const after = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(after).toContain('local-secret.txt');
+        expect(after).toContain('*.local.bak');
+        expect(after).not.toContain(HAPI_MCP_GIT_EXCLUDE_MARKER_PREFIX);
+        expect(after).not.toContain('.cursor/mcp.json');
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('prunes dead-owner exclude leases on the next install', () => {
+        const root = join(tmpdir(), `hapi-mcp-git-dead-lease-${randomUUID()}`);
+        mkdirSync(root, { recursive: true });
+        spawnSync('git', ['init'], { cwd: root, encoding: 'utf-8' });
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+        spawnSync('git', ['config', 'user.name', 'test'], { cwd: root });
+        writeFileSync(join(root, 'README'), 'x\n');
+        spawnSync('git', ['add', 'README'], { cwd: root });
+        spawnSync('git', ['commit', '-m', 'init'], { cwd: root });
+        mkdirSync(join(root, '.git', 'info'), { recursive: true });
+        const deadPid = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf-8' }).pid!;
+        const deadLease = `${deadPid}:${randomUUID()}`;
+        writeFileSync(
+            join(root, '.git', 'info', 'exclude'),
+            `${hapiMcpGitExcludeMarker(deadLease)}\n.cursor/mcp.json\nkeep-me.txt\n`,
+            'utf-8',
+        );
+
+        const handle = installCursorMcpOverlay(root, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(root, '.cursor'),
+        });
+
+        const mid = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(mid).toContain('keep-me.txt');
+        expect(mid).not.toContain(hapiMcpGitExcludeMarker(deadLease));
+        expect(mid).toContain('.cursor/mcp.json');
+        expect(mid).toMatch(new RegExp(`${HAPI_MCP_GIT_EXCLUDE_MARKER_PREFIX} ${process.pid}:`));
+
+        handle.cleanup();
+        const after = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(after).toContain('keep-me.txt');
+        expect(after).not.toContain('.cursor/mcp.json');
+        rmSync(root, { recursive: true, force: true });
+    });
+
+    it('keeps shared exclude while a sibling worktree lease is still live', () => {
+        const root = join(tmpdir(), `hapi-mcp-git-lease-main-${randomUUID()}`);
+        const linked = join(tmpdir(), `hapi-mcp-git-lease-link-${randomUUID()}`);
+        mkdirSync(root, { recursive: true });
+        spawnSync('git', ['init'], { cwd: root, encoding: 'utf-8' });
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+        spawnSync('git', ['config', 'user.name', 'test'], { cwd: root });
+        writeFileSync(join(root, 'README'), 'x\n');
+        spawnSync('git', ['add', 'README'], { cwd: root });
+        spawnSync('git', ['commit', '-m', 'init'], { cwd: root });
+        expect(spawnSync('git', ['worktree', 'add', linked, 'HEAD'], {
+            cwd: root,
+            encoding: 'utf-8',
+        }).status).toBe(0);
+
+        const handleA = installCursorMcpOverlay(root, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(root, '.cursor'),
+        });
+        const handleB = installCursorMcpOverlay(linked, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-b',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(linked, '.cursor'),
+        });
+
+        handleA.cleanup();
+        const mid = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(mid).toContain('.cursor/mcp.json');
+        expect(spawnSync('git', ['check-ignore', '-v', '--', '.cursor/mcp.json'], {
+            cwd: linked,
+            encoding: 'utf-8',
+        }).status).toBe(0);
+
+        handleB.cleanup();
+        const after = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(after).not.toContain('.cursor/mcp.json');
+        spawnSync('git', ['worktree', 'remove', '--force', linked], { cwd: root, encoding: 'utf-8' });
+        rmSync(root, { recursive: true, force: true });
+        rmSync(linked, { recursive: true, force: true });
+    });
+
+    it('serializes concurrent exclude lease updates across processes', async () => {
+        const root = join(tmpdir(), `hapi-mcp-git-race-${randomUUID()}`);
+        mkdirSync(join(root, '.git', 'info'), { recursive: true });
+        const excludePath = join(root, '.git', 'info', 'exclude');
+        writeFileSync(excludePath, 'keep-me.txt\n', 'utf-8');
+        const lockPath = `${excludePath}.hapi.lock`;
+        const donePath = join(root, 'child-done');
+        const errPath = join(root, 'child-err');
+        const leaseA = 'lease-a';
+        const leaseB = 'lease-b';
+
+        // Hold the lock first so the child must wait mid-flight.
+        const childExit = new Promise<number>((resolve, reject) => {
+            withMcpJsonLock(lockPath, () => {
+                appendExcludeLeaseUnlocked(excludePath, '.cursor/mcp.json', leaseA);
+                const child = spawn('bun', [
+                    '-e',
+                    `
+                        import { appendExcludeLease } from ${JSON.stringify(overlayModulePath)};
+                        try {
+                            appendExcludeLease(${JSON.stringify(excludePath)}, '.cursor/mcp.json', ${JSON.stringify(leaseB)});
+                            await Bun.write(${JSON.stringify(donePath)}, 'ok');
+                            process.exit(0);
+                        } catch (error) {
+                            await Bun.write(${JSON.stringify(errPath)}, String(error));
+                            process.exit(1);
+                        }
+                    `,
+                ], {
+                    cwd: root,
+                    stdio: 'ignore',
+                });
+                child.on('error', reject);
+                child.on('exit', (code) => resolve(code ?? 1));
+                // Keep holding until the child has had time to enter the wait loop.
+                const end = Date.now() + 400;
+                while (Date.now() < end) {
+                    // busy-wait
+                }
+            });
+        });
+
+        const code = await childExit;
+        if (existsSync(errPath)) {
+            throw new Error(`child failed: ${readFileSync(errPath, 'utf-8')}`);
+        }
+        expect(code).toBe(0);
+        expect(existsSync(donePath)).toBe(true);
+
+        const both = readFileSync(excludePath, 'utf-8');
+        expect(both).toContain('keep-me.txt');
+        expect(both).toContain(hapiMcpGitExcludeMarker(leaseA));
+        expect(both).toContain(hapiMcpGitExcludeMarker(leaseB));
+
+        removeExcludeLease(excludePath, '.cursor/mcp.json', leaseA);
+        const afterA = readFileSync(excludePath, 'utf-8');
+        expect(afterA).toContain(hapiMcpGitExcludeMarker(leaseB));
+        expect(afterA).toContain('keep-me.txt');
+        expect(afterA).not.toContain(hapiMcpGitExcludeMarker(leaseA));
+
+        removeExcludeLease(excludePath, '.cursor/mcp.json', leaseB);
+        rmSync(root, { recursive: true, force: true });
+    }, 20_000);
+
+    it('writes exclude via --git-path so linked worktrees share the common exclude', () => {
+        const root = join(tmpdir(), `hapi-mcp-git-wt-main-${randomUUID()}`);
+        const linked = join(tmpdir(), `hapi-mcp-git-wt-link-${randomUUID()}`);
+        mkdirSync(root, { recursive: true });
+        spawnSync('git', ['init'], { cwd: root, encoding: 'utf-8' });
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+        spawnSync('git', ['config', 'user.name', 'test'], { cwd: root });
+        writeFileSync(join(root, 'README'), 'x\n');
+        spawnSync('git', ['add', 'README'], { cwd: root });
+        spawnSync('git', ['commit', '-m', 'init'], { cwd: root });
+        const addWt = spawnSync('git', ['worktree', 'add', linked, 'HEAD'], {
+            cwd: root,
+            encoding: 'utf-8',
+        });
+        expect(addWt.status).toBe(0);
+
+        const handle = installCursorMcpOverlay(linked, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(linked, '.cursor'),
+        });
+
+        const commonExclude = readFileSync(join(root, '.git', 'info', 'exclude'), 'utf-8');
+        expect(commonExclude).toContain('.cursor/mcp.json');
+        const check = spawnSync('git', ['check-ignore', '-v', '--', '.cursor/mcp.json'], {
+            cwd: linked,
+            encoding: 'utf-8',
+        });
+        expect(check.status).toBe(0);
+
+        handle.cleanup();
+        spawnSync('git', ['worktree', 'remove', '--force', linked], { cwd: root, encoding: 'utf-8' });
+        rmSync(root, { recursive: true, force: true });
+        rmSync(linked, { recursive: true, force: true });
+    });
+
+    it('refuses a tracked project mcp.json instead of using skip-worktree', () => {
+        const root = join(tmpdir(), `hapi-mcp-git-skip-${randomUUID()}`);
+        mkdirSync(join(root, '.cursor'), { recursive: true });
+        spawnSync('git', ['init'], { cwd: root, encoding: 'utf-8' });
+        spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+        spawnSync('git', ['config', 'user.name', 'test'], { cwd: root });
+        writeFileSync(join(root, '.cursor', 'mcp.json'), `${JSON.stringify({
+            mcpServers: { other: { command: 'echo', args: ['x'] } },
+        }, null, 2)}\n`);
+        spawnSync('git', ['add', '.cursor/mcp.json'], { cwd: root });
+        spawnSync('git', ['commit', '-m', 'track mcp'], { cwd: root });
+
+        expect(() => installCursorMcpOverlay(root, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(root, '.cursor'),
+        })).toThrow(/Refusing runtime overlay for tracked/);
+
+        const after = JSON.parse(readFileSync(join(root, '.cursor', 'mcp.json'), 'utf-8')) as {
+            mcpServers: Record<string, unknown>;
+        };
+        expect(after.mcpServers.hapi).toBeUndefined();
+        expect(after.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });
+        rmSync(root, { recursive: true, force: true });
     });
 
     it('refuses a symlinked .cursor/mcp.json and leaves the external target unchanged', () => {
@@ -600,36 +913,68 @@ describe('installCursorMcpOverlay', () => {
         expect(readFileSync(realConfig, 'utf-8')).toBe(original);
     });
 
-    it('follows a relocated .cursor directory symlink and writes mcp.json on the real target', () => {
+    it('follows a symlinked user Cursor dir (HOME/.cursor → estate disk) when stripping', () => {
         const cwd = makeProjectDir();
-        const realCursorDir = join(cwd, 'real-cursor');
-        mkdirSync(realCursorDir, { recursive: true });
-        const externalMcp = join(realCursorDir, 'mcp.json');
-        writeFileSync(externalMcp, `${JSON.stringify({
+        const realUserDir = join(cwd, 'estate-user-cursor');
+        mkdirSync(realUserDir, { recursive: true });
+        const probe = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf-8' });
+        const deadPid = probe.pid!;
+        writeFileSync(join(realUserDir, 'mcp.json'), JSON.stringify({
             mcpServers: {
-                other: { command: 'echo', args: ['keep'] },
+                [cursorHapiMcpServerId('dead')]: {
+                    command: '/bin/hapi',
+                    args: ['mcp'],
+                    env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(deadPid) },
+                },
             },
-        }, null, 2)}\n`, 'utf-8');
-        symlinkSync(realCursorDir, join(cwd, '.cursor'));
+        }, null, 2));
+        const userLink = join(cwd, 'user-cursor-link');
+        symlinkSync(realUserDir, userLink);
 
-        const serverId = cursorHapiMcpServerId('session-a');
+        installCursorMcpOverlay(cwd, {
+            command: '/bin/hapi',
+            args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+            userMcpConfigDir: userLink,
+        }).cleanup();
+
+        const user = JSON.parse(readFileSync(join(realUserDir, 'mcp.json'), 'utf-8')) as {
+            mcpServers: Record<string, unknown>;
+        };
+        expect(user.mcpServers[cursorHapiMcpServerId('dead')]).toBeUndefined();
+    });
+
+    it('does not restore a dead PID-stamped previous hapi slot on cleanup', () => {
+        const probe = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf-8' });
+        const deadPid = probe.pid!;
+        expect(isProcessAlive(deadPid)).toBe(false);
+        const cwd = makeProjectDir(JSON.stringify({
+            mcpServers: {
+                [CURSOR_HAPI_MCP_SERVER_ID]: {
+                    command: '/bin/old-hapi',
+                    args: ['mcp'],
+                    env: { [HAPI_MCP_OVERLAY_PID_ENV]: String(deadPid) },
+                },
+            },
+        }, null, 2));
+        const mcpPath = join(cwd, '.cursor', 'mcp.json');
         const handle = installCursorMcpOverlay(cwd, {
             command: '/bin/hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:12345/'],
-        }, { serverId, enableCursorMcp: noopEnable, mcpConfigDir: join(cwd, '.cursor') });
-
-        const written = JSON.parse(readFileSync(externalMcp, 'utf-8')) as {
-            mcpServers: Record<string, { command: string }>;
-        };
-        expect(written.mcpServers[serverId]?.command).toBe('/bin/hapi');
-        expect(written.mcpServers.other).toEqual({ command: 'echo', args: ['keep'] });
-
+        }, {
+            serverId: CURSOR_HAPI_MCP_SERVER_ID,
+            overlaySessionId: 'session-a',
+            enableCursorMcp: noopEnable,
+            mcpConfigDir: join(cwd, '.cursor'),
+        });
         handle.cleanup();
-        const after = JSON.parse(readFileSync(externalMcp, 'utf-8')) as {
-            mcpServers: Record<string, unknown>;
-        };
-        expect(after.mcpServers[serverId]).toBeUndefined();
-        expect(after.mcpServers.other).toEqual({ command: 'echo', args: ['keep'] });
+        // File may remain (hadFile was true) but the dead prior slot must not return.
+        expect(JSON.parse(readFileSync(mcpPath, 'utf-8')).mcpServers?.[CURSOR_HAPI_MCP_SERVER_ID])
+            .toBeUndefined();
     });
 
     it('writeMcpJsonAtomic preserves restrictive mode and cleans up tmp on failure path', () => {
