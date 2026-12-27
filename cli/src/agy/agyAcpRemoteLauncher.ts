@@ -430,19 +430,6 @@ type TranscriptPartitionResult =
 const FOLDED_STEER_SEPARATOR = /^[ \t]*\n[ \t]*\n[ \t]*/;
 const MAX_PARTITION_VISITS = 10_000;
 
-/** A user row of a finished turn that transcript.jsonl had not flushed yet. */
-type PriorTurnUnseenEntry = {
-    text: string | null;
-    // Verified pre-dispatch transcript boundary, or null when unreadable.
-    afterStepIndex: number | null;
-    // Set on an accepted prompt's own entry: its fork point publishes once a
-    // later scan consumes this entry with certainty.
-    historyLocalId?: string;
-    // Set when another unresolved entry could equally have owned a row
-    // consumed for this text, so this entry must never publish a point.
-    historyAmbiguous?: boolean;
-};
-
 /**
  * Splits a transcript USER_INPUT request into whole steer texts separated by
  * blank lines. Returns `'unique'` only when every complete partitioning yields
@@ -705,7 +692,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     // appeared in transcript.jsonl when the turn ended, each tagged with its
     // verified pre-dispatch transcript boundary (or null when unreadable) so a
     // historical row after read recovery can never clear a later turn's entry.
-    private priorTurnUnseenEntries: PriorTurnUnseenEntry[] = [];
+    private priorTurnUnseenEntries: Array<{
+        text: string | null;
+        afterStepIndex: number | null;
+    }> = [];
     private readonly priorTurnTruncatedStepIndices = new Set<number>();
     private readonly priorTurnIngestedStepIndices = new Set<number>();
     private lastUnseenScanStepIndex = -1;
@@ -2108,7 +2098,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             const endedCleanly = !turn.aborted && !this.backendLost;
             this.stopSteerTranscriptWatch(turn);
             this.reconcileSteerTranscriptSafely(turn);
-            this.recordUnseenTurnUserRowsSafely(turn, localIds[0]);
+            this.recordUnseenTurnUserRowsSafely(turn);
             // The point comes from the prompt's own confirmed row only: the
             // first USER_INPUT row after dispatch can be a delayed steer row
             // of the previous turn.
@@ -2951,8 +2941,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private consumePriorTurnUnseenRow(
         request: string,
         stepIndex: number,
-        allowUnknownBoundary: boolean,
-        turn?: AgyTurn
+        allowUnknownBoundary: boolean
     ): boolean {
         // Always include unknown-boundary entries as competing explanations so
         // pre-turn scans never spend bounded entries on a row that could belong
@@ -2972,11 +2961,6 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 }
             }
         }
-        // The row proves a pending prompt's own row only when it spends exactly
-        // one entry and no other unresolved entry could own the same text.
-        const sole = partition.counts.size === 1 ? [...partition.counts][0]! : undefined;
-        const soleText = sole !== undefined && sole[1] === 1 ? sole[0] : null;
-        const consumed: PriorTurnUnseenEntry[] = [];
         for (const [text, used] of partition.counts) {
             for (let k = 0; k < used; k += 1) {
                 let bestIdx = -1;
@@ -2993,65 +2977,11 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
                 if (bestIdx >= 0) {
-                    consumed.push(...this.priorTurnUnseenEntries.splice(bestIdx, 1));
-                }
-            }
-        }
-        const owner = soleText === null
-            ? undefined
-            : consumed.find((entry) => entry.text === soleText && entry.historyLocalId !== undefined);
-        if (
-            owner !== undefined
-            && allCounts.get(soleText!) === 1
-            && !owner.historyAmbiguous
-            && !this.rowCouldBelongToLiveTurn(turn, request, stepIndex)
-        ) {
-            this.publishPendingHistoryPoint(owner, stepIndex);
-        } else {
-            // Any same-text entry still pending could equally own this text's
-            // rows, so its own row can never be told apart later either.
-            for (const entry of this.priorTurnUnseenEntries) {
-                if (entry.text !== null && consumed.some((spent) => spent.text === entry.text)) {
-                    entry.historyAmbiguous = true;
+                    this.priorTurnUnseenEntries.splice(bestIdx, 1);
                 }
             }
         }
         return true;
-    }
-
-    /** Whether this row could still be the live turn's own prompt row or a waiting steer's row. */
-    private rowCouldBelongToLiveTurn(turn: AgyTurn | undefined, request: string, stepIndex: number): boolean {
-        if (!turn) return false;
-        if (
-            turn.sentAt !== null
-            && turn.promptStepIndex === null
-            && turn.promptTranscriptText.length > 0
-            && turn.promptTranscriptText === request
-            && (turn.promptAfterStepIndex === null || stepIndex > turn.promptAfterStepIndex)
-        ) {
-            return true;
-        }
-        return turn.steerSignals.some((entry) =>
-            !entry.recorded
-            && entry.transcriptText === request
-            && (entry.afterStepIndex === null || entry.afterStepIndex < stepIndex)
-        );
-    }
-
-    /**
-     * Publishes a pending prompt's fork point once its own row is consumed with
-     * certainty: the point is the step before that row. Entries are cleared
-     * whenever the conversation id changes, so the row and the entry always
-     * belong to one conversation.
-     */
-    private publishPendingHistoryPoint(entry: PriorTurnUnseenEntry, stepIndex: number): void {
-        const localId = entry.historyLocalId;
-        if (!localId || !this.backend?.supportsSessionFork()) return;
-        // The row must postdate the prompt's dispatch boundary, and an earlier
-        // step must exist to keep.
-        if (entry.afterStepIndex === null || stepIndex <= entry.afterStepIndex) return;
-        if (stepIndex - 1 <= 0) return;
-        this.session.client.updateMetadata((metadata) => withAgyHistoryPoint(metadata, localId, stepIndex - 1));
     }
 
     private couldAnySteerOwnStep(turn: AgyTurn, stepIndex: number): boolean {
@@ -3150,9 +3080,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         }
     }
 
-    private recordUnseenTurnUserRowsSafely(turn: AgyTurn, historyLocalId?: string): void {
+    private recordUnseenTurnUserRowsSafely(turn: AgyTurn): void {
         try {
-            this.recordUnseenTurnUserRows(turn, historyLocalId);
+            this.recordUnseenTurnUserRows(turn);
         } catch (error) {
             logger.debug('[agy-acp] unseen user-row bookkeeping failed', error);
         }
@@ -3163,7 +3093,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * transcript.jsonl so a late flush into the next turn cannot spoof the next
      * turn's prompt boundary or confirm a pending steer.
      */
-    private recordUnseenTurnUserRows(turn: AgyTurn, historyLocalId?: string): void {
+    private recordUnseenTurnUserRows(turn: AgyTurn): void {
         const acpSessionId = this.acpSessionId;
         if (acpSessionId && turn.promptAfterStepIndex !== null) {
             this.reconcilePriorUnseenBeforeTurn(acpSessionId, turn.promptAfterStepIndex);
@@ -3248,7 +3178,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                         }
                         continue;
                     }
-                    if (this.consumePriorTurnUnseenRow(parsed.text, step.step_index, true, turn)) {
+                    if (this.consumePriorTurnUnseenRow(parsed.text, step.step_index, true)) {
                         if (
                             turn.ambiguousPromptStepIndex === null
                             && turn.promptTranscriptText.length > 0
@@ -3286,8 +3216,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         if (turn.sentAt !== null && !turn.promptRefused && turn.promptStepIndex === null) {
             this.priorTurnUnseenEntries.push({
                 text: turn.promptTranscriptText || null,
-                afterStepIndex: turn.promptAfterStepIndex,
-                ...(historyLocalId ? { historyLocalId } : {})
+                afterStepIndex: turn.promptAfterStepIndex
             });
         }
         if (
@@ -3572,7 +3501,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 // unresolved prior-turn row and this turn's prompt stays
                 // eligible as `ambiguousPromptStepIndex` until a second prompt
                 // row or unambiguous current-turn steer evidence resolves it.
-                if (this.consumePriorTurnUnseenRow(parsed.text, step.step_index, true, turn)) {
+                if (this.consumePriorTurnUnseenRow(parsed.text, step.step_index, true)) {
                     if (
                         turn.ambiguousPromptStepIndex === null
                         && turn.promptTranscriptText.length > 0

@@ -6276,7 +6276,7 @@ describe('agy conversation history', () => {
             await run;
         });
 
-        it('publishes the point of a prompt whose row flushed after its turn ended', async () => {
+        it('gives no point to a prompt whose row flushed after its turn ended', async () => {
             const { session, queue, client } = makeSession();
             const metadata = trackMetadata(client);
             const backend = new FakeAgyBackend();
@@ -6293,71 +6293,7 @@ describe('agy conversation history', () => {
                 1
             );
 
-            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-late': 3, 'm-next': 7 });
-            queue.close();
-            await run;
-        });
-
-        it('publishes nothing for two unseen prompts sharing one text, but the distinct one still publishes', async () => {
-            const { session, queue, client } = makeSession();
-            const metadata = trackMetadata(client);
-            const backend = new FakeAgyBackend();
-            backend.supportsFork = true;
-            const { run } = launch(session, [backend], { brainDir });
-            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-a', 'dup', [REPLY(2)], 0);
-            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-b', 'dup', [REPLY(2), REPLY(6)], 1);
-            await answeredTurn(backend, client, queue, 'agy-conv-new', 'm-c', 'unique', [REPLY(2), REPLY(6)], 2);
-            expect(metadata().conversationHistoryIndexes).toBeUndefined();
-
-            // Both `dup` rows flush together and cannot be told apart; the
-            // `unique` row belongs to one prompt alone.
-            writeTranscript('agy-conv-new', [REPLY(2), REPLY(6), PROMPT(8, 'dup'), PROMPT(10, 'dup'), PROMPT(12, 'unique')]);
-            await answeredTurn(
-                backend, client, queue, 'agy-conv-new', 'm-d', 'third',
-                [REPLY(2), REPLY(6), PROMPT(8, 'dup'), PROMPT(10, 'dup'), PROMPT(12, 'unique'), REPLY(13), PROMPT(14, 'third'), REPLY(16)],
-                3
-            );
-
-            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-c': 11, 'm-d': 13 });
-            queue.close();
-            await run;
-        });
-
-        it('publishes a pending point, and drops the next one when the conversation is replaced', async () => {
-            const { session, queue, client } = makeSession();
-            const metadata = trackMetadata(client);
-            const first = new FakeAgyBackend();
-            first.supportsFork = true;
-            const second = new FakeAgyBackend();
-            second.supportsFork = true;
-            second.resumeError = new Error('conversation gone');
-            second.newSession = async () => 'agy-conv-next';
-            const { run } = launch(session, [first, second], { brainDir });
-            await answeredTurn(first, client, queue, 'agy-conv-new', 'm-p1', 'first unseen', [REPLY(2)], 0);
-
-            // The first prompt's row flushes before the next prompt dispatches.
-            writeTranscript('agy-conv-new', [REPLY(2), PROMPT(4, 'first unseen')]);
-            await answeredTurn(
-                first, client, queue, 'agy-conv-new', 'm-p2', 'pending',
-                [REPLY(2), PROMPT(4, 'first unseen'), REPLY(6)],
-                1
-            );
-            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-p1': 3 });
-
-            first.alive = false;
-            // The replacement cannot resume; agy starts a new conversation, and
-            // the still-pending row flushes there.
-            writeTranscript('agy-conv-next', [REPLY(2), PROMPT(10, 'pending')]);
-            await answeredTurn(
-                second, client, queue, 'agy-conv-next', 'm-q', 'follow-up',
-                [REPLY(2), PROMPT(10, 'pending')],
-                2
-            );
-
-            expect(metadata()).toMatchObject({ conversationHistoryDiverged: true, agySessionId: 'agy-conv-next' });
-            // The replacement clears the old conversation's points and never
-            // publishes the pending one into the new conversation.
-            expect(metadata().conversationHistoryIndexes).toBeUndefined();
+            expect(metadata().conversationHistoryIndexes).toEqual({ 'm-next': 7 });
             queue.close();
             await run;
         });
