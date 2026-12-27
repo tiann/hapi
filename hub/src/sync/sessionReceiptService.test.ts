@@ -1665,6 +1665,75 @@ describe('SessionReceiptService: several messages answered by one turn', () => {
         expect(h.sent).toHaveLength(1)
     })
 
+    it('a prompt from someone else that runs while the parent is still being woken is not a follow-up', async () => {
+        let finishWake: (ok: boolean) => void = () => {}
+        const h = makeHarness({ wake: () => new Promise<boolean>((resolve) => { finishWake = resolve }) })
+        session(h, 'home', { active: false })
+        session(h, 'worker', { flavor: 'claude' })
+        const receipt = h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Stopped halfway.'], 500)
+        // Aborted: it goes idle without the row that ends a turn, and the receipt settles.
+        beat(h, 'worker', false)
+        await settle()
+        h.advance(1_000)
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'from-someone-else', ['Something unrelated.'], h.now())
+        endTurn(h, h.now() + 10)
+        await settle()
+        h.sessions.set('home', { ...h.sessions.get('home')!, active: true })
+        h.advance(1_000)
+        finishWake(true)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['Stopped halfway.'])
+        // Nor is it taken for one lost to a restart.
+        expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
+        h.service.sweep()
+        await settle()
+        expect(h.sent).toHaveLength(1)
+    })
+
+    it('a queued prompt taken in the same millisecond the previous turn ended starts a turn of its own', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'claude' })
+        h.service.register('worker', task(1))
+        h.service.register('worker', task(2))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['Working.'], 500)
+        // Queued before the first turn's last rows, so it has a lower seq than they do.
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'second' } }, 'task-2', null, 505)
+        says(h, 'worker', 'First answer.', 510)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 510)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 510)
+        // Steered into the second turn: the first turn's end at that same moment is not the second one's.
+        says(h, 'worker', 'Halfway.', 600)
+        childTakes(h, 'worker', 'a-note', ['Second answer.'], 700)
+        h.store.messages.addMessage('worker', claudeTurnDuration, undefined, null, 710)
+        endTurn(h, 711)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.'])
+    })
+
+    it('orders replies by when the worker took the messages, not by when the receipts were registered', async () => {
+        const h = makeHarness()
+        session(h, 'home')
+        session(h, 'worker', { flavor: 'codex' })
+        h.service.register('worker', task(2))
+        h.advance(5)
+        h.service.register('worker', task(1))
+        beat(h, 'worker', true)
+        childTakes(h, 'worker', 'task-1', ['First answer.'], 500)
+        h.store.messages.addMessage('worker', readyRow, undefined, null, 510)
+        childTakes(h, 'worker', 'task-2', ['Second answer.'], 600)
+        endTurn(h, 610)
+        await settle()
+        expect(h.sent).toHaveLength(1)
+        expect(quotes(h.sent[0].text)).toEqual(['First answer.', 'Second answer.'])
+    })
+
     describe('across a hub restart', () => {
         const dirs: string[] = []
         const dbPathIn = (): string => {

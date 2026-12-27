@@ -10,7 +10,7 @@ import {
     type SessionReceiptOutcome
 } from '@hapi/protocol'
 import { createHash } from 'node:crypto'
-import type { Store } from '../store'
+import type { Store, StoredMessage } from '../store'
 import { toPublicSessionReceipt, type StoredSessionReceipt } from '../store/sessionReceipts'
 
 /**
@@ -150,6 +150,52 @@ function turnEndKind(content: unknown): 'ready' | 'duration' | null {
     return null
 }
 
+/** Rows after a position, in display order. */
+function* rowsAfter(store: Pick<Store, 'messages'>, sessionId: string, start: { at: number; seq: number }): Generator<StoredMessage> {
+    const PAGE_SIZE = 200
+    let cursor = start
+    while (true) {
+        const page = store.messages.getMessagesAfterPosition(sessionId, PAGE_SIZE, cursor)
+        yield* page
+        if (page.length < PAGE_SIZE) return
+        const last = page[page.length - 1]!
+        cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
+    }
+}
+
+/**
+ * The rows after a task, in the order things happened. Display order breaks a
+ * tie in time by `seq`, which puts a prompt that was queued earlier before
+ * the end of the turn it waited for. A prompt taken in the same millisecond
+ * as a turn end was taken after it: had it been steered in, the worker had no
+ * time to say anything about it anyway. For the task itself that makes such a
+ * turn end, and what was said up to it, the previous turn's.
+ */
+function* rowsInTurnOrder(rows: Iterable<StoredMessage>, taskAt: number): Generator<StoredMessage> {
+    const settle = (group: StoredMessage[]): StoredMessage[] => {
+        const end = group.map((row) => turnEndKind(row.content) !== null).lastIndexOf(true)
+        if (end === -1) return group
+        const isPrompt = (row: StoredMessage) => unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user'
+        const upToEnd = group.slice(0, end + 1)
+        const isTaskTime = (group[0]!.invokedAt ?? group[0]!.createdAt) === taskAt
+        return [
+            ...(isTaskTime ? [] : upToEnd.filter((row) => !isPrompt(row))),
+            ...upToEnd.filter(isPrompt),
+            ...group.slice(end + 1)
+        ]
+    }
+    let group: StoredMessage[] = []
+    for (const row of rows) {
+        const first = group[0]
+        if (first && (first.invokedAt ?? first.createdAt) !== (row.invokedAt ?? row.createdAt)) {
+            yield* settle(group)
+            group = []
+        }
+        group.push(row)
+    }
+    yield* settle(group)
+}
+
 type ReceiptReplyInput = {
     childSessionId: string
     taskLocalId: string
@@ -195,7 +241,6 @@ function findSessionReceiptReply(
     // hub delivers as a `user` row, stamped invoked when it reaches the hub,
     // right after the task and before any reply. Taken for a later prompt it
     // ended every turn before the first word of the answer.
-    const PAGE_SIZE = 200
     let reply: string | null = null
     let replyId: string | null = null
     let sawLaterPrompt = false
@@ -205,36 +250,29 @@ function findSessionReceiptReply(
     const marksEveryTurnEnd = FLAVORS_MARKING_EVERY_TURN_END.has(input.childFlavor ?? '')
     // The latest reply a `ready` row closed: a finished turn's, whatever was said after it.
     let closedReply: { text: string; replyId: string | null } | undefined
-    let cursor = { at: task.invokedAt ?? task.createdAt, seq: taskSeq }
-    scan: while (true) {
-        const page = store.messages.getMessagesAfterPosition(childSessionId, PAGE_SIZE, cursor)
-        if (page.length === 0) break
-        for (const row of page) {
-            if (isTranscriptEcho(row.content)) continue
-            const turnEnd = turnEndKind(row.content)
-            if (turnEnd !== null) {
-                turnEnded = true
-                if (turnEnd === 'ready' && reply !== null && reply.trim().length > 0 && !beforeUnclearPrompt) closedReply = { text: reply, replyId }
-                continue
-            }
-            const extracted = extractSearchableMessageText(row.content)
-            // A prompt with no searchable text counts too (attachments only).
-            if (extracted?.role === 'user' || unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user') {
-                if (row.invokedAt == null || row.invokedAt === task.invokedAt) continue
-                if (turnEnded || (input.turnOverAt != null && row.invokedAt > input.turnOverAt)) {
-                    sawLaterPrompt = true
-                    break scan
-                }
-                if (!marksEveryTurnEnd) beforeUnclearPrompt ??= { text: reply, replyId }
-                continue
-            }
-            if (!extracted) continue
-            reply = extracted.text
-            replyId = row.id
+    const taskAt = task.invokedAt ?? task.createdAt
+    for (const row of rowsInTurnOrder(rowsAfter(store, childSessionId, { at: taskAt, seq: taskSeq }), taskAt)) {
+        if (isTranscriptEcho(row.content)) continue
+        const turnEnd = turnEndKind(row.content)
+        if (turnEnd !== null) {
+            turnEnded = true
+            if (turnEnd === 'ready' && reply !== null && reply.trim().length > 0 && !beforeUnclearPrompt) closedReply = { text: reply, replyId }
+            continue
         }
-        if (page.length < PAGE_SIZE) break
-        const last = page[page.length - 1]!
-        cursor = { at: last.invokedAt ?? last.createdAt, seq: last.seq }
+        const extracted = extractSearchableMessageText(row.content)
+        // A prompt with no searchable text counts too (attachments only).
+        if (extracted?.role === 'user' || unwrapRoleWrappedRecordEnvelope(row.content)?.role === 'user') {
+            if (row.invokedAt == null || row.invokedAt === task.invokedAt) continue
+            if (turnEnded || (input.turnOverAt != null && row.invokedAt > input.turnOverAt)) {
+                sawLaterPrompt = true
+                break
+            }
+            if (!marksEveryTurnEnd) beforeUnclearPrompt ??= { text: reply, replyId }
+            continue
+        }
+        if (!extracted) continue
+        reply = extracted.text
+        replyId = row.id
     }
     if (reply !== null && reply.trim().length > 0) {
         if (!beforeUnclearPrompt) return { outcome: { type: 'replied', text: reply }, replyId, sawLaterPrompt, closedReply }
@@ -575,7 +613,7 @@ export class SessionReceiptService {
             taskLocalId: receipt.taskLocalId,
             childActive: true,
             childFlavor: this.deps.getSession(receipt.childSessionId)?.flavor,
-            turnOverAt: receipt.deliveredAt
+            turnOverAt: receipt.settledAt ?? receipt.deliveredAt
         })
     }
 
@@ -827,7 +865,7 @@ export class SessionReceiptService {
         // A marker for a turn that ran before this message was sent has nothing to report about it.
         if (!outcome || (signal === 'final' && outcome.type === 'canceled')) return null
         // Persist before attempting wake/delivery so a hub restart does not lose a settled reply.
-        this.store.sessionReceipts.recordOutcome(receipt.id, outcome)
+        this.store.sessionReceipts.recordOutcome(receipt.id, outcome, this.now())
         return outcome
     }
 
@@ -855,13 +893,17 @@ export class SessionReceiptService {
         }
         // Everything up to the claims runs in one go, so the looks at the other receipts that the same turn end
         // triggers find them claimed.
-        const claimed: Array<{ id: string; outcome: SessionReceiptOutcome }> = []
+        const claimed: Array<{ id: string; outcome: SessionReceiptOutcome; takenAt: number }> = []
         for (const candidate of this.store.sessionReceipts.listPendingForChild(receipt.childSessionId)) {
             if (candidate.parentSessionId !== receipt.parentSessionId || this.inFlight.has(candidate.id)) continue
             if (candidate.id !== receiptId && this.settledWithoutSending(candidate, now)) continue
             const outcome = working ? candidate.outcome : this.outcomeToSend(candidate, child, signal)
-            if (outcome && this.store.sessionReceipts.claim(candidate.id, receiptId)) claimed.push({ id: candidate.id, outcome })
+            if (outcome && this.store.sessionReceipts.claim(candidate.id, receiptId)) {
+                claimed.push({ id: candidate.id, outcome, takenAt: this.takenAt(candidate, candidate.childSessionId) ?? 0 })
+            }
         }
+        // In the order the child took the messages, which is the order of its replies; they may have been registered in another.
+        claimed.sort((a, b) => a.takenAt - b.takenAt)
         if (claimed.length === 0) return
         for (const { id } of claimed) this.inFlight.add(id)
         const fail = () => {

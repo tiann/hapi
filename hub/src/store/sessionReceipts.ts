@@ -20,6 +20,8 @@ export type StoredSessionReceipt = SessionReceipt & {
      * attempted, and for receipts delivered before replies were merged.
      */
     carrierId: string | null
+    /** When the outcome was settled: the task's turn was over by then, however long delivery takes after it. */
+    settledAt: number | null
 }
 
 type DbReceiptRow = {
@@ -71,14 +73,16 @@ function parseOutcome(raw: string | null): SessionReceiptOutcome | null {
     return null
 }
 
-/** Kept inside `outcome_json`: it only means something together with the outcome that was sent. */
-function parseCarrierId(raw: string | null): string | null {
-    if (!raw) return null
+/** Kept inside `outcome_json`: they only mean something together with the outcome. */
+function parseDelivery(raw: string | null): Pick<StoredSessionReceipt, 'carrierId' | 'settledAt'> {
     try {
-        const carrierId = (JSON.parse(raw) as { carrierId?: unknown } | null)?.carrierId
-        return typeof carrierId === 'string' ? carrierId : null
+        const parsed = JSON.parse(raw ?? 'null') as { carrierId?: unknown; settledAt?: unknown } | null
+        return {
+            carrierId: typeof parsed?.carrierId === 'string' ? parsed.carrierId : null,
+            settledAt: typeof parsed?.settledAt === 'number' ? parsed.settledAt : null
+        }
     } catch {
-        return null
+        return { carrierId: null, settledAt: null }
     }
 }
 
@@ -112,7 +116,7 @@ function toStoredSessionReceipt(row: DbReceiptRow): StoredSessionReceipt {
     return {
         ...toSessionReceipt(row),
         outcome: parseOutcome(row.outcome_json),
-        carrierId: parseCarrierId(row.outcome_json)
+        ...parseDelivery(row.outcome_json)
     }
 }
 
@@ -174,11 +178,11 @@ export class SessionReceiptStore {
      * First-write-wins so a later turn on the child cannot overwrite an
      * already-settled reply waiting for the parent to come back online.
      */
-    recordOutcome(id: string, outcome: SessionReceiptOutcome): boolean {
+    recordOutcome(id: string, outcome: SessionReceiptOutcome, settledAt: number): boolean {
         const result = prepareCached(this.db,
             `UPDATE session_receipts SET outcome_json = ?
              WHERE id = ? AND state IN ('pending', 'delivering') AND outcome_json IS NULL`
-        ).run(JSON.stringify(outcome), id)
+        ).run(JSON.stringify({ ...outcome, settledAt }), id)
         return result.changes > 0
     }
 
@@ -210,9 +214,14 @@ export class SessionReceiptStore {
 
     /** The reply a delivered receipt last reported, replaced once a follow-up with a newer one went out. */
     updateDeliveredOutcome(id: string, outcome: SessionReceiptOutcome): boolean {
+        const current = this.get(id)
         const result = prepareCached(this.db,
             `UPDATE session_receipts SET outcome_json = ? WHERE id = ? AND state = 'delivered'`
-        ).run(JSON.stringify({ ...outcome, carrierId: this.get(id)?.carrierId ?? id }), id)
+        ).run(JSON.stringify({
+            ...outcome,
+            carrierId: current?.carrierId ?? id,
+            settledAt: current?.settledAt ?? current?.deliveredAt
+        }), id)
         return result.changes > 0
     }
 
