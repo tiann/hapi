@@ -978,6 +978,7 @@ export default {
   'tool.allowForSession': 'Allow For Session',
   'tool.abortLabel': 'Abort',
   'tool.option.allowRules': 'Don\'t ask again for {rules}',
+  'tool.option.allowRulesSession': 'Don\'t ask again for {rules} in this session',
   'tool.option.allowSameRequest': 'Don\'t ask again for this request in this session',
   'tool.option.allowEdits': 'Allow all file edits in this session',
   'tool.option.permanentHint': 'Saved: later sessions will not ask either',

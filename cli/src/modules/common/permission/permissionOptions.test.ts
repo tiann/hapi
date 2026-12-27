@@ -16,3 +16,11 @@ describe('orderPermissionOptions', () => {
         ]);
     });
 });
+
+describe('hapiPermissionOption', () => {
+    it('says how long a rule lasts only when it ends with the session', () => {
+        const rules = ['npm run *']
+        expect(hapiPermissionOption('allow_rules', { rules }).label).toBe('Don\'t ask again for npm run * in this session')
+        expect(hapiPermissionOption('allow_rules', { rules, scope: 'permanent' }).label).toBe('Don\'t ask again for npm run *')
+    })
+})

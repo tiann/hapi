@@ -936,6 +936,7 @@ export default {
   'tool.allowForSession': '本会话允许',
   'tool.abortLabel': '中止',
   'tool.option.allowRules': '不再询问 {rules}',
+  'tool.option.allowRulesSession': '本会话不再询问 {rules}',
   'tool.option.allowSameRequest': '本会话不再询问相同请求',
   'tool.option.allowEdits': '本会话允许所有文件编辑',
   'tool.option.permanentHint': '会保存，之后的会话也不再询问',

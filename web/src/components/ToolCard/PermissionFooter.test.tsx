@@ -87,6 +87,20 @@ describe('PermissionFooter', () => {
         expect(denyPermission).toHaveBeenCalledWith('session-1', 'permission-1', { optionId: 'no' })
     })
 
+    it('words a rule by how long it lasts', () => {
+        renderFooter({
+            flavor: 'claude',
+            options: [
+                { id: 'session', kind: 'allow', label: 'English text', action: 'allow_rules', scope: 'session', rules: ['npm run *'] },
+                { id: 'saved', kind: 'allow', label: 'English text', action: 'allow_rules', scope: 'permanent', rules: ['npm run *'] }
+            ]
+        })
+        expect(buttonLabels()).toEqual([
+            'tool.option.allowRulesSession',
+            'tool.option.allowRulestool.option.permanentHint'
+        ])
+    })
+
     describe('buttons by session flavor', () => {
         it.each(['codex', 'copilot', 'cursor', 'gemini', 'grok', 'kimi', 'opencode'])(
             '%s offers yes / yes-for-session / abort',
