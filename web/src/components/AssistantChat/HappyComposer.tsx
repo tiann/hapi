@@ -1495,7 +1495,7 @@ export function HappyComposer(props: {
                 return
             }
             e.preventDefault()
-            if (action === 'send' && canSend) {
+            if (action === 'send' && canSend && !e.repeat) {
                 flushAndSend()
                 setShowContinueHint(false)
             }

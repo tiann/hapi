@@ -9,7 +9,7 @@ import {
     putShareTransfer,
 } from './lib/shareTransfer'
 import { shareTargetPathname } from './lib/sharePath'
-import { cacheOkResponsesOnly, cacheJavaScriptOnly } from './lib/swCachePolicy'
+import { cacheOkResponsesOnly, cacheJavaScriptOnly, matchesMachineCacheRoute } from './lib/swCachePolicy'
 import {
     CLEANUP_OUTDATED_CACHES_MESSAGE,
     cleanupOutdatedStaticCaches,
@@ -114,7 +114,7 @@ registerRoute(
 )
 
 registerRoute(
-    ({ url }) => url.pathname === '/api/machines',
+    matchesMachineCacheRoute,
     new NetworkFirst({
         cacheName: 'api-machines',
         networkTimeoutSeconds: 10,

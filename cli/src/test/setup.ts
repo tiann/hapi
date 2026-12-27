@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { inject } from 'vitest'
 import { HAPI_TEST_CONFIG_PROVIDE_KEY, requireInjectedTestConfigFile } from './testConfigPath'
+import { installOrchestratorWatchdog } from './orchestratorWatchdog'
 
 // This file runs at the top level of each vitest worker, before any test file
 // is imported. It reads the hub config written by globalSetup.ts and injects
@@ -40,3 +41,12 @@ process.env.HAPI_RUNNER_HEARTBEAT_INTERVAL ??= '30000'
 
 // Tests that count agy launches must not depend on this machine's agy login.
 process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = 'true'
+
+// Postmortem 2026-12-01 (oos-linux root disk fill): a vitest worker outlived
+// its orchestrator and kept running — including, in that incident, a runner
+// lifecycle stuck in a log-spamming retry loop — with nothing left to reap
+// it. globalSetup's own teardown only runs if the orchestrator gets to run
+// it; this is the independent backstop for when it doesn't. Watch the fork
+// IPC channel rather than ppid === 1: a container orchestrator can itself be
+// PID 1, and a child subreaper can adopt an orphan so ppid stays above 1.
+installOrchestratorWatchdog()

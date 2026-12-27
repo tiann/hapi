@@ -527,7 +527,7 @@ describe('reduceChatBlocks', () => {
             completedRequests: {}
         } as unknown as AgentState
 
-        const reduced = reduceChatBlocks(messages, agentState, { pendingRequestTargetId: 'cursor-old' })
+        const reduced = reduceChatBlocks(messages, agentState, { pendingRequestTargetIds: new Set(['cursor-old']) })
         const rendered = reduced.blocks.filter((block) => block.kind === 'tool-call').map((block) => block.kind === 'tool-call' ? block.id : null)
         expect(rendered).toContain('cursor-tool-call')
         const selectedBlock = reduced.blocks.find((block) => block.kind === 'tool-call' && block.id === 'cursor-tool-call')
