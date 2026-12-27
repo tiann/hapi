@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { flushSync } from 'react-dom'
-import { useRef, useState } from 'react'
+import { createRef, useRef, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
     fitSingleLineFontSize,
@@ -323,6 +323,38 @@ describe('RichComposerInput controlled synchronization', () => {
         })
         expect(editor.dispatchEvent(event)).toBe(true)
         expect(event.defaultPrevented).toBe(false)
+    })
+
+    it.each([
+        ['typed', '你好', 'typed spoken', 'typed你好 spoken'],
+        ['', '你好', 'spoken', '你好 spoken'],
+    ])('keeps IME text when an external append to %j arrives during composition', (base, composed, external, expected) => {
+        const ref = createRef<RichComposerInputHandle>()
+        const onValueChange = vi.fn()
+        const props = { ref, onValueChange, onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput {...props} value={base} />)
+        const editor = screen.getByTestId('rich-composer-input')
+
+        fireEvent.compositionStart(editor)
+        editor.textContent = base + composed
+        fireEvent.input(editor)
+        rerender(<RichComposerInput {...props} value={external} />)
+        expect(editor.textContent).toBe(base + composed)
+
+        fireEvent.compositionEnd(editor)
+        expect(onValueChange).toHaveBeenLastCalledWith(expected)
+        expect(editor.textContent).toBe(expected)
+        expect(ref.current!.flushSerializedText()).toBe(expected)
+    })
+
+    it('applies a replaced value immediately during composition', () => {
+        const props = { onValueChange: () => {}, onMirrorChange: () => {} }
+        const { rerender } = render(<RichComposerInput {...props} value="typed" />)
+        const editor = screen.getByTestId('rich-composer-input')
+        fireEvent.compositionStart(editor)
+        editor.textContent = 'typed你'
+        rerender(<RichComposerInput {...props} value="" />)
+        expect(editor.textContent).toBe('')
     })
 
     it('does not forward Enter while composition is active', () => {
