@@ -436,7 +436,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     stopMessagePacker = store.startMessagePacker({
         isActive: (sessionId) => syncEngine?.isSessionActive(sessionId) === true,
-        beforePacking: (sessionId) => syncEngine?.backfillTodosBeforePacking(sessionId)
+        beforePackingNewest: (sessionId) => syncEngine?.backfillTodosBeforePacking(sessionId)
     })
 
     console.log('')

@@ -43,8 +43,8 @@ export type PackTotals = { packs: number; messages: number; bytesBefore: number;
 export type PackHooks = {
     /** Only the hub's memory knows whether an agent is connected; the sessions table does not. */
     isActive?: (sessionId: string) => boolean
-    /** Called before messages of a session are packed. */
-    beforePacking?: (sessionId: string) => void
+    /** Called once per session, before its newest messages are packed. */
+    beforePackingNewest?: (sessionId: string) => void
 }
 export type PackOptions = PackHooks & {
     now?: number
@@ -207,7 +207,7 @@ async function replaceRows(
 
 /** Returns whether every message that can be packed was looked at. */
 async function packSession(
-    db: Database, sessionId: string, idleState: IdleState, beforePacking: (sessionId: string) => void,
+    db: Database, sessionId: string, idleState: IdleState, beforePackingNewest: (sessionId: string) => void,
     buffer: Buffer, pacer: Pacer, isStopped: () => boolean, totals: PackTotals
 ): Promise<boolean> {
     const openingSeq = findFirstConversationSeq(db, sessionId)
@@ -230,8 +230,10 @@ async function packSession(
         const unpacked = await pacer.offThread(decompress(data))
         if (!unpacked.equals(raw)) throw new Error('compressed pack does not match its messages')
         if (isStopped()) return false
-        beforePacking(sessionId)
-        await pacer.restIfDue()
+        if (atEnd) {
+            beforePackingNewest(sessionId)
+            await pacer.restIfDue()
+        }
 
         const { replaced, complete } = await replaceRows(db, sessionId, idleState, data, group.rows, pacer, isStopped)
         if (replaced > 0) {
@@ -247,7 +249,7 @@ async function packSession(
 
 /** Packs every session idle for a week, least recently used first. */
 export async function packIdleSessions(db: Database, options: PackOptions = {}): Promise<PackTotals> {
-    const { isStopped = () => false, isActive = () => false, beforePacking = () => {}, done = new Map<string, string>() } = options
+    const { isStopped = () => false, isActive = () => false, beforePackingNewest = () => {}, done = new Map<string, string>() } = options
     const cutoff = (options.now ?? Date.now()) - IDLE_MS
     const idleState = createIdleState(db, cutoff, isActive)
     const totals: PackTotals = { packs: 0, messages: 0, bytesBefore: 0, bytesAfter: 0 }
@@ -263,7 +265,7 @@ export async function packIdleSessions(db: Database, options: PackOptions = {}):
             const state = idleState(id)
             if (state === null || done.get(id) === state) continue
             // A session that failed or was interrupted is tried again in the next pass.
-            if (await packSession(db, id, idleState, beforePacking, buffer, pacer, isStopped, totals)) done.set(id, state)
+            if (await packSession(db, id, idleState, beforePackingNewest, buffer, pacer, isStopped, totals)) done.set(id, state)
         } catch (error) {
             if (isStopped()) break
             console.error(`[Store] Could not pack session ${id}:`, error)

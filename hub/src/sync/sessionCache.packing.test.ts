@@ -11,7 +11,7 @@ it('finds the todo list of an imported message before it is packed, and sees a c
     const pack = (cache: SessionCache) => packIdleSessions((store as unknown as { db: Database }).db, {
         now: Date.now() + 30 * 24 * 60 * 60 * 1000,
         isActive: (id) => cache.getSession(id)?.active === true,
-        beforePacking: (id) => cache.backfillTodosBeforePacking(id)
+        beforePackingNewest: (id) => cache.backfillTodosBeforePacking(id)
     })
     const cache = newCache()
     const { id } = cache.getOrCreateSession('s', { path: '/p', host: 'h' }, null, 'default')
