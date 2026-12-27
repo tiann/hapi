@@ -1240,8 +1240,11 @@ export function createSessionsRoutes(
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
+        // An unconfirmed Codex start has no lifecycle yet, and archiving is the
+        // only way to confirm that no process is left and clear it.
         if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
-            && !(runnerOwned && lifecycleState === 'archived')) {
+            && !(runnerOwned && lifecycleState === 'archived')
+            && !sessionResult.session.metadata?.codexResumePending) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
 

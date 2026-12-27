@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { Hono } from 'hono'
 import { Store } from '../store'
+import type { WebAppEnv } from '../web/middleware/auth'
+import { createSessionsRoutes } from '../web/routes/sessions'
 import { SyncEngine } from './syncEngine'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -118,6 +121,25 @@ describe('archived Codex fork coordination', () => {
             expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
             f.rpc.spawnSession = spawn
             expect((await f.engine.forkConversation(f.source.id, 'ns')).type).toBe('success')
+        } finally { f.engine.stop() }
+    })
+
+    it('lets the archive endpoint recover a session whose reopen never came online', async () => {
+        const f = fixture()
+        try {
+            const startAgain = f.rpc.spawnSession
+            f.rpc.spawnSession = async () => ({ type: 'error', message: 'ack lost' })
+            expect((await f.engine.reopenSession(f.source.id, 'ns')).type).toBe('error')
+            f.rpc.killSession = async () => ({})
+            f.rpc.stopRunnerSession = async () => 'already_gone'
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'ns'); await next() })
+            app.route('/api', createSessionsRoutes(() => f.engine))
+            const response = await app.request(`/api/sessions/${f.source.id}/archive`, { method: 'POST' })
+            expect(response.status).toBe(200)
+            expect(f.engine.getSession(f.source.id)?.metadata?.codexResumePending).toBeUndefined()
+            f.rpc.spawnSession = startAgain
+            expect((await f.engine.reopenSession(f.source.id, 'ns')).type).toBe('success')
         } finally { f.engine.stop() }
     })
 
