@@ -157,6 +157,12 @@ struct FilePathDetectionTests {
         #expect(FilePathLink(url: url) == link)
     }
 
+    @Test func filePathLinkURLRoundTripsWithSession() throws {
+        let link = FilePathLink(path: "src/a.ts", line: 3, sessionId: "peer-1")
+        let url = try #require(link.url)
+        #expect(FilePathLink(url: url) == link)
+    }
+
     @Test func filePathLinkURLRoundTripsWithoutLine() throws {
         let link = FilePathLink(path: "README.md")
         let url = try #require(link.url)

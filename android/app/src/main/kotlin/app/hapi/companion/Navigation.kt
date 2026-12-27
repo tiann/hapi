@@ -642,6 +642,9 @@ fun HapiNavigation() {
                     // a hint chip (no per-line highlight — B-M4c trade-off).
                     navController.navigate(Routes.fileViewer(sessionId, path, mode = "file", line = line))
                 },
+                onOpenSessionFile = { targetId, path, line ->
+                    navController.navigate(Routes.fileViewer(targetId, path, mode = "file", line = line))
+                },
                 onOpenSession = { targetId -> navController.navigateToCitedSession(targetId) },
                 onOpenScratchlist = { navController.navigate(Routes.scratchlist(sessionId)) },
                 onOpenTerminal = { navController.navigate(Routes.terminal(sessionId)) },

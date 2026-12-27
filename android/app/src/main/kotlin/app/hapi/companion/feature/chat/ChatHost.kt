@@ -58,6 +58,7 @@ internal fun ChatHost(
     dictation: DictationController?,
     onOpenFiles: () -> Unit,
     onOpenFile: (String, Int?) -> Unit,
+    onOpenSessionFile: (sessionId: String, path: String, line: Int?) -> Unit,
     onOpenSession: (String) -> Unit,
     onOpenScratchlist: (() -> Unit)?,
     onOpenTerminal: (() -> Unit)? = null,
@@ -79,6 +80,7 @@ internal fun ChatHost(
     val latestBack by rememberUpdatedState(onBack)
     val latestNavigate by rememberUpdatedState(onNavigateToSession)
     val latestOpenSession by rememberUpdatedState(onOpenSession)
+    val latestOpenSessionFile by rememberUpdatedState(onOpenSessionFile)
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
 
@@ -151,6 +153,9 @@ internal fun ChatHost(
         ChatInteractions(state.flavor, state.permissionOverrides, viewModel::resolvePermission, viewModel::retryFailedMessage)
     }
     val openFile: (String, Int?) -> Unit = { path, line -> pauseReading(); onOpenFile(path, line) }
+    val openSessionFile = remember<(String, String, Int?) -> Unit>(viewModel, reading) {
+        { id, path, line -> pauseReading(); latestOpenSessionFile(id, path, line) }
+    }
     // A citation to ANOTHER session pushes that chat over this one, so the
     // transcript leaves the screen: pause reading (it resumes on Back). A
     // citation to THIS session navigates nowhere and nothing re-composes this
@@ -167,6 +172,7 @@ internal fun ChatHost(
         LocalChatInspection provides actions,
         LocalChatInteractions provides interactions,
         LocalChatMedia provides media,
+        LocalOpenSessionFile provides openSessionFile,
         LocalMarkdownRenderCache provides viewModel.markdownCache,
         LocalMarkdownLinkHandler provides rememberChatLinkHandler(
             onOpenFile = openFile,

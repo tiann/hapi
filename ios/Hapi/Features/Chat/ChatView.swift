@@ -100,6 +100,12 @@ struct ChatView: View {
         self.onNavigateToSession = onNavigateToSession
     }
 
+    /// Review comments on a peer's file go to the peer: nil sends to the route's session.
+    private func reviewPromptSender(for route: FileViewerRoute) -> DiffReviewPromptSender? {
+        guard route.sessionId == sessionId else { return nil }
+        return { [interactor = model.interactor] prompt in await interactor.sendPromptText(prompt) }
+    }
+
     var body: some View {
         Group {
             if model.isInitialLoading {
@@ -236,10 +242,8 @@ struct ChatView: View {
         .navigationDestination(item: $viewerRoute) { route in
             // A replaced route value must rebuild the screen's @State model
             // (HomeView's chat-push precedent).
-            FileViewerView(session: session, route: route) { prompt in
-                await model.interactor.sendPromptText(prompt)
-            }
-            .id(route)
+            FileViewerView(session: session, route: route, onSendReviewPrompt: reviewPromptSender(for: route))
+                .id(route)
         }
         // Chat markdown citations open the real viewer in full mode with the
         // cited line as a hint chip (replaces the root placeholder alert for
@@ -247,7 +251,7 @@ struct ChatView: View {
         .handlesHapiLinks(
             openWorkspaceFile: { link in
                 viewerRoute = FileViewerRoute(
-                    sessionId: sessionId,
+                    sessionId: link.sessionId ?? sessionId,
                     path: link.path,
                     mode: .file,
                     line: link.line

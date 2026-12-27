@@ -629,14 +629,17 @@ public struct SessionPathLink: Equatable, Hashable, Sendable {
 public struct FilePathLink: Equatable, Hashable, Sendable {
     public var path: String
     public var line: Int?
+    /// The session whose workspace holds the file; nil for the open one.
+    public var sessionId: String?
 
-    public init(path: String, line: Int? = nil) {
+    public init(path: String, line: Int? = nil, sessionId: String? = nil) {
         self.path = path
         self.line = line
+        self.sessionId = sessionId
     }
 
     /// Custom URL scheme carrying the reference through `AttributedString`
-    /// link attributes: `hapi-file://?path=<path>&line=<line>`.
+    /// link attributes: `hapi-file://?path=<path>&line=<line>&session=<id>`.
     public static let urlScheme = "hapi-file"
 
     public var url: URL? {
@@ -645,6 +648,7 @@ public struct FilePathLink: Equatable, Hashable, Sendable {
         components.host = ""
         var items = [URLQueryItem(name: "path", value: path)]
         if let line { items.append(URLQueryItem(name: "line", value: String(line))) }
+        if let sessionId { items.append(URLQueryItem(name: "session", value: sessionId)) }
         components.queryItems = items
         return components.url
     }
@@ -659,6 +663,7 @@ public struct FilePathLink: Equatable, Hashable, Sendable {
         else { return nil }
         self.path = path
         self.line = items.first(where: { $0.name == "line" })?.value.flatMap(Int.init)
+        self.sessionId = items.first(where: { $0.name == "session" })?.value
     }
 }
 
