@@ -969,6 +969,10 @@ describe('dictation Send with attachments', () => {
     it.each([
         ['text', (controls: HarnessControls) => controls.programmaticSetText('queued message being edited')],
         ['attachments', (controls: HarnessControls) => controls.removeAttachments()],
+        ['user edit generation', () => {
+            fireEvent.change(input(), { target: { value: 'typed!' } })
+            fireEvent.change(input(), { target: { value: 'typed' } })
+        }],
     ])('keeps the draft when its %s changed while transcribing', (_name, change) => {
         const controls = startSend()
         act(() => change(controls.current!))

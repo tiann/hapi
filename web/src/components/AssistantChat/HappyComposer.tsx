@@ -592,6 +592,7 @@ export function HappyComposer(props: {
     const submitAfterDictationRef = useRef<{
         intent: ComposerSendIntent
         text: string
+        editGeneration: number
         attachmentIds: string
         scratchlistMode: boolean
         pendingSchedule: PendingSchedule | null
@@ -666,7 +667,7 @@ export function HappyComposer(props: {
     const trimmed = composerText.trim()
     const hasText = trimmed.length > 0
     const hasAttachments = attachments.length > 0
-    const attachmentIdsKey = attachmentIds.join()
+    const attachmentIdsKey = orderedAttachmentIds.join()
     const attachmentsReady = !hasAttachments || attachments.every((attachment) => {
         if (attachment.status.type === 'complete') {
             return true
@@ -1293,6 +1294,7 @@ export function HappyComposer(props: {
                 submitAfterDictationRef.current = {
                     intent,
                     text: richInputRef.current?.flushSerializedText() ?? composerTextRef.current,
+                    editGeneration: userEditGenerationRef.current,
                     attachmentIds: attachmentIdsKey,
                     scratchlistMode: props.scratchlistMode ?? false,
                     pendingSchedule,
@@ -1446,6 +1448,8 @@ export function HappyComposer(props: {
         const scheduleExpired = pendingSchedule?.type === 'absolute' && pendingSchedule.ms <= Date.now()
         if (dictation.status === 'disconnected'
             && composerText === pending.submitText
+            // Also catches IME text that has not reached composerText yet.
+            && userEditGenerationRef.current === pending.editGeneration
             && attachmentIdsKey === pending.attachmentIds
             && pending.scratchlistMode === (props.scratchlistMode ?? false)
             && pending.pendingSchedule === pendingSchedule
