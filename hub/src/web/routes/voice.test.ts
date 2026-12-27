@@ -586,7 +586,7 @@ describe('POST /api/voice/token default voice fallback', () => {
         { voice_id: 'own_generated', category: 'generated', is_owner: true }
     ]
 
-    async function runToken(opts: { status: number; voices?: unknown[]; voiceId?: string }) {
+    async function runToken(opts: { status: number; voices?: unknown[]; voiceId?: string; tier?: string }) {
         const prevKey = process.env.ELEVENLABS_API_KEY
         const prevAgent = process.env.ELEVENLABS_AGENT_ID
         // The agent cache is keyed by the first and last four characters of the key.
@@ -600,6 +600,11 @@ describe('POST /api/voice/token default voice fallback', () => {
         global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input)
             if (url.endsWith('/convai/agents')) return Response.json({ agents: [] })
+            if (url.endsWith('/user/subscription')) {
+                return opts.tier
+                    ? Response.json({ tier: opts.tier })
+                    : Response.json({ detail: { status: 'missing_permissions' } }, { status: 401 })
+            }
             if (url.endsWith('/voices')) {
                 voiceListCalls += 1
                 return Response.json({ voices: opts.voices ?? accountVoices })
@@ -607,7 +612,7 @@ describe('POST /api/voice/token default voice fallback', () => {
             if (url.endsWith('/convai/agents/create')) {
                 const id = JSON.parse(String(init?.body)).conversation_config.tts.voice_id as string
                 createdWith.push(id)
-                return id === JADE || id === opts.voiceId
+                return opts.status !== 200 && (id === JADE || id === opts.voiceId)
                     ? Response.json({ detail: { message: 'rejected' } }, { status: opts.status })
                     : Response.json({ agent_id: `agent_${id}` })
             }
@@ -630,6 +635,33 @@ describe('POST /api/voice/token default voice fallback', () => {
             else process.env.ELEVENLABS_AGENT_ID = prevAgent
         }
     }
+
+    // These accept every voice at creation, so only the plan can steer the choice.
+    it('never creates the agent with the default voice on a free plan', async () => {
+        const { res, createdWith } = await runToken({ status: 200, tier: 'free' })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toMatchObject({ allowed: true, agentId: 'agent_own_generated' })
+        expect(createdWith).toEqual(['own_generated'])
+    })
+
+    it('creates nothing on a free plan with no usable voice', async () => {
+        const { res, createdWith } = await runToken({ status: 200, tier: 'free', voices: accountVoices.slice(0, 2) })
+        expect(res.status).toBe(500)
+        expect(createdWith).toEqual([])
+    })
+
+    for (const tier of ['starter', undefined]) {
+        it(`uses the default voice when the plan is ${tier ?? 'unknown'}`, async () => {
+            const { createdWith, voiceListCalls } = await runToken({ status: 200, tier })
+            expect(createdWith).toEqual([JADE])
+            expect(voiceListCalls).toBe(0)
+        })
+    }
+
+    it('keeps a voice the user chose on a free plan', async () => {
+        const { createdWith } = await runToken({ status: 200, tier: 'free', voiceId: 'chosen_voice' })
+        expect(createdWith).toEqual(['chosen_voice'])
+    })
 
     it('uses a voice the account owns when the default is rejected', async () => {
         const { res, createdWith } = await runToken({ status: 403 })

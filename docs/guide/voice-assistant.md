@@ -78,7 +78,7 @@ hapi hub --relay
 
 The hub automatically creates a "Hapi Voice Assistant" agent in your ElevenLabs account on first use. When you pick a non-default voice, the hub creates a dedicated per-voice agent named `Hapi Voice Assistant [voice:<id>]` so the selection always takes effect.
 
-The default voice, Jade, comes from the ElevenLabs Voice Library, which needs a paid plan over the API. If ElevenLabs rejects Jade when the agent is created, the hub uses a voice already in your account instead: one you designed or cloned, or an ElevenLabs Default voice if you have no other (those expire on December 31, 2026). On a free plan with no such voice, create one in ElevenLabs first.
+The default voice, Jade, comes from the ElevenLabs Voice Library, which needs a paid plan over the API. On a free plan, or if ElevenLabs rejects Jade when the agent is created, the hub uses a voice already in your account instead: one you designed or cloned, or an ElevenLabs Default voice if you have no other (those expire on December 31, 2026). On a free plan with no such voice, create one in ElevenLabs first. The hub reads your plan with your API key; a restricted key needs permission to read user data for that.
 
 Each conversation is capped at 1800 seconds (ElevenLabs' own default of 600s cuts conversations off). The cap also bounds the cost of a conversation left open, since ConvAI bills per minute. Change it in Settings → Voice → manage providers (hub owner only), under the ElevenLabs entry, or with:
 

@@ -398,7 +398,27 @@ async function findHapiAgent(apiKey: string, agentName: string = VOICE_AGENT_NAM
 const FALLBACK_VOICE_CATEGORIES = ['generated', 'cloned', 'premade']
 
 /**
- * Pick a voice the account already has, for when ElevenLabs rejects the default.
+ * True only when ElevenLabs says the account is on the free plan. A key without
+ * permission to read the subscription leaves the plan unknown, so this is false.
+ */
+async function isFreePlan(apiKey: string): Promise<boolean> {
+    try {
+        const response = await fetch(`${ELEVENLABS_API_BASE}/user/subscription`, {
+            headers: {
+                'xi-api-key': apiKey,
+                'Accept': 'application/json'
+            }
+        })
+        if (!response.ok) return false
+        const data = await response.json() as { tier?: string }
+        return data.tier === 'free'
+    } catch {
+        return false
+    }
+}
+
+/**
+ * Pick a voice the account already has, for when it cannot use the default.
  * The default is a Voice Library voice, and free plans cannot use those over the API.
  */
 async function findFallbackVoiceId(apiKey: string): Promise<string | null> {
@@ -458,8 +478,8 @@ async function createNamedHapiAgent(apiKey: string, agentName: string, voiceId?:
                 : (errorData.detail as { message?: string })?.message || `API error: ${response.status}`
             console.error('[Voice] Failed to create agent:', errorMessage)
 
-            // Retry once with an account voice, but only when HAPI chose the voice
-            // and the failure is not a bad key, a rate limit or a server error.
+            // The plan may be unknown, so retry once with an account voice, but only when
+            // HAPI chose the voice and this is not a bad key, a rate limit or a server error.
             const voiceMayBeRejected = response.status >= 400 && response.status < 500
                 && response.status !== 401 && response.status !== 429
             if (!voiceId && voiceMayBeRejected) {
@@ -522,7 +542,17 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
         // Create new agent
         console.log('[Voice] No existing agent found, creating new one...')
         const maxDurationAtCreation = getMaxDurationSeconds()
-        agentId = await createNamedHapiAgent(apiKey, agentName, voiceId)
+        let creationVoiceId = voiceId
+        if (!voiceId && await isFreePlan(apiKey)) {
+            // Do not create the agent with the default here: ElevenLabs may accept it and
+            // refuse the voice later, and the hub would keep reusing that agent.
+            creationVoiceId = await findFallbackVoiceId(apiKey) ?? undefined
+            if (!creationVoiceId) {
+                console.error('[Voice] The ElevenLabs free plan cannot use the default voice, and this account has no voice of its own. Create one in ElevenLabs, or upgrade.')
+                return null
+            }
+        }
+        agentId = await createNamedHapiAgent(apiKey, agentName, creationVoiceId)
         if (agentId) {
             console.log('[Voice] Created new agent:', agentId)
             // Newly-created agents already carry the canonical overrides and the
