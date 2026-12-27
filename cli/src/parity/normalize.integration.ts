@@ -47,6 +47,15 @@ describe('transcript normalization', () => {
         expect(result.decoded).toEqual([{ content: [tool] }])
     })
 
+    it('replaces segment durations only when they add up to the turn', () => {
+        const summary = (first: number, last: number) => row('message', {
+            duration_ms: 60_000, segments: [{ duration_ms: first }, { duration_ms: last, steer_local_id: 'local-2' }]
+        })
+        expect(clean([summary(59_990, 10)])).toEqual(clean([summary(59_000, 1_000)]))
+        expect(() => clean([summary(59_990, 11)])).toThrow('segments')
+        expect(() => clean([summary(60_001, -1)])).toThrow('segments')
+    })
+
     it('rejects an RPC registration that requests an acknowledgement', () => {
         expect(() => clean([{ ...row('rpc-register', { method: 's:abort' }), ackRequested: true }])).toThrow('fire-and-forget')
     })

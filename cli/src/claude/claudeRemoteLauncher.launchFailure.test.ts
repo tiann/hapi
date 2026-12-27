@@ -714,4 +714,87 @@ describe('claudeRemoteLauncher launch-failure recovery', () => {
         expect(hasDropBanner(client)).toBe(true);
         expect(deliveredMessages).toEqual(['good message']);
     });
+
+    it('rejects a minted id on relaunch after a fresh adopt', async () => {
+        const fresh = 'cccccccc-3333-4333-8333-333333333333';
+        const minted = 'dddddddd-4444-4444-8444-444444444444';
+        const queue = new MessageQueue2<EnhancedMode>((mode) => JSON.stringify(mode));
+        queue.push('first', { permissionMode: 'default' });
+        const client = makeClient();
+        const session = makeSession(queue, client);
+
+        claudeRemoteMock
+            .mockImplementationOnce(async (opts: any) => {
+                expect((await opts.nextMessage())?.message).toBe('first');
+                opts.onSessionFound(fresh);
+                await opts.onReady();
+                queue.push('second', { permissionMode: 'auto' });
+                await opts.nextMessage();
+            })
+            .mockImplementationOnce(async (opts: any) => {
+                expect(opts.sessionId).toBe(fresh);
+                opts.onSessionFound(minted);
+                triggerSwitch(client);
+            });
+
+        const { claudeRemoteLauncher } = await import('./claudeRemoteLauncher');
+        await claudeRemoteLauncher(session);
+
+        expect(session.getClaudeResumeSessionId()).toBe(fresh);
+        expect(session.sessionId).toBe(minted);
+    });
+
+    it('rotates a remote /clear replacement without dropping the durable pointer', async () => {
+        const previous = 'c66b46bc-7647-491a-9cd4-06ba640b9910';
+        const replacement = 'dddddddd-4444-4444-8444-444444444444';
+        const queue = new MessageQueue2<EnhancedMode>(claudeBatchModeHash);
+        let metadata: Record<string, unknown> = { claudeSessionId: previous };
+        const snapshots: Array<Record<string, unknown>> = [];
+        const client = {
+            ...makeClient(),
+            updateMetadata: vi.fn((handler: (meta: Record<string, unknown>) => Record<string, unknown>) => {
+                metadata = handler({ ...metadata });
+                snapshots.push({ ...metadata });
+                return metadata;
+            }),
+            getMetadata: () => metadata
+        };
+        const session = new Session({
+            api: {} as never,
+            client: client as never,
+            path: '/tmp/project',
+            logPath: '/tmp/log',
+            sessionId: previous,
+            mcpServers: {},
+            messageQueue: queue,
+            onModeChange: vi.fn(),
+            mode: 'remote',
+            startedBy: 'runner',
+            startingMode: 'remote',
+            hookSettingsPath: '/tmp/hooks.json'
+        });
+        queue.push('first', { permissionMode: 'default' }, 'first-id');
+
+        claudeRemoteMock.mockImplementationOnce(async (opts) => {
+            opts.onSessionFound(previous);
+            expect((await opts.nextMessage())?.message).toBe('first');
+            await opts.onReady();
+            snapshots.length = 0;
+            opts.onSessionReset(replacement);
+            opts.onSessionFound(replacement);
+            triggerSwitch(client as never);
+        });
+
+        try {
+            const { claudeRemoteLauncher } = await import('./claudeRemoteLauncher');
+            await claudeRemoteLauncher(session);
+            expect(snapshots.some((snap) => snap.claudeSessionId === undefined)).toBe(false);
+            expect(metadata.claudeSessionId).toBe(replacement);
+            expect(metadata.claudeSessionIdHistory).toEqual([previous]);
+            expect(session.getClaudeResumeSessionId()).toBe(replacement);
+            expect(metadata.claudeAwaitingTranscript).toBe(true);
+        } finally {
+            session.stopKeepAlive();
+        }
+    });
 });
