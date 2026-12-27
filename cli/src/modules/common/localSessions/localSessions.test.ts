@@ -81,6 +81,19 @@ describe('ListLocalSessions RPC handler', () => {
         expect((result.sessions?.[0] as LocalTranscript).messages).toEqual([])
     })
 
+    it('returns one byte-bounded page when page is requested', async () => {
+        const messages = Array.from({ length: 6 }, (_, i) => ({
+            id: `pi:${i}`,
+            content: { role: 'user', content: { type: 'text', text: 'x'.repeat(100) } }
+        })) as LocalTranscript['messages']
+        registerLocalSessionSource({ flavor: 'pi', list: () => [{ ...transcript, messages }] })
+        const { response } = handlerResult({}, { flavor: 'pi', sessionIds: ['pi-1'], page: { offset: 2, maxBytes: 400 } })
+        const result = await response
+        const page = result.sessions?.[0] as LocalTranscript
+        expect(page.messages.map((m) => m.id)).toEqual(['pi:2', 'pi:3'])
+        expect(page.page).toEqual({ offset: 2, nextOffset: 4, total: 6 })
+    })
+
     it('rejects a cwd outside the workspace roots before reading the disk', async () => {
         registerLocalSessionSource(source('pi'))
         const { response } = handlerResult({
