@@ -84,13 +84,16 @@ function commandChoices(params: Record<string, unknown>): PermissionChoice[] {
         choices.push({ option: hapiPermissionOption('allow'), reply: { decision: 'accept' } });
     }
 
-    const host = asString(asRecord(params.networkApprovalContext)?.host);
+    const networkContext = asRecord(params.networkApprovalContext);
+    const host = asString(networkContext?.host);
+    // Codex asks again for another protocol or port of the host. It does not send the port.
+    const protocol = asString(networkContext?.protocol);
     // Codex remembers an ordinary command although it leaves this decision out of
     // the list. It does not remember stdin writes and human-only commands.
     if (offers('acceptForSession') || (!host && (params.kind ?? 'command') === 'command')) {
         choices.push({
             option: host
-                ? hapiPermissionOption('allow_rules', { rules: [host] })
+                ? hapiPermissionOption('allow_rules', { rules: [protocol ? `${protocol}://${host}` : host] })
                 : hapiPermissionOption('allow_same_request'),
             reply: { decision: 'acceptForSession' }
         });
@@ -139,10 +142,33 @@ function fileChangeChoices(params: Record<string, unknown>, paths: string[]): Pe
     ];
 }
 
+/** The access a permission profile asks for, such as `write /srv/data`. */
+function describeRequestedAccess(requested: unknown): string[] {
+    const profile = asRecord(requested);
+    const files = asRecord(profile?.fileSystem);
+    const list = (value: unknown) => Array.isArray(value) ? value : [];
+    const entries = list(files?.entries).map((entry) => {
+        const path = asRecord(asRecord(entry)?.path);
+        const special = asRecord(path?.value);
+        const target = asString(path?.path) ?? asString(path?.pattern)
+            ?? [asString(special?.path) ?? asString(special?.kind), asString(special?.subpath)].filter(Boolean).join('/');
+        return `${asString(asRecord(entry)?.access)} ${target}`;
+    });
+    return [
+        ...(entries.length > 0 ? entries : [
+            ...list(files?.read).map((path) => `read ${path}`),
+            ...list(files?.write).map((path) => `write ${path}`)
+        ]),
+        ...(asRecord(profile?.network)?.enabled ? ['network access'] : [])
+    ];
+}
+
 function permissionGrantChoices(requested: unknown): PermissionChoice[] {
+    // For the session, Codex opens this access to every command, not only to this request.
+    const access = describeRequestedAccess(requested);
     return [
         { option: hapiPermissionOption('allow'), reply: mapPermissionGrant(requested, 'approved') },
-        { option: hapiPermissionOption('allow_same_request'), reply: mapPermissionGrant(requested, 'approved_for_session') },
+        { option: hapiPermissionOption('allow_rules', { rules: access.length > 0 ? access : ['these permissions'] }), reply: mapPermissionGrant(requested, 'approved_for_session') },
         { option: hapiPermissionOption('deny'), reply: mapPermissionGrant(requested, 'denied') }
     ];
 }

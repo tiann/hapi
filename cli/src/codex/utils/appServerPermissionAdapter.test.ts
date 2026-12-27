@@ -146,7 +146,7 @@ describe('registerAppServerPermissionHandlers', () => {
             },
             { choices: [
                 expect.objectContaining({ id: 'hapi:allow' }),
-                expect.objectContaining({ id: 'hapi:allow_same_request', scope: 'session' }),
+                expect.objectContaining({ id: 'hapi:allow_rules', scope: 'session', rules: ['network access'] }),
                 expect.objectContaining({ id: 'hapi:deny' })
             ] }
         );
@@ -777,6 +777,13 @@ describe('registerAppServerPermissionHandlers', () => {
 
     const amendment = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['npm', 'run'] } };
     const network = (action: string) => ({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: 'example.com', action } } });
+    const profile = {
+        network: null,
+        fileSystem: { read: null, write: ['/srv/data'], entries: [
+            { path: { type: 'path', path: '/srv/data' }, access: 'write' },
+            { path: { type: 'special', value: { kind: 'tmpdir' } }, access: 'read' }
+        ] }
+    };
     const mcpParams = (persist?: unknown) => ({
         serverName: 'github', message: 'Allow tool?',
         _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'search', ...(persist ? { persist } : {}) }
@@ -797,6 +804,12 @@ describe('registerAppServerPermissionHandlers', () => {
         ['item/commandExecution/requestApproval',
             { kind: 'humanCommand', availableDecisions: ['accept', 'decline', 'cancel'] },
             ['hapi:allow', 'hapi:deny', 'hapi:abort'], 'hapi:deny', undefined, { decision: 'decline' }],
+        ['item/commandExecution/requestApproval',
+            { kind: 'command', networkApprovalContext: { host: 'example.com', protocol: 'https' }, availableDecisions: ['accept', 'acceptForSession', 'cancel'] },
+            ['hapi:allow', 'hapi:allow_rules', 'hapi:abort'], 'hapi:allow_rules', ['https://example.com'], { decision: 'acceptForSession' }],
+        // The session grant covers this access for every command, so the label must name it.
+        ['item/permissions/requestApproval', { permissions: profile }, ['hapi:allow', 'hapi:allow_rules', 'hapi:deny'],
+            'hapi:allow_rules', ['write /srv/data', 'read tmpdir'], { permissions: profile, scope: 'session' }],
         ['mcpServer/elicitation/request', mcpParams(), ['hapi:allow', 'hapi:abort'],
             'hapi:allow', undefined, { action: 'accept', content: null, _meta: null }],
         ['mcpServer/elicitation/request', mcpParams(['session', 'always']),
