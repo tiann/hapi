@@ -52,8 +52,28 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     let cleanupPromise: Promise<void> | null = null
     let confirmedCleanupPrepared = false
     let confirmedCleanupComplete = false
+    // Guards against the exit-retry loop that filled oos-linux's root disk
+    // (postmortem 2026-12-01): a vitest worker where process.exit() throws
+    // instead of exiting turned "catch -> process.exit(1) again" into an
+    // unbounded unhandledRejection -> markCrash -> cleanupAndExit cascade.
+    // Once exiting, every further call is a no-op.
+    let exiting = false
+    let exitAttemptStarted = false
+    let crashLogged = false
 
     const logPrefix = `[${options.logTag}]`
+
+    // Shutdown diagnostics are best-effort: with DEBUG enabled, logger.debug
+    // rethrows append failures (full/unwritable filesystem). A throw here
+    // must never skip process.exit() or the SIGKILL fallback — the re-entry
+    // guard would then ignore later SIGTERM and leave the wrapper alive.
+    const debugBestEffort = (message: string, ...args: unknown[]) => {
+        try {
+            logger.debug(message, ...args)
+        } catch {
+            // Ignore log filesystem failures during shutdown.
+        }
+    }
 
     const archiveAndClose = async () => {
         options.session.updateMetadata((currentMetadata) => ({
@@ -76,19 +96,19 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
 
         cleanupStarted = true
         cleanupPromise = (async () => {
-            logger.debug(`${logPrefix} Cleanup start`)
+            debugBestEffort(`${logPrefix} Cleanup start`)
             restoreTerminalState()
 
             try {
                 options.stopKeepAlive?.()
                 await options.onBeforeClose?.()
                 await archiveAndClose()
-                logger.debug(`${logPrefix} Cleanup complete`)
+                debugBestEffort(`${logPrefix} Cleanup complete`)
             } finally {
                 try {
                     await options.onAfterClose?.()
                 } catch (error) {
-                    logger.debug(`${logPrefix} Error during post-cleanup:`, error)
+                    debugBestEffort(`${logPrefix} Error during post-cleanup:`, error)
                 }
             }
         })()
@@ -102,7 +122,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         }
         cleanupStarted = true
         if (!confirmedCleanupPrepared) {
-            logger.debug(`${logPrefix} Confirmed cleanup start`)
+            debugBestEffort(`${logPrefix} Confirmed cleanup start`)
             restoreTerminalState()
             options.stopKeepAlive?.()
             await options.onBeforeClose?.()
@@ -127,22 +147,51 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         try {
             await options.onAfterClose?.()
         } catch (error) {
-            logger.debug(`${logPrefix} Error during post-cleanup:`, error)
+            debugBestEffort(`${logPrefix} Error during post-cleanup:`, error)
         }
-        logger.debug(`${logPrefix} Confirmed cleanup complete`)
+        debugBestEffort(`${logPrefix} Confirmed cleanup complete`)
     }
 
     const cleanupAndExit = async (codeOverride?: number) => {
+        // Check re-entrancy BEFORE touching exitCode: cleanupAndExit has
+        // multiple independent callers (SIGTERM/SIGINT, uncaughtException/
+        // unhandledRejection, the HandoffLocal RPC handler). If a second
+        // caller's codeOverride were applied while the first call's cleanup
+        // is still in flight, it would silently clobber the exit code the
+        // in-flight call is about to use.
+        if (exiting) {
+            return
+        }
+        exiting = true
+
         if (codeOverride !== undefined) {
             exitCode = codeOverride
         }
 
         try {
             await cleanup()
+        } catch (error) {
+            debugBestEffort(`${logPrefix} Error during cleanup:`, error)
+            exitCode = 1
+        }
+
+        // Fatal events during the cleanup await still need to update the
+        // crash state. Once the actual exit attempt begins, ignore them.
+        exitAttemptStarted = true
+
+        try {
             process.exit(exitCode)
         } catch (error) {
-            logger.debug(`${logPrefix} Error during cleanup:`, error)
-            process.exit(1)
+            // process.exit() throwing (e.g. intercepted by a test harness)
+            // must never retry via process.exit again — that is exactly what
+            // produced the runaway loop. Fall back to an OS-level kill, which
+            // can't be intercepted the way a stubbed process.exit can.
+            debugBestEffort(`${logPrefix} process.exit threw, forcing termination:`, error)
+            try {
+                process.kill(process.pid, 'SIGKILL')
+            } catch {
+                // Nothing else to try.
+            }
         }
     }
 
@@ -174,7 +223,13 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     const hasExplicitSessionEndReason = () => sessionEndReasonExplicit
 
     const markCrash = (error: unknown) => {
-        logger.debug(`${logPrefix} Unhandled error:`, error)
+        // Log at most once per process: if cleanupAndExit's own exit path
+        // fails, process-level handlers can re-fire markCrash repeatedly —
+        // bound the logging regardless of how many times that happens.
+        if (!crashLogged) {
+            crashLogged = true
+            debugBestEffort(`${logPrefix} Unhandled error:`, error)
+        }
         exitCode = 1
         archiveReason = 'Session crashed'
         sessionEndReason = 'error'
@@ -198,11 +253,13 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         })
 
         process.on('uncaughtException', (error) => {
+            if (exitAttemptStarted) return
             markCrash(error)
             void cleanupAndExit(1)
         })
 
         process.on('unhandledRejection', (reason) => {
+            if (exitAttemptStarted) return
             markCrash(reason)
             void cleanupAndExit(1)
         })

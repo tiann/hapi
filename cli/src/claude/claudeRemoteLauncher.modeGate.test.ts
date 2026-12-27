@@ -38,7 +38,14 @@ vi.mock('./claudeRemote', () => ({
         }
         harness.spawns.push(spawn)
         if (harness.effortApplier) opts.setEffortApplier?.(harness.effortApplier)
-        opts.onSessionFound(`session-${harness.spawns.length}`)
+        // A successful resume must report the id Claude was asked to continue.
+        // Minting session-N on every relaunch is the #1933 overwrite this
+        // branch now rejects, and it left the durable pointer on session-1
+        // while later attempts kept reporting a fresh id.
+        const resumeId = typeof opts.sessionId === 'string' && opts.sessionId.trim().length > 0
+            ? opts.sessionId
+            : `session-${harness.spawns.length}`
+        opts.onSessionFound(resumeId)
         // Mirror the real claudeRemote: a single call keeps consuming turns
         // until nextMessage() resolves null (mode change parked / abort).
         while (true) {

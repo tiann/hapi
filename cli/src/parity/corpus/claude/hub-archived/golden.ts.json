@@ -126,6 +126,7 @@
                 "os": "linux",
                 "path": "<tmp>/project",
                 "startedBy": "runner",
+                "startedCliMtimeMs": "<build>",
                 "startedFromRunner": true,
                 "version": "<version>"
               },
@@ -159,6 +160,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -192,6 +194,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -222,6 +225,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -259,6 +263,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -295,6 +300,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "version": "<version>"
             },
@@ -332,6 +338,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "version": "<version>"
@@ -369,6 +376,7 @@
               "os": "linux",
               "path": "<tmp>/project",
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "version": "<version>"
@@ -410,6 +418,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [
@@ -453,6 +462,7 @@
                 "compact"
               ],
               "startedBy": "runner",
+              "startedCliMtimeMs": "<build>",
               "startedFromRunner": true,
               "startingMode": "remote",
               "tools": [

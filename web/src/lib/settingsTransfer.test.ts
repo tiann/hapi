@@ -75,6 +75,12 @@ const NOT_SETTINGS_KEYS = new Set([
     'hapi.push.subscriptionChanged',
     'hapi.sessionReadState.changed',
     'hapi:codex-imported-sessions-updated',
+    // Share preview DOM classes, not storage keys.
+    'hapi-share-preview-fullscreen',
+    'hapi-share-hidden-content-spacer',
+    'hapi-share-export-root',
+    'hapi-share-preview-scroll',
+    'hapi-share-preview-root',
 ])
 
 function sourceFiles(dir: string): string[] {
@@ -135,6 +141,18 @@ describe('settings export/import', () => {
         expect(() => importSettings('{"format":"hapi-web-settings","version":2,"settings":{}}')).toThrow()
         expect(() => importSettings('not json')).toThrow()
         expect(localStorage.getItem('hapi-appearance')).toBe('dark')
+    })
+
+    it('round-trips the online machine filter and clears it for older exports', () => {
+        const key = 'hapi-session-list-online-machines-only'
+        const previous = exportSettings()
+        localStorage.setItem(key, 'true')
+        const enabled = exportSettings()
+        localStorage.clear()
+        importSettings(JSON.stringify(enabled))
+        expect(localStorage.getItem(key)).toBe('true')
+        importSettings(JSON.stringify(previous))
+        expect(localStorage.getItem(key)).toBeNull()
     })
 
     it('round-trips custom chat shortcuts', () => {
