@@ -4184,6 +4184,17 @@ describe('agy conversation history', () => {
             await h.stop();
         });
 
+        it('refuses to fork while the replacement metadata is still unwritten', async () => {
+            let stored!: (ok: boolean) => void;
+            const h = startReplaced(() => new Promise<boolean>((resolve) => { stored = resolve; }));
+            await vi.waitFor(() => expect(h.metadata()).toHaveProperty('agySessionId', 'agy-conv-new'));
+            await vi.waitFor(() => expect(stored).toBeTypeOf('function'));
+            await expect(h.rpc(RPC_METHODS.ForkConversation)).rejects.toThrow('Conversation history is diverged');
+            expect(h.backend.forkCalls).toEqual([]);
+            stored(true);
+            await h.stop();
+        });
+
         it('publishes the new id, the divergence flag, and the cleared points in one write', async () => {
             const h = startReplaced(async () => true);
             await h.started();
@@ -4205,6 +4216,14 @@ describe('agy conversation history', () => {
         expect(h.metadata()).toMatchObject({ conversationHistoryDiverged: true });
         expect(h.metadata().capabilities).not.toHaveProperty('conversationHistory');
         expect(h.metadata()).not.toHaveProperty('conversationHistoryPoints');
+        await h.stop();
+    });
+
+    it('refuses to fork a conversation an earlier launch already lost', async () => {
+        const h = startHistorySession({ resume: 'replacement', metadata: { conversationHistoryDiverged: true } });
+        await h.started();
+        await expect(h.rpc(RPC_METHODS.ForkConversation)).rejects.toThrow('Conversation history is diverged');
+        expect(h.backend.forkCalls).toEqual([]);
         await h.stop();
     });
 

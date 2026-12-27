@@ -440,6 +440,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly activeBgTasks = new Map<string, string>();
     private lastBgSnapshotIds: string[] = [];
     private acpSessionId: string | null = null;
+    // A replacement conversation diverges the history the moment its id is
+    // adopted, while the hub refuses forks only once that metadata lands.
+    private conversationReplaced = false;
     private lastTranscriptStepIndex = -1;
     // Latest step_index seen when an unfinished wakeup hit `maxIdleMs`, so
     // tracking resumes as soon as late output appends a newer step.
@@ -512,6 +515,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             slowToolParkMs: opts.reactiveSlowToolParkMs ?? REACTIVE_SLOW_TOOL_PARK_MS,
             maxIdleMs: opts.reactiveMaxIdleMs ?? REACTIVE_MAX_IDLE_MS
         };
+        this.conversationReplaced = session.client.getMetadata()?.conversationHistoryDiverged === true;
         this.session.setKillHandler(() => this.handleKill());
     }
 
@@ -1381,6 +1385,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.syncTranscriptCursor();
             const supportsFork = backend.supportsSessionFork();
             const replaced = resumeSessionId !== null && acpSessionId !== resumeSessionId;
+            if (replaced) this.conversationReplaced = true;
             session.onSessionFound(
                 acpSessionId,
                 replaced ? agyReplacedConversationExtras(session.client.getMetadata()) : undefined
@@ -1838,6 +1843,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async handleFork(payload: unknown): Promise<ForkConversationRpcResult> {
         const requested = (payload as { messageLocalId?: unknown } | null | undefined)?.messageLocalId;
         const messageLocalId = typeof requested === 'string' ? requested : undefined;
+        if (this.conversationReplaced) throw new Error('Conversation history is diverged; refuse further fork/rewind');
         if (this.turn || this.reactiveWakeupAbort) throw new Error('Session is busy');
         const backend = this.backend;
         const acpSessionId = this.acpSessionId;

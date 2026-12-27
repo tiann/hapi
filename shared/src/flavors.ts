@@ -68,6 +68,8 @@ type ForkChildTrait = {
     readonly readiness: ForkChildReadiness | null
     /** Source settings the native fork already carries, so they are not replayed onto the child; null when they are replayed. */
     readonly nativeSettings: 'model-and-effort' | null
+    /** The runtime can publish rows on its own while the RPC copies the conversation, so the hub samples the transcript tail around the RPC and refuses a current fork whose transcript moved. */
+    readonly stableTranscriptTail: boolean
 }
 
 /** Fork entry the session list offers for an active session; null when it offers none. */
@@ -315,7 +317,7 @@ const agy = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null },
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null, stableTranscriptTail: true },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [],
@@ -347,7 +349,7 @@ const claude = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'claude-fork-session', readiness: { await: 'claude-distinct-native-id' }, nativeSettings: null },
+    forkChild: { binding: 'claude-fork-session', readiness: { await: 'claude-distinct-native-id' }, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'static' },
     settingsFields: [],
@@ -379,7 +381,7 @@ const codex = defineFlavor({
     archivedFork: 'codex-runner',
     forkWhileRunning: 'codex-shared-turns',
     forkPreviewCut: 'runner',
-    forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null },
+    forkChild: { binding: 'rpc-native-id', readiness: null, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: 'current',
     modelField: { kind: 'select', optionSource: 'machine' },
     settingsFields: [
@@ -543,7 +545,7 @@ const grok = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: false }, nativeSettings: null },
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: false }, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
@@ -608,7 +610,7 @@ const opencode = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'opencode-checkpoint', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null },
+    forkChild: { binding: 'opencode-checkpoint', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: null, stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'select', optionSource: 'directory' },
     settingsFields: [],
@@ -640,7 +642,7 @@ const pi = defineFlavor({
     archivedFork: null,
     forkWhileRunning: null,
     forkPreviewCut: null,
-    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: 'model-and-effort' },
+    forkChild: { binding: 'rpc-native-id', readiness: { await: 'exact-native-id', sessionReady: true }, nativeSettings: 'model-and-effort', stableTranscriptTail: false },
     sessionListFork: null,
     modelField: { kind: 'grouped-select', optionSource: 'machine' },
     settingsFields: [],

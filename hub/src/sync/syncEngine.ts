@@ -4320,6 +4320,15 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is missing machine or path metadata' }
         }
 
+        // A flavor that publishes rows on its own while the fork RPC copies
+        // the conversation would leave the child with rows its native copy
+        // never saw: sample the invoked tail and refuse a current fork when
+        // rows were added while the copy ran.
+        const tailSeqBeforeFork = messageLocalId === undefined
+            && getForkChild(this.resolveFlavor(source))?.stableTranscriptTail === true
+            ? invokedTailSeq(this.store.messages.getAllMessages(sessionId))
+            : null
+
         let rpcResult: Awaited<ReturnType<RpcGateway['forkConversation']>>
         try {
             rpcResult = await this.rpcGateway.forkConversation(
@@ -4378,10 +4387,14 @@ export class SyncEngine {
                 || rpcResult.opencodeHistoryCheckpoint.localPublicationPending)) {
             return { type: 'error', message: 'OpenCode fork did not return a verified child history checkpoint' }
         }
+        const rowsAfterFork = this.store.messages.getAllMessages(sessionId)
+        if (tailSeqBeforeFork !== null && invokedTailSeq(rowsAfterFork) > tailSeqBeforeFork) {
+            return { type: 'error', message: 'Session is busy' }
+        }
         const childId = randomUUID()
         let prefix
         try {
-            prefix = resolveForkBoundary(this.store.messages.getAllMessages(sessionId), {
+            prefix = resolveForkBoundary(rowsAfterFork, {
                 mode: messageLocalId ? 'message' : 'current',
                 messageLocalId
             }).prefix
