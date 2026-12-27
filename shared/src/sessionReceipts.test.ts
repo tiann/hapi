@@ -31,8 +31,9 @@ describe('formatSessionReceiptMessage', () => {
         const format = (outcomes: Parameters<typeof formatSessionReceiptMessage>[0]['outcomes']) =>
             formatSessionReceiptMessage({ childSessionId: 'abc-1', childName: 'G3', outcomes })
         expect(format([{ type: 'replied', text: 'A' }])).not.toContain(caveat)
-        expect(format([{ type: 'replied', text: 'A', latest: 'B' }])).toContain(caveat)
-        expect(format([{ type: 'replied', text: 'B', unconfirmed: true }])).toContain(caveat)
+        expect(format([{ type: 'replied', text: 'A', latest: 'B' }])).toContain('Reply 2 of 2 came after it took another message and may answer that one instead.')
+        expect(format([{ type: 'replied', text: 'B', unconfirmed: true }])).toContain('The reply came after it took another message and may answer that one instead.')
+        expect(format([{ type: 'replied', text: 'B', unconfirmed: true }, { type: 'replied', text: 'C' }])).toContain('Reply 1 of 2 came after')
         expect(format([{ type: 'replied', text: 'B', unconfirmed: true }, { type: 'replied', text: 'B' }])).not.toContain(caveat)
     })
 
