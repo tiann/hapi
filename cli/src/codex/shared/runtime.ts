@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { configuration } from '@/configuration';
 import { bootstrapSession, bootstrapExistingSession, isPreSharedCodexRow } from '@/agent/sessionFactory';
+import { registerSuspendForRestart } from '@/agent/sessionRestart';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
 import { runGit } from '@/utils/git';
 import { getProcessStartMarker, killProcessByChildProcess } from '@/utils/process';
@@ -412,6 +413,18 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             await bind(root, response, false, options);
         } else root = await create('thread/start', { ...launch.threadParams, cwd: launch.cwd }, undefined, options);
         assertRunning();
+        if (options.startedBy === 'runner') {
+            registerSuspendForRestart(root.session.rpcHandlerManager, () => {
+                assertRunning();
+                if (roots.size !== 1 || roots.get(root.threadId) !== root || prepared.size !== 1
+                    || reservations.size || operations.size || archived.has(root)) {
+                    throw new Error('Cannot suspend a shared or changing Codex runtime');
+                }
+                // shutdown closes unarchived roots with preserveUploads. Never
+                // call end(root): even after an ACK timeout it archives natively.
+                void shutdown();
+            });
+        }
         onReady?.({ sessionId: root.session.sessionId, runtime });
     })();
     void startup.catch(error => { if (!stopping) void shutdown(error); });

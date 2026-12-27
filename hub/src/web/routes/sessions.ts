@@ -2392,6 +2392,11 @@ export function createSessionsRoutes(
             c.get('namespace'),
             parsed.data.runId
         )
+        // Close the other side of the restart race before the supervisor's
+        // registration ACK can release a new workload.
+        if ((parsed.data.status ?? 'running') === 'running' && engine.isSessionRestarting(sessionResult.sessionId)) {
+            return c.json({ error: 'Session is restarting; retry job registration after it reconnects.' }, 409)
+        }
         const result = engine.upsertSessionJob(sessionResult.sessionId, jobKey, parsed.data)
         if (result.outcome === 'session-not-found') {
             return c.json({ error: 'Session not found' }, 404)
@@ -2428,6 +2433,9 @@ export function createSessionsRoutes(
             return sessionResult
         }
         const jobKey = resolveJobKey(c, engine, sessionResult, rawJobKey)
+        if (parsed.data.status === 'running' && engine.isSessionRestarting(sessionResult.sessionId)) {
+            return c.json({ error: 'Session is restarting; retry job registration after it reconnects.' }, 409)
+        }
         const result = engine.patchSessionJob(sessionResult.sessionId, jobKey, parsed.data)
         if (result.outcome === 'not-found') {
             return c.json({ error: 'Job not found' }, 404)
