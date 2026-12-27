@@ -26,6 +26,7 @@ export function createCopilotBackend(opts?: { agentMode?: CopilotAgentMode }): A
         command: getAgentLaunchCommand('copilot'),
         args: buildCopilotAcpArgs(opts),
         env: filterEnv(process.env),
-        configOptionUpdates: true
+        configOptionUpdates: true,
+        textChunkMode: 'delta'
     });
 }

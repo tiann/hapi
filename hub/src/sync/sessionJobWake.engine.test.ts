@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test'
 import type { AttachedJobUpsert } from '@hapi/protocol'
-import { RpcRegistry } from '../socket/rpcRegistry'
+import { RpcRegistry, rpcKey } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SyncEngine } from './syncEngine'
 
@@ -19,11 +19,13 @@ function stubEngine(store: Store): SyncEngine {
     ;(engine as unknown as {
         sessionCache: {
             emitAttachedJobChanged: () => void
+            getSessions: () => unknown[]
             getSession: (id: string) => { id: string; namespace: string; active: boolean; metadata?: { flavor?: string; piSessionId?: string } } | null
             getPrimaryRunning?: () => null
         }
     }).sessionCache = {
         emitAttachedJobChanged: () => undefined,
+        getSessions: () => [],
         getSession: (id) => sessions.get(id) ?? null,
     }
     ;(engine as unknown as { _sessions: typeof sessions })._sessions = sessions
@@ -385,6 +387,196 @@ describe('SyncEngine job terminal wake scheduling (#1489)', () => {
 })
 
 describe('SyncEngine wake requeue on machine-updated (#1489)', () => {
+    it('retries a missing spawn handler without stopping the reconnecting owner or its other job', async () => {
+        const store = new Store(':memory:')
+        const registry = new RpcRegistry()
+        const calls: string[] = []
+        const socket = {
+            id: 'runner',
+            timeout: () => ({
+                async emitWithAck(_event: string, payload: { method: string }) {
+                    calls.push(payload.method)
+                    return { status: 'still_alive' }
+                }
+            })
+        }
+        const io = { of: () => ({ sockets: new Map([[socket.id, socket]]), to: () => ({ emit() {} }) }) }
+        const engine = new SyncEngine(store, io as never, registry, { broadcast() {} } as never)
+        try {
+            const machine = engine.getOrCreateMachine('runner', { host: 'test', platform: 'linux', happyCliVersion: '1' }, null, 'ns')
+            engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+            const { id } = engine.getOrCreateSession('source', {
+                path: '/work', host: 'test', machineId: machine.id, flavor: 'codex',
+                codexSessionId: 'native', lifecycleState: 'running', startedBy: 'runner'
+            }, null, 'ns')
+            const stop = machine.id + ':stop-session'
+            registry.register(socket as never, rpcKey('machine', machine.id, stop), () => true)
+            const messages: string[] = []
+            engine.sendMessage = async (_id, body) => { messages.push(body.localId!) }
+            const internals = engine as unknown as { maybeScheduleJobTerminalWake(id: string, key: string): void }
+            engine.upsertSessionJob(id, 'other', { label: 'other', status: 'running', runId: 'ongoing' })
+            engine.upsertSessionJob(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+            await new Promise(resolve => setImmediate(resolve))
+            // A second delivery before spawn registration used to call stop-session.
+            internals.maybeScheduleJobTerminalWake(id, 'done')
+            await new Promise(resolve => setImmediate(resolve))
+            expect(calls).toEqual([])
+            expect(engine.getSession(id)?.metadata?.codexResumePending).toBeUndefined()
+            expect(store.sessionJobs.get(id, 'done')?.wakeEmittedRunId).toBeUndefined()
+            engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+            engine.handleSessionReady({ sid: id, time: Date.now() })
+            internals.maybeScheduleJobTerminalWake(id, 'done')
+            await new Promise(resolve => setImmediate(resolve))
+            expect(messages).toEqual(['hapi-job-wake:done:one'])
+            expect(engine.getSession(id)?.metadata?.lifecycleState).toBe('running')
+            expect(store.sessionJobs.get(id, 'other')).toMatchObject({ status: 'running', runId: 'ongoing' })
+        } finally { engine.stop(); store.close() }
+    })
+
+    it('does not reclaim a live terminal delivery when the machine reconnects', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        let finish!: () => void
+        const pending = new Promise<void>(resolve => { finish = resolve })
+        try {
+            const { id } = engine.getOrCreateSession('active', { path: '/work', host: 'test', flavor: 'codex' }, null, 'ns')
+            engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+            const sent: string[] = []
+            engine.sendMessage = async (_id, body) => { sent.push(body.localId!); await pending }
+            engine.upsertSessionJob(id, 'done', { label: 'done', status: 'completed', runId: 'once', wakeOnTerminal: true })
+            engine.requeuePendingJobTerminalWakes()
+            await new Promise(resolve => setTimeout(resolve, 300))
+            expect(sent).toEqual(['hapi-job-wake:done:once'])
+            finish()
+            await new Promise(resolve => setImmediate(resolve))
+            expect(store.sessionJobs.get(id, 'done')?.wakeEmittedRunId).toBe('once')
+        } finally { finish(); engine.stop(); store.close() }
+    })
+
+    it('does not clean up a failed Pi resume while the session has a running job', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const { id } = engine.getOrCreateSession('pi', {
+                path: '/work', host: 'test', flavor: 'pi', piResumeAttempt: { state: 'quarantined', machineId: 'runner', startedAt: 1 }
+            } as never, null, 'ns')
+            const stopped: string[] = []
+            const internals = engine as unknown as {
+                rpcGateway: { stopRunnerSession(machineId: string, sessionId: string): Promise<string> }
+                reconcilePersistedPiResumeAttempt(session: unknown): Promise<boolean>
+            }
+            internals.rpcGateway.stopRunnerSession = async (_machineId, sessionId) => { stopped.push(sessionId); return 'stopped' }
+            engine.upsertSessionJob(id, 'batch', { label: 'batch', status: 'running' })
+            expect(await internals.reconcilePersistedPiResumeAttempt(engine.getSession(id))).toBe(false)
+            expect(stopped).toEqual([])
+            engine.upsertSessionJob(id, 'batch', { label: 'batch', status: 'completed' })
+            await internals.reconcilePersistedPiResumeAttempt(engine.getSession(id))
+            expect(stopped).toEqual([id])
+        } finally { engine.stop(); store.close() }
+    })
+
+    it('resumes a quarantined Pi session for a wake once its last running job ends', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const machine = engine.getOrCreateMachine('runner', { host: 'test', platform: 'linux', happyCliVersion: '1' }, {
+                status: 'running', capabilities: { piExistingSessionResume: true }
+            }, 'ns')
+            engine.handleMachineAlive({ machineId: machine.id, time: Date.now() })
+            const { id } = engine.getOrCreateSession('pi', {
+                path: '/work', host: 'test', machineId: machine.id, flavor: 'pi', piSessionId: 'native', lifecycleState: 'running'
+            }, null, 'ns')
+            engine.handleSessionEnd({ sid: id, time: Date.now() })
+            const calls: string[] = []
+            let failSpawn = true
+            const internals = engine as unknown as {
+                rpcGateway: { stopRunnerSession(): Promise<string>; spawnSession(): Promise<unknown> }
+                waitForSessionReady(): Promise<string>
+            }
+            internals.rpcGateway.stopRunnerSession = async () => { calls.push('stop'); return 'already_gone' }
+            internals.rpcGateway.spawnSession = async () => {
+                calls.push('spawn')
+                if (failSpawn) return { type: 'error', message: 'webhook timeout' }
+                engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+                return { type: 'success', sessionId: id }
+            }
+            internals.waitForSessionReady = async () => 'ready'
+            const sent: string[] = []
+            engine.sendMessage = async (_id, body) => { sent.push(body.localId!) }
+
+            engine.upsertSessionJob(id, 'other', { label: 'other', status: 'running' })
+            engine.upsertSessionJob(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(calls).toEqual(['spawn'])
+            expect(engine.getSession(id)?.metadata?.piResumeAttempt?.state).toBe('quarantined')
+
+            failSpawn = false
+            engine.patchSessionJob(id, 'other', { status: 'completed' })
+            await new Promise(resolve => setTimeout(resolve, 50))
+            expect(calls).toEqual(['spawn', 'stop', 'spawn'])
+            expect(engine.getSession(id)?.metadata?.piResumeAttempt).toBeUndefined()
+            expect(sent).toEqual(['hapi-job-wake:done:one'])
+        } finally { engine.stop(); store.close() }
+    })
+
+    it('delivers a wake that ran out of retries once the last running job ends or is removed', async () => {
+        for (const finish of ['complete', 'remove'] as const) {
+            const store = new Store(':memory:')
+            const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+            try {
+                const { id } = engine.getOrCreateSession('active', { path: '/work', host: 'test', flavor: 'codex' }, null, 'ns')
+                engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+                const sent: string[] = []
+                engine.sendMessage = async (_id, body) => { sent.push(body.localId!) }
+                engine.upsertSessionJob(id, 'other', { label: 'other', status: 'running' })
+                // Out of retries: the wake is still owed, but no timer is left for it.
+                store.sessionJobs.upsert(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+                engine.patchSessionJob(id, 'other', { status: 'running' })
+                engine.upsertSessionJob(id, 'other', { label: 'renamed', status: 'running' })
+                await new Promise(resolve => setImmediate(resolve))
+                expect(sent).toEqual([])
+                if (finish === 'complete') engine.patchSessionJob(id, 'other', { status: 'completed' })
+                else engine.deleteSessionJob(id, 'other')
+                await new Promise(resolve => setImmediate(resolve))
+                expect(sent).toEqual(['hapi-job-wake:done:one'])
+            } finally { engine.stop(); store.close() }
+        }
+    })
+
+    it('delivers a wake that ran out of retries once an unconfirmed Codex start is ready', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const { id } = engine.getOrCreateSession('late', { path: '/work', host: 'test', flavor: 'codex', codexSessionId: 'native',
+                codexResumePending: { machineId: 'runner', nativeSessionId: 'native' } }, null, 'ns')
+            const sent: string[] = []
+            engine.sendMessage = async (_id, body) => { sent.push(body.localId!) }
+            store.sessionJobs.upsert(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+            engine.handleSessionAlive({ sid: id, time: Date.now(), thinking: false })
+            engine.handleSessionReady({ sid: id, time: Date.now() })
+            await new Promise(resolve => setImmediate(resolve))
+            expect(sent).toEqual(['hapi-job-wake:done:one'])
+        } finally { engine.stop(); store.close() }
+    })
+
+    it('retries the wakes of the original session when the last job of its Pi child ends', async () => {
+        const store = new Store(':memory:')
+        const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+        try {
+            const child = engine.getOrCreateSession('child', { path: '/work', host: 'test', flavor: 'pi' }, null, 'ns')
+            const { id } = engine.getOrCreateSession('original', { path: '/work', host: 'test', flavor: 'pi',
+                piResumeAttempt: { state: 'quarantined', machineId: 'runner', startedAt: 1, childSessionId: child.id } } as never, null, 'ns')
+            const retried: string[] = []
+            ;(engine as unknown as { maybeScheduleJobTerminalWake(id: string, key: string): void })
+                .maybeScheduleJobTerminalWake = (sessionId, key) => { retried.push(`${sessionId}:${key}`) }
+            store.sessionJobs.upsert(id, 'done', { label: 'done', status: 'completed', runId: 'one', wakeOnTerminal: true })
+            engine.upsertSessionJob(child.id, 'other', { label: 'other', status: 'running' })
+            expect(retried).not.toContain(`${id}:done`)
+            engine.deleteSessionJob(child.id, 'other')
+            expect(retried).toContain(`${id}:done`)
+        } finally { engine.stop(); store.close() }
+    })
+
     it('requeues when runner state marks machine online before first heartbeat', () => {
         const store = new Store(':memory:')
         const io = { of: () => ({ to: () => ({ emit() {} }) }) }

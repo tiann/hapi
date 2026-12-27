@@ -54,13 +54,27 @@ function getRoundUsage(summary: RoundSummary): UsageData | undefined {
     }), { input_tokens: 0, output_tokens: 0 })
 }
 
-function formatTokensPerSecond({ generationMs, generationOutputTokens }: RoundSummary): string | undefined {
+function formatTokensPerSecond({ generationMs, generationOutputTokens }: Pick<RoundSummary, 'generationMs' | 'generationOutputTokens'>): string | undefined {
     if (generationMs === undefined || !Number.isSafeInteger(generationMs) || generationMs <= 0
         || generationOutputTokens === undefined || !Number.isSafeInteger(generationOutputTokens) || generationOutputTokens <= 0) {
         return undefined
     }
     const tokensPerSecond = generationOutputTokens / (generationMs / 1_000)
     return Number.isFinite(tokensPerSecond) ? `${tokensPerSecond.toFixed(1)} tok/s` : undefined
+}
+
+function formatSegment(segment: NonNullable<RoundSummary['segment']>): string {
+    const tokensPerSecond = formatTokensPerSecond({
+        generationMs: segment.generation_ms,
+        generationOutputTokens: segment.generation_output_tokens
+    })
+    const parts = [
+        formatRoundDuration(segment.duration_ms),
+        segment.input_tokens !== undefined ? `${formatCompactTokenCount(segment.input_tokens)} in` : undefined,
+        segment.output_tokens !== undefined ? `${formatCompactTokenCount(segment.output_tokens)} out` : undefined,
+        tokensPerSecond
+    ].filter(Boolean)
+    return `${segment.last ? 'Since steer' : 'Until steer'}: ${parts.join(' · ')}`
 }
 
 function buildAgyRoundLabels(summary: RoundSummary): string[] {
@@ -88,7 +102,10 @@ function buildAgyRoundLabels(summary: RoundSummary): string[] {
     }
     const tokensPerSecond = formatTokensPerSecond(summary)
     if (tokensPerSecond) round.push(tokensPerSecond)
-    if (round.length > 0) parts.push(`Round: ${round.join(' · ')}`)
+    const { segment } = summary
+    // Before a steer, the reply has only its own segment to show.
+    if (round.length > 0 && segment?.last !== false) parts.push(`${segment ? 'Whole turn' : 'Round'}: ${round.join(' · ')}`)
+    if (segment) parts.push(formatSegment(segment))
     return parts
 }
 
@@ -135,7 +152,10 @@ function buildRoundSummaryLabels(summary: RoundSummary, fallbackModel?: string |
     }
     const tokensPerSecond = formatTokensPerSecond(summary)
     if (tokensPerSecond) round.push(tokensPerSecond)
-    if (round.length > 0) parts.push(`Round: ${round.join(' · ')}`)
+    const { segment } = summary
+    // Before a steer, the reply has only its own segment to show.
+    if (round.length > 0 && segment?.last !== false) parts.push(`${segment ? 'Whole turn' : 'Round'}: ${round.join(' · ')}`)
+    if (segment) parts.push(formatSegment(segment))
     return parts
 }
 

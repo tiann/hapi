@@ -1,0 +1,17 @@
+{
+    "description": "The message was canceled before it ran.",
+    "expected": {
+        "childName": "worker: fix the parser",
+        "childSessionId": "f3b1c2d4-0000-4000-8000-000000000001",
+        "covers": 1,
+        "replies": [],
+        "unanswered": [
+            {
+                "type": "canceled"
+            }
+        ]
+    },
+    "fixtureVersion": 2,
+    "name": "canceled",
+    "text": "[hapi receipt] The task sent to worker \"[worker: fix the parser](/sessions/f3b1c2d4-0000-4000-8000-000000000001)\" was canceled before it ran."
+}

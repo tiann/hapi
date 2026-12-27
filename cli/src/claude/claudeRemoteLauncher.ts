@@ -1,6 +1,8 @@
 import { Session } from "./session";
 import { claudeRemote, type ClaudeSteerTarget, type CompactSummaryPayload } from "./claudeRemote";
 import { convertAgentMessage } from "@/agent/messageConverter";
+import { ClaudeResumeUnavailableError } from "./utils/claudeResumeUnavailableError";
+import { resolveClaudeRemoteResumeTarget } from "./utils/claudeResumeGuard";
 import { PermissionHandler } from "./utils/permissionHandler";
 import { Future } from "@/utils/future";
 import { hashObject } from "@/utils/deterministicJson";
@@ -264,6 +266,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         // Agent output preceding the pickup is already in the
                         // outgoing queue; send it first so the steered row is
                         // stamped after it, not above it.
+                        sdkToLogConverter.noteSteer(localId);
                         await messageQueue.flush();
                         session.queue.commitReservation(taken);
                         messageBuffer.addMessage(taken.item.message, 'user');
@@ -310,6 +313,12 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         let planModeToolCalls = new Set<string>();
         let ongoingToolCalls = new Map<string, { parentToolCallId: string | null }>();
         const backgroundWork = new ClaudeBackgroundWorkTracker();
+        /** The Claude process exited and its background tasks with it; the next one reports only its own. */
+        const reportTasksGone = async () => {
+            await messageQueue.flush();
+            const closed = backgroundWork.closeSnapshot();
+            if (closed) session.client.sendClaudeSessionMessage(closed);
+        };
         const handledNoticeUuids = new Set<string>();
 
         const liveText = session.client.liveText;
@@ -639,6 +648,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 const { args: spawnArgs, boundary: spawnBoundary } = deriveSpawnArgs({
                     claudeArgs: session.claudeArgs,
                     sessionId: session.sessionId,
+                    resumeSessionId: session.getClaudeResumeSessionId(),
                     intent: session.client.getMetadata()?.claudeRewind,
                     workingDirectory: session.path,
                     startupBoundary: session.startupResumeSessionAt
@@ -663,9 +673,15 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     modeHash = claudeBatchModeHash(resumeAtBootstrapMode);
                     mode = resumeAtBootstrapMode;
                 }
-                const resetSession = () => {
+                const resetSession = (replacementId?: string) => {
                     logger.debug('[remote]: Session reset');
-                    session.clearSessionId();
+                    // Known replacement lands with retired history in one write.
+                    // clearSessionId is only for resets that have no new id yet.
+                    if (typeof replacementId === 'string' && replacementId.trim().length > 0) {
+                        session.acceptContextReset(replacementId);
+                    } else {
+                        session.clearSessionId();
+                    }
                     permissionHandler.reset();
                     sdkToLogConverter.resetParentChain();
                     backgroundWork.reset();
@@ -678,8 +694,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     const clearInFlight = inFlightMessage && getClaudeNativeSlashCommand(inFlightMessage.deliveredText) === 'clear';
                     if (!clearInFlight && !awaitingLateClearHook) return false;
                     if (sessionId !== session.sessionId) {
-                        resetSession();
-                        session.onSessionFound(sessionId);
+                        resetSession(sessionId);
+                        if (session.sessionId !== sessionId) {
+                            session.onSessionFound(sessionId);
+                        }
                         clearHookSessionId = sessionId;
                         awaitingLateClearHook = false;
                         inFlightMessage = null;
@@ -687,8 +705,21 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     return true;
                 };
                 try {
+                    const resumeSessionId = session.getClaudeResumeSessionId();
+                    const allowUnmaterializedFresh = session.hasUnmaterializedFreshId(resumeSessionId);
+                    const forkRequested = spawnArgs?.includes('--fork-session') === true;
+                    // Arm the announced id. If claudeRemote then finds no
+                    // transcript and starts fresh, it drops the guard before
+                    // Claude can mint a replacement id.
+                    session.armResumeGuard(
+                        resolveClaudeRemoteResumeTarget(resumeSessionId, session.claudeArgs),
+                        forkRequested
+                    );
                     await claudeRemote({
-                        sessionId: session.sessionId,
+                        sessionId: resumeSessionId,
+                        allowUnmaterializedFresh,
+                        onResumeTranscriptFound: (verifiedId) => session.noteResumeTranscriptFound(verifiedId),
+                        onUnmaterializedFreshStart: () => session.beginUnmaterializedFreshStart(forkRequested),
                         path: session.path,
                         claudeArgs: spawnArgs,
                         allowedTools: session.allowedTools ?? [],
@@ -843,6 +874,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             // next attempt can still resume or fork the source.
                             if (isSessionMaterialized(sessionId, session.path)) {
                                 session.consumeOneTimeFlags();
+                                session.noteTranscriptMaterialized(sessionId);
                             }
                         },
                         onThinkingChange: session.onThinkingChange,
@@ -851,6 +883,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         onStreamEvent: (message) => claudeLiveText.observe(message),
                         onDroppedResult: (message) => sdkToLogConverter.consumeResultForAccounting(message),
                         onSpawn: (fresh) => {
+                            sdkToLogConverter.discardOpenRound();
                             if (fresh) sdkToLogConverter.startFreshProcessBaseline();
                         },
                         onContextUsage: (usage) => sdkToLogConverter.applyContextUsage(usage.model, usage.maxTokens),
@@ -873,6 +906,9 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                             inFlightMessage = null;
                             clearHookSessionId = undefined;
                             awaitingLateClearHook = keepClearHookPending;
+                            if (isSessionMaterialized(session.sessionId, session.path)) {
+                                session.noteTranscriptMaterialized(session.sessionId);
+                            }
                         },
                         onCompletionEvent: (message: string) => {
                             logger.debug(`[remote]: Completion event: ${message}`);
@@ -880,8 +916,10 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         },
                         getClearHookSessionId: () => clearHookSessionId,
                         onSessionReset: (sessionId) => {
-                            if (sessionId === undefined || sessionId !== session.sessionId) {
+                            if (sessionId === undefined) {
                                 resetSession();
+                            } else if (sessionId !== session.sessionId) {
+                                resetSession(sessionId);
                             }
                         },
                         onReady: async (completionEvent?: string, compactSummary?: CompactSummaryPayload, compactContextTokens?: number) => {
@@ -988,6 +1026,19 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 } catch (e) {
                     logger.debug('[remote]: launch error', e);
 
+                    // Missing on-disk transcript is terminal for this process:
+                    // respawning just repeats the same probe failure and storms
+                    // session events (#1933). Surface once and exit the loop.
+                    if (e instanceof ClaudeResumeUnavailableError) {
+                        session.client.sendSessionEvent({
+                            type: 'message',
+                            message: e.message
+                        });
+                        // Terminal for this process: do not respawn, and do
+                        // not let runClaude record a clean completed exit.
+                        throw e;
+                    }
+
                     if (!this.exitReason) {
                         const detail = e instanceof Error ? e.message : String(e);
 
@@ -1056,6 +1107,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         } else {
                             restoreInFlightMessage();
                             session.client.sendSessionEvent({ type: 'message', message: `Process exited unexpectedly: ${detail}` });
+                            await reportTasksGone();
                             await this.respawnBackoff(getRespawnBackoffMs(), controller.signal);
                             continue;
                         }
@@ -1082,7 +1134,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     storeInterruptedText();
 
                     logger.debug('[remote]: flushing message queue');
-                    await messageQueue.flush();
+                    await reportTasksGone();
                     messageQueue.destroy();
                     logger.debug('[remote]: message queue flushed');
 

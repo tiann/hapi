@@ -364,6 +364,12 @@ describe('listSlashCommands', () => {
         expect(names).not.toContain('cost')
     })
 
+    it('exposes no dsh builtins instead of falling back to Claude builtins', async () => {
+        const commands = await listSlashCommands('dsh', projectDir)
+
+        expect(commands).toEqual([])
+    })
+
     it('loads no user or project commands for an unknown agent', async () => {
         const unknownUserDir = join(homeDir, '.unknownagent', 'commands')
         const unknownProjectDir = join(projectDir, '.unknownagent', 'commands')

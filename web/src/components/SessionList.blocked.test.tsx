@@ -15,6 +15,7 @@ afterEach(() => {
     localStorage.removeItem('hapi-session-list-status')
     localStorage.removeItem('hapi-session-list-unread-only')
     localStorage.removeItem('hapi-session-list-machine-filter')
+    localStorage.removeItem('hapi-session-list-online-machines-only')
     delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
 })
 
@@ -300,7 +301,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="pinned-unread"]')).toBeTruthy()
     })
 
-    it('reopens Pinned when a search starts after a date range collapsed it (#1996)', () => {
+    it.each([false, true])('handles Pinned when starting and clearing search within a date range (new match=%s)', (newMatch) => {
         vi.useFakeTimers()
         try {
             vi.setSystemTime(new Date(2026, 5, 15))
@@ -310,6 +311,12 @@ describe('SessionList blocked chrome (#1717)', () => {
                     globalPinned: true,
                     updatedAt: new Date(2026, 5, 10).getTime(),
                     metadata: { path: '/home/ubuntu', name: 'Pinned date session', flavor: 'claude' }
+                }),
+                makeSession({
+                    id: 'second-pin',
+                    globalPinned: true,
+                    updatedAt: new Date(2026, 5, newMatch ? 12 : 25).getTime(),
+                    metadata: { path: '/home/ubuntu', name: 'Another task', flavor: 'unknown' }
                 })
             ])
 
@@ -333,6 +340,13 @@ describe('SessionList blocked chrome (#1717)', () => {
             fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: 'Pinned date session' } })
             expect(header().getAttribute('aria-expanded')).toBe('true')
             expect(document.querySelector('[data-session-id="pinned-date"]')).toBeTruthy()
+
+            fireEvent.click(header())
+            fireEvent.transitionEnd(header().nextElementSibling!)
+            expect(header()).toHaveAttribute('aria-expanded', 'false')
+            fireEvent.change(screen.getByPlaceholderText(/^Search title/), { target: { value: '' } })
+            expect(header()).toHaveAttribute('aria-expanded', String(newMatch))
+            if (newMatch) expect(document.querySelector('[data-session-id="second-pin"]')).toBeTruthy()
         } finally {
             vi.useRealTimers()
         }
@@ -892,6 +906,22 @@ describe('SessionList blocked chrome (#1717)', () => {
         // The machine-B row proves the filter is active and the list rendered.
         expect(document.querySelector('[data-session-id="on-machine-b"]')).not.toBeNull()
         expect(document.querySelector('[data-session-id="on-machine-a"]')).toBeNull()
+    })
+
+    it('counts offline blockers and reveals only the jump target without changing the online filter', () => {
+        Element.prototype.scrollIntoView = vi.fn()
+        const key = 'hapi-session-list-online-machines-only'
+        localStorage.setItem(key, 'true')
+        const metadata = { machineId: 'offline', path: '/work/project', name: 'Project' }
+        renderList([blocked('stuck', { metadata }), makeSession({ id: 'other', metadata })])
+
+        expect(document.querySelector('[data-session-id="stuck"]')).toBeNull()
+        const pill = screen.getByTestId('blocked-jump-pill')
+        expect(within(pill).getByText('1')).toBeTruthy()
+        fireEvent.click(pill)
+        expect(document.querySelector('[data-session-id="stuck"]')).not.toBeNull()
+        expect(document.querySelector('[data-session-id="other"]')).toBeNull()
+        expect(localStorage.getItem(key)).toBe('true')
     })
 
     it('reveals a jump target that the operator\'s saved status filter hides', () => {

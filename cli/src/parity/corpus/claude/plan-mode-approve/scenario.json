@@ -37,8 +37,8 @@
         },
         {
           "event": "update-metadata",
-          "contains": "\"claudeSessionId\":",
-          "result": "success"
+          "result": "success",
+          "count": 3
         },
         {
           "event": "update-state",
