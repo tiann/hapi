@@ -167,6 +167,36 @@ describe('useRealtimeDictation', () => {
         expect(sendMessage).not.toHaveBeenCalled()
     })
 
+    it('keeps recording when ElevenLabs commits a long recording by itself', async () => {
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn() }
+        })
+        const api = {
+            fetchRealtimeTranscriptionToken: vi.fn(async () => ({ token: 'single-use-token' }))
+        } as unknown as ApiClient
+        const onFinalTranscript = vi.fn()
+        const { result } = renderHook(() => useRealtimeDictation({
+            api, provider: 'elevenlabs', mode: 'realtime',
+            onFinalTranscript, onTextChange: vi.fn()
+        }))
+        await act(() => result.current.toggle())
+        const callbacks = scribe.options as ScribeCallbacks
+        act(() => (callbacks as unknown as { onSessionStarted: () => void }).onSessionStarted())
+
+        act(() => callbacks.onCommittedTranscript({ text: 'first part' }))
+        expect(result.current.status).toBe('connected')
+        expect(onFinalTranscript).not.toHaveBeenCalled()
+        act(() => callbacks.onPartialTranscript({ text: 'second' }))
+        expect(result.current.partialTranscript).toBe('first part second')
+
+        scribe.commit.mockImplementation(() => callbacks.onCommittedTranscript({ text: 'second part' }))
+        await act(() => result.current.toggle())
+        expect(onFinalTranscript).toHaveBeenCalledExactlyOnceWith('first part second part')
+        expect(result.current.status).toBe('disconnected')
+        expect(scribe.disconnect).toHaveBeenCalledTimes(1)
+    })
+
     it('preserves partial ElevenLabs text on an unexpected disconnect', async () => {
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
