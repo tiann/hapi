@@ -117,7 +117,7 @@ function ReasoningGroup({ ids, collapsed, scrollOffset }: {
  * carry the same tool-call anchors the real thread shows. The spec names the
  * tools in order; growing it appends rows and renames nothing else.
  */
-function ExpandedToolGroup({ spec }: { spec: string }) {
+function ExpandedToolGroup({ spec, defaultOpen = true }: { spec: string; defaultOpen?: boolean }) {
     const tools = spec.split('+').map((id) => ({
         kind: 'tool-call',
         id,
@@ -148,7 +148,7 @@ function ExpandedToolGroup({ spec }: { spec: string }) {
         firstToolId: tools[0]!.id,
         lastToolId: tools.at(-1)!.id,
         tools,
-        defaultOpen: true,
+        defaultOpen,
         historyState: 'complete',
         needsOlderHistory: false,
         summary: {
@@ -184,6 +184,9 @@ function ExpandedToolGroup({ spec }: { spec: string }) {
 function MessagePart({ part }: { part: string }) {
     if (part.startsWith('reasoning:')) {
         return reasoningPart(part.slice('reasoning:'.length))
+    }
+    if (part.startsWith('closed-tool-group:')) {
+        return <ExpandedToolGroup spec={part.slice('closed-tool-group:'.length)} defaultOpen={false} />
     }
     if (part.startsWith('tool-group:')) {
         return <ExpandedToolGroup spec={part.slice('tool-group:'.length)} />
@@ -634,6 +637,66 @@ describe('reading down a window whose newest rows were trimmed', () => {
         thread.update({}, [group('m-renamed', ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'])])
 
         expect(rowUnderReader().getBoundingClientRect().top).toBe(0)
+    })
+})
+
+describe('a tool group the reader opened by hand', () => {
+    const toggleOf = (thread: ReturnType<typeof renderThread>) =>
+        thread.viewport.querySelector<HTMLButtonElement>('[data-testid="tool-group-card-header"] button')!
+
+    it('keeps a hand-opened group open when a forward page renames its reply', async () => {
+        runtime.rows = ['m-reply closed-tool-group:t1+t2+t3']
+        const thread = renderThread()
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('false')
+
+        fireEvent.click(toggleOf(thread))
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+
+        // The page lands: the reply's first loaded part changed name, so the
+        // cards remount; the tools themselves are unchanged.
+        await act(async () => { await Promise.resolve() })
+        thread.update({}, ['m-renamed closed-tool-group:t1+t2+t3'])
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('keeps a hand-opened group open when a page renames its reply and trims its first tools', async () => {
+        runtime.rows = ['m-reply closed-tool-group:t1+t2+t3']
+        const thread = renderThread()
+        fireEvent.click(toggleOf(thread))
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+
+        thread.update({}, ['m-renamed closed-tool-group:t2+t3'])
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('keeps a hand-opened group open when its tools are trimmed in place', async () => {
+        runtime.rows = ['m-reply closed-tool-group:t1+t2+t3']
+        const thread = renderThread()
+        fireEvent.click(toggleOf(thread))
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+
+        thread.update({}, ['m-reply closed-tool-group:t2+t3'])
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+    })
+
+    it('keeps a hand-closed group closed when a page grows it', async () => {
+        runtime.rows = ['m-reply tool-group:t1+t2']
+        const thread = renderThread()
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('true')
+
+        fireEvent.click(toggleOf(thread))
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('false')
+
+        thread.update({}, ['m-renamed tool-group:t0+t1+t2+t3'])
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('false')
+    })
+
+    it('keeps an untouched group on its default across the page', async () => {
+        runtime.rows = ['m-reply closed-tool-group:t1+t2']
+        const thread = renderThread()
+
+        thread.update({}, ['m-renamed closed-tool-group:t1+t2'])
+        expect(toggleOf(thread).getAttribute('aria-expanded')).toBe('false')
     })
 })
 

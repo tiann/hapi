@@ -194,13 +194,27 @@ export function ToolGroupCard(props: {
 }) {
     const { t } = useTranslation()
     const ctx = useHappyChatContext()
-    const [open, setOpen] = useState(props.block.defaultOpen)
+    const toolIds = useMemo(() => props.block.tools.map(tool => tool.id), [props.block.tools])
+    // Only a choice the reader made survives a remount; an untouched group
+    // keeps following `defaultOpen`.
+    const manualOpen = useRef<{ sessionId: string; open: boolean | null }>({
+        sessionId: ctx.sessionId,
+        open: ctx.toolGroupOpen?.getOpen(toolIds) ?? null
+    })
+    const [open, setOpen] = useState(() => manualOpen.current.open ?? props.block.defaultOpen)
     const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
     const [isHydratingHistory, setIsHydratingHistory] = useState(false)
     const [historyExhausted, setHistoryExhausted] = useState(false)
     const [now, setNow] = useState(() => Date.now())
     const hydrationRunRef = useRef(0)
     const groupTiming = getToolGroupTiming(props.block.tools, now)
+
+    const toggleOpen = () => {
+        const next = !open
+        manualOpen.current = { sessionId: ctx.sessionId, open: next }
+        ctx.toolGroupOpen?.setOpen(toolIds, next)
+        setOpen(next)
+    }
 
     useEffect(() => {
         if (!groupTiming.running) return
@@ -211,11 +225,17 @@ export function ToolGroupCard(props: {
 
     useEffect(() => {
         hydrationRunRef.current += 1
-        setOpen(props.block.defaultOpen)
         setSelectedToolId(null)
         setIsHydratingHistory(false)
         setHistoryExhausted(false)
-    }, [props.block.id, props.block.defaultOpen])
+        if (manualOpen.current.sessionId !== ctx.sessionId) {
+            // The provider survives a session switch but its choices do not.
+            manualOpen.current = { sessionId: ctx.sessionId, open: ctx.toolGroupOpen?.getOpen(toolIds) ?? null }
+            setOpen(manualOpen.current.open ?? props.block.defaultOpen)
+        } else if (manualOpen.current.open === null) {
+            setOpen(props.block.defaultOpen)
+        }
+    }, [props.block.id, props.block.defaultOpen, ctx.sessionId, ctx.toolGroupOpen])
 
     useEffect(() => {
         if (!open) {
@@ -310,7 +330,7 @@ export function ToolGroupCard(props: {
             >
                 <button
                     type="button"
-                    onClick={() => setOpen((value) => !value)}
+                    onClick={toggleOpen}
                     className="w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)]"
                     aria-expanded={open}
                 >
