@@ -80,6 +80,7 @@ import type {
     QueuedStateResponse,
     ReopenSessionResponse,
     StorageCleanupRequest,
+    StorageCleanupStatus,
     StorageUsageResponse,
     HubSettingsResponse,
     UpdateHubSettingsRequest,
@@ -1380,8 +1381,8 @@ export class ApiClient {
         return await this.request<StorageUsageResponse>('/api/storage/usage')
     }
 
-    async startStorageCleanup(request: StorageCleanupRequest): Promise<void> {
-        await this.request('/api/storage/cleanup', {
+    async startStorageCleanup(request: StorageCleanupRequest): Promise<StorageCleanupStatus> {
+        return await this.request<StorageCleanupStatus>('/api/storage/cleanup', {
             method: 'POST',
             body: JSON.stringify(request)
         })

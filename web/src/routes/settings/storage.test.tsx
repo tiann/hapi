@@ -8,7 +8,7 @@ import SettingsStoragePage from './storage'
 const tokenFor = (ns: string) => `x.${btoa(JSON.stringify({ ns }))}.x`
 const context = { token: '', baseUrl: '' }
 const getStorageUsage = vi.fn()
-const startStorageCleanup = vi.fn().mockResolvedValue(undefined)
+const startStorageCleanup = vi.fn().mockResolvedValue({ running: true, total: 6, deleted: 0, failed: [] })
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({ api: { getStorageUsage, startStorageCleanup }, ...context }),
@@ -90,13 +90,15 @@ describe('SettingsStoragePage', () => {
         expect(dialog).toHaveTextContent('Approximate message size: 88 MB')
         expect(dialog).toHaveTextContent('This action cannot be undone.')
 
-        getStorageUsage.mockResolvedValue({
+        getStorageUsage.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
             ...usage,
             cleanup: { running: false, total: 6, deleted: 5, failed: [{ id: 'stuck', title: 'Stuck', error: 'Fork is pending' }] },
         })
         fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
         await waitFor(() => expect(startStorageCleanup).toHaveBeenCalledWith({ olderThanDays: 30, agent: 'codex', sessions: 6 }))
-        expect(await screen.findByText('Last clean-up: 5 of 6 sessions deleted')).toBeInTheDocument()
+        // The first status request fails; polling still picks up the result.
+        expect(await screen.findByText('Deleting sessions: 0 of 6')).toBeInTheDocument()
+        expect(await screen.findByText('Last clean-up: 5 of 6 sessions deleted', {}, { timeout: 3_000 })).toBeInTheDocument()
         expect(screen.getByText(/Fork is pending/)).toBeInTheDocument()
     })
 

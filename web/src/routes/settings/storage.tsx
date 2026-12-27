@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { getFlavorLabel, isKnownFlavor } from '@hapi/protocol'
 import {
@@ -134,6 +134,7 @@ function CleanupSection(props: {
     api: ApiClient | null
     groups: StorageUsageGroup[]
     status: StorageCleanupStatus | null
+    onStarted: (status: StorageCleanupStatus) => void
     refresh: () => Promise<unknown>
 }) {
     const { t } = useTranslation()
@@ -153,7 +154,7 @@ function CleanupSection(props: {
         if (!props.api) return
         setStarting(true)
         try {
-            await props.api.startStorageCleanup({ olderThanDays, sessions, ...(agent ? { agent } : {}) })
+            props.onStarted(await props.api.startStorageCleanup({ olderThanDays, sessions, ...(agent ? { agent } : {}) }))
         } catch (error) {
             throw new Error(apiErrorMessage(error, t('dialog.error.default')))
         } finally {
@@ -297,8 +298,10 @@ export default function SettingsStoragePage() {
     const { t } = useTranslation()
     const namespace = getNamespaceFromToken(token)
     const isOwner = namespace === 'default'
+    const queryClient = useQueryClient()
+    const queryKey = [...queryKeys.storageUsage, namespace, baseUrl]
     const query = useQuery({
-        queryKey: [...queryKeys.storageUsage, namespace, baseUrl],
+        queryKey,
         queryFn: async () => {
             if (!api) throw new Error('API unavailable')
             return await api.getStorageUsage()
@@ -306,7 +309,7 @@ export default function SettingsStoragePage() {
         enabled: Boolean(api) && isOwner,
         staleTime: 0,
         retry: false,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
         // The hub measures sizes and deletes sessions in the background.
         refetchInterval: ({ state: { data } }) => data?.scan === 'running' || data?.cleanup?.running ? 1_000 : false,
     })
@@ -359,7 +362,14 @@ export default function SettingsStoragePage() {
                             : data.scan === 'running' ? <SettingsRow label={t('settings.storage.measuring')} /> : null}
                     </SettingsSection>
                     {data.usage || data.cleanup ? (
-                        <CleanupSection api={api} groups={data.usage?.groups ?? []} status={data.cleanup} refresh={query.refetch} />
+                        <CleanupSection
+                            api={api}
+                            groups={data.usage?.groups ?? []}
+                            status={data.cleanup}
+                            // Shows progress and keeps polling even if the next status request fails.
+                            onStarted={(cleanup) => queryClient.setQueryData(queryKey, { ...data, cleanup })}
+                            refresh={query.refetch}
+                        />
                     ) : null}
                     {data.usage && data.usage.largest.length > 0 ? (
                         <LargestSessions api={api} sessions={data.usage.largest} refresh={query.refetch} />
