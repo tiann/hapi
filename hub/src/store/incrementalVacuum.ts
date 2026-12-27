@@ -43,14 +43,26 @@ export function convertToIncrementalVacuum(dbPath: string): void {
     let copyPath: string | null = null
     try {
         const path = realpathSync(dbPath)
+        const { ino } = statSync(path)
         db = new Database(path, { readwrite: true })
         if (pragma(db, 'auto_vacuum') === AUTO_VACUUM_INCREMENTAL) return
 
+        // From here on every lock is kept, so nobody else can replace the file
+        // any more. Another hub may have done that since we opened it.
+        db.exec('PRAGMA locking_mode = EXCLUSIVE')
+        pragma(db, 'schema_version')
+        if (statSync(path).ino !== ino) throw new Error('Another hub has just rewritten the database')
+
         // Leaving WAL mode fails while any other process has the database open.
         // It also checkpoints and removes -wal and -shm, so that neither can
-        // be applied to the new file. The exclusive lock then keeps others out.
+        // be applied to the new file. The exclusive lock then keeps others
+        // from even reading.
         pragma(db, 'journal_mode = DELETE')
-        db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT')
+        db.exec('BEGIN EXCLUSIVE; COMMIT')
+        // While locks are kept, SQLite leaves its finished journal in place. That
+        // one must not end up next to the new file either. Nothing below writes.
+        pragma(db, 'journal_mode = MEMORY')
+        rmSync(`${path}-journal`, { force: true })
 
         copyPath = `${path}.vacuum`
         removeCopy(copyPath)

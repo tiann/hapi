@@ -139,12 +139,16 @@ export class Store {
         }
 
         this.db = new Database(dbPath, { create: true, readwrite: true, strict: true })
-        this.db.exec('PRAGMA busy_timeout = 5000')
-        // Only takes effect on a new database, and only before the first write.
-        this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+        // No busy_timeout yet: another hub may be replacing this file
+        // (convertToIncrementalVacuum). Waiting for its lock would leave us on
+        // the deleted file with the new file's WAL, which loses commits.
+        const { page_count: pageCount } = this.db.query('PRAGMA page_count').get() as { page_count: number }
+        // Has to be set before the first write.
+        if (pageCount === 0) this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
         this.db.exec('PRAGMA journal_mode = WAL')
         this.db.exec('PRAGMA synchronous = NORMAL')
         this.db.exec('PRAGMA foreign_keys = ON')
+        this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
         // Only in-flight usage scans need to distinguish display-order changes
         // from transcript rewrites. Valid persisted cursors move with append epochs.
