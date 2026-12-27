@@ -2056,7 +2056,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // Prune stale sessions
       const pidsToCheck = new Set([
         ...pidToTrackedSession.keys(),
-        ...existingSessionIdByChildPid.keys()
+        ...existingSessionIdByChildPid.keys(),
+        // A released record has no spawn result but still goes with its process.
+        ...persistedResumeProcesses.keys()
       ]);
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
       // can block their acknowledgements even after tree shutdown is async.
@@ -2079,6 +2081,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
             pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
             if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
+            if (persisted.released) continue;
             spawnSession.recoverChild(
               persisted.requestedSessionId,
               persisted.confirmedSessionId
