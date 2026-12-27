@@ -5,10 +5,13 @@ export type SseConnectInfo = { resumed: boolean }
 export type QueryKey = readonly unknown[]
 
 export async function resyncAppQuery(client: QueryClient, queryKey: QueryKey): Promise<void> {
-    if (queryKey[0] === queryKeys.machines[0] && client.getQueryData(queryKey) === undefined) {
+    if (queryKey[0] !== queryKeys.machines[0]) return client.invalidateQueries({ queryKey })
+    if (client.getQueryData(queryKey) === undefined) {
         await client.cancelQueries({ queryKey, exact: true })
     }
-    await client.invalidateQueries({ queryKey })
+    void client.invalidateQueries({ queryKey }).catch(error => {
+        console.error('Failed to refresh machines on SSE connect:', error)
+    })
 }
 
 export function getAppSseResyncQueryKeys(
