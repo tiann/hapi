@@ -9,4 +9,12 @@ describe('resolveCodexPermissionModeConfig', () => {
             sandboxPolicy: { type: 'workspaceWrite' }
         });
     });
+
+    it('lets yolo receive approval requests, because never makes Codex refuse rm -rf', () => {
+        expect(resolveCodexPermissionModeConfig('yolo')).toEqual({
+            approvalPolicy: 'on-request',
+            sandbox: 'danger-full-access',
+            sandboxPolicy: { type: 'dangerFullAccess' }
+        });
+    });
 });
