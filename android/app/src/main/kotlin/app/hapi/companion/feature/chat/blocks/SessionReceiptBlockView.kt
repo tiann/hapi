@@ -136,9 +136,8 @@ private fun PeerContentScope(sessionId: String, content: @Composable () -> Unit)
             }
         }
     }
-    val peerMedia = remember(media, sessionId) {
-        media.copy(sessionId = sessionId, workspacePath = { media.peerWorkspacePath(sessionId) })
-    }
+    val peerRoot = media.peerWorkspacePath(sessionId)
+    val peerMedia = remember(media, sessionId, peerRoot) { media.copy(sessionId = sessionId, workspacePath = { peerRoot }) }
     CompositionLocalProvider(LocalMarkdownLinkHandler provides peerLinks, LocalChatMedia provides peerMedia, content = content)
 }
 

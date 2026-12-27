@@ -2,6 +2,9 @@ package app.hapi.companion.feature.chat.blocks
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -97,6 +100,7 @@ class SessionReceiptBlockViewTest {
 
     @Test
     fun `loads an image at an absolute path in the peer's workspace`() {
+        var peerRoot by mutableStateOf<String?>(null)
         val requested = CopyOnWriteArrayList<String>()
         val loader = ImageLoader.Builder(ApplicationProvider.getApplicationContext<Context>())
             .components {
@@ -110,9 +114,14 @@ class SessionReceiptBlockViewTest {
             receipt("![shot](/work/peer/shot.png)"),
             media = ChatMedia(
                 imageLoader = null, generatedImageUrl = { null }, sessionFileImageLoader = loader, sessionId = "own",
-                workspacePath = { "/work/own" }, peerWorkspacePath = { if (it == "peer-1") "/work/peer" else null },
+                workspacePath = { "/work/own" }, peerWorkspacePath = { if (it == "peer-1") peerRoot else null },
             ),
         )
+        assertEquals(emptyList<String>(), requested)
+        // The session list can load after the chat.
+        peerRoot = "/work/peer"
+        // waitUntil alone does not run the main looper the image request is posted to.
+        compose.waitForIdle()
         compose.waitUntil(5_000) { requested.isNotEmpty() }
         assertEquals("peer-1:/work/peer/shot.png", requested.first())
     }

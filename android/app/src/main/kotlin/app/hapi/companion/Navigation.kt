@@ -626,7 +626,8 @@ fun HapiNavigation() {
                         sessionFileImageLoader = hubGraph.sessionFileImageLoader,
                         sessionId = sessionId,
                         peerWorkspacePath = { peerId ->
-                            hubGraph.sessionStore.sessions.value.firstOrNull { it.id == peerId }?.metadata?.path
+                            val sessions by hubGraph.sessionStore.sessions.collectAsState()
+                            sessions.firstOrNull { it.id == peerId }?.metadata?.path
                         },
                     )
                 },
