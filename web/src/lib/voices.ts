@@ -10,9 +10,9 @@ export interface Voice {
 
 export const VOICES: Voice[] = [
     {
-        id: 'cgSgspJ2msm6clMCkdW9',
-        name: 'Jessica',
-        aliases: { 'zh-CN': '杰西卡' },
+        id: 'g7LVvkPWALzPxOQbF6OE',
+        name: 'Jade',
+        aliases: { 'zh-CN': '杰德' },
         gender: 'female',
         description: 'Default — warm, conversational',
     },
@@ -24,9 +24,9 @@ export const VOICES: Voice[] = [
         description: 'Calm, professional',
     },
     {
-        id: 'EXAVITQu4vr4xnSDxMaL',
-        name: 'Bella',
-        aliases: { 'zh-CN': '贝拉' },
+        id: 'OZ0L6eISlOejga3XjDFt',
+        name: 'Talia',
+        aliases: { 'zh-CN': '塔莉娅' },
         gender: 'female',
         description: 'Soft, warm',
     },
@@ -51,7 +51,7 @@ export const VOICES: Voice[] = [
     { id: 'yoZ06aMxZJJ28mfd3POQ', name: 'Sam', gender: 'male', description: 'Raspy, dynamic' },
 ]
 
-export const DEFAULT_VOICE_ID = 'cgSgspJ2msm6clMCkdW9'
+export const DEFAULT_VOICE_ID = 'g7LVvkPWALzPxOQbF6OE'
 
 export function getVoiceById(id: string | null): Voice | undefined {
     return VOICES.find(v => v.id === id)
