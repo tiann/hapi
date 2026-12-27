@@ -224,9 +224,10 @@ export class SharedCodexRoot {
 
     private yoloChosenHere = false;
     /** An attached thread belongs to another app: answer for its user only after HAPI itself chose YOLO. */
-    private readonly autoApprove = (): boolean =>
-        this.settings.permissionMode === 'yolo' && this.settingsNative.approvalPolicy === 'on-request'
-        && (!this.host.attached || this.yoloChosenHere);
+    private readonly autoApprove = (): boolean => this.hasYoloSettings() && (!this.host.attached || this.yoloChosenHere);
+    private hasYoloSettings(): boolean {
+        return this.settings.permissionMode === 'yolo' && this.settingsNative.approvalPolicy === 'on-request';
+    }
 
     async prepare(): Promise<void> {
         // Descendants share this bridge. The projection applies successful
@@ -404,6 +405,7 @@ export class SharedCodexRoot {
     acceptSettings(value: Record<string, unknown>): void {
         if (typeof value.model !== 'string') return;
         this.settingsRevision++;
+        const hadYoloSettings = this.hasYoloSettings();
         if ('collaborationMode' in value && 'sandboxPolicy' in value) this.settingsNotification = value;
         this.settingsNative = { ...this.settingsNative, ...value };
         const sandbox = record(value.sandboxPolicy ?? value.sandbox).type;
@@ -414,6 +416,7 @@ export class SharedCodexRoot {
             ...('serviceTier' in value ? { serviceTier: value.serviceTier === 'priority' ? 'fast' : 'standard' } : {}),
             ...('collaborationMode' in value ? { collaborationMode: record(value.collaborationMode).mode === 'plan' ? 'plan' as const : 'default' as const } : {})
         };
+        if (hadYoloSettings && !this.hasYoloSettings()) this.yoloChosenHere = false;
         for (const listener of this.settingsListeners) listener();
         this.publishPlan();
     }
@@ -643,10 +646,13 @@ export class SharedCodexRoot {
     async applySettings(raw: unknown): Promise<{ applied: RuntimeSettings }> {
         const config = SettingsSchema.parse(raw);
         if (Object.keys(config).length === 0) return { applied: this.settings };
-        if (config.permissionMode) this.yoloChosenHere = config.permissionMode === 'yolo';
-        // Already full access: Codex would never confirm a change that changes nothing.
-        if (this.host.attached && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.autoApprove()
-            && this.settingsNative.approvalsReviewer !== 'auto_review') return { applied: this.settings };
+        if (config.permissionMode && config.permissionMode !== 'yolo') this.yoloChosenHere = false;
+        // Already YOLO and no other change pending: Codex would never confirm a change that changes nothing.
+        if (this.settingsListeners.size === 0 && config.permissionMode === 'yolo' && Object.keys(config).length === 1 && this.hasYoloSettings()
+            && this.settingsNative.approvalsReviewer !== 'auto_review') {
+            this.yoloChosenHere = true;
+            return { applied: this.settings };
+        }
         if (typeof config.modelReasoningEffort === 'string') config.modelReasoningEffort = parseReasoningEffortValue(config.modelReasoningEffort);
         if (config.modelReasoningEffort === null) {
             // Native public null means "leave effort alone", not reset. Resolve
@@ -677,7 +683,11 @@ export class SharedCodexRoot {
         let changed!: () => void;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const accepted = new Promise<void>((resolve, reject) => {
-            changed = () => { if (this.settingsRevision > revision && settingsMatch(this.settingsNative, params)) resolve(); };
+            changed = () => {
+                if (this.settingsRevision <= revision || !settingsMatch(this.settingsNative, params)) return;
+                if (config.permissionMode === 'yolo') this.yoloChosenHere = true;
+                resolve();
+            };
             this.settingsListeners.add(changed);
             timer = setTimeout(() => reject(new Error('Native settings update is not confirmed; reconnect before retrying')), 15_000);
         });

@@ -1013,6 +1013,20 @@ it('keeps the active round measurable when only the hub reconnects', async () =>
         expect(request).not.toHaveBeenCalledWith('thread/settings/update', expect.anything());
         command(2);
         await vi.waitFor(() => expect(f.native.responses).toEqual([{ id: 2, result: { decision: 'accept' } }]));
+
+        // The owning app leaves full access and returns: that is its choice, not HAPI's.
+        for (const type of ['readOnly', 'dangerFullAccess']) {
+            f.native.notify('thread/settings/updated', { threadId: 'thread', threadSettings: { model: 'mock', approvalPolicy: 'on-request', sandboxPolicy: { type } } });
+        }
+        await f.drain();
+        command(3);
+        await vi.waitFor(() => expect(Object.values(f.state().requests ?? {})).toHaveLength(2));
+        expect(f.native.responses).toHaveLength(1);
+
+        // A choice Codex confirms counts even while an earlier one is still pending.
+        await Promise.all([f.root.applySettings({ permissionMode: 'default' }), f.root.applySettings({ permissionMode: 'yolo' })]);
+        command(4);
+        await vi.waitFor(() => expect(f.native.responses).toHaveLength(2));
     });
 });
 
