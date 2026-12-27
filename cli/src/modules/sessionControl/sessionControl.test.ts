@@ -4,7 +4,8 @@ import { controlSession, type SessionAction } from './sessionControl'
 const id = '7d55ed21-8a9f-4309-b4f8-30069df36b4b'
 const requests = {
     'a/b': { tool: 'Bash', arguments: { command: 'ls' } },
-    question: { tool: 'AskUserQuestion', arguments: { questions: [{ question: 'Which one?' }] } }
+    question: { tool: 'AskUserQuestion', arguments: { questions: [{ question: 'Which one?' }] } },
+    codexQuestion: { tool: 'request_user_input', arguments: { questions: [{ id: 'q', question: 'Which one?' }] } }
 }
 
 function run(action: SessionAction, flavor = 'claude', response: { status: number; data: unknown } = { status: 200, data: { ok: true } }) {
@@ -41,6 +42,13 @@ describe('controlSession', () => {
 
     it('leaves a question pending instead of dismissing it', async () => {
         const { request, result } = run({ type: 'approve', requestId: 'question' })
+
+        await expect(result).rejects.toThrow('is a question')
+        expect(request).not.toHaveBeenCalled()
+    })
+
+    it('refuses to deny a Codex question, which would stop the whole turn', async () => {
+        const { request, result } = run({ type: 'deny', requestId: 'codexQuestion' }, 'codex')
 
         await expect(result).rejects.toThrow('is a question')
         expect(request).not.toHaveBeenCalled()

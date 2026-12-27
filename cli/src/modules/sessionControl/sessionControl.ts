@@ -85,16 +85,18 @@ export async function controlSession(
     const jwt = await exchangeJwt(apiUrl, accessToken, http)
     const session = resolveSessionByPrefix(await listSessions(apiUrl, jwt, http), normalizeSessionIdPrefix(sessionIdPrefix))
 
-    if (action.type === 'approve') {
-        // An approval without answers dismisses the question instead of answering it.
+    // The hub treats a missing flavor as claude.
+    const flavor = session.metadata?.flavor ?? 'claude'
+    if (action.type === 'approve' || (action.type === 'deny' && flavor === 'codex')) {
+        // An approval without answers dismisses the question instead of answering
+        // it, and denying a Codex question stops the whole turn.
         const request = (await getSession(apiUrl, jwt, session.id, http)).agentState?.requests?.[action.requestId]
         if (request && classifyKind(request.tool) === 'input' && isObject(request.arguments) && Array.isArray(request.arguments.questions)) {
             throw new PingPeerError('bad_args', `request ${action.requestId} is a question; answer it in the web app`)
         }
     }
 
-    // The hub treats a missing flavor as claude.
-    const { method, path, data } = hubRequest(action, session.metadata?.flavor ?? 'claude')
+    const { method, path, data } = hubRequest(action, flavor)
     const response = await http.request({
         method,
         url: `${apiUrl}/api/sessions/${encodeURIComponent(session.id)}${path}`,
