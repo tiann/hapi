@@ -468,6 +468,10 @@ export const MetadataSchema = z.object({
         boundaryLocalId: z.string().optional(), boundaryTurnId: z.string().optional(),
         nativeSessionId: z.string().optional(), spawnAttempted: z.boolean().optional()
     }).optional(),
+    /** CLI binary/package mtime this process started from; compare with its runner's (tiann/hapi#2057). */
+    startedCliMtimeMs: z.number().optional(),
+    /** Replies this process itself is watching for (`replyVia: caller`); the watch dies with it. */
+    peerReplyWaits: z.number().optional(),
     // A timed-out resume can still activate later; retain until native ready or proven stopped.
     codexResumePending: z.object({ machineId: z.string(), nativeSessionId: z.string() }).optional(),
     worktree: WorktreeMetadataSchema.optional(),
@@ -1220,3 +1224,21 @@ export const SteerQueuedMessageResponseSchema = z.discriminatedUnion('status', [
 ])
 
 export type SteerQueuedMessageResponse = z.infer<typeof SteerQueuedMessageResponseSchema>
+
+/**
+ * One stretch of a turn split by steers, carried as `segments` on the turn's
+ * single stats record. A value the agent does not report is absent.
+ */
+export const RoundSegmentSchema = z.object({
+    /** The message that opened this segment; absent on the first one. */
+    steer_local_id: z.string().optional(),
+    duration_ms: z.number().nonnegative(),
+    /** Prompt tokens, cache included. */
+    input_tokens: z.number().int().nonnegative().optional(),
+    /** Generated tokens, reasoning included. */
+    output_tokens: z.number().int().nonnegative().optional(),
+    generation_ms: z.number().int().positive().optional(),
+    generation_output_tokens: z.number().int().positive().optional()
+})
+
+export type RoundSegment = z.infer<typeof RoundSegmentSchema>
