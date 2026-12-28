@@ -539,7 +539,12 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
             }
             readMemory(2, options.memoryAfter ?? (options.memoryBefore === undefined ? 50 : undefined))
             await new Promise((resolve) => setTimeout(resolve, 20))
-            if (options.openedInTerminal) await engine.prepareLocalResume(id, NAMESPACE)
+            if (options.openedInTerminal) {
+                await engine.prepareLocalResume(id, NAMESPACE)
+                setSystemTime(Date.now() + 5 * 60_000)
+                registerMachine(engine)
+                markActive(engine, id, false)
+            }
             engine['expireInactive']()
             await new Promise((resolve) => setTimeout(resolve, 20))
             return {
@@ -554,6 +559,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
 
     afterEach(() => {
         delete process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS
+        setSystemTime()
     })
 
     it('reopens a session that was cut off mid-turn and tells the agent to continue', async () => {
@@ -677,46 +683,60 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         }
     })
 
-    it('waits for a prompt that was still being translated when the session was merged', async () => {
-        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+    /** A prompt for the cut-off session is still being translated when its machine goes down. Later the session is merged into another one. */
+    async function mergeWhileTranslating(beforeMerge: (engine: SyncEngine, otherId: string, translate: () => Promise<void>) => Promise<void>) {
         const { engine, store } = createEngine(new Map())
         const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
         try {
             registerMachine(engine)
             const { id } = createOwnedSession(engine, 'cut-off', { translateInput: true })
             markActive(engine, id)
-            const duplicate = createOwnedSession(engine, 'duplicate', { hostPid: PID + 1 })
-            markActive(engine, duplicate.id, false)
+            const other = createOwnedSession(engine, 'other', { claudeSessionId: 'claude-session-2', translateInput: false })
             engine.resumeSession = async (sessionId) => {
                 markActive(engine, sessionId, false)
                 return { type: 'success', sessionId }
             }
-            let translate!: (text: string) => void
+            let finish!: (text: string) => void
             Object.assign(engine['messageService'], {
-                inputTranslation: new InputTranslationService({ translate: () => new Promise((resolve) => { translate = resolve }) })
+                inputTranslation: new InputTranslationService({ translate: () => new Promise((resolve) => { finish = resolve }) })
             })
-            const prompt = engine.sendMessage(id, { text: '你好', localId: 'while-down' })
+            const prompt = engine.sendMessage(id, { text: '你好', localId: 'translated' })
             await settle()
-            for (const [sid, pid] of [[id, PID], [duplicate.id, PID + 1]] as const) {
-                engine.handleSessionChildExited({
-                    machineId: MACHINE, namespace: NAMESPACE, sid, pid,
-                    processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
-                })
-            }
+            const translate = async () => { finish('Hello'); await prompt; await settle() }
+            engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+            })
             await settle()
-            expect(engine.getSessions().map((session) => session.id)).toEqual([duplicate.id])
+            await beforeMerge(engine, other.id, translate)
+            await engine['sessionCache'].mergeSessions(id, other.id, NAMESPACE)
             engine['expireInactive']()
             await settle()
-            const prompts = () => store.messages.getMessages(duplicate.id, 10)
+            const prompts = () => store.messages.getMessages(other.id, 10)
                 .map((message) => (message.content as { content: { text: string } }).content.text)
-            expect(prompts()).toEqual([])
-            translate('Hello')
-            await prompt
-            await settle()
-            expect(prompts()).toEqual(['Hello', continuePrompt({})])
+            const untilTranslated = prompts()
+            await translate()
+            return { untilTranslated, prompts: prompts() }
         } finally {
             engine.stop()
         }
+    }
+
+    it('waits for a prompt that was still being translated when the session was merged', async () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        expect(await mergeWhileTranslating(async () => {})).toEqual({
+            untilTranslated: [],
+            prompts: ['Hello', continuePrompt({})]
+        })
+    })
+
+    it.each(['before', 'after'])('leaves the session alone if the other one was sent a newer prompt, translated %s the merge', async (when) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const { prompts } = await mergeWhileTranslating(async (engine, otherId, translate) => {
+            await engine.sendMessage(otherId, { text: 'newer', localId: 'newer' })
+            if (when === 'before') await translate()
+        })
+        expect(prompts).toEqual(when === 'before' ? ['Hello', 'newer'] : ['newer', 'Hello'])
     })
 
     it('leaves a session to the terminal that is opening it', async () => {

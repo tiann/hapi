@@ -156,7 +156,9 @@ export function addMessage(
     localId?: string,
     scheduledAt?: number | null,
     createdAt?: number,
-    receivedAt?: number
+    receivedAt?: number,
+    /** When the user sent it, if it had to be translated before it was stored. */
+    sentAt?: number
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -242,7 +244,7 @@ export function addMessage(
                 prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
             }
         }
-        recordUserMessage(db, sessionId, content, stampedAt)
+        recordUserMessage(db, sessionId, content, sentAt ?? stampedAt)
         const positionAt = invokedAt ?? stampedAt
         if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined

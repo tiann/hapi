@@ -14,10 +14,12 @@ function harness() {
     const woken: string[] = []
     let wake = async (sessionId: string): Promise<string | null> => sessionId
     const translations: Array<Promise<void>> = []
+    const openedInTerminal = new Map<string, number>()
     const continuer = new InterruptedTurnContinuer({
         getSession: (sessionId) => sessions.get(sessionId),
         isMachineOnline: () => state.online,
         getMachineHealth: () => state.health,
+        openedInTerminalAt: (sessionId) => openedInTerminal.get(sessionId),
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
         wake: (sessionId) => { woken.push(sessionId); return wake(sessionId) },
         whenTranslated: () => translations.shift(),
@@ -29,7 +31,7 @@ function harness() {
         now: () => state.now
     })
     return {
-        state, sessions, prompts, sent, texts, woken, translations,
+        state, sessions, prompts, sent, texts, woken, translations, openedInTerminal,
         setWake: (next: typeof wake) => { wake = next },
         merge: (from: string, to: string) => {
             sessions.set(to, { ...sessions.get(from)!, id: to })
@@ -157,23 +159,36 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.sent).toHaveLength(0)
     })
 
-    it('continues a session although a prompt from before was only stored later because it had to be translated', async () => {
+    it('waits for prompts that are being translated, and leaves the session alone if one is newer', async () => {
         const h = harness()
-        h.translations.push(settle().then(() => { h.sessions.get('a')!.lastUserMessageAt = h.state.now }))
-        h.cutOff('a')
-        h.state.now += 1_000
-        await settle()
-        await h.tick()
-        expect(h.sent).toEqual(['a'])
-
+        const cutOffWhileTranslating = async (sentAt: number) => {
+            h.cutOff('a')
+            let finish!: () => void
+            h.translations.push(new Promise((resolve) => { finish = resolve }))
+            await h.tick()
+            const sentEarly = h.sent.length
+            h.sessions.get('a')!.lastUserMessageAt = sentAt
+            finish()
+            await settle()
+            return h.sent.length - sentEarly
+        }
+        expect(await cutOffWhileTranslating(h.state.now - 1)).toBe(1)
         h.state.now += 60_000
-        h.translations.push(settle().then(() => {}))
-        h.cutOff('a')
-        h.state.now += 1_000
-        await settle()
-        h.sessions.get('a')!.lastUserMessageAt = h.state.now + 1
-        await h.tick()
+        expect(await cutOffWhileTranslating(h.state.now + 1)).toBe(0)
+        expect(h.woken).toEqual(['a', 'a'])
         expect(h.sent).toEqual(['a'])
+    })
+
+    it('leaves a session alone that a terminal went on to open after it was cut off', async () => {
+        const h = harness()
+        h.openedInTerminal.set('a', h.state.now - 1)
+        h.openedInTerminal.set('b', h.state.now)
+        h.cutOff('a')
+        h.cutOff('b')
+        await h.tick()
+        h.state.now += 10 * 60_000
+        await h.tick()
+        expect(h.woken).toEqual(['a'])
     })
 
     it('waits for the machine, retries with a growing delay, then gives up', async () => {

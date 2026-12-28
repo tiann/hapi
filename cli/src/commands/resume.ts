@@ -320,7 +320,7 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
         throw new Error(policy.message)
     }
     await stopLeftoverAgent(target.sessionId)
-    if (policy.kind === 'skipHandoff') {
+    if (policy.kind === 'skipHandoff' && target.active) {
         return
     }
 
@@ -336,7 +336,8 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
         await api.handoffSessionToLocal(target.sessionId)
     } else {
         // An inactive row may carry a hub archive that existing-session
-        // bootstrap refuses; the hub clears it for this intentional revive.
+        // bootstrap refuses; the hub clears it for this intentional revive,
+        // and does not reopen the session by itself any more.
         await api.prepareSessionForLocalResume(target.sessionId)
     }
 }

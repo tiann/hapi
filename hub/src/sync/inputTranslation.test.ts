@@ -202,6 +202,17 @@ describe('MessageService input translation', () => {
         expect(service.whenTranslated(session.id)).toBeUndefined()
     })
 
+    it('counts a translated prompt from when it was sent', async () => {
+        let translate!: (text: string) => void
+        const { store, service, session } = setup({ translate: () => new Promise((resolve) => { translate = resolve }) })
+        const prompt = service.sendMessage(session.id, { text: '你好', localId: 'l1' })
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        const later = Date.now()
+        translate('Hello')
+        expect((await prompt).createdAt).toBeGreaterThanOrEqual(later)
+        expect(store.sessions.getSession(session.id)!.lastUserMessageAt).toBeLessThan(later)
+    })
+
     it('stores a prompt in the session that its own was merged into meanwhile, ahead of newer ones', async () => {
         const translations: Array<(text: string) => void> = []
         const { store, service, session } = setup({

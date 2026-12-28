@@ -1014,6 +1014,7 @@ export class MessageService {
             return await this.sendMessageNow(sessionId, payload)
         }
 
+        const sentAt = Date.now()
         const previous = this.translationSendChains.get(sessionId) ?? Promise.resolve()
         const run = previous.catch(() => undefined).then(async () => {
             const translateInput = explicit ?? (mayTranslate && await this.resolveTranslateInputDefault())
@@ -1029,7 +1030,8 @@ export class MessageService {
                 translation?.translated ? { ...payload, text: translation.text } : payload,
                 translation?.translated
                     ? { translatedFrom: translation.original }
-                    : translation?.reason !== undefined ? { translationFailed: true } : undefined
+                    : translation?.reason !== undefined ? { translationFailed: true } : undefined,
+                sentAt
             )
         })
         this.translationSendChains.set(sessionId, run)
@@ -1085,7 +1087,8 @@ export class MessageService {
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
         },
-        translation?: { translatedFrom: string } | { translationFailed: true }
+        translation?: { translatedFrom: string } | { translationFailed: true },
+        sentAt?: number
     ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
@@ -1131,7 +1134,8 @@ export class MessageService {
             sessionId,
             content,
             localId,
-            payload.scheduledAt ?? null
+            payload.scheduledAt ?? null,
+            sentAt
         )
         const actualSessionId = inserted.sessionId
         const msg = inserted.message
