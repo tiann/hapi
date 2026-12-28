@@ -2808,8 +2808,16 @@ describe('SessionList search toggle', () => {
             fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'a rejected query' } })
             await advance(180)
             await advance(30_000)
+            act(() => update([sessions[1], { ...sessions[0], contentRevision: 3 }]))
+            await advance(30_000)
             expect(searchSessionContent).toHaveBeenCalledTimes(5)
             expect(screen.getByText('Message content search failed.')).toBeInTheDocument()
+
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+            await advance(180)
+            act(() => update([sessions[1], { ...sessions[0], contentRevision: 4 }]))
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(7)
         } finally {
             vi.useRealTimers()
         }

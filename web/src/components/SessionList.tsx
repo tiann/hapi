@@ -3119,7 +3119,7 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
-    const [lastContentSearch, setLastContentSearch] = useState<{ signature: string | null; finishedAt: number }>({ signature: null, finishedAt: 0 })
+    const [lastContentSearch, setLastContentSearch] = useState<{ signature: string | null; finishedAt: number } | null>(null)
     const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
     const searchExpanded = searchDialogOpen || sidebarSearchExpanded
     const searchDialogRef = useRef<HTMLDivElement>(null)
@@ -3615,7 +3615,7 @@ export function SessionList(props: {
                 // Without a signature, the search stays outdated and is tried again.
                 // The hub would reject an invalid query again, so that one isn't.
                 const invalid = error instanceof ApiError && error.status === 400
-                setLastContentSearch({ signature: invalid ? signature : null, finishedAt: Date.now() })
+                setLastContentSearch(invalid ? null : { signature: null, finishedAt: Date.now() })
                 // A failed refresh leaves the results it was meant to update.
                 if (isRefresh) return
                 setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
@@ -3659,6 +3659,7 @@ export function SessionList(props: {
     // are running, and keep the hub busy with full-text searches.
     const contentSearchOutdated = contentSearchResponse !== null
         && contentSearchSessionIds.length > 0
+        && lastContentSearch !== null
         && lastContentSearch.signature !== contentSearchRevisionSignature
     useEffect(() => {
         if (!contentSearchOutdated) return
