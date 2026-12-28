@@ -630,7 +630,7 @@ export class SyncEngine {
         ? new InterruptedTurnContinuer({
             getSession: (sessionId) => this.sessionCache.getSession(sessionId),
             isMachineOnline: (machineId) => this.machineCache.getMachine(machineId)?.active === true,
-            hasFreeMemory: (machineId) => (this.machineCache.getMachine(machineId)?.health?.memoryPercent ?? 0) < 90,
+            getMachineHealth: (machineId) => this.machineCache.getMachine(machineId)?.health,
             getNewestPromptIds: (sessionId, limit) => this.store.messages.getNewestPromptLocalIds(sessionId, limit),
             wake: (sessionId) => this.wakeSession(sessionId),
             sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' })

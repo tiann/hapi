@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isBlockedNotifyStatus, normalizeNotifyStatus, notifyBlockerKey } from '@hapi/protocol'
-import type { Session } from '@hapi/protocol/types'
+import type { MachineHealth, Session } from '@hapi/protocol/types'
 
 export const CONTINUE_MESSAGE_LOCAL_ID_PREFIX = 'hapi-continue:'
 
@@ -27,6 +27,8 @@ const MAX_IN_A_ROW = 3
 const MAX_AGE_MS = 24 * 60 * 60_000
 const MAX_ATTEMPTS = 5
 const RETRY_BASE_MS = 15_000
+/** Above this, a session whose process was killed waits: starting it could get the next one killed. */
+const MAX_MEMORY_PERCENT = 90
 
 type PendingTurn = Interruption & {
     sessionId: string
@@ -47,13 +49,14 @@ export class InterruptedTurnContinuer {
     private readonly pending = new Set<PendingTurn>()
     /** By session: when the last turn was cut off that has been dealt with. */
     private readonly settled = new Map<string, number>()
+    /** By machine: the reading from before the last kill, or before the last start that followed one. */
+    private readonly outdatedReadings = new Map<string, number>()
     private readonly busyMachines = new Set<string>()
 
     constructor(private readonly deps: {
         getSession: (sessionId: string) => Session | undefined
         isMachineOnline: (machineId: string) => boolean
-        /** Whether another session can start there without getting the next process killed. */
-        hasFreeMemory: (machineId: string) => boolean
+        getMachineHealth: (machineId: string) => MachineHealth | null | undefined
         /** localIds of the newest prompts that reached the agent, newest first. */
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
         /** Starts the session if needed; the id it runs under, or null when that failed. */
@@ -66,6 +69,8 @@ export class InterruptedTurnContinuer {
         const known = this.find(sessionId)
         // The runner repeats a report until it hears that it arrived.
         if (interruption.at === (known?.at ?? this.settled.get(sessionId))) return
+        const reading = interruption.killed && this.deps.getMachineHealth(machineId)
+        if (reading) this.outdatedReadings.set(machineId, reading.collectedAt)
         const turn = { ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 }
         if (known) Object.assign(known, turn)
         else this.pending.add(turn)
@@ -100,12 +105,23 @@ export class InterruptedTurnContinuer {
         this.settled.set(turn.sessionId, turn.at)
     }
 
+    /** Whether one more session fits. The one after it needs a reading that includes this one. */
+    private takeFreeMemory(machineId: string): boolean {
+        const reading = this.deps.getMachineHealth(machineId)
+        if (!reading) return true
+        const isOutdated = reading.collectedAt === this.outdatedReadings.get(machineId)
+        if (isOutdated || (reading.memoryPercent ?? 0) >= MAX_MEMORY_PERCENT) return false
+        this.outdatedReadings.set(machineId, reading.collectedAt)
+        return true
+    }
+
     private async continueTurnsOn(machineId: string): Promise<void> {
         for (const turn of this.pending) {
             if (turn.machineId !== machineId || turn.retryAt > this.now()) continue
-            if (turn.killed && !this.deps.hasFreeMemory(machineId)) continue
             try {
-                if (!this.shouldContinue(turn.sessionId, turn) || await this.continueTurn(turn)) {
+                const isDone = !this.shouldContinue(turn.sessionId, turn)
+                if (!isDone && turn.killed && !this.takeFreeMemory(machineId)) continue
+                if (isDone || await this.continueTurn(turn)) {
                     this.settle(turn)
                     continue
                 }

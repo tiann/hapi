@@ -316,8 +316,8 @@ export class SessionCache {
     private readonly activeMaintenanceTurnSessionIds = new Set<string>()
     /** Also holds sessions whose keepalives ran out mid-turn. */
     private readonly interruptedTurnSessionIds: Set<string> = new Set()
-    /** Sessions whose keepalives ran out while they were waiting for something. */
-    private readonly interruptedWaitSessionIds: Set<string> = new Set()
+    /** Sessions whose keepalives ran out while they were waiting for something, and since when. */
+    private readonly interruptedWaits: Map<string, number> = new Map()
     private readonly sessionIdleTimeoutMs: number = resolveSessionIdleTimeoutMs()
     /**
      * One value per hub process, identifying the generation `thinkingRevision`
@@ -371,16 +371,18 @@ export class SessionCache {
     /** The metadata is all that is left of the waits that the previous hub process saw. Call once at startup. */
     restoreInterruptedWaits(): void {
         for (const session of this.sessions.values()) {
-            if (isWaiting(session)) this.interruptedWaitSessionIds.add(session.id)
+            this.noteInterruptedWait(session)
         }
+    }
+
+    private noteInterruptedWait(session: Session): void {
+        // Keepalives are not stored, so after a hub restart activeAt can be old.
+        if (isWaiting(session)) this.interruptedWaits.set(session.id, Math.max(session.activeAt, session.updatedAt))
     }
 
     /** When the session was cut off while waiting for something, or null if it was not or has been heard from since. */
     getInterruptedWaitAt(sessionId: string): number | null {
-        const session = this.sessions.get(sessionId)
-        if (!session || !this.interruptedWaitSessionIds.has(sessionId)) return null
-        // Keepalives are not stored, so after a hub restart activeAt can be old.
-        return Math.max(session.activeAt, session.updatedAt)
+        return this.interruptedWaits.get(sessionId) ?? null
     }
 
     getSessions(): Session[] {
@@ -1275,7 +1277,7 @@ export class SessionCache {
         const session = this.sessions.get(payload.sid) ?? this.refreshSession(payload.sid)
         if (!session) return
 
-        this.interruptedWaitSessionIds.delete(session.id)
+        this.interruptedWaits.delete(session.id)
         const wasActive = session.active
         const wasThinking = session.thinking
         const previousActiveTurnStartedAt = session.activeTurnStartedAt
@@ -1914,7 +1916,7 @@ export class SessionCache {
         const session = this.sessions.get(payload.sid) ?? this.refreshSession(payload.sid)
         if (!session) return
         this.forgetInterruptedTurn(session.id)
-        this.interruptedWaitSessionIds.delete(session.id)
+        this.interruptedWaits.delete(session.id)
 
         if (!session.active && !session.thinking) {
             return
@@ -1980,7 +1982,7 @@ export class SessionCache {
             session.thinking = false
             this.bumpThinkingRevision(session)
             session.activeTurnStartedAt = null
-            if (isWaiting(session)) this.interruptedWaitSessionIds.add(session.id)
+            this.noteInterruptedWait(session)
             // The keepalive died, not the tasks: reset the transient work
             // state like handleSessionEnd does, or a session that expired
             // mid-background-work keeps its stale backgroundTaskCount (and

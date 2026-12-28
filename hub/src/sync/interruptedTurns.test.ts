@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'bun:test'
-import type { Session } from '@hapi/protocol/types'
+import type { MachineHealth, Session } from '@hapi/protocol/types'
 import { CONTINUE_MESSAGE_LOCAL_ID_PREFIX, type Interruption, InterruptedTurnContinuer } from './interruptedTurns'
 
 const MACHINE = 'machine-1'
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function harness() {
-    const state = { now: 1_000_000, online: true, freeMemory: true }
+    const state: { now: number; online: boolean; health?: MachineHealth } = { now: 1_000_000, online: true }
     const sessions = new Map<string, Session>()
     const prompts = new Map<string, string[]>()
     const sent: string[] = []
@@ -16,7 +16,7 @@ function harness() {
     const continuer = new InterruptedTurnContinuer({
         getSession: (sessionId) => sessions.get(sessionId),
         isMachineOnline: () => state.online,
-        hasFreeMemory: () => state.freeMemory,
+        getMachineHealth: () => state.health,
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
         wake: (sessionId) => { woken.push(sessionId); return wake(sessionId) },
         sendMessage: async (sessionId, { text, localId }) => {
@@ -38,7 +38,13 @@ function harness() {
             sessions.set(id, { id, metadata: {}, agentState: null, ...session } as Session)
             continuer.add(id, MACHINE, { at: state.now, ...interruption })
         },
-        tick: async () => { continuer.tick(); await settle() }
+        tick: async () => { continuer.tick(); await settle() },
+        /** The machine reports its memory, and enough ticks pass to start every session that may. */
+        readMemory: async (memoryPercent: number) => {
+            state.now += 20_000
+            state.health = { collectedAt: state.now, memoryPercent }
+            for (let i = 0; i < 4; i++) { continuer.tick(); await settle() }
+        }
     }
 }
 
@@ -209,18 +215,33 @@ describe('InterruptedTurnContinuer', () => {
 
     it('holds back a killed session until its machine has free memory', async () => {
         const h = harness()
-        h.state.freeMemory = false
+        await h.readMemory(10)
         h.cutOff('killed', {}, { killed: true })
         h.cutOff('restarted')
-        for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 5_000) {
-            await h.tick()
-            h.state.now += 5_000
-        }
+        await h.tick()
         expect(h.sent).toEqual(['restarted'])
 
-        h.state.freeMemory = true
-        await h.tick()
+        for (let i = 0; i < 30; i++) await h.readMemory(90)
+        expect(h.sent).toEqual(['restarted'])
+
+        await h.readMemory(89)
         expect(h.sent).toEqual(['restarted', 'killed'])
+    })
+
+    it('waits for another memory reading after each killed session that it starts', async () => {
+        const h = harness()
+        h.cutOff('a', {}, { killed: true })
+        h.cutOff('picked up by somebody', { lastUserMessageAt: h.state.now + 1 }, { killed: true })
+        h.cutOff('b', {}, { killed: true })
+        h.cutOff('c', {}, { killed: true })
+        await h.readMemory(80)
+        expect(h.sent).toEqual(['a'])
+        await h.readMemory(95)
+        expect(h.sent).toEqual(['a'])
+        await h.readMemory(80)
+        expect(h.sent).toEqual(['a', 'b'])
+        await h.readMemory(80)
+        expect(h.sent).toEqual(['a', 'b', 'c'])
     })
 
     it.each<[string, Partial<Session>]>([

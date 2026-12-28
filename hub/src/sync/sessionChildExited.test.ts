@@ -440,7 +440,8 @@ describe('handleSessionChildExited owner guard', () => {
 describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
     async function restartMachine(options: {
         thinking: boolean; promptWhileDown?: boolean; hubToo?: boolean; duplicate?: boolean
-        waiting?: 'background task' | 'waiting mark'; killed?: boolean; expiredBefore?: boolean; memoryPercent?: number
+        waiting?: 'background task' | 'waiting mark'; killed?: boolean; expiredBefore?: boolean
+        memoryBefore?: number; memoryAfter?: number
     }) {
         let { engine, store, events } = createEngine(new Map())
         const resumed: string[] = []
@@ -468,9 +469,11 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
                 markActive(engine, sessionId, false)
                 return { type: 'success', sessionId }
             }
-            if (options.memoryPercent !== undefined) {
-                engine.handleMachineAlive({ machineId: MACHINE, time: Date.now(), health: { collectedAt: Date.now(), memoryPercent: options.memoryPercent } })
+            const readMemory = (collectedAt: number, memoryPercent?: number) => {
+                if (memoryPercent === undefined) return
+                engine.handleMachineAlive({ machineId: MACHINE, time: Date.now(), health: { collectedAt, memoryPercent } })
             }
+            readMemory(1, options.memoryBefore)
             if (options.expiredBefore) engine['sessionCache'].expireInactive(Date.now() + 10 * 60_000)
             for (const [sid, pid] of pids) {
                 engine.handleSessionChildExited({
@@ -479,6 +482,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
                     ...(options.killed ? { killed: true } : { whileRunnerDown: true })
                 })
             }
+            readMemory(2, options.memoryAfter)
             await new Promise((resolve) => setTimeout(resolve, 20))
             engine['expireInactive']()
             await new Promise((resolve) => setTimeout(resolve, 20))
@@ -568,9 +572,45 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
 
     it('does not reopen one while its machine is short of memory', async () => {
         process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
-        expect(await restartMachine({ thinking: true, killed: true, memoryPercent: 90 })).toMatchObject({ resumed: 0 })
-        expect(await restartMachine({ thinking: true, killed: true, memoryPercent: 89 })).toMatchObject({ resumed: 1 })
-        expect(await restartMachine({ thinking: true, memoryPercent: 90 })).toMatchObject({ resumed: 1 })
+        expect(await restartMachine({ thinking: true, killed: true, memoryBefore: 10 })).toMatchObject({ resumed: 0 })
+        expect(await restartMachine({ thinking: true, killed: true, memoryBefore: 10, memoryAfter: 90 })).toMatchObject({ resumed: 0 })
+        expect(await restartMachine({ thinking: true, killed: true, memoryBefore: 95, memoryAfter: 89 })).toMatchObject({ resumed: 1 })
+        expect(await restartMachine({ thinking: true, memoryBefore: 95 })).toMatchObject({ resumed: 1 })
+    })
+
+    it.each([
+        { thinking: true },
+        { thinking: false, waiting: { since: 1 } }
+    ])('leaves a session alone that got a prompt between two reports of the same kill (thinking: $thinking)', async ({ thinking, waiting }) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const { engine } = createEngine(new Map())
+        const resumed: string[] = []
+        const tick = async () => {
+            engine['expireInactive']()
+            await new Promise((resolve) => setTimeout(resolve, 5))
+        }
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'killed', { waiting })
+            markActive(engine, id, thinking)
+            engine.resumeSession = async (sessionId) => {
+                resumed.push(sessionId)
+                return { type: 'success', sessionId }
+            }
+            const report = () => engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), killed: true
+            })
+            report()
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            await engine.sendMessage(id, { text: 'hello', localId: 'mine' })
+            await tick()
+            report()
+            await tick()
+            expect(resumed).toEqual([])
+        } finally {
+            engine.stop()
+        }
     })
 
     it('ends an idle session whose process was killed', async () => {
