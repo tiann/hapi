@@ -2172,6 +2172,12 @@ export async function fetchNewerMessages(
                 response.page.nextAfterAt,
                 response.page.nextAfterSeq
             ) ?? derivePosition(responseRows, 'newest') ?? after
+            // A prompt listed as queued may have been acked since. Past this
+            // page it belongs to a later one, like any other row.
+            const stampedRows = applyPendingPromptAcks(responseRows, previous.pendingPromptAcks)
+            const pageRows = stampedRows.filter((message, index) => (
+                message === responseRows[index] || !isPositionPastForwardCursor(message, contextNewest)
+            ))
             // The session can grow after the context was loaded, so trust the
             // head this response reports over the one recorded back then. A
             // page that says there is more is never "caught up", whatever an
@@ -2188,10 +2194,11 @@ export async function fetchNewerMessages(
                 ? (comparePosition(responseHead, recordedHead) > 0 ? responseHead : recordedHead)
                 : responseHead ?? recordedHead
             const liveHead = headAdvancedInFlight(initial, previous)
-            const caughtUp = previous.newerRowsMissed === newerRowsMissedAtRequestStart
+            const caughtUp = pageRows.length === responseRows.length
+                && previous.newerRowsMissed === newerRowsMissedAtRequestStart
                 && !response.page.hasMore
                 && (!liveHead || comparePosition(contextNewest, liveHead) >= 0)
-            const merged = mergeMessages(previous.messages, responseRows)
+            const merged = mergeMessages(previous.messages, pageRows)
             // Trim from the old end: the reader is moving forward, so the
             // newly appended rows are the ones that must survive — unless the
             // reader is anchored in the rows that would go, in which case keep

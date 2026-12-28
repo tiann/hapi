@@ -2022,6 +2022,64 @@ describe('reading forward from a context window', () => {
         expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid', 'head'])
     })
 
+    it.each([
+        ['with more pages', true, 100],
+        ['on the last page', false, 60]
+    ])('leaves a stale queued prompt acked past the forward page to the next one, %s', async (_, hasMore, headSeq) => {
+        const id = sessionId(`context-forward-stale-queued-ack-${headSeq}`)
+        const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn(async () => contextResponse([target], {
+            epoch: 7,
+            hasMore: false,
+            nextBeforeAt: 40_000,
+            nextBeforeSeq: 40,
+            snapshotHeadAt: headSeq * 1_000,
+            snapshotHeadSeq: headSeq,
+            targetMessageId: 'target'
+        }))
+        await expect(loadMessageContext(api, id, 'target')).resolves.toBe(true)
+
+        // The prompt was consumed before this page response arrived, but the
+        // response still lists it as queued.
+        markMessagesConsumed(id, ['p-local'], 90_000)
+
+        getMessages.mockResolvedValueOnce(afterResponse([
+            makeAgentMessage({ id: 'mid', seq: 60, at: 60_000 }),
+            makeUserMessage({ id: 'p1', localId: 'p-local', seq: null, createdAt: 50_000, invokedAt: null, status: 'queued' })
+        ], {
+            epoch: 7,
+            hasMore,
+            nextAfterAt: 60_000,
+            nextAfterSeq: 60,
+            snapshotHeadAt: headSeq * 1_000,
+            snapshotHeadSeq: headSeq
+        }))
+        const first = await fetchNewerMessages(api, id)
+
+        expect(first.kind).toBe('loaded')
+        expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid'])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        getMessages.mockResolvedValueOnce(afterResponse([
+            makeUserMessage({ id: 'p1', localId: 'p-local', seq: null, createdAt: 50_000, invokedAt: null, status: 'queued' }),
+            makeAgentMessage({ id: 'head', seq: 100, at: 100_000 })
+        ], {
+            epoch: 7,
+            hasMore: false,
+            nextAfterAt: 100_000,
+            nextAfterSeq: 100,
+            snapshotHeadAt: 100_000,
+            snapshotHeadSeq: 100
+        }))
+        const second = await fetchNewerMessages(api, id)
+
+        expect(second.kind).toBe('caught-up')
+        expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual(['target', 'mid', 'p1', 'head'])
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(false)
+    })
+
     it('ignores a concurrently streamed head row when advancing the cursor', async () => {
         const id = sessionId('context-forward-sse-race')
         const target = makeAgentMessage({ id: 'target', seq: 40, at: 40_000 })
