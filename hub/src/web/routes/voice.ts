@@ -418,8 +418,8 @@ async function getElevenLabsPlan(apiKey: string): Promise<'free' | 'paid' | 'unk
     }
 }
 
-/** Find a lasting voice the account can use on any plan. `listed` is false if its voices could not be read. */
-async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voiceId?: string }> {
+/** Find a lasting voice the account can use on any plan. `listError` says why its voices could not be read. */
+async function findAccountVoice(apiKey: string): Promise<{ voiceId?: string; listError?: 'key' | 'temporary' }> {
     try {
         const response = await fetch(`${ELEVENLABS_API_BASE}/voices`, {
             headers: {
@@ -427,7 +427,9 @@ async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voic
                 'Accept': 'application/json'
             }
         })
-        if (!response.ok) return { listed: false }
+        if (!response.ok) {
+            return { listError: response.status === 401 || response.status === 403 ? 'key' : 'temporary' }
+        }
 
         const data = await response.json() as {
             voices?: Array<{ voice_id: string; category?: string; is_owner?: boolean | null }>
@@ -436,11 +438,11 @@ async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voic
             const voice = data.voices?.find(v => v.category === category
                 // Others are Voice Library copies. The field is optional, so missing is not proof.
                 && v.is_owner === true)
-            if (voice) return { listed: true, voiceId: voice.voice_id }
+            if (voice) return { voiceId: voice.voice_id }
         }
-        return { listed: true }
+        return {}
     } catch {
-        return { listed: false }
+        return { listError: 'temporary' }
     }
 }
 
@@ -454,12 +456,16 @@ async function chooseDefaultAgentVoice(apiKey: string): Promise<string | undefin
     const plan = await getElevenLabsPlan(apiKey)
     if (plan === 'paid') return undefined
 
-    const { listed, voiceId } = await findAccountVoice(apiKey)
+    const { voiceId, listError } = await findAccountVoice(apiKey)
     if (voiceId || plan === 'unknown') return voiceId
 
-    throw new VoiceSetupError(listed
-        ? 'The ElevenLabs free plan cannot use the default voice. Create a voice in ElevenLabs, or upgrade your plan.'
-        : 'Could not list your ElevenLabs voices, and the free plan cannot use the default voice. Check that your API key can read voices.')
+    if (listError === 'key') {
+        throw new VoiceSetupError('Could not list your ElevenLabs voices, and the free plan cannot use the default voice. Check that your API key can read voices.')
+    }
+    if (listError === 'temporary') {
+        throw new VoiceSetupError('Could not list your ElevenLabs voices, and the free plan cannot use the default voice. Try again in a few minutes.')
+    }
+    throw new VoiceSetupError('The ElevenLabs free plan cannot use the default voice. Create a voice in ElevenLabs, or upgrade your plan.')
 }
 
 /**

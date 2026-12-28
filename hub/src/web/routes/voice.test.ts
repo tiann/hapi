@@ -588,7 +588,7 @@ describe('POST /api/voice/token default voice choice', () => {
     ]
 
     // ElevenLabs accepts every voice at creation here, so only the choice made before it matters.
-    async function runToken(opts: { tier?: string; voices?: readonly unknown[] | null; voiceId?: string }) {
+    async function runToken(opts: { tier?: string; voices?: readonly unknown[] | number | 'offline'; voiceId?: string }) {
         const prevKey = process.env.ELEVENLABS_API_KEY
         const prevAgent = process.env.ELEVENLABS_AGENT_ID
         // The agent cache is keyed by the first and last four characters of the key.
@@ -597,16 +597,18 @@ describe('POST /api/voice/token default voice choice', () => {
 
         const createdWith: string[] = []
         const calls: string[] = []
-        const denied = () => Response.json({ detail: { status: 'missing_permissions' } }, { status: 401 })
+        const fail = (status: number) => Response.json({ detail: { status: 'error' } }, { status })
         const originalFetch = global.fetch
         // @ts-expect-error test override
         global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input)
             calls.push(url)
             if (url.endsWith('/convai/agents')) return Response.json({ agents: [] })
-            if (url.endsWith('/user/subscription')) return opts.tier ? Response.json({ tier: opts.tier }) : denied()
+            if (url.endsWith('/user/subscription')) return opts.tier ? Response.json({ tier: opts.tier }) : fail(401)
             if (url.endsWith('/voices')) {
-                return opts.voices === null ? denied() : Response.json({ voices: opts.voices ?? accountVoices })
+                if (opts.voices === 'offline') throw new TypeError('fetch failed')
+                if (typeof opts.voices === 'number') return fail(opts.voices)
+                return Response.json({ voices: opts.voices ?? accountVoices })
             }
             if (url.endsWith('/convai/agents/create')) {
                 const id = JSON.parse(String(init?.body)).conversation_config.tts.voice_id as string
@@ -660,12 +662,21 @@ describe('POST /api/voice/token default voice choice', () => {
         expect(createdWith).toEqual([])
     })
 
-    it('reports a voice list it could not read as a key problem, not an empty account', async () => {
-        const { status, body, createdWith } = await runToken({ tier: 'free', voices: null })
-        expect(status).toBe(500)
-        expect(body.error).toContain('Check that your API key can read voices')
-        expect(createdWith).toEqual([])
-    })
+    for (const [voices, advice] of [
+        [401, 'Check that your API key can read voices'],
+        [403, 'Check that your API key can read voices'],
+        [429, 'Try again in a few minutes'],
+        [503, 'Try again in a few minutes'],
+        ['offline', 'Try again in a few minutes']
+    ] as const) {
+        it(`creates nothing on a free plan when the voice list fails (${voices}), and gives matching advice`, async () => {
+            const { status, body, createdWith } = await runToken({ tier: 'free', voices })
+            expect(status).toBe(500)
+            expect(body.error).toContain('Could not list your ElevenLabs voices')
+            expect(body.error).toContain(advice)
+            expect(createdWith).toEqual([])
+        })
+    }
 
     it('keeps the default voice on a paid plan', async () => {
         const { createdWith } = await runToken({ tier: 'starter' })
@@ -674,7 +685,8 @@ describe('POST /api/voice/token default voice choice', () => {
 
     for (const [label, voices] of [
         ['is empty', []],
-        ['is unreadable', null],
+        ['is unreadable', 401],
+        ['is unavailable', 503],
         ['has no lasting voice', accountVoices.slice(0, 4)]
     ] as const) {
         it(`keeps the default voice when the plan is unknown and the voice list ${label}`, async () => {
