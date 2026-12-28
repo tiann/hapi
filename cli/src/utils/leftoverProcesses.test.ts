@@ -47,6 +47,13 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(left.every(isProcessAlive)).toBe(true)
     })
 
+    it('leaves a child alone that is alive after all', async () => {
+        const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' })
+        started.push(child.pid!)
+        await expect(stopLeftoverProcesses(child.pid!, Date.now() + 1000)).resolves.toBe(false)
+        expect(isProcessAlive(child.pid!)).toBe(true)
+    })
+
     it('has nothing to do when nothing is left', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         process.kill(left[0]!, 'SIGKILL')

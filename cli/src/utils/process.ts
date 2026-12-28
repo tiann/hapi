@@ -513,7 +513,8 @@ async function killProcessTree(pid: number, force: boolean, deadlineMs?: number,
  * Stops what a detached child left running when it was killed, and resolves to
  * whether nothing is left. A PID is not reused while its process group has
  * members, so one member from when the child was last seen alive proves that
- * the group is still the child's. On Windows, nothing is stopped.
+ * the group is still the child's. Nothing is stopped on Windows, or if the
+ * child turns out to be alive.
  */
 export async function stopLeftoverProcesses(pid: number, aliveAt: number): Promise<boolean> {
   if (!hasLeftoverProcesses(pid)) return true;
@@ -521,7 +522,7 @@ export async function stopLeftoverProcesses(pid: number, aliveAt: number): Promi
   const result = spawn.sync('pgrep', ['-g', pid.toString()], { encoding: 'utf8', timeout: SPAWN_SYNC_TIMEOUT_MS });
   const members = (result.stdout ?? '').split('\n').filter(Boolean).map(Number);
   const isOurs = members.some((member) => Date.parse(`${getProcessStartMarker(member)} UTC`) <= aliveAt);
-  if (!isOurs) return !hasLeftoverProcesses(pid);
+  if (!isOurs || members.includes(pid)) return !hasLeftoverProcesses(pid);
   for (const member of members) {
     if (isProcessAlive(member)) await killProcessTreeByPid(member);
   }
