@@ -34,6 +34,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: (pid: number) => pid === PID_ALIVE,
+    getSystemBootId: () => BOOT,
     probeProcessLiveness: (pid: number) => pid === PID_ALIVE ? 'alive' : pid === PID_UNCLEAR ? 'unknown' : 'exited',
     getProcessStartMarker: () => 'generation',
     getProcessThreadGroupId: () => null,
@@ -59,10 +60,12 @@ import { startRunner } from './run'
 const PID_ALIVE = 5000
 const PID_GONE = 5001
 const PID_UNCLEAR = 5002
+const BOOT = '11111111-1111-4111-8111-111111111111'
+const EARLIER_BOOT = '22222222-2222-4222-8222-222222222222'
 const alive = { requestedSessionId: 'alive', confirmedSessionId: 'alive', pid: PID_ALIVE, processStartMarker: 'generation' }
 const unclear = { requestedSessionId: 'unclear', confirmedSessionId: 'unclear', pid: PID_UNCLEAR, processStartMarker: 'generation' }
 const gone = { requestedSessionId: 'reserved', confirmedSessionId: 'gone', pid: PID_GONE, processStartMarker: 'generation' }
-const pidReused = { requestedSessionId: 'pid reused', confirmedSessionId: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation' }
+const pidReused = { requestedSessionId: 'pid reused', confirmedSessionId: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation', bootId: EARLIER_BOOT }
 
 describe('sessions that died while no runner was watching', () => {
     const exited = new Error('process.exit')
@@ -120,6 +123,29 @@ describe('sessions that died while no runner was watching', () => {
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['gone', 'alive', 'unclear']))
         confirm[1]!()
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive', 'unclear']))
+
+        requestShutdown()
+        await expect(running).rejects.toBe(exited)
+    })
+
+    it.each([
+        { platform: 'linux', isExit: false },
+        { platform: 'darwin', isExit: true },
+    ])('on $platform, a different start time alone proves the exit of a live PID: $isExit', async ({ platform, isExit }) => {
+        vi.spyOn(process, 'platform', 'get').mockReturnValue(platform as NodeJS.Platform)
+        const reused = (id: string, bootId?: string) => ({ ...pidReused, requestedSessionId: id, confirmedSessionId: id, bootId })
+        writeFileSync(recordsFile, JSON.stringify([
+            reused('same boot', BOOT),
+            reused('boot unknown'),
+            { ...gone, requestedSessionId: 'gone' },
+        ]))
+        mocks.reportExit.mockResolvedValue(undefined)
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const reported = isExit ? ['same boot', 'boot unknown', 'gone'] : ['gone']
+        const running = startRunner()
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(reported.length))
+        expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(reported)
+        await vi.waitFor(() => expect(persistedSessions()).toEqual([]))
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)

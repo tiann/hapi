@@ -440,7 +440,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
-        exitedWhileDown.add(record);
+        // Linux derives start times from the current wall clock: once the clock
+        // is set, a live process no longer matches its own marker. There a live
+        // PID needs other proof, a different boot or a PID that is now a thread.
+        const proven = liveness === 'exited' || process.platform !== 'linux'
+          || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
+        if (proven) exitedWhileDown.add(record);
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
