@@ -5,6 +5,8 @@ import type { MachineHealth, Session } from '@hapi/protocol/types'
 export const CONTINUE_MESSAGE_LOCAL_ID_PREFIX = 'hapi-continue:'
 
 export type Interruption = {
+    /** Which of the session's processes is gone. */
+    process: string
     /** When the session was last known to be running. */
     at: number
     /** It was idle, but waiting for something that its process would have told it about. */
@@ -36,6 +38,8 @@ type PendingTurn = Interruption & {
     sessionId: string
     machineId: string
     addedAt: number
+    /** How many starts in a row were for the same message, including the next one. */
+    starts: number
     attempts: number
     retryAt: number
 }
@@ -49,8 +53,8 @@ type PendingTurn = Interruption & {
  */
 export class InterruptedTurnContinuer {
     private readonly pending = new Set<PendingTurn>()
-    /** By session: when the last turn was cut off that has been dealt with. */
-    private readonly settled = new Map<string, number>()
+    /** By session: the last turn that has been dealt with. */
+    private readonly settled = new Map<string, PendingTurn>()
     /** By machine: the newest reading when a session was last killed or started there. */
     private readonly outdatedReadings = new Map<string, number>()
     private readonly busyMachines = new Set<string>()
@@ -75,12 +79,19 @@ export class InterruptedTurnContinuer {
 
     add(sessionId: string, machineId: string, interruption: Interruption): void {
         const known = this.find(sessionId)
+        const last = known ?? this.settled.get(sessionId)
         // The runner repeats a report until it hears that it arrived.
-        if (interruption.at === (known?.at ?? this.settled.get(sessionId))) return
+        if (interruption.process === last?.process) return
         if (interruption.killed) this.expectNewReading(machineId)
+        // The process that was to continue this turn died before it could, so that attempt has failed.
+        if (interruption.at === known?.at) {
+            Object.assign(known, interruption)
+            return
+        }
         // Not updated in place: an attempt for the earlier one may be under way.
         if (known) this.pending.delete(known)
-        this.pending.add({ ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 })
+        const starts = interruption.queued && last ? last.starts + 1 : 1
+        this.pending.add({ ...interruption, sessionId, machineId, addedAt: this.now(), starts, attempts: 0, retryAt: 0 })
     }
 
     /** Both expiring a session and resuming it can merge it into another one. */
@@ -109,7 +120,7 @@ export class InterruptedTurnContinuer {
 
     private settle(turn: PendingTurn): void {
         // Otherwise it was cut off again, or merged, since.
-        if (this.pending.delete(turn)) this.settled.set(turn.sessionId, turn.at)
+        if (this.pending.delete(turn)) this.settled.set(turn.sessionId, turn)
     }
 
     private expectNewReading(machineId: string): void {
@@ -162,6 +173,7 @@ export class InterruptedTurnContinuer {
             // These only say that it waits, not that it needs somebody.
             && !['waiting', 'pending'].includes(normalizeNotifyStatus(report.status))
             && !session.blockedAck?.keys?.includes(notifyBlockerKey(report.at))) return false
+        if (turn.starts > MAX_IN_A_ROW) return false
         const prompts = this.deps.getNewestPromptIds(sessionId, MAX_IN_A_ROW)
         return prompts.length < MAX_IN_A_ROW || prompts.some((id) => !id.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))
     }

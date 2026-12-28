@@ -2346,6 +2346,7 @@ export class SyncEngine {
             const at = turnAt ?? continuedAt ?? this.sessionCache.getInterruptedWaitAt(session.id)
             if (at !== null) {
                 this.interruptedTurns?.add(session.id, payload.machineId, {
+                    process: `${payload.pid} ${payload.processStartMarker}`,
                     at, waiting: turnAt === null, queued: turnAt === null && continuedAt !== null, killed: payload.killed
                 })
             }

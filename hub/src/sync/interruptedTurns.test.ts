@@ -47,7 +47,7 @@ function harness() {
         },
         cutOff: (id: string, session: Partial<Session> = {}, interruption: Partial<Interruption> = {}) => {
             sessions.set(id, { id, metadata: {}, agentState: null, ...session } as Session)
-            continuer.add(id, MACHINE, { at: state.now, ...interruption })
+            continuer.add(id, MACHINE, { process: String(interruption.at ?? state.now), at: state.now, ...interruption })
         },
         tick: async () => { continuer.tick(); await settle() },
         /** The machine reports its memory, and enough ticks pass to start every session that may. */
@@ -282,6 +282,44 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.sent).toHaveLength(0)
     })
 
+    it('gives up after five processes in a row that died before they did anything', async () => {
+        const h = harness()
+        const at = h.state.now
+        const cutOffAgain = () => h.cutOff('a', {}, { at, process: `process ${h.woken.length}` })
+        h.setWake(async () => {
+            // Fails instead of going on for ever.
+            if (h.woken.length < 10) cutOffAgain()
+            return null
+        })
+        h.cutOff('a')
+        for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 5_000) {
+            await h.tick()
+            h.state.now += 5_000
+        }
+        cutOffAgain()
+        await h.tick()
+        expect(h.woken).toHaveLength(5)
+    })
+
+    it('waits for free memory once the process that it started after a restart is killed', async () => {
+        const h = harness()
+        const at = h.state.now
+        await h.readMemory(95)
+        h.setWake(async () => {
+            h.cutOff('a', {}, { at, process: 'started again', killed: true })
+            return null
+        })
+        h.cutOff('a', {}, { at })
+        await h.tick()
+        expect(h.woken).toHaveLength(1)
+
+        h.setWake(async (id) => id)
+        await h.readMemory(95)
+        expect(h.woken).toHaveLength(1)
+        await h.readMemory(50)
+        expect(h.sent).toEqual(['a'])
+    })
+
     it('stops after three restarts in a row without another prompt', async () => {
         const h = harness()
         const restart = async () => {
@@ -296,6 +334,29 @@ describe('InterruptedTurnContinuer', () => {
         h.prompts.get('a')!.unshift('from-the-user')
         await restart()
         expect(h.sent).toHaveLength(4)
+    })
+
+    it('stops after three starts in a row that did not get a session to take the message', async () => {
+        const h = harness()
+        const messageAt = h.state.now
+        const restart = async (interruption: Partial<Interruption> = {}) => {
+            h.state.now += 60_000
+            const report = { at: messageAt, process: String(h.state.now), queued: true, ...interruption }
+            h.cutOff('a', {}, report)
+            h.cutOff('a', {}, report)
+            await h.tick()
+            h.cutOff('a', {}, report)
+            await h.tick()
+        }
+        await restart({ queued: false })
+        h.queued.add('a')
+        for (let restarts = 0; restarts < 4; restarts += 1) await restart()
+        expect(h.woken).toHaveLength(3)
+
+        h.queued.delete('a')
+        await restart({ queued: false })
+        expect(h.woken).toHaveLength(4)
+        expect(h.sent).toHaveLength(2)
     })
 
     it.each<[string, Partial<Session>]>([
@@ -350,6 +411,16 @@ describe('InterruptedTurnContinuer', () => {
 
         await h.readMemory(89)
         expect(h.sent).toEqual(['restarted', 'killed'])
+    })
+
+    it('does not hold a killed session back again when the report of it is repeated', async () => {
+        const h = harness()
+        const interruption = { at: h.state.now, killed: true }
+        h.cutOff('a', {}, interruption)
+        h.state.health = { collectedAt: h.state.now, memoryPercent: 50 }
+        h.cutOff('a', {}, interruption)
+        await h.tick()
+        expect(h.sent).toEqual(['a'])
     })
 
     it('waits for another memory reading after each killed session that it starts', async () => {
