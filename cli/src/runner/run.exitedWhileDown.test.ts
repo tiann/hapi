@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
 }))
 /** PID -> start marker */
 const processes = vi.hoisted(() => new Map<number, string>())
+/** PIDs of exited wrappers whose agent is still running */
+const leftovers = vi.hoisted(() => new Set<number>())
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
@@ -40,6 +42,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
     getProcessStartMarker: (pid: number) => processes.get(pid) ?? null,
     getProcessThreadGroupId: () => null,
+    hasLeftoverProcesses: (pid: number) => leftovers.has(pid),
 }))
 vi.mock('@/api/api', () => ({
     ApiClient: {
@@ -83,6 +86,7 @@ describe('sessions that died while no runner was watching', () => {
         vi.clearAllMocks()
         processes.clear()
         processes.set(PID_ALIVE, 'generation')
+        leftovers.clear()
         home = mkdtempSync(join(tmpdir(), 'hapi-exited-while-down-'))
         const stateFile = join(home, 'runner.json')
         recordsFile = `${stateFile}.resume-processes.json`
@@ -130,6 +134,27 @@ describe('sessions that died while no runner was watching', () => {
         confirm[1]!()
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive', 'unclear']))
         expect(verifiedExits()).toEqual(['reserved', 'gone'])
+
+        requestShutdown()
+        await expect(running).rejects.toBe(exited)
+    })
+
+    it('are not reported while their agent works on, unless that was before a reboot', async () => {
+        leftovers.add(PID_GONE).add(PID_ALIVE)
+        const killed = (id: string, bootId?: string) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, bootId })
+        writeFileSync(recordsFile, JSON.stringify([
+            killed('same boot', BOOT),
+            killed('boot unknown'),
+            killed('earlier boot', EARLIER_BOOT),
+            pidReused,
+        ]))
+        mocks.reportExit.mockReturnValue(new Promise<void>(() => {}))
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const running = startRunner()
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(2))
+        expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(['earlier boot', 'pid reused'])
+        expect(persistedSessions()).toEqual(['earlier boot', 'pid reused'])
+        expect(verifiedExits()).toEqual(['same boot', 'boot unknown', 'earlier boot'])
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)

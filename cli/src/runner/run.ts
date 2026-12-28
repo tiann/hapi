@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, hasLeftoverProcesses, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -433,6 +433,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         logger.debug('[RUNNER RUN] Failed to persist resume processes:', error);
       }
     };
+    const bootId = getSystemBootId();
     for (const record of recordedProcesses) {
       if (record.exited) {
         exitedWhileDown.add(record);
@@ -452,7 +453,11 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // PID needs other proof, a different boot or a PID that is now a thread.
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
-        if (proven) exitedWhileDown.add({ ...record, exited: true });
+        // If only the wrapper was killed, its agent works on. Continuing the
+        // session would put a second agent on the same conversation.
+        const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
+        const agentLeft = liveness === 'exited' && !rebooted && hasLeftoverProcesses(pid);
+        if (proven && !agentLeft) exitedWhileDown.add({ ...record, exited: true });
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);

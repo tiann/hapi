@@ -449,6 +449,22 @@ export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
   return isWindows() ? collectWindowsProcessTree(n) : collectProcessTree(n);
 }
 
+/** Whether a detached child that has exited left processes running, such as its agent. */
+export function hasLeftoverProcesses(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  if (isWindows()) {
+    const tree = collectWindowsProcessTree(pid);
+    return tree === 'scan_failed' || tree.length > 1;
+  }
+  // A detached child leads its own process group.
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /**
  * Kills a process and all its descendants.
  * Signals are sent synchronously (children first) to work in exit handlers,

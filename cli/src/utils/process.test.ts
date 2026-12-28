@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
+import { getHapiRunnerProcessIdentity, hasLeftoverProcesses, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -688,5 +688,44 @@ describe('probeProcessLiveness', () => {
         throwingKill()
         expect(probeProcessLiveness(4242)).toBe('exited')
         expect(spawnSyncMock).not.toHaveBeenCalled()
+    })
+})
+
+describe('hasLeftoverProcesses', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+        spawnSyncMock.mockReset()
+        if (originalPlatformDescriptor) Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+    })
+
+    it.each([
+        { answer: null, left: true },
+        { answer: 'EPERM', left: true },
+        { answer: 'ESRCH', left: false },
+    ])('asks for the process group on POSIX ($answer)', ({ answer, left }) => {
+        setPlatform('linux')
+        const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+            if (answer) throw Object.assign(new Error(answer), { code: answer })
+            return true
+        })
+        expect(hasLeftoverProcesses(4242)).toBe(left)
+        expect(kill).toHaveBeenCalledExactlyOnceWith(-4242, 0)
+    })
+
+    it.each([
+        { scan: completed('OK:4300,4242'), left: true },
+        { scan: completed('OK:4242'), left: false },
+        { scan: completed('', 1), left: true },
+    ])('looks for children on Windows and assumes some after a failed scan ($scan.status, $left)', ({ scan, left }) => {
+        setPlatform('win32')
+        spawnSyncMock.mockReturnValue(scan)
+        expect(hasLeftoverProcesses(4242)).toBe(left)
+    })
+
+    it.each([0, 1, -1, NaN])('does not signal every process for the PID %s', (pid) => {
+        setPlatform('linux')
+        const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+        expect(hasLeftoverProcesses(pid)).toBe(false)
+        expect(kill).not.toHaveBeenCalled()
     })
 })
