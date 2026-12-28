@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { MachineHealth, Session } from '@hapi/protocol/types'
-import { CONTINUE_MESSAGE_LOCAL_ID_PREFIX, type Interruption, InterruptedTurnContinuer } from './interruptedTurns'
+import { CONTINUE_MESSAGE_LOCAL_ID_PREFIX, continuePrompt, type Interruption, InterruptedTurnContinuer } from './interruptedTurns'
 
 const MACHINE = 'machine-1'
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -21,7 +21,12 @@ function harness() {
         getMachineHealth: () => state.health,
         openedInTerminalAt: (sessionId) => openedInTerminal.get(sessionId),
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
-        wake: (sessionId) => { woken.push(sessionId); return wake(sessionId) },
+        wake: async (sessionId) => {
+            woken.push(sessionId)
+            const activeSessionId = await wake(sessionId)
+            if (activeSessionId) sessions.get(activeSessionId)!.active = true
+            return activeSessionId
+        },
         whenTranslated: () => translations.shift(),
         sendMessage: async (sessionId, { text, localId }) => {
             sent.push(sessionId)
@@ -175,6 +180,45 @@ describe('InterruptedTurnContinuer', () => {
         expect(await cutOffWhileTranslating(h.state.now - 1)).toBe(1)
         h.state.now += 60_000
         expect(await cutOffWhileTranslating(h.state.now + 1)).toBe(0)
+        expect(h.woken).toEqual(['a', 'a'])
+        expect(h.sent).toEqual(['a'])
+    })
+
+    it('starts over with a session that is killed, and opened by a person, while prompts are being translated for it', async () => {
+        const h = harness()
+        let finish!: () => void
+        h.setWake(async (id) => {
+            h.translations.push(new Promise((resolve) => { finish = resolve }))
+            return id
+        })
+        h.cutOff('a')
+        await h.tick()
+        h.setWake(async (id) => id)
+        h.state.now += 1_000
+        h.cutOff('a', { active: true }, { killed: true })
+        finish()
+        await settle()
+        expect(h.sent).toEqual([])
+
+        await h.readMemory(50)
+        expect(h.woken).toEqual(['a', 'a'])
+        expect(h.texts).toEqual([continuePrompt({ killed: true })])
+    })
+
+    it('tries again if the session has ended by the time the prompts are translated', async () => {
+        const h = harness()
+        h.setWake(async (id) => {
+            h.translations.push(settle().then(() => { h.sessions.get(id)!.active = false }))
+            return id
+        })
+        h.cutOff('a')
+        await h.tick()
+        await settle()
+        expect(h.sent).toEqual([])
+
+        h.setWake(async (id) => id)
+        h.state.now += 15_000
+        await h.tick()
         expect(h.woken).toEqual(['a', 'a'])
         expect(h.sent).toEqual(['a'])
     })

@@ -74,7 +74,9 @@ export class InterruptedTurnContinuer {
         // The runner repeats a report until it hears that it arrived.
         if (interruption.at === (known?.at ?? this.settled.get(sessionId))) return
         if (interruption.killed) this.expectNewReading(machineId)
-        this.pending.add(Object.assign(known ?? {}, { ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 }))
+        // Not updated in place: an attempt for the earlier one may be under way.
+        if (known) this.pending.delete(known)
+        this.pending.add({ ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 })
     }
 
     /** Both expiring a session and resuming it can merge it into another one. */
@@ -102,8 +104,8 @@ export class InterruptedTurnContinuer {
     }
 
     private settle(turn: PendingTurn): void {
-        this.pending.delete(turn)
-        this.settled.set(turn.sessionId, turn.at)
+        // Otherwise it was cut off again, or merged, since.
+        if (this.pending.delete(turn)) this.settled.set(turn.sessionId, turn.at)
     }
 
     private expectNewReading(machineId: string): void {
@@ -167,7 +169,9 @@ export class InterruptedTurnContinuer {
             // Somebody may have picked it up while it was starting.
             let translated: Promise<void> | undefined
             while ((translated = this.deps.whenTranslated(activeSessionId))) await translated
-            if (!this.shouldContinue(activeSessionId, turn)) return true
+            // Or it was cut off again.
+            if (!this.pending.has(turn) || !this.shouldContinue(activeSessionId, turn)) return true
+            if (!this.deps.getSession(activeSessionId)?.active) return false
             await this.deps.sendMessage(activeSessionId, {
                 text: continuePrompt(turn),
                 localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
