@@ -2758,6 +2758,56 @@ describe('SessionList search toggle', () => {
         }
     })
 
+    it('retries a failed content search, but does not search again when only the session order changes', async () => {
+        vi.useFakeTimers()
+        try {
+            const sessions = ['first', 'second'].map(id => makeSession({
+                id, contentRevision: 1, metadata: { path: '/work/hapi', name: 'Session ' + id, flavor: 'codex' },
+            }))
+            const searchSessionContent = vi.fn().mockResolvedValue({
+                results: [{ session: sessions[0], match: { messageId: 'message-1', role: 'assistant' as const, seq: 1, createdAt: 1, snippet: 'query result' } }],
+            })
+            const api = { searchSessionContent } as unknown as ApiClient
+            let update: (sessions: SessionSummary[]) => void = () => {}
+            function Search() {
+                const [current, setCurrent] = useState(sessions)
+                update = setCurrent
+                return (
+                    <SessionList
+                        sessions={current} selectedSessionId={null} onSelect={vi.fn()} onNewSession={vi.fn()}
+                        onRefresh={vi.fn()} isLoading={false} renderHeader={false} api={api}
+                    />
+                )
+            }
+            const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+            renderWithProviders(<Search />)
+            fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+            fireEvent.click(screen.getByTestId('session-list-search-scope'))
+
+            searchSessionContent.mockRejectedValueOnce(new Error('Temporary search failure'))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
+            await advance(180)
+            expect(screen.getByText('Message content search failed.')).toBeInTheDocument()
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(2)
+            expect(screen.queryByText('Message content search failed.')).toBeNull()
+
+            searchSessionContent.mockRejectedValueOnce(new Error('Temporary search failure'))
+            act(() => update([{ ...sessions[0], contentRevision: 2 }, sessions[1]]))
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(3)
+            expect(screen.getByRole('button', { name: /Session first/ })).toBeInTheDocument()
+            await advance(10_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(4)
+
+            act(() => update([sessions[1], { ...sessions[0], contentRevision: 2 }]))
+            await advance(30_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(4)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('reflects a live dismissal in content-search results without needing a refetch (#1717 cold-review round 37)', async () => {
         // The round-36 fix above stops refetching when the candidate id set
         // is unchanged. That is correct for the refetch itself, but a search

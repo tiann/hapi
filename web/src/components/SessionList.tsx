@@ -3119,7 +3119,7 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
-    const [lastContentSearch, setLastContentSearch] = useState({ signature: '', finishedAt: 0 })
+    const [lastContentSearch, setLastContentSearch] = useState<{ signature: string | null; finishedAt: number }>({ signature: null, finishedAt: 0 })
     const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
     const searchExpanded = searchDialogOpen || sidebarSearchExpanded
     const searchDialogRef = useRef<HTMLDivElement>(null)
@@ -3588,8 +3588,11 @@ export function SessionList(props: {
     // tracked separately (tiann/hapi#2708) rather than folded in here. A
     // plain string of these two per candidate compares by VALUE, so the
     // results are only refreshed when one of them actually changed.
-    const contentSearchRevisionSignature = contentSearchCandidateSessions
-        .map(session => `${session.id}:${session.contentRevision ?? 0}:${session.lastUserMessageAt ?? 0}`)
+    const contentSearchRevisionSignature = contentSearchSessionIds
+        .map(id => {
+            const session = sessionsById.get(id)
+            return `${id}:${session?.contentRevision ?? 0}:${session?.lastUserMessageAt ?? 0}`
+        })
         .join(',')
 
     const searchContent = useEffectEvent((signal: AbortSignal, isRefresh: boolean) => {
@@ -3605,17 +3608,19 @@ export function SessionList(props: {
                 if (signal.aborted) return
                 setContentSearchResponse(response)
                 setContentSearchError(false)
+                setLastContentSearch({ signature, finishedAt: Date.now() })
             })
             .catch(() => {
+                if (signal.aborted) return
+                // Without a signature, the search stays outdated and is tried again.
+                setLastContentSearch({ signature: null, finishedAt: Date.now() })
                 // A failed refresh leaves the results it was meant to update.
-                if (signal.aborted || isRefresh) return
+                if (isRefresh) return
                 setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
                 setContentSearchError(true)
             })
             .finally(() => {
-                if (signal.aborted) return
-                setContentSearchLoading(false)
-                setLastContentSearch({ signature, finishedAt: Date.now() })
+                if (!signal.aborted) setContentSearchLoading(false)
             })
     })
 
@@ -3658,6 +3663,7 @@ export function SessionList(props: {
         const controller = new AbortController()
         const timer = window.setTimeout(
             () => searchContent(controller.signal, true),
+            // Counted from the end of the last search, so that a slow hub gets a break in between.
             Math.max(CONTENT_SEARCH_DEBOUNCE_MS, lastContentSearch.finishedAt + CONTENT_SEARCH_REFRESH_MS - Date.now())
         )
         return () => {
