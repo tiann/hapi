@@ -13,6 +13,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { queryKeys } from '@/lib/query-keys'
 import { ToastProvider } from '@/lib/toast-context'
 import { SessionList, SessionListSearch } from './SessionList'
+import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 
 const SEARCH_LABEL = 'Search sessions (title, path, Agent, machine name, ID, and more)'
 const SEARCH_PLACEHOLDER = 'Search title/path/Agent/machine/ID…'
@@ -1810,13 +1811,14 @@ describe('session search keyboard navigation', () => {
         expect(shownSessions()).toEqual(['alpha'])
     })
 
-    it('catches up with the typed text after 500 ms even if other updates keep interrupting it', () => {
+    it('catches up with the typed text after 500 ms if the transition is still unfinished', () => {
         let updateChat: () => void = () => {}
         function Chat() {
             const [, setRevision] = useState(0)
             updateChat = () => flushSync(() => setRevision(previous => previous + 1))
             return null
         }
+        const renderRows = vi.spyOn(SessionListScrollAnchor.prototype, 'render')
         vi.useFakeTimers()
         try {
             renderWithProviders(
@@ -1842,10 +1844,14 @@ describe('session search keyboard navigation', () => {
             vi.advanceTimersByTime(499)
             updateChat()
             expect(shownSessions()).toEqual(['alpha'])
+            renderRows.mockClear()
             vi.advanceTimersByTime(1)
-            updateChat()
             expect(shownSessions()).toEqual(['beta'])
+            // This also finishes the transition, which has nothing left to do.
+            act(updateChat)
+            expect(renderRows).toHaveBeenCalledTimes(1)
         } finally {
+            renderRows.mockRestore()
             vi.useRealTimers()
         }
     })

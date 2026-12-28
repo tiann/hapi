@@ -2003,18 +2003,18 @@ export function SessionListSearch(props: {
  * Shows the typed text at once. The list follows in a transition, so that
  * rendering hundreds of matches cannot hold up the next key press.
  */
-function SessionSearchField({ latestValue, onCatchUp, ...props }: ComponentProps<typeof SessionListSearch> & {
-    /** The newest text, while `value` is the one that the list shows. */
-    latestValue: RefObject<string>
+function SessionSearchField({ latestSearch, onCatchUp, ...props }: ComponentProps<typeof SessionListSearch> & {
+    /** Has the newest text, while `value` is the one that the list shows. */
+    latestSearch: RefObject<{ query: string }>
     onCatchUp: () => void
 }) {
     const [, showTypedText] = useReducer((revision: number) => revision + 1, 0)
-    const text = latestValue.current
+    const text = latestSearch.current.query
 
     useEffect(() => {
         if (text === props.value) return
-        // Updates elsewhere in the app, such as a running chat, also restart an
-        // unfinished transition. Without a limit, that can go on for seconds.
+        // On a slow device, the transition can take seconds: The browser draws
+        // frames in between, and updates elsewhere in the app restart it.
         const timer = setTimeout(onCatchUp, SEARCH_CATCH_UP_LIMIT_MS)
         return () => clearTimeout(timer)
     }, [text, props.value, onCatchUp])
@@ -3154,17 +3154,19 @@ export function SessionList(props: {
     // Every render uses the newest text, even if the transition of the last key
     // press isn't finished. Otherwise a live update that interrupts it would
     // first render the previous results again.
-    const latestSearchQuery = useRef('')
-    const [, renderSearchQuery] = useReducer((revision: number) => revision + 1, 0)
+    const latestSearch = useRef({ query: '' })
+    // Every edit is a new object. React then skips an edit that the list has
+    // already rendered, but not one that restores an earlier text.
+    const [, renderSearch] = useState(latestSearch.current)
     const setSearchQuery = useCallback((query: string) => {
-        latestSearchQuery.current = query
+        latestSearch.current = { query }
         // An edit cancels an Enter that is still held down.
         enterResult.current = null
-        renderSearchQuery()
+        renderSearch(latestSearch.current)
     }, [])
-    const searchQuery = latestSearchQuery.current
+    const searchQuery = latestSearch.current.query
     const applyTypedText = () => {
-        if (latestSearchQuery.current !== searchQuery) flushSync(renderSearchQuery)
+        if (latestSearch.current.query !== searchQuery) flushSync(() => renderSearch(latestSearch.current))
     }
     const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
@@ -5643,9 +5645,9 @@ export function SessionList(props: {
                         <SessionSearchField
                             searchRef={setSearchNode}
                             value={searchQuery}
-                            latestValue={latestSearchQuery}
+                            latestSearch={latestSearch}
                             onChange={setSearchQuery}
-                            onCatchUp={renderSearchQuery}
+                            onCatchUp={applyTypedText}
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
                             keepExpandedOnBlur={props.keepSearchExpanded}
