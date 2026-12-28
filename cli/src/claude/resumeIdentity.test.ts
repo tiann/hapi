@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LocalResumeTarget, LocalResumeTargetByAgentResponse, ResumableSession } from '@hapi/protocol'
 import {
@@ -88,6 +88,32 @@ describe('findLatestClaudeTranscriptId', () => {
 
     it('returns null when the project has no transcripts', () => {
         expect(findLatestClaudeTranscriptId('/work/empty')).toBeNull()
+    })
+
+    it('resolves a relative CLAUDE_CONFIG_DIR against workingDirectory, not process.cwd()', () => {
+        const workspace = join(configDir, 'workspace')
+        const invokingCwd = join(configDir, 'invoking-cwd')
+        const projectId = resolve(workspace).replace(/[^a-zA-Z0-9]/g, '-')
+        const workspaceProjectDir = join(workspace, '.claude-session', 'projects', projectId)
+        const invokingProjectDir = join(invokingCwd, '.claude-session', 'projects', projectId)
+        mkdirSync(workspaceProjectDir, { recursive: true })
+        mkdirSync(invokingProjectDir, { recursive: true })
+
+        const workspaceFile = join(workspaceProjectDir, `${ID_A}.jsonl`)
+        const invokingFile = join(invokingProjectDir, `${ID_B}.jsonl`)
+        writeFileSync(workspaceFile, `${JSON.stringify({ uuid: 'm1', type: 'user' })}\n`)
+        writeFileSync(invokingFile, `${JSON.stringify({ uuid: 'm2', type: 'user' })}\n`)
+        utimesSync(workspaceFile, 1_000, 1_000)
+        utimesSync(invokingFile, 2_000, 2_000)
+
+        const previousCwd = process.cwd()
+        process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+        try {
+            process.chdir(invokingCwd)
+            expect(findLatestClaudeTranscriptId(workspace)).toBe(ID_A)
+        } finally {
+            process.chdir(previousCwd)
+        }
     })
 })
 

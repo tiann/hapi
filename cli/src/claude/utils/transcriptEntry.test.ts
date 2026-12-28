@@ -142,6 +142,39 @@ describe('findClaudeSessionFile', () => {
 
         expect(resolved).toBe(join(projectDir, 'missing-session.jsonl'))
     })
+
+    it('uses the supplied projectsDir for relocation lookup when CLAUDE_CONFIG_DIR is relative and cwd differs', async () => {
+        const workspace = join(configDir, 'workspace')
+        const invokingCwd = join(configDir, 'invoking-cwd')
+        const workspaceProjectsDir = join(workspace, '.claude-session', 'projects')
+        const workspaceMainDir = join(workspaceProjectsDir, 'proj-main')
+        const workspaceWorktreeDir = join(workspaceProjectsDir, 'proj-wt')
+        const invokingProjectsDir = join(invokingCwd, '.claude-session', 'projects')
+        const invokingDecoyDir = join(invokingProjectsDir, 'proj-decoy')
+        await mkdir(workspaceWorktreeDir, { recursive: true })
+        await mkdir(invokingDecoyDir, { recursive: true })
+
+        const workspaceRelocated = join(workspaceWorktreeDir, 'session-rel.jsonl')
+        const invokingDecoy = join(invokingDecoyDir, 'session-rel.jsonl')
+        await writeFile(workspaceRelocated, '')
+        await writeFile(invokingDecoy, '')
+        await utimes(workspaceRelocated, new Date(1000), new Date(1000))
+        await utimes(invokingDecoy, new Date(2000), new Date(2000))
+
+        const previousCwd = process.cwd()
+        process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+        try {
+            process.chdir(invokingCwd)
+            const resolved = await findClaudeSessionFile('session-rel', {
+                projectDir: workspaceMainDir,
+                projectsDir: workspaceProjectsDir,
+                sessionFiles
+            })
+            expect(resolved).toBe(workspaceRelocated)
+        } finally {
+            process.chdir(previousCwd)
+        }
+    })
 })
 
 describe('listClaudeSubagentFiles', () => {

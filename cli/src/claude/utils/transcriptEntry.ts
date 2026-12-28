@@ -155,6 +155,8 @@ export async function findClaudeSessionFile(
     sessionId: string,
     opts: {
         projectDir: string;
+        /** Workspace-resolved projects root. Defaults to process CLAUDE_CONFIG_DIR. */
+        projectsDir?: string;
         sessionFiles: Map<string, string>;
         onFileMoved?: (newPath: string, knownPath: string) => void;
     }

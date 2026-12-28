@@ -2,7 +2,7 @@ import { RawJSONLines, RawJSONLinesSchema } from "../types";
 import { basename, dirname } from "node:path";
 import { open, stat } from "node:fs/promises";
 import { logger } from "@/ui/logger";
-import { getProjectPath } from "./path";
+import { getClaudeProjectsDir, getProjectPath } from "./path";
 import { BaseSessionScanner, SessionFileScanEntry, SessionFileScanResult, SessionFileScanStats } from "@/modules/common/session/BaseSessionScanner";
 import { findClaudeSessionFile, listClaudeSubagentFiles, readSubagentParentToolUseId } from "./transcriptEntry";
 
@@ -45,6 +45,7 @@ export type SessionScanner = ReturnType<typeof createSessionScanner>;
 
 class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
     private readonly projectDir: string;
+    private readonly projectsDir: string;
     private readonly onMessage: (message: RawJSONLines) => void;
     private readonly finishedSessions = new Set<string>();
     private readonly pendingSessions = new Set<string>();
@@ -58,6 +59,7 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
     constructor(opts: { sessionId: string | null; workingDirectory: string; onMessage: (message: RawJSONLines) => void }) {
         super({ intervalMs: 3000 });
         this.projectDir = getProjectPath(opts.workingDirectory);
+        this.projectsDir = getClaudeProjectsDir(opts.workingDirectory);
         this.onMessage = opts.onMessage;
         this.currentSessionId = opts.sessionId;
     }
@@ -185,6 +187,7 @@ class ClaudeSessionScanner extends BaseSessionScanner<RawJSONLines> {
     private async resolveSessionFile(sessionId: string): Promise<string> {
         return findClaudeSessionFile(sessionId, {
             projectDir: this.projectDir,
+            projectsDir: this.projectsDir,
             sessionFiles: this.sessionFiles,
             onFileMoved: (newPath, knownPath) => {
                 // Re-read the moved file from the top; processed event keys drop what was already sent.

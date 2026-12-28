@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createSessionScanner, readSessionLog } from './sessionScanner'
 import { RawJSONLines } from '../types'
 import { mkdir, writeFile, appendFile, rm, readFile, rename } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { getProjectPath } from './path'
@@ -330,6 +330,53 @@ describe('sessionScanner', () => {
       await vi.waitFor(() => expect(uuids()).toEqual(['before', 'inside', 'after']), { timeout: 10000 })
     } finally {
       await rm(worktreeDir, { recursive: true, force: true })
+    }
+  }, 30000)
+
+  it('scans direct and worktree-relocated transcripts under a relative CLAUDE_CONFIG_DIR when cwd differs (#3109)', async () => {
+    const sessionId = 'c0ffee00-0000-4000-8000-000000003109'
+    const line = (uuid: string) => JSON.stringify({ type: 'user', uuid, parentUuid: null, message: { role: 'user', content: uuid } }) + '\n'
+    const workspace = join(testDir, 'workspace')
+    const invokingCwd = join(testDir, 'invoking-cwd')
+    const workspaceProjectsDir = join(workspace, '.claude-session', 'projects')
+    const workspaceMainDir = join(workspaceProjectsDir, resolve(workspace).replace(/[^a-zA-Z0-9]/g, '-'))
+    const workspaceWorktreeDir = join(workspaceProjectsDir, resolve(join(workspace, '.claude', 'worktrees', 'wt')).replace(/[^a-zA-Z0-9]/g, '-'))
+    const invokingDecoyDir = join(invokingCwd, '.claude-session', 'projects', 'decoy')
+    await mkdir(workspaceMainDir, { recursive: true })
+    await mkdir(workspaceWorktreeDir, { recursive: true })
+    await mkdir(invokingDecoyDir, { recursive: true })
+
+    const mainFile = join(workspaceMainDir, `${sessionId}.jsonl`)
+    const worktreeFile = join(workspaceWorktreeDir, `${sessionId}.jsonl`)
+    await writeFile(mainFile, line('ws-before'))
+    await writeFile(join(invokingDecoyDir, `${sessionId}.jsonl`), line('invoking-cwd-decoy'))
+
+    const previousCwd = process.cwd()
+    const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = '.claude-session'
+    try {
+      process.chdir(invokingCwd)
+      scanner = await createSessionScanner({
+        sessionId: null,
+        workingDirectory: workspace,
+        onMessage: (msg) => collectedMessages.push(msg)
+      })
+      scanner.onNewSession(sessionId)
+      const uuids = () => collectedMessages.map((m) => m.type === 'user' ? m.uuid : null)
+      await vi.waitFor(() => expect(uuids()).toEqual(['ws-before']), { timeout: 10000 })
+
+      await rename(mainFile, worktreeFile)
+      await appendFile(worktreeFile, line('ws-relocated'))
+      await vi.waitFor(() => expect(uuids()).toEqual(['ws-before', 'ws-relocated']), { timeout: 10000 })
+      expect(uuids()).not.toContain('invoking-cwd-decoy')
+    } finally {
+      if (scanner) {
+        await scanner.cleanup()
+        scanner = null
+      }
+      process.chdir(previousCwd)
+      if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
     }
   }, 30000)
 })

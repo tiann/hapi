@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const harness = vi.hoisted(() => ({
     spawn: vi.fn(async (_opts: unknown) => {}),
-    claudeCheckSession: vi.fn((_id?: string) => true)
+    claudeCheckSession: vi.fn((_id?: string) => true),
+    mkdirSync: vi.fn(),
+    getProjectPath: vi.fn((_workingDir: string) => '/tmp/claude-project')
 }))
 
 vi.mock('node:fs', () => ({
-    mkdirSync: vi.fn()
+    mkdirSync: harness.mkdirSync
 }))
 
 vi.mock('@/ui/logger', () => ({
@@ -18,7 +20,7 @@ vi.mock('./utils/claudeCheckSession', () => ({
 }))
 
 vi.mock('./utils/path', () => ({
-    getProjectPath: () => '/tmp/claude-project'
+    getProjectPath: harness.getProjectPath
 }))
 
 vi.mock('./utils/mcpConfig', () => ({
@@ -116,8 +118,39 @@ describe('claudeLocal model arguments', () => {
 describe('claudeLocal resume probe (#1933)', () => {
     beforeEach(() => {
         harness.spawn.mockClear()
+        harness.mkdirSync.mockClear()
+        harness.getProjectPath.mockReset()
+        harness.getProjectPath.mockReturnValue('/tmp/claude-project')
         harness.claudeCheckSession.mockReset()
         harness.claudeCheckSession.mockReturnValue(true)
+    })
+
+    it('applies CLAUDE_CONFIG_DIR from claudeEnvVars before resolving and creating projectDir', async () => {
+        const previous = process.env.CLAUDE_CONFIG_DIR
+        delete process.env.CLAUDE_CONFIG_DIR
+        try {
+            harness.getProjectPath.mockImplementation((workingDir: string) => {
+                expect(process.env.CLAUDE_CONFIG_DIR).toBe('.claude-custom')
+                return `${workingDir}/.claude-custom/projects/ws`
+            })
+
+            await claudeLocal({
+                abort: new AbortController().signal,
+                sessionId: null,
+                path: '/workspace',
+                hookSettingsPath: '/tmp/hooks.json',
+                claudeEnvVars: { CLAUDE_CONFIG_DIR: '.claude-custom' }
+            })
+
+            expect(harness.getProjectPath).toHaveBeenCalledWith('/workspace')
+            expect(harness.mkdirSync).toHaveBeenCalledWith('/workspace/.claude-custom/projects/ws', { recursive: true })
+        } finally {
+            if (previous === undefined) {
+                delete process.env.CLAUDE_CONFIG_DIR
+            } else {
+                process.env.CLAUDE_CONFIG_DIR = previous
+            }
+        }
     })
 
     it('throws resume_unavailable for an explicit --resume target missing on disk', async () => {
