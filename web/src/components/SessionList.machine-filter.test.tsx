@@ -1824,6 +1824,28 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
+    it.each(['search dialog', 'sidebar'])('shows the results of the typed query before Tab moves the focus in the %s', (surface) => {
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={surface === 'sidebar' ? undefined : { shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        if (surface === 'sidebar') fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const input = screen.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        expect(screen.queryByRole('button', { name: /^Project beta/ })).toBeNull()
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Tab' }))
+        expect(screen.getByRole('button', { name: /^Project beta/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /^Project alpha/ })).toBeNull()
+    })
+
     it.each([false, true])('does not open a result when the text changes before Enter is released (restored: %s)', (restored) => {
         const onSelect = vi.fn()
         renderWithProviders(

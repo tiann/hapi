@@ -5621,7 +5621,14 @@ export function SessionList(props: {
     const blockedDirection = blockedJumpDirection(blockedOffscreen.above, blockedOffscreen.below)
 
     const list = (
-        <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
+        <div
+            ref={sessionListRef}
+            className="flex min-h-0 w-full flex-1 flex-col"
+            // The focus must not move to a session that disappears once the list catches up.
+            onKeyDownCapture={(event) => {
+                if (event.key === 'Tab') applyTypedText()
+            }}
+        >
             {deleteTarget && <SidebarDeleteDialog key={deleteTarget.id} session={deleteTarget} api={api} onClose={() => setDeleteTarget(null)} />}
             <div className="session-list-scrollbar-offset mx-auto w-full max-w-content shrink-0">
             {showHeaderRow ? (
