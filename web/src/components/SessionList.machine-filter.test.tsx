@@ -1877,6 +1877,14 @@ describe('session search keyboard navigation', () => {
             // This also finishes the transition, which has nothing left to do.
             act(updateChat)
             expect(renderRows).toHaveBeenCalledTimes(1)
+
+            // An edit that is undone has to reset the selected result in time, too.
+            fireEvent.keyDown(input, { key: 'ArrowDown' })
+            expect(dialog.querySelector('[data-search-highlighted]')).not.toBeNull()
+            input.dispatchEvent(createEvent.input(input, { target: { value: 'bet' } }))
+            input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+            vi.advanceTimersByTime(500)
+            expect(dialog.querySelector('[data-search-highlighted]')).toBeNull()
         } finally {
             renderRows.mockRestore()
             vi.useRealTimers()

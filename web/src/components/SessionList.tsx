@@ -2003,26 +2003,25 @@ export function SessionListSearch(props: {
  * Shows the typed text at once. The list follows in a transition, so that
  * rendering hundreds of matches cannot hold up the next key press.
  */
-function SessionSearchField({ latestSearch, onCatchUp, ...props }: ComponentProps<typeof SessionListSearch> & {
-    /** Has the newest text, while `value` is the one that the list shows. */
+function SessionSearchField({ latestSearch, onCatchUp, ...props }: Omit<ComponentProps<typeof SessionListSearch>, 'value'> & {
     latestSearch: RefObject<{ query: string }>
+    /** Does nothing if the list already shows the latest search. */
     onCatchUp: () => void
 }) {
     const [, showTypedText] = useReducer((revision: number) => revision + 1, 0)
-    const text = latestSearch.current.query
+    const search = latestSearch.current
 
     useEffect(() => {
-        if (text === props.value) return
         // On a slow device, the transition can take seconds: The browser draws
         // frames in between, and updates elsewhere in the app restart it.
         const timer = setTimeout(onCatchUp, SEARCH_CATCH_UP_LIMIT_MS)
         return () => clearTimeout(timer)
-    }, [text, props.value, onCatchUp])
+    }, [search, onCatchUp])
 
     return (
         <SessionListSearch
             {...props}
-            value={text}
+            value={search.query}
             onChange={(value) => {
                 // Message search renders few rows, and must drop those of the old query at once.
                 if (props.searchMode === 'content') props.onChange(value)
@@ -5651,7 +5650,6 @@ export function SessionList(props: {
                     {showSearch ? (
                         <SessionSearchField
                             searchRef={setSearchNode}
-                            value={searchQuery}
                             latestSearch={latestSearch}
                             onChange={setSearchQuery}
                             onCatchUp={applyTypedText}
