@@ -157,7 +157,7 @@ function setup(
         content: { text: string }
         meta: Record<string, unknown>
     })
-    return { service, session, sentContents, cliEmitted }
+    return { store, service, session, sentContents, cliEmitted }
 }
 
 describe('MessageService input translation', () => {
@@ -200,6 +200,62 @@ describe('MessageService input translation', () => {
         expect(await stored).toBe(1)
         await valid
         expect(service.whenTranslated(session.id)).toBeUndefined()
+    })
+
+    it('stores a prompt in the session that its own was merged into meanwhile, ahead of newer ones', async () => {
+        const translations: Array<(text: string) => void> = []
+        const { store, service, session } = setup({
+            translate: () => new Promise((resolve) => { translations.push(resolve) })
+        })
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        const target = store.sessions.getOrCreateSession('target', { path: '/tmp/translate', host: 'localhost', translateInput: true }, null, 'default')
+        const texts = () => store.messages.getMessages(target.id, 50).map((m) => (m.content as { content: { text: string } }).content.text)
+        const merge = () => {
+            store.sessions.deleteSession(session.id, 'default')
+            store.sessionRedirects.record(session.id, target.id, 'default')
+            service.followMergedSession(session.id, target.id)
+        }
+
+        const old = service.sendMessage(session.id, { text: '你好', localId: 'old' })
+        await settle()
+        merge()
+        const newer = service.sendMessage(target.id, { text: '再见', localId: 'newer' })
+        translations[0]!('Hello')
+        expect(await old).toMatchObject({ actualSessionId: target.id })
+        await settle()
+        expect(texts()).toEqual(['Hello'])
+        expect(service.whenTranslated(target.id)).toBeDefined()
+        translations[1]!('Bye')
+        await newer
+        expect(texts()).toEqual(['Hello', 'Bye'])
+        expect(service.whenTranslated(target.id)).toBeUndefined()
+    })
+
+    it.each([[0, 1], [1, 0]])('tells when the prompts of a session and of one merged into it are stored (%d, %d)', async (...order) => {
+        const translations: Array<(text: string) => void> = []
+        const { store, service, session } = setup({
+            translate: () => new Promise((resolve) => { translations.push(resolve) })
+        })
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        const target = store.sessions.getOrCreateSession('target', { path: '/tmp/translate', host: 'localhost', translateInput: true }, null, 'default')
+        service.followMergedSession(session.id, target.id)
+        expect(service.whenTranslated(target.id)).toBeUndefined()
+
+        const sent = [
+            service.sendMessage(session.id, { text: '你好', localId: 'l1' }),
+            service.sendMessage(target.id, { text: '再见', localId: 'l2' })
+        ]
+        service.followMergedSession(session.id, target.id)
+        let stored = false
+        const done = service.whenTranslated(target.id)!.then(() => { stored = true })
+        await settle()
+        translations[order[0]!]!('Hello')
+        await settle()
+        expect(stored).toBe(false)
+        translations[order[1]!]!('Bye')
+        await done
+        await Promise.all(sent)
+        expect(service.whenTranslated(target.id)).toBeUndefined()
     })
 
     it('does not flag skipped inputs as failed translations', async () => {

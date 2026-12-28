@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import type { SyncEvent } from '@hapi/protocol/types'
+import { InputTranslationService } from './inputTranslation'
 import { CONTINUE_PROMPT } from './interruptedTurns'
 import { SyncEngine } from './syncEngine'
 
@@ -562,6 +563,48 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
             resumed: 1,
             prompts: [{ content: { text: CONTINUE_PROMPT } }]
         })
+    })
+
+    it('waits for a prompt that was still being translated when the session was merged', async () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const { engine, store } = createEngine(new Map())
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'cut-off', { translateInput: true })
+            markActive(engine, id)
+            const duplicate = createOwnedSession(engine, 'duplicate', { hostPid: PID + 1 })
+            markActive(engine, duplicate.id, false)
+            engine.resumeSession = async (sessionId) => {
+                markActive(engine, sessionId, false)
+                return { type: 'success', sessionId }
+            }
+            let translate!: (text: string) => void
+            Object.assign(engine['messageService'], {
+                inputTranslation: new InputTranslationService({ translate: () => new Promise((resolve) => { translate = resolve }) })
+            })
+            const prompt = engine.sendMessage(id, { text: '你好', localId: 'while-down' })
+            await settle()
+            for (const [sid, pid] of [[id, PID], [duplicate.id, PID + 1]] as const) {
+                engine.handleSessionChildExited({
+                    machineId: MACHINE, namespace: NAMESPACE, sid, pid,
+                    processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+                })
+            }
+            await settle()
+            expect(engine.getSessions().map((session) => session.id)).toEqual([duplicate.id])
+            engine['expireInactive']()
+            await settle()
+            const prompts = () => store.messages.getMessages(duplicate.id, 10)
+                .map((message) => (message.content as { content: { text: string } }).content.text)
+            expect(prompts()).toEqual([])
+            translate('Hello')
+            await prompt
+            await settle()
+            expect(prompts()).toEqual(['Hello', CONTINUE_PROMPT])
+        } finally {
+            engine.stop()
+        }
     })
 
     it('sends a prompt that came due in the meantime before it tells the agent to continue', async () => {

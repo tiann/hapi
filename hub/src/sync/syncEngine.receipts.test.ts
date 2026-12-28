@@ -85,7 +85,7 @@ function harness() {
     internals.sessionReadyIds = new Set<string>()
     internals.piResumeQuarantinedIds = new Set<string>()
     internals.piUnexpectedTempOriginalIds = new Set<string>()
-    internals.messageService = { replayImmediateQueuedMessages: () => 0 }
+    internals.messageService = { replayImmediateQueuedMessages: () => 0, followMergedSession: () => undefined }
     // Not under test here, and it leaves a timer behind that outlives the harness.
     internals.requeuePendingJobTerminalWakes = () => undefined
     internals.io = {}
@@ -380,7 +380,7 @@ function realCacheHarness() {
     internals.sessionReadyIds = new Set<string>()
     internals.piResumeQuarantinedIds = new Set<string>()
     internals.piUnexpectedTempOriginalIds = new Set<string>()
-    internals.messageService = { replayImmediateQueuedMessages: () => 0 }
+    internals.messageService = { replayImmediateQueuedMessages: () => 0, followMergedSession: () => undefined }
     internals.requeuePendingJobTerminalWakes = () => undefined
     internals.io = {}
     internals.pendingAutoBridgeReconcile = new Set<string>()

@@ -458,6 +458,7 @@ export class SyncEngine {
         this.releaseSessionEnumerations(oldSessionId)
         this.receiptService?.followMergedSession(oldSessionId, newSessionId)
         this.interruptedTurns?.followMergedSession(oldSessionId, newSessionId)
+        this.messageService.followMergedSession(oldSessionId, newSessionId)
     }
 
     /** Drop cached enumeration RPCs for a session leaving the active set
