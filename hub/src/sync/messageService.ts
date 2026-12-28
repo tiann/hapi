@@ -1176,8 +1176,6 @@ export class MessageService {
                 }
             }
             this.io.of('/cli').to(`session:${actualSessionId}`).emit('update', update)
-        } else if (inserted.inserted) {
-            this.store.messages.markMessagesHandedOver(actualSessionId, [localId], false)
         }
 
         // Always emit message-received to Web SSE so the floating bar renders.
