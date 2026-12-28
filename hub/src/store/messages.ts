@@ -1882,6 +1882,24 @@ export function markMessagesInvoked(
         return changes
     })
 }
+
+/**
+ * Notes whether queued prompts may have reached the session's process. That is
+ * assumed unless `agent_delivered` is 0: those never left the hub.
+ */
+export function markMessagesHandedOver(
+    db: Database,
+    sessionId: string,
+    localIds: string[],
+    handedOver: boolean
+): number {
+    if (localIds.length === 0) return 0
+    return prepareCached(db, `
+        UPDATE messages SET agent_delivered = ?
+        WHERE session_id = ? AND local_id IN (${localIds.map(() => '?').join(', ')}) AND invoked_at IS NULL
+    `).run(handedOver ? null : 0, sessionId, ...localIds).changes
+}
+
 /** Move an uninvoked steer through its durable delivery states. */
 export function setMessagesDeliveryState(
     db: Database,

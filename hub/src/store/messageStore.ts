@@ -36,6 +36,7 @@ import {
     countMessages,
     markMessagesInvoked,
     markMessagesSwept,
+    markMessagesHandedOver,
     markMessagesIndeterminate,
     markDispatchingMessagesIndeterminate,
     setMessagesDeliveryState,
@@ -324,6 +325,10 @@ export class MessageStore {
         options?: { agentDelivered?: boolean; joinedTurn?: boolean }
     ): number {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt, options)
+    }
+
+    markMessagesHandedOver(sessionId: string, localIds: string[], handedOver: boolean): number {
+        return markMessagesHandedOver(this.db, sessionId, localIds, handedOver)
     }
 
     markDispatchingMessagesIndeterminate(sessionId: string): string[] {

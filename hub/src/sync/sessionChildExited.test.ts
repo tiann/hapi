@@ -118,33 +118,32 @@ describe('handleSessionChildExited owner guard', () => {
     })
 
     it.each([
-        ['the connection ended', 'queued'],
-        ['the hub restarted', 'queued'],
-        ['nothing the hub noticed', 'indeterminate'],
-    ] as const)('holds the OpenCode input that may have arrived before the machine went down: %s, then it is %s', (event, status) => {
-        const { engine: firstEngine, store } = createEngine(new Map())
-        let engine = firstEngine
-        const queue = (localId: string) => {
-            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, localId)
-        }
-        registerMachine(engine)
-        const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+        { before: 'nothing', after: 'nothing', status: 'indeterminate' },
+        { before: 'a disconnect', after: 'nothing', status: 'queued' },
+        { before: 'a disconnect', after: 'a hub restart', status: 'queued' },
+        { before: 'a disconnect', after: 'a reconnect', status: 'indeterminate' },
+        { before: '10 s of silence', after: 'nothing', status: 'queued' }
+    ])('finds an OpenCode prompt $status after a machine restart if $before came before it and $after after it', async ({ before, after, status }) => {
+        const rooms = new Map<string, Set<string>>()
+        let { engine, store } = createEngine(rooms)
         try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+            rooms.set(`session:${id}`, new Set(['socket']))
             markActive(engine, id)
-            queue('before')
-            if (event === 'the connection ended') engine.handleSessionDisconnected(id)
-            if (event === 'the hub restarted') {
+            if (before === 'a disconnect') rooms.clear()
+            if (before === '10 s of silence') setSystemTime(Date.now() + 10_000)
+            await engine.sendMessage(id, { text: 'hello', localId: 'prompt' })
+            if (after === 'a reconnect') markActive(engine, id)
+            if (after === 'a hub restart') {
                 engine.stop()
-                engine = createEngine(new Map(), store).engine
+                engine = createEngine(rooms, store).engine
             }
-            setSystemTime(Date.now() + 1_000)
-            queue('after')
             engine.handleSessionChildExited({
                 machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
                 processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
             })
-            expect(store.messages.lookupQueuedMessage(id, 'before').status).toBe('indeterminate')
-            expect(store.messages.lookupQueuedMessage(id, 'after').status).toBe(status)
+            expect(store.messages.lookupQueuedMessage(id, 'prompt').status).toBe(status)
         } finally {
             setSystemTime()
             engine.stop()
