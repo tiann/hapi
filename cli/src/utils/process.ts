@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
 import { readFileSync } from 'node:fs';
+import { HAPI_SESSION_ID_ENV } from '@/agent/cursorOriginEnv';
 import { monotonicTimeMs } from '@/utils/time';
 import { stopWindowsProcessTree, type WindowsStopReport } from './windowsProcessStop';
 import { windowsSystemTool } from './windowsSystemTools';
@@ -509,34 +510,64 @@ async function killProcessTree(pid: number, force: boolean, deadlineMs?: number,
   return pids.every((candidate) => !isProcessAlive(candidate));
 }
 
+/** What still runs in a process group, or null if that cannot be told. */
+function listProcessGroup(groupId: number): Array<{ pid: number; parentPid: number; startedAt: number }> | null {
+  const result = spawn.sync('ps', ['axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
+    encoding: 'utf8',
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: SPAWN_SYNC_TIMEOUT_MS,
+  });
+  if (result.error || result.status !== 0) return null;
+  return result.stdout.split('\n').flatMap((line) => {
+    const [pid, parentPid, group, state, ...startedAt] = line.trim().split(/\s+/);
+    // In a container, nobody may ever collect a zombie.
+    if (Number(group) !== groupId || state!.startsWith('Z')) return [];
+    return [{ pid: Number(pid), parentPid: Number(parentPid), startedAt: Date.parse(`${startedAt.join(' ')} UTC`) }];
+  });
+}
+
+/** The HAPI session that a process was started in. Only Linux tells. */
+function readSessionId(pid: number): string | undefined {
+  const name = `${HAPI_SESSION_ID_ENV}=`;
+  try {
+    return readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').find((entry) => entry.startsWith(name))?.slice(name.length);
+  } catch {
+    return undefined;
+  }
+}
+
+/** `unknown`: it may belong to a later process with the same PID, so it was left alone. */
+export type LeftoverState = 'none' | 'running' | 'unknown';
+
 /**
- * Stops what a detached child left running when it was killed, and resolves to
- * whether nothing is left. A PID is not reused while its process group has
- * members, so one member from when the child was last seen alive proves that
- * the group is still the child's. Nothing is stopped on Windows, or if the
- * child turns out to be alive.
+ * Stops what a detached child left running when it was killed. A PID is not
+ * reused while its process group has members, so the group is the child's if
+ * one of them started before the child was last seen alive, or in its session.
+ * On Windows nothing is stopped.
  */
-export async function stopLeftoverProcesses(pid: number, aliveAt: number): Promise<boolean> {
-  if (!hasLeftoverProcesses(pid)) return true;
-  if (isWindows()) return false;
-  const result = spawn.sync('pgrep', ['-g', pid.toString()], { encoding: 'utf8', timeout: SPAWN_SYNC_TIMEOUT_MS });
-  const members = (result.stdout ?? '').split('\n').filter(Boolean).map(Number);
-  const isOurs = members.some((member) => Date.parse(`${getProcessStartMarker(member)} UTC`) <= aliveAt);
-  if (!isOurs || members.includes(pid)) return !hasLeftoverProcesses(pid);
-  for (const member of members) {
-    if (isProcessAlive(member)) await killProcessTreeByPid(member);
+export async function stopLeftoverProcesses(
+  pid: number,
+  child: { aliveAt: number; sessionIds: string[] }
+): Promise<LeftoverState> {
+  if (!hasLeftoverProcesses(pid)) return 'none';
+  let members = isWindows() ? null : listProcessGroup(pid);
+  if (members?.length === 0) return 'none';
+  const isOurs = members?.some(({ pid: member, startedAt }) =>
+    startedAt <= child.aliveAt || child.sessionIds.includes(readSessionId(member) ?? ''));
+  if (!members || !isOurs || members.some((member) => member.pid === pid)) return 'unknown';
+
+  // The first round asks nicely. Something may start on the way out, or in between.
+  for (const force of [false, true, true]) {
+    const group = new Set(members.map((member) => member.pid));
+    const roots = members.filter(({ parentPid }) => !group.has(parentPid));
+    await Promise.all(roots.map((root) => killProcessTreeByPid(root.pid, force)));
+    // Listed again each time: their PIDs may be somebody else's by now.
+    members = listProcessGroup(pid);
+    if (!members) return 'running';
+    if (members.length === 0) return 'none';
   }
-  // Whatever they started on their way out.
-  const deadline = Date.now() + 1000;
-  while (hasLeftoverProcesses(pid) && Date.now() < deadline) {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      break;
-    }
-    await new Promise(r => setTimeout(r, 20));
-  }
-  return !hasLeftoverProcesses(pid);
+  return 'running';
 }
 
 /** Kill a PID and all descendants, verifying the complete tree is gone. */

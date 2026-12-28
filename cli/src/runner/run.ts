@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses, type LeftoverState } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -426,23 +426,69 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     })();
     const persistedResumeProcesses = new Map<number, PersistedResumeProcess>();
-    // Sessions that died while no runner was watching, usually in a reboot.
-    // They stay on disk until the hub has confirmed it: the first start after a
-    // boot can fail because the network is not up yet.
-    const exitedWhileDown = new Set<PersistedResumeProcess>();
+    // Sessions that were killed, or died while no runner was watching, usually
+    // in a reboot. They stay on disk until the hub has confirmed it: the first
+    // start after a boot can fail because the network is not up yet.
+    type SessionExit = {
+      // Not marked as exited while something that it left may still be running.
+      record: PersistedResumeProcess;
+      notices: ChildExitNotice[];
+      noticedAt?: number;
+      stopping?: Promise<LeftoverState>;
+    };
+    const sessionExits = new Set<SessionExit>();
     const persistResumeProcesses = () => {
       const tmp = `${resumeProcessFile}.${process.pid}.tmp`;
+      const exited = [...sessionExits].map(({ record }) => record);
       try {
-        writeFileSync(tmp, JSON.stringify([...exitedWhileDown, ...persistedResumeProcesses.values()]));
+        writeFileSync(tmp, JSON.stringify([...exited, ...persistedResumeProcesses.values()]));
         renameSync(tmp, resumeProcessFile);
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to persist resume processes:', error);
       }
     };
+    // Wired once the machine socket exists (see apiMachine.connect below).
+    // Before that an unexpected child exit is not reported; the child's own
+    // socket plus keep-alive expiry remain the hub-side backstop.
+    let reportChildExitToHub: ((notice: ChildExitNotice) => void) | null = null;
+    let reportExitUntilConfirmed: ((notice: ChildExitNotice) => Promise<void>) | null = null;
+    const forgetExit = (exit: SessionExit) => {
+      sessionExits.delete(exit);
+      persistResumeProcesses();
+    };
+    const reportExit = (exit: SessionExit) => {
+      if (!reportExitUntilConfirmed) return;
+      const { record, notices, noticedAt } = exit;
+      void Promise.all(notices.map((notice) => reportExitUntilConfirmed!({
+        ...notice,
+        ...(noticedAt ? { time: noticedAt } : { whileRunnerDown: true }),
+        ...(record.killed ? { killed: true } : {}),
+      }))).then(() => forgetExit(exit));
+    };
+    // The agent of a killed wrapper works on, unseen, and next to the one that a
+    // new process of its session would start. Continuing it has to wait for this.
+    const stopLeftovers = (exit: SessionExit): Promise<LeftoverState> => exit.stopping ??= stopLeftoverProcesses(exit.record.pid, {
+      aliveAt: exit.record.aliveAt ?? 0,
+      sessionIds: exit.notices.map(({ sid }) => sid),
+    }).catch((error): LeftoverState => {
+      logger.debug(`[RUNNER RUN] Failed to stop what PID ${exit.record.pid} left running:`, error);
+      return 'unknown';
+    }).then((state) => {
+      exit.stopping = undefined;
+      if (state === 'none') {
+        exit.record.exited = true;
+        persistResumeProcesses();
+        reportExit(exit);
+      } else if (state === 'unknown') {
+        if (exit.noticedAt) for (const notice of exit.notices) reportChildExitToHub?.(notice);
+        forgetExit(exit);
+      }
+      return state;
+    });
     const bootId = getSystemBootId();
     for (const record of recordedProcesses) {
       if (record.exited) {
-        exitedWhileDown.add(record);
+        sessionExits.add({ record, notices: buildChildExitNotices(record, { intentional: false }) });
         continue;
       }
       const { pid } = record;
@@ -459,12 +505,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // PID needs other proof, a different boot or a PID that is now a thread.
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
-        // If only the wrapper was killed, its agent works on. Continuing the
-        // session would put a second agent on the same conversation.
-        const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
-        const agentLeft = liveness === 'exited' && !rebooted && !await stopLeftoverProcesses(pid, record.aliveAt ?? 0);
-        if (proven && !agentLeft) {
-          exitedWhileDown.add({ ...record, exited: true, killed: record.bootId === bootId || undefined });
+        if (proven) {
+          const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
+          const exit: SessionExit = {
+            record: { ...record, killed: record.bootId === bootId || undefined, exited: liveness !== 'exited' || rebooted || undefined },
+            notices: buildChildExitNotices(record, { intentional: false }),
+          };
+          sessionExits.add(exit);
+          if (!exit.record.exited) void stopLeftovers(exit);
         }
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
@@ -490,12 +538,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // hub as an unexpected child death: those flows already end the session
     // through the normal session-end / archive path.
     const intentionallyStoppedPids = new Set<number>();
-    // By session: its killed process, while whatever that left running is being stopped.
-    const leftoverStops = new Map<string, Promise<void>>();
-    // Wired once the machine socket exists (see apiMachine.connect below).
-    // Before that an unexpected child exit is not reported; the child's own
-    // socket plus keep-alive expiry remain the hub-side backstop.
-    let reportChildExitToHub: ((notice: ChildExitNotice) => void) | null = null;
     type SpawnFailureDetails = {
       message: string
       pid?: number
@@ -694,8 +736,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
-      const leftoverStop = options.existingSessionId && leftoverStops.get(options.existingSessionId);
-      if (leftoverStop) await leftoverStop;
+      const killed = [...sessionExits].find(({ record, notices }) => !record.exited
+        && notices.some(({ sid }) => sid === options.existingSessionId));
+      if (killed && await stopLeftovers(killed) === 'running') {
+        return {
+          type: 'error',
+          errorMessage: 'The process of this session was killed, but its agent is still running and cannot be stopped. '
+            + `End process group ${killed.record.pid}, then try again.`,
+          childStarted: false,
+        };
+      }
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
@@ -1071,7 +1121,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pidToAwaiter.delete(pid);
             errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
           }
-          onChildExited(pid, signal ? Date.now() : undefined);
+          onChildExited(pid, !!signal);
         });
 
         happyProcess.on('error', (error) => {
@@ -1824,9 +1874,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
     };
 
-    // Handle child process exit. `aliveAt` says that it was killed, or went away
-    // without a word, and when it was last seen alive.
-    const onChildExited = (pid: number, aliveAt?: number) => {
+    // Handle child process exit. `killed`: or it went away without a word.
+    const onChildExited = (pid: number, killed = false) => {
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
       const session = pidToTrackedSession.get(pid);
       for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
@@ -1855,27 +1904,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         confirmedSessionId,
         existingSessionId
       }, { time: Date.now(), intentional });
-      const report = (killed: boolean) => {
-        for (const notice of notices) reportChildExitToHub?.(killed ? { ...notice, killed } : notice);
-        // Kept until here: if this runner stops too, the next one reports it.
-        if (record && persistedResumeProcesses.get(pid) === record) {
-          persistedResumeProcesses.delete(pid);
-          persistResumeProcesses();
-        }
-      };
-      if (aliveAt === undefined || intentional || webhookTimeoutOrphanPids.has(pid)) {
-        report(false);
+      if (killed && record && !intentional && !webhookTimeoutOrphanPids.has(pid)) {
+        const exit: SessionExit = { record: { ...record, killed: true }, notices, noticedAt: Date.now() };
+        sessionExits.add(exit);
+        void stopLeftovers(exit);
       } else {
-        // The agent of a killed wrapper works on, unseen, and next to the one
-        // that a new process of its session would start.
-        const stopped = stopLeftoverProcesses(pid, aliveAt).catch((error) => {
-          logger.debug(`[RUNNER RUN] Failed to stop what PID ${pid} left running:`, error);
-          return false;
-        }).then((isGone) => {
-          for (const { sid } of notices) leftoverStops.delete(sid);
-          report(isGone);
-        });
-        for (const { sid } of notices) leftoverStops.set(sid, stopped);
+        for (const notice of notices) reportChildExitToHub?.(notice);
       }
       pidToTrackedSession.delete(pid);
       pidToAwaiter.delete(pid);
@@ -1883,6 +1917,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       pidToRequestedSessionId.delete(pid);
       pidToConfirmedSessionId.delete(pid);
       webhookTimeoutOrphanPids.delete(pid);
+      if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
     };
 
     // Start control server
@@ -1999,12 +2034,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // Connect to server
     // The availability RPC only reads this result, so have it before the first one.
     await identifyGrokAliases();
-    for (const record of exitedWhileDown) {
-      const notices = buildChildExitNotices(record, { intentional: false });
-      void Promise.all(notices.map((notice) => apiMachine.reportExitWhileRunnerDown({ ...notice, killed: record.killed }))).then(() => {
-        exitedWhileDown.delete(record);
-        persistResumeProcesses();
-      });
+    reportExitUntilConfirmed = (notice) => apiMachine.reportExitUntilConfirmed(notice);
+    for (const exit of sessionExits) {
+      if (exit.record.exited) reportExit(exit);
     }
     apiMachine.connect();
     // Route unexpected child exits to the hub on the same machine socket.
@@ -2102,7 +2134,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (heartbeatTable === null) continue; // Failed query is not exit proof.
         if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
-          onChildExited(pid, persistedResumeProcesses.get(pid)?.aliveAt);
+          onChildExited(pid, true);
           continue;
         }
         const persisted = persistedResumeProcesses.get(pid);
@@ -2124,6 +2156,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             );
           }
         }
+      }
+
+      for (const exit of sessionExits) {
+        if (!exit.record.exited) void stopLeftovers(exit);
       }
 
       // Check if runner needs update.

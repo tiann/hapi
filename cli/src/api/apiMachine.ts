@@ -817,7 +817,6 @@ export class ApiMachineClient {
         pid: number
         processStartMarker?: string
         time?: number
-        killed?: boolean
     }): void {
         if (!this.socket) return
         this.socket.emit('session-child-exited', {
@@ -825,32 +824,33 @@ export class ApiMachineClient {
             sid: payload.sid,
             pid: payload.pid,
             ...(payload.processStartMarker ? { processStartMarker: payload.processStartMarker } : {}),
-            time: payload.time ?? Date.now(),
-            ...(payload.killed ? { killed: true } : {})
+            time: payload.time ?? Date.now()
         })
     }
 
     /**
-     * Reports a child that died while no runner was watching. Call it before
-     * connect(). Nothing else makes the hub continue the child's turn, so every
-     * connection sends it again until the hub confirms it. Older hubs never do.
+     * Reports a child that was killed, or that died while no runner was
+     * watching. Nothing else makes the hub continue its turn, so every
+     * connection sends this again until the hub confirms it. Older hubs never do.
      */
-    reportExitWhileRunnerDown(notice: ChildExitNotice): Promise<void> {
-        return new Promise((resolve) => this.unconfirmedExits.set(notice, resolve))
+    reportExitUntilConfirmed(notice: ChildExitNotice): Promise<void> {
+        return new Promise((resolve) => {
+            this.unconfirmedExits.set(notice, resolve)
+            if (this.socket?.connected) this.sendUnconfirmedExit(notice, resolve)
+        })
     }
 
-    private sendUnconfirmedExits(): void {
-        for (const [notice, resolve] of this.unconfirmedExits) {
-            this.socket.emit('session-child-exited', {
-                ...notice,
-                machineId: this.machine.id,
-                time: Date.now(),
-                whileRunnerDown: true
-            }, () => {
-                this.unconfirmedExits.delete(notice)
-                resolve()
-            })
-        }
+    private sendUnconfirmedExit(notice: ChildExitNotice, confirm: () => void): void {
+        this.socket.emit('session-child-exited', {
+            ...notice,
+            machineId: this.machine.id,
+            time: notice.time ?? Date.now()
+        }, () => {
+            this.unconfirmedExits.delete(notice)
+            // The hub waits for the first health reading from after the kill.
+            if (notice.killed) this.startKeepAlive()
+            confirm()
+        })
     }
 
     connect(): void {
@@ -893,7 +893,7 @@ export class ApiMachineClient {
             this.connectFailureStreak = 0
             this.schedulePrimaryEntryRetry()
             this.rpcHandlerManager.onSocketConnect(this.socket)
-            this.sendUnconfirmedExits()
+            for (const [notice, confirm] of this.unconfirmedExits) this.sendUnconfirmedExit(notice, confirm)
             this.updateRunnerState((state) => ({
                 ...(state ?? {}),
                 status: 'running',
