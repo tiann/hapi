@@ -393,6 +393,7 @@ export function query(config: {
             resumeSessionAt,
             model,
             effort,
+            env,
             fallbackModel,
             settingsPath,
             strictMcpConfig,
@@ -465,7 +466,7 @@ export function query(config: {
     cleanupMcpConfig = appendMcpConfigArg(spawnArgs, mcpServers)
 
     // Spawn Claude Code process
-    const spawnEnv = withBunRuntimeEnv(process.env, { allowBunBeBun: false })
+    const spawnEnv = withBunRuntimeEnv({ ...process.env, ...env }, { allowBunBeBun: false })
     logDebug(`Spawning Claude Code process: ${spawnCommand} ${spawnArgs.join(' ')}`)
 
     const child = spawn(spawnCommand, spawnArgs, {

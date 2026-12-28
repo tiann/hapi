@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
     classifyClaudeSlashCatalog,
+    extractSDKMetadata,
     filterCatalogAffectingClaudeArgs
 } from './metadataExtractor'
+
+const queryMock = vi.hoisted(() => vi.fn())
+vi.mock('./query', () => ({ query: queryMock }))
 
 describe('Claude skill catalog', () => {
     const discoveredSkills = [
@@ -42,4 +46,17 @@ describe('Claude skill catalog', () => {
         ])
     })
 
+    it('gets the catalog without a model request, a transcript or a long wait for MCP servers', async () => {
+        queryMock.mockImplementationOnce(async function* () {
+            yield { type: 'system', subtype: 'init', tools: ['Bash'], skills: ['hapi'], slash_commands: ['help', 'hapi'] }
+        })
+
+        await expect(extractSDKMetadata({ cwd: '/work' })).resolves.toEqual({
+            tools: ['Bash'], skills: ['hapi'], slashCommands: ['help', 'hapi']
+        })
+        const { prompt, options } = queryMock.mock.calls[0][0]
+        expect(prompt).toBe('/help')
+        expect(options.env.CLAUDE_CODE_SKIP_PROMPT_HISTORY).toBe('1')
+        expect(Number(options.env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS)).toBeLessThan(8_000)
+    })
 })

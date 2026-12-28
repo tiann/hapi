@@ -49,6 +49,21 @@ afterEach(() => {
     delete process.env.HAPI_CLAUDE_PATH
 })
 
+describe('query', () => {
+    it('adds the given variables to the environment of Claude', async () => {
+        vi.stubEnv('HAPI_TEST_INHERITED', 'inherited')
+        const child = createFakeChild()
+        spawnMock.mockReturnValueOnce(child)
+        const { query } = await import('./query')
+
+        query({ prompt: 'hello', options: { pathToClaudeCodeExecutable: 'claude', env: { HAPI_TEST_ADDED: 'added' } } })
+
+        expect(spawnMock.mock.calls[0][2].env).toMatchObject({ HAPI_TEST_INHERITED: 'inherited', HAPI_TEST_ADDED: 'added' })
+        child.emit('close', 0)
+        vi.unstubAllEnvs()
+    })
+})
+
 describe('Query', () => {
     it('routes context usage and permission mode responses independently', async () => {
         const { Query } = await import('./query')

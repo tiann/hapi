@@ -88,12 +88,19 @@ export async function extractSDKMetadata(options: {
         
         // Run SDK with minimal tools allowed
         const sdkQuery = query({
-            prompt: 'hello',
+            // Claude answers this itself, so the check sends nothing to the model.
+            prompt: '/help',
             options: {
                 cwd: options.cwd,
                 additionalArgs: filterCatalogAffectingClaudeArgs(options.claudeArgs),
                 allowedTools: ['Bash(echo)'],
                 maxTurns: 1,
+                env: {
+                    // Claude can wait 30 seconds for slow MCP servers before it lists its
+                    // commands, but the hub gives up on the skill list after 8 seconds.
+                    CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '4000',
+                    CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1'
+                },
                 abort: abortController.signal
             }
         })
@@ -122,9 +129,8 @@ export async function extractSDKMetadata(options: {
         return {}
         
     } catch (error) {
-        // Check if it's an abort error (expected)
         if (error instanceof Error && error.name === 'AbortError') {
-            logger.debug('[metadataExtractor] SDK query aborted after capturing metadata')
+            logger.debug('[metadataExtractor] Timed out waiting for the init message')
             return {}
         }
         logger.debug('[metadataExtractor] Error extracting SDK metadata:', error)
