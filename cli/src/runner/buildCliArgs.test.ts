@@ -616,6 +616,22 @@ describe('createSpawnDeduplicator', () => {
 })
 
 describe('spawn dedupe identity', () => {
+    it('starts a new child when the old one exits while its session is looked up', async () => {
+        let calls = 0
+        const dedupe = createSpawnDeduplicator(async () => {
+            calls += 1
+            return { type: 'success' as const, sessionId: 'new-child' }
+        }, async (sessionId, pid) => {
+            dedupe.onChildExited(sessionId, pid)
+            return false
+        })
+        dedupe.recoverChild('same-row', { type: 'success', sessionId: 'old-child' }, 100)
+
+        await expect(dedupe({ directory: '/tmp', existingSessionId: 'same-row' }))
+            .resolves.toEqual({ type: 'success', sessionId: 'new-child' })
+        expect(calls).toBe(1)
+    })
+
     it('does not drop a newer cached spawn when the old wrapper exits late', async () => {
         let calls = 0
         const dedupe = createSpawnDeduplicator(async (options) => {

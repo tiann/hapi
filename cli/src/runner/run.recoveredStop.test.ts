@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     prepare: vi.fn(),
     spawnHappyCLI: vi.fn(),
     alive: vi.fn(() => true),
-    marker: vi.fn(() => 'generation'),
+    marker: vi.fn((_pid?: number): string | null => 'generation'),
     updateRunnerState: vi.fn(async (update: (state: unknown) => unknown) => update(null)),
 }))
 
@@ -67,7 +67,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: () => mocks.alive(),
-    getProcessStartMarker: () => mocks.marker(),
+    getProcessStartMarker: (pid?: number) => mocks.marker(pid),
     killProcess: mocks.kill,
     killProcessTreeByPid: mocks.kill,
     killProcessByChildProcess: mocks.kill,
@@ -604,6 +604,32 @@ describe('runner stop of recovered persisted sessions while the Hub is unavailab
 
             await expect(resumeRoot()).resolves.toEqual({ type: 'success', sessionId: 'root' })
             expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(2)
+        })
+
+        it('keeps the new process when a heartbeat verifies the old wrapper late', async () => {
+            let readable = false
+            mocks.marker.mockImplementation(pid => pid === 4242 && !readable ? null : 'generation')
+            mocks.readRuntimes.mockResolvedValue([runtime(4242)])
+            const runner = await startConnected([rootRecord])
+            try {
+                await resumeRootOn(5252)
+                readable = true
+                await new Promise(resolve => setTimeout(resolve, 100))
+
+                await expect(resumeRoot()).resolves.toEqual({ type: 'success', sessionId: 'root' })
+                expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
+            } finally {
+                await runner.close()
+            }
+        })
+
+        it('ignores the record of an earlier process with the same PID', async () => {
+            await startWith([])
+            await resumeRootOn(4242)
+            mocks.readRuntimes.mockResolvedValue([{ ...runtime(4242), marker: 'earlier generation' }])
+
+            await expect(resumeRoot()).resolves.toEqual({ type: 'success', sessionId: 'root' })
+            expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(1)
         })
 
         it('stops the new process and leaves the old wrapper to the fork', async () => {

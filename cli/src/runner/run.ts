@@ -62,6 +62,7 @@ import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
  */
 export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<SpawnSessionResult>) & {
   recoverChild: (existingSessionId: string, result: SpawnSessionResult, pid: number) => void
+  isCurrentChild: (existingSessionId: string, pid: number) => boolean
   markChildAlive: (existingSessionId: string, pid: number) => void
   markChildStopping: (existingSessionId: string) => void
   onChildExited: (existingSessionId: string, pid: number) => void
@@ -84,9 +85,11 @@ export function createSpawnDeduplicator(
     if (existing) {
       const child = childState.get(key);
       const result = await existing;
-      if (!child || !await hasLeftChild(key, child.pid)) return result;
-      // Another caller may have replaced the entry meanwhile; join its spawn.
+      if (!child || completedOrInFlight.get(key) !== existing) return result;
+      const left = await hasLeftChild(key, child.pid);
+      // If the child exited or another caller replaced it meanwhile, start over.
       if (completedOrInFlight.get(key) === existing) {
+        if (!left) return result;
         childState.delete(key);
         completedOrInFlight.delete(key);
       }
@@ -113,6 +116,7 @@ export function createSpawnDeduplicator(
     childState.set(existingSessionId, { state: 'alive', pid });
     completedOrInFlight.set(existingSessionId, Promise.resolve(result));
   };
+  dedupe.isCurrentChild = (existingSessionId: string, pid: number) => childState.get(existingSessionId)?.pid === pid;
   dedupe.markChildAlive = (existingSessionId: string, pid: number) => {
     childState.set(existingSessionId, { state: 'alive', pid });
   };
@@ -1213,14 +1217,16 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
-    // Live shared Codex wrappers that no longer serve this session. Only an explicit
+    // Known shared Codex wrappers that no longer serve this session. Only an explicit
     // inactive binding counts; the wrapper saves it before it confirms an archive, so
-    // this also covers archives the runner was never told about.
+    // this also covers archives the runner was never told about. The start marker
+    // rules out the record of an earlier process with the same PID.
     const findWrappersLeftBy = async (sessionId: string) =>
       (await readRuntimes()).filter(runtime => runtime.hub === configuration.apiUrl
         && runtime.authHash === runtimeAuthHash()
         && runtime.sessions[sessionId]?.active === false
-        && runtimeMayBeAlive(runtime));
+        && runtime.marker === (persistedResumeProcesses.get(runtime.pid)?.processStartMarker
+          ?? pidToTrackedSession.get(runtime.pid)?.happySessionMetadataFromLocalWebhook?.hostStartMarker));
 
     spawnSession = createSpawnDeduplicator(
       spawnSessionOnce,
@@ -2081,6 +2087,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
             pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
             if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
+            // The session may have moved to a newer process before this one was verified.
+            if (!spawnSession.isCurrentChild(persisted.requestedSessionId, pid)) continue;
             spawnSession.recoverChild(
               persisted.requestedSessionId,
               persisted.confirmedSessionId
