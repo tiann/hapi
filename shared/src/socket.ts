@@ -283,6 +283,9 @@ export interface ClientToServerEvents {
      * `whileRunnerDown`: the runner found the process gone when it started, so
      * it usually went down with the machine rather than by itself. The runner
      * repeats such a notice until `cb` confirms that the hub has handled it.
+     *
+     * `killed`: the process died by itself, and nothing that it had started is
+     * running any more, so the session can be started again.
      */
     'session-child-exited': (data: {
         machineId: string
@@ -291,6 +294,7 @@ export interface ClientToServerEvents {
         processStartMarker?: string
         time: number
         whileRunnerDown?: boolean
+        killed?: boolean
     }, cb?: () => void) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
     'messages-indeterminate': (data: { sid: string; localIds: string[] }) => void

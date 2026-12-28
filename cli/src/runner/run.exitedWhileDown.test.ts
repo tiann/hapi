@@ -8,11 +8,10 @@ const mocks = vi.hoisted(() => ({
     controlServer: vi.fn(),
     getOrCreateMachine: vi.fn(),
     reportExit: vi.fn(),
+    stopLeftovers: vi.fn(),
 }))
 /** PID -> start marker */
 const processes = vi.hoisted(() => new Map<number, string>())
-/** PIDs of exited wrappers whose agent is still running */
-const leftovers = vi.hoisted(() => new Set<number>())
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
@@ -42,7 +41,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
     getProcessStartMarker: (pid: number) => processes.get(pid) ?? null,
     getProcessThreadGroupId: () => null,
-    hasLeftoverProcesses: (pid: number) => leftovers.has(pid),
+    stopLeftoverProcesses: mocks.stopLeftovers,
 }))
 vi.mock('@/api/api', () => ({
     ApiClient: {
@@ -86,7 +85,7 @@ describe('sessions that died while no runner was watching', () => {
         vi.clearAllMocks()
         processes.clear()
         processes.set(PID_ALIVE, 'generation')
-        leftovers.clear()
+        mocks.stopLeftovers.mockResolvedValue(true)
         home = mkdtempSync(join(tmpdir(), 'hapi-exited-while-down-'))
         const stateFile = join(home, 'runner.json')
         recordsFile = `${stateFile}.resume-processes.json`
@@ -139,11 +138,11 @@ describe('sessions that died while no runner was watching', () => {
         await expect(running).rejects.toBe(exited)
     })
 
-    it('are not reported while their agent works on, unless that was before a reboot', async () => {
-        leftovers.add(PID_GONE).add(PID_ALIVE)
+    it('are not reported if their agent works on and cannot be stopped, unless that was before a reboot', async () => {
+        mocks.stopLeftovers.mockResolvedValue(false)
         const killed = (id: string, bootId?: string) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, bootId })
         writeFileSync(recordsFile, JSON.stringify([
-            killed('same boot', BOOT),
+            { ...killed('same boot', BOOT), aliveAt: 1234 },
             killed('boot unknown'),
             killed('earlier boot', EARLIER_BOOT),
             pidReused,
@@ -155,6 +154,25 @@ describe('sessions that died while no runner was watching', () => {
         expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(['earlier boot', 'pid reused'])
         expect(persistedSessions()).toEqual(['earlier boot', 'pid reused'])
         expect(verifiedExits()).toEqual(['same boot', 'boot unknown', 'earlier boot'])
+        expect(mocks.stopLeftovers.mock.calls).toEqual([[PID_GONE, 1234], [PID_GONE, 0]])
+
+        requestShutdown()
+        await expect(running).rejects.toBe(exited)
+    })
+
+    it('are reported as killed if the machine was not restarted, also by a later start', async () => {
+        const died = (id: string, bootId?: string) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, bootId })
+        writeFileSync(recordsFile, JSON.stringify([died('same boot', BOOT), died('earlier boot', EARLIER_BOOT), died('boot unknown')]))
+        mocks.getOrCreateMachine.mockRejectedValueOnce(new Error('getaddrinfo EAI_AGAIN'))
+        await expect(startRunner()).rejects.toBe(exited)
+
+        mocks.reportExit.mockReturnValue(new Promise<void>(() => {}))
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const running = startRunner()
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(3))
+        expect(mocks.reportExit.mock.calls.map(([{ sid, killed }]) => [sid, killed])).toEqual([
+            ['same boot', true], ['earlier boot', undefined], ['boot unknown', undefined]
+        ])
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)

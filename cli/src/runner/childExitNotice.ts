@@ -2,6 +2,7 @@ export type ChildExitNotice = {
     sid: string
     pid: number
     processStartMarker?: string
+    killed?: boolean
 }
 
 type ExitTrackedSession = {

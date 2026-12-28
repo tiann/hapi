@@ -817,6 +817,7 @@ export class ApiMachineClient {
         pid: number
         processStartMarker?: string
         time?: number
+        killed?: boolean
     }): void {
         if (!this.socket) return
         this.socket.emit('session-child-exited', {
@@ -824,7 +825,8 @@ export class ApiMachineClient {
             sid: payload.sid,
             pid: payload.pid,
             ...(payload.processStartMarker ? { processStartMarker: payload.processStartMarker } : {}),
-            time: payload.time ?? Date.now()
+            time: payload.time ?? Date.now(),
+            ...(payload.killed ? { killed: true } : {})
         })
     }
 
