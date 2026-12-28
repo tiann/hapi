@@ -1458,6 +1458,13 @@ export function HappyThread(props: {
         }
         clearSearchTargetScrollTimers()
     }, [clearSearchTargetMarker, clearSearchTargetRetryTimer, clearSearchTargetScrollTimers, resumeTailAtBottom])
+    const cancelOwnedContextPageLoad = useCallback(() => {
+        if (isLoadingMoreRef.current && !loadingNewerRef.current) {
+            onCancelLoadMoreRef.current()
+            isLoadingMoreRef.current = false
+        }
+    }, [])
+
     const cancelOutlineJump = useCallback(() => {
         const wasActive = outlineJumpRef.current.active
         outlineJumpRef.current = { runId: outlineJumpRef.current.runId + 1, active: false }
@@ -2287,6 +2294,7 @@ export function HappyThread(props: {
         // A new search target supersedes an in-flight outline jump even while
         // the store is busy loading that jump's context.
         if (outlineJumpRef.current.active) {
+            cancelOwnedContextPageLoad()
             cancelOutlineJump()
         }
         if (
@@ -2521,6 +2529,7 @@ export function HappyThread(props: {
     }, [
         activeSearchTargetId,
         cancelOutlineJump,
+        cancelOwnedContextPageLoad,
         clearInitialScrollTimers,
         clearSearchTargetMarker,
         clearSearchTargetRetryTimer,
@@ -2936,10 +2945,7 @@ export function HappyThread(props: {
         // through historyLoaderRef, so cancelling the loader leaves it running.
         // Invalidate it unless a forward page owns the flag; that page's anchor
         // already protects where this jump lands.
-        if (isLoadingMoreRef.current && !loadingNewerRef.current) {
-            onCancelLoadMoreRef.current()
-            isLoadingMoreRef.current = false
-        }
+        cancelOwnedContextPageLoad()
         clearInitialScrollTimers()
         initialScrollDeadlineRef.current = 0
         userCancelledInitialTailRef.current = true
@@ -3017,6 +3023,7 @@ export function HappyThread(props: {
     }, [
         activeSearchTargetId,
         cancelActiveHistoryLoad,
+        cancelOwnedContextPageLoad,
         clearInitialScrollTimers,
         clearSearchTargetScrollTimers,
         isFollowingTail,
