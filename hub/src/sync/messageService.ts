@@ -1008,8 +1008,8 @@ export class MessageService {
         const explicit = isObject(metadata) && typeof metadata.translateInput === 'boolean'
             ? metadata.translateInput
             : undefined
-        const mayTranslate = explicit
-            ?? (this.inputTranslation?.available === true && this.readTranslateInputDefault !== undefined)
+        const mayTranslate = this.shouldTranslate(payload)
+            && (explicit ?? this.readTranslateInputDefault !== undefined)
         if (!mayTranslate && !this.translationSendChains.has(sessionId)) {
             return await this.sendMessageNow(sessionId, payload)
         }
@@ -1017,8 +1017,7 @@ export class MessageService {
         const sentAt = Date.now()
         const previous = this.translationSendChains.get(sessionId) ?? Promise.resolve()
         const run = previous.catch(() => undefined).then(async () => {
-            const translateInput = explicit ?? (mayTranslate && await this.resolveTranslateInputDefault())
-            const translation = translateInput && this.shouldTranslate(payload)
+            const translation = mayTranslate && (explicit ?? await this.resolveTranslateInputDefault())
                 ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
                 : null
             // It may have been merged into another session by now.

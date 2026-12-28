@@ -312,6 +312,25 @@ describe('MessageService input translation', () => {
         expect(on.sentContents()[0].content.text).toBe('你好')
     })
 
+    it('stores a message of the hub without reading the hub default, but after the prompts that are being translated', async () => {
+        const reads: Array<(isOn: boolean) => void> = []
+        const { service, session, sentContents } = setup(
+            { translate: async () => 'Hello' }, 'unset', () => new Promise((resolve) => { reads.push(resolve) })
+        )
+        const send = (localId: string) => service.sendMessage(session.id, { text: 'continue', localId, sentFrom: 'hapi-system' })
+        await send('l1')
+        expect(sentContents()).toHaveLength(1)
+
+        const prompt = service.sendMessage(session.id, { text: '你好', localId: 'l2' })
+        const second = send('l3')
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        expect(sentContents()).toHaveLength(1)
+        reads[0]!(true)
+        await Promise.all([prompt, second])
+        expect(sentContents().map((c) => c.content.text)).toEqual(['continue', 'Hello', 'continue'])
+        expect(reads).toHaveLength(1)
+    })
+
     it('keeps send order when an earlier translation is slow', async () => {
         let release!: () => void
         const gate = new Promise<void>((resolve) => { release = resolve })
