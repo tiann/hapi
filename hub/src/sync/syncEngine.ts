@@ -633,6 +633,7 @@ export class SyncEngine {
             getMachineHealth: (machineId) => this.machineCache.getMachine(machineId)?.health,
             getNewestPromptIds: (sessionId, limit) => this.store.messages.getNewestPromptLocalIds(sessionId, limit),
             wake: (sessionId) => this.wakeSession(sessionId),
+            waitForTranslations: (sessionId) => this.messageService.waitForTranslations(sessionId),
             sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' })
         })
         : null
@@ -2323,7 +2324,7 @@ export class SyncEngine {
         const expires = payload.whileRunnerDown || (payload.killed && wasCutOff && this.interruptedTurns !== null)
         // The CLI may have lost session-end while disconnected from the Hub.
         if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
-            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true, expires)
+            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, expires ? 'sent' : true)
         }
         if (expires) {
             // The session did not end, its machine or process went away: let it
@@ -3528,10 +3529,10 @@ export class SyncEngine {
         return { status: 'failed', error: failure, localId }
     }
 
-    sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number, holdUndelivered?: boolean, skipUnsent?: boolean): void {
+    sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number, holdUndelivered?: boolean | 'sent'): void {
         // Restore prompts routed to the replacement before holding the source queue.
         if (holdUndelivered) this.abortReservedClear(this.sessionCache.getSession(sessionId))
-        this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered, skipUnsent)
+        this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered)
     }
 
     async approvePermission(

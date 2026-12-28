@@ -13,12 +13,14 @@ function harness() {
     const texts: string[] = []
     const woken: string[] = []
     let wake = async (sessionId: string): Promise<string | null> => sessionId
+    let waitForTranslations = async (_sessionId: string): Promise<void> => {}
     const continuer = new InterruptedTurnContinuer({
         getSession: (sessionId) => sessions.get(sessionId),
         isMachineOnline: () => state.online,
         getMachineHealth: () => state.health,
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
         wake: (sessionId) => { woken.push(sessionId); return wake(sessionId) },
+        waitForTranslations: (sessionId) => waitForTranslations(sessionId),
         sendMessage: async (sessionId, { text, localId }) => {
             sent.push(sessionId)
             texts.push(text)
@@ -29,6 +31,7 @@ function harness() {
     return {
         state, sessions, prompts, sent, texts, woken,
         setWake: (next: typeof wake) => { wake = next },
+        setWaitForTranslations: (next: typeof waitForTranslations) => { waitForTranslations = next },
         merge: (from: string, to: string) => {
             sessions.set(to, { ...sessions.get(from)!, id: to })
             sessions.delete(from)
@@ -131,9 +134,14 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.sent).toEqual(['a'])
     })
 
-    it('stays quiet when somebody sent a prompt while the session was starting', async () => {
+    it.each([
+        { isTranslated: false, prompt: 'a prompt' },
+        { isTranslated: true, prompt: 'a prompt that is still being translated' }
+    ])('stays quiet when somebody sent $prompt while the session was starting', async ({ isTranslated }) => {
         const h = harness()
-        h.setWake(async (id) => { h.sessions.get(id)!.lastUserMessageAt = h.state.now + 1; return id })
+        const storePrompt = (id: string) => { h.sessions.get(id)!.lastUserMessageAt = h.state.now + 1 }
+        if (isTranslated) h.setWaitForTranslations(async (id) => storePrompt(id))
+        else h.setWake(async (id) => { storePrompt(id); return id })
         h.cutOff('a')
         await h.tick()
         await h.tick()

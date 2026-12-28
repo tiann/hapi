@@ -179,6 +179,27 @@ describe('MessageService input translation', () => {
         expect(content.meta.translationFailed).toBe(true)
     })
 
+    it('tells when no prompt is being translated any more', async () => {
+        const translations: Array<(text: string) => void> = []
+        const { service, session, sentContents } = setup({
+            translate: () => new Promise((resolve) => { translations.push(resolve) })
+        })
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        const invalid = service.sendMessage(session.id, { text: '你好', scheduledAt: 1, attachments: [{} as never] })
+        let stored: number | null = null
+        const waiting = service.waitForTranslations(session.id).then(() => { stored = sentContents().length })
+        void service.sendMessage(session.id, { text: '再见', localId: 'l1' })
+        await settle()
+        translations[0]!('Hello')
+        await expect(invalid).rejects.toThrow('not supported')
+        await settle()
+        expect(stored).toBeNull()
+
+        translations[1]!('Bye')
+        await waiting
+        expect(stored!).toBe(1)
+    })
+
     it('does not flag skipped inputs as failed translations', async () => {
         const { service, session, sentContents } = setup({ translate: async () => 'X' })
         await service.sendMessage(session.id, { text: '/compact', localId: 'l1' })

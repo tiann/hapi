@@ -169,6 +169,42 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it.each([
+        { prompt: 'was sent when it was due', dueIn: 60_000, isSilent: false, status: 'indeterminate', sent: 1, sentAgain: 0 },
+        { prompt: 'was due while the session was silent', dueIn: 60_000, isSilent: true, status: 'queued', sent: 0, sentAgain: 1 },
+        { prompt: 'is not due yet', dueIn: 120_000, isSilent: false, status: 'queued', sent: 0, sentAgain: 0 },
+        { prompt: 'is not due yet and comes from an older hub', dueIn: 120_000, isOld: true, isSilent: false, status: 'queued', sent: 0, sentAgain: 0 }
+    ])('finds a scheduled OpenCode prompt $status after a machine restart if it $prompt', async ({ dueIn, isOld, isSilent, status, sent, sentAgain }) => {
+        const sentPrompts: unknown[] = []
+        const rooms = new Map<string, Set<string>>()
+        const { engine, store } = createEngine(rooms, undefined, sentPrompts)
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
+            rooms.set(`session:${id}`, new Set(['socket']))
+            markActive(engine, id)
+            const scheduledAt = Date.now() + dueIn
+            if (isOld) store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'prompt', scheduledAt)
+            else await engine.sendMessage(id, { text: 'hello', localId: 'prompt', scheduledAt })
+            setSystemTime(Date.now() + 61_000)
+            if (!isSilent) markActive(engine, id)
+            engine['expireInactive']()
+            expect(sentPrompts).toHaveLength(sent)
+
+            engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+            })
+            expect(store.messages.lookupQueuedMessage(id, 'prompt').status).toBe(status)
+            markActive(engine, id)
+            engine['expireInactive']()
+            expect(sentPrompts).toHaveLength(sent + sentAgain)
+        } finally {
+            setSystemTime()
+            engine.stop()
+        }
+    })
+
     it('holds remote OpenCode input after expiry', () => {
         const { engine, store } = createEngine(new Map())
         try {
