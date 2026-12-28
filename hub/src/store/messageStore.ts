@@ -224,8 +224,8 @@ export class MessageStore {
         return getMatureScheduledMessages(this.db, beforeTime)
     }
 
-    getImmediateQueuedLocalMessages(sessionId: string): StoredMessage[] {
-        return getImmediateQueuedLocalMessages(this.db, sessionId)
+    getImmediateQueuedLocalMessages(sessionId: string, scheduledUntil?: number): StoredMessage[] {
+        return getImmediateQueuedLocalMessages(this.db, sessionId, scheduledUntil)
     }
 
     getNewestPromptLocalIds(sessionId: string, limit: number): string[] {

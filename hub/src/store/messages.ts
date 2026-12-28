@@ -1503,20 +1503,23 @@ export function getMatureScheduledMessages(
  *  ack does.  If the session-end sweep stamped a mature scheduled row as
  *  invoked, a subsequent CLI re-attach would never see the row in the
  *  mature-scan results (it filters on invoked_at IS NULL), and the user's
- *  scheduled prompt would be silently dropped.  See HAPI Bot R4 finding. */
+ *  scheduled prompt would be silently dropped.  See HAPI Bot R4 finding.
+ *  `scheduledUntil` includes those that were due by then, for a caller that
+ *  holds rows instead of stamping them. */
 export function getImmediateQueuedLocalMessages(
     db: Database,
-    sessionId: string
+    sessionId: string,
+    scheduledUntil = 0
 ): StoredMessage[] {
     const rows = prepareCached(db, `
         SELECT * FROM messages
         WHERE session_id = ?
           AND invoked_at IS NULL
           AND local_id IS NOT NULL
-          AND scheduled_at IS NULL
+          AND (scheduled_at IS NULL OR scheduled_at <= ?)
           AND delivery_state = 'queued'
         ORDER BY seq ASC
-    `).all(sessionId) as DbMessageRow[]
+    `).all(sessionId, scheduledUntil) as DbMessageRow[]
     return rows.map(toStoredMessage)
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }

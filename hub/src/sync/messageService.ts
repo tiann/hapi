@@ -1037,6 +1037,13 @@ export class MessageService {
         }
     }
 
+    /** Resolves once none of the session's prompts is waiting for its translation, so that all of them are stored. */
+    async waitForTranslations(sessionId: string): Promise<void> {
+        while (this.translationSendChains.has(sessionId)) {
+            await this.translationSendChains.get(sessionId)!.catch(() => undefined)
+        }
+    }
+
     private async resolveTranslateInputDefault(): Promise<boolean> {
         try {
             return (await this.readTranslateInputDefault?.()) === true
@@ -1151,7 +1158,7 @@ export class MessageService {
                 }
             }
             this.io.of('/cli').to(`session:${actualSessionId}`).emit('update', update)
-        } else if (inserted.inserted && !isFutureScheduled) {
+        } else if (inserted.inserted) {
             this.store.messages.markMessagesHandedOver(actualSessionId, [localId], false)
         }
 
@@ -1198,19 +1205,22 @@ export class MessageService {
      * Replies the hub posts on a receipt (`hapi-receipt:`) are skipped as well: a
      * receipt is delivered once, so one swept here would be lost for good.
      *
+     * With `holdUndelivered`, the rows are not stamped but held for a manual retry.
+     * `'sent'` holds only those that the process may have received, including
+     * scheduled ones: sending the others again cannot run them twice.
+     *
      * Returns the list of localIds that were stamped and the invokedAt timestamp,
      * or null if no messages needed sweeping.
      */
     sweepImmediateQueuedOnSessionEnd(
         sessionId: string,
         invokedAt: number,
-        holdUndelivered = false,
-        skipUnsent = false
+        holdUndelivered: boolean | 'sent' = false
     ): { localIds: string[]; invokedAt: number } | null {
-        const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+        const queued = holdUndelivered === 'sent'
+            ? this.store.messages.getImmediateQueuedLocalMessages(sessionId, Date.now()).filter((m) => m.agentDelivered !== 0)
+            : this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
-            // Only the hub has seen those, so replaying them cannot run them twice.
-            .filter((m) => !skipUnsent || m.agentDelivered !== 0)
             .map((m) => m.localId)
             .filter((id): id is string =>
                 typeof id === 'string'
@@ -1329,6 +1339,8 @@ export class MessageService {
                 this.scheduledMatureNotifiedLocalIds.add(localId)
                 maturedSessionIds.add(msg.sessionId)
             }
+            if (!this.canReceivePrompt(msg.sessionId)) continue
+            this.noteHandedOver(msg.sessionId, [msg])
             const update = {
                 id: msg.id,
                 seq: msg.seq,

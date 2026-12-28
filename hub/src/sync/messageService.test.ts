@@ -123,7 +123,7 @@ describe('MessageService goal status filtering', () => {
         store.messages.markMessagesIndeterminate(id, ['held'])
         const service = new MessageService(store, makeIo((ack) => ack(null, [{ removed: true, accepted: true }])), makePublisher() as any)
         expect(await service.retryIndeterminateMessage(id, 'held')).toEqual({ status: 'retried', localId: 'held' })
-        service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), true, true)
+        service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), 'sent')
         expect(store.messages.lookupQueuedMessage(id, 'held').status).toBe('indeterminate')
     })
     it('does not discard a shared native queue when the worker is disconnected from the hub', async () => {

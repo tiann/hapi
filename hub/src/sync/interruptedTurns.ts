@@ -42,6 +42,7 @@ export class InterruptedTurnContinuer {
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
         /** Starts the session if needed; the id it runs under, or null when that failed. */
         wake: (sessionId: string) => Promise<string | null>
+        waitForTranslations: (sessionId: string) => Promise<void>
         sendMessage: (sessionId: string, payload: { text: string; localId: string }) => Promise<void>
         now?: () => number
     }) {}
@@ -124,6 +125,7 @@ export class InterruptedTurnContinuer {
         const activeSessionId = await this.deps.wake(turn.sessionId)
         if (!activeSessionId) return false
         // Somebody may have picked it up while it was starting.
+        await this.deps.waitForTranslations(activeSessionId)
         if (!this.shouldContinue(activeSessionId, turn)) return true
         await this.deps.sendMessage(activeSessionId, {
             text: CONTINUE_PROMPT,
