@@ -439,6 +439,48 @@ function describeClaudeRateLimitWindow(rateLimitType: string): { window: string;
     return { window, label }
 }
 
+type ClaudeWindowObservation = {
+    rateLimitType: string
+    usedPercent: number
+    resetsAt: number | null
+}
+
+/**
+ * Windows Claude attaches to every `rate_limit_event`, also while the status is
+ * plainly `allowed` and the top level has no utilization. With a long-lived
+ * token this is the only source: `get_usage` has no rate limits there.
+ */
+function readClaudeUnifiedWindows(value: unknown): ClaudeWindowObservation[] {
+    const windows = asRecord(value)
+    if (!windows) return []
+    const observations: ClaudeWindowObservation[] = []
+    for (const rateLimitType of CLAUDE_USAGE_WINDOW_KEYS) {
+        const entry = asRecord(windows[rateLimitType])
+        const utilization = asFiniteNumber(entry?.utilization)
+        if (!entry || utilization === null) continue
+        observations.push({
+            rateLimitType,
+            // Always a fraction here, slightly above 1 when over the limit.
+            usedPercent: clampPercent(utilization * 100),
+            resetsAt: normalizeResetTimestampMs(entry.resetsAt)
+        })
+    }
+    return observations
+}
+
+function readClaudeTopLevelWindow(record: RecordValue): ClaudeWindowObservation | null {
+    const rejected = asNonEmptyString(record.status)?.toLowerCase() === 'rejected'
+    const utilization = asFiniteNumber(record.utilization)
+    if (!rejected && utilization === null) return null
+    return {
+        rateLimitType: asNonEmptyString(record.rateLimitType) ?? 'default',
+        usedPercent: rejected || utilization === null
+            ? 100
+            : clampPercent(utilization <= 1 ? utilization * 100 : utilization),
+        resetsAt: normalizeResetTimestampMs(record.resetsAt)
+    }
+}
+
 export function recordClaudeRateLimitEvent(
     info: unknown,
     env: NodeJS.ProcessEnv = process.env,
@@ -446,14 +488,21 @@ export function recordClaudeRateLimitEvent(
 ): void {
     const record = asRecord(info)
     if (!record) return
-    const status = asNonEmptyString(record.status)?.toLowerCase()
-    const rawUtilization = asFiniteNumber(record.utilization)
-    const effectiveUtilization = status === 'rejected'
-        ? (rawUtilization !== null ? Math.max(1, rawUtilization) : 1)
-        : rawUtilization
-    if (effectiveUtilization === null) return
+    const observations = new Map<string, ClaudeWindowObservation>()
+    for (const observation of readClaudeUnifiedWindows(record.unifiedWindows)) {
+        observations.set(observation.rateLimitType, observation)
+    }
+    // The top level describes the window that decided the status, so it wins.
+    const topLevel = readClaudeTopLevelWindow(record)
+    if (topLevel) {
+        const sameWindow = observations.get(topLevel.rateLimitType)
+        observations.set(topLevel.rateLimitType, {
+            ...topLevel,
+            resetsAt: topLevel.resetsAt ?? sameWindow?.resetsAt ?? null
+        })
+    }
+    if (observations.size === 0) return
 
-    const rateLimitType = asNonEmptyString(record.rateLimitType) ?? 'default'
     const explicitAccount = accountIdentity
         ?? asNonEmptyString(record.accountEmail)
         ?? asNonEmptyString(record.email)
@@ -462,38 +511,31 @@ export function recordClaudeRateLimitEvent(
     if (!accountKey) {
         return
     }
-    const compKey = claudeBucketCompositeKey(accountKey, rateLimitType)
 
-    const existingInMemory = liveClaudeBuckets.get(compKey)
-    const existingPersisted = readPersistedLiveQuotaState(env).claudeBuckets?.[compKey]
-    const resetsAt = normalizeResetTimestampMs(record.resetsAt)
-        ?? existingInMemory?.resetsAt
-        ?? existingPersisted?.resetsAt
-        ?? null
-
-    const usedPercent = status === 'rejected'
-        ? 100
-        : clampPercent(effectiveUtilization <= 1 ? effectiveUtilization * 100 : effectiveUtilization)
-    const remainingPercent = clampPercent(100 - usedPercent)
-    const { window, label } = describeClaudeRateLimitWindow(rateLimitType)
-
-    const bucketRecord: LiveClaudeBucketRecord = {
-        id: `claude-${rateLimitType}`,
-        label,
-        group: null,
-        window,
-        usedPercent,
-        remainingPercent,
-        resetsAt,
-        updatedAt: Date.now(),
-        accountKey,
-        rateLimitType
-    }
-    liveClaudeBuckets.set(compKey, bucketRecord)
-    cachedResponse = null
     const dirPath = resolveLiveQuotaStateDir(env)
-    if (dirPath) {
-        writeAtomicJsonFile(join(dirPath, claudeBucketFileName(accountKey, rateLimitType)), bucketRecord)
+    const persistedBuckets = readPersistedLiveQuotaState(env).claudeBuckets
+    for (const { rateLimitType, usedPercent, resetsAt } of observations.values()) {
+        const compKey = claudeBucketCompositeKey(accountKey, rateLimitType)
+        const { window, label } = describeClaudeRateLimitWindow(rateLimitType)
+        const bucketRecord: LiveClaudeBucketRecord = {
+            id: `claude-${rateLimitType}`,
+            label,
+            group: null,
+            window,
+            usedPercent,
+            remainingPercent: clampPercent(100 - usedPercent),
+            resetsAt: resetsAt
+                ?? liveClaudeBuckets.get(compKey)?.resetsAt
+                ?? persistedBuckets?.[compKey]?.resetsAt
+                ?? null,
+            updatedAt: Date.now(),
+            accountKey,
+            rateLimitType
+        }
+        liveClaudeBuckets.set(compKey, bucketRecord)
+        if (dirPath) {
+            writeAtomicJsonFile(join(dirPath, claudeBucketFileName(accountKey, rateLimitType)), bucketRecord)
+        }
     }
 }
 
