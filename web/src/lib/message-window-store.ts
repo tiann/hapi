@@ -127,6 +127,9 @@ type InternalState = MessageWindowState & {
     // a consumed prompt back in the queue, so they also correct a late response
     // that still lists one as queued. Never persisted.
     pendingPromptAcks: ReadonlyMap<string, PromptAck>
+    // Live rows that arrived during the current page request, kept only until
+    // it ends. Never persisted.
+    liveRowsInFlight: DecryptedMessage[]
     syncGeneration: number
     olderGeneration: number
 }
@@ -476,6 +479,7 @@ function createState(sessionId: string): InternalState {
         pendingGapRecovery: false,
         newerRowsMissed: 0,
         pendingPromptAcks: new Map(),
+        liveRowsInFlight: [],
         syncGeneration: nextGenerationFloor,
         olderGeneration: nextGenerationFloor
     }
@@ -683,6 +687,26 @@ function applyPendingPromptAcks(
     return changed ? stamped : rows
 }
 
+/** A page response is a snapshot from when it was requested, so live changes
+ *  since then win over it. A row they moved past the boundary is left to a
+ *  later forward page. */
+function reconcilePageRows(
+    rows: DecryptedMessage[],
+    previous: InternalState,
+    boundary: MessagePosition | null
+): DecryptedMessage[] {
+    const live = new Map(previous.liveRowsInFlight.map((message) => [message.id, message]))
+    return applyPendingPromptAcks(
+        rows.map((message) => live.get(message.id) ?? message),
+        previous.pendingPromptAcks
+    ).filter((message, index) => (
+        message === rows[index]
+        || !boundary
+        || isQueuedForInvocation(message)
+        || !isPositionPastForwardCursor(message, boundary)
+    ))
+}
+
 function buildState(
     previous: InternalState,
     updates: Partial<Pick<InternalState,
@@ -706,6 +730,7 @@ function buildState(
         | 'pendingGapRecovery'
         | 'newerRowsMissed'
         | 'pendingPromptAcks'
+        | 'liveRowsInFlight'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
@@ -716,11 +741,15 @@ function buildState(
         updates.messages ?? previous.messages,
         updates.pendingPromptAcks ?? previous.pendingPromptAcks
     )
+    const liveRowsInFlight = (updates.isLoadingMore ?? previous.isLoadingMore) !== previous.isLoadingMore
+        ? []
+        : (updates.liveRowsInFlight ?? previous.liveRowsInFlight)
     const bounds = deriveSeqBounds(messages)
     return {
         ...previous,
         ...updates,
         messages,
+        liveRowsInFlight,
         oldestSeq: bounds.oldestSeq,
         newestSeq: bounds.newestSeq,
         messagesVersion: messages === previous.messages
@@ -1868,7 +1897,14 @@ export async function fetchOlderMessages(
                 return buildState(previous, { isLoadingMore: false, warning: null })
             }
             // An older page never moves the cursor; its gap holds rows back.
-            const responseRows = response.messages.filter(shouldRetainWindowMessage)
+            const boundary = previous.hasMoreNewer
+                ? readPosition(previous.contextNewestAt, previous.contextNewestSeq)
+                : null
+            const responseRows = reconcilePageRows(
+                response.messages.filter(shouldRetainWindowMessage),
+                previous,
+                boundary
+            )
             addedRenderableCount = countNewRenderableMessages(previous, responseRows)
             const nextHistoryVersion = previous.historyVersion + 1
             if (options.onBeforeApply && !options.onBeforeApply(nextHistoryVersion)) {
@@ -1933,14 +1969,14 @@ export async function loadMessageContext(
     api: ApiClient,
     sessionId: string,
     messageId: string,
-    options: { isCurrent?: () => boolean; isRetry?: boolean } = {}
+    options: { isCurrent?: () => boolean } = {}
 ): Promise<boolean> {
     const isCurrent = options.isCurrent ?? (() => true)
     // HappyThread may call this from a child layout effect. Yield to the next
     // task so the parent useMessages layout effect can register the initial
     // tail sync before we inspect the window and start a competing context
     // request.
-    if (!options.isRetry) await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     let initial = getState(sessionId)
     const activeTailSync = tailSyncControllers.get(sessionId)
     if (initial.isSyncingTail || activeTailSync?.running) {
@@ -1989,8 +2025,8 @@ export async function loadMessageContext(
             return false
         }
 
-        const responseRows = response.messages.filter(shouldRetainWindowMessage)
-        if (!responseRows.some((message) => message.id === response.targetMessageId)) {
+        const filteredRows = response.messages.filter(shouldRetainWindowMessage)
+        if (!filteredRows.some((message) => message.id === response.targetMessageId)) {
             updateState(sessionId, (previous) => {
                 if (previous.olderGeneration !== generation) return previous
                 if (!isCurrent()) {
@@ -2025,7 +2061,7 @@ export async function loadMessageContext(
             // bounded context's pagination cursor", messageService.ts). Either
             // would push the cursor past the window and strand the history
             // between.
-            const contiguous = responseRows.filter((message) => (
+            const contiguous = filteredRows.filter((message) => (
                 !isQueuedForInvocation(message) && !optimisticMessage(message)
             ))
             const contextNewest = derivePosition(contiguous, 'newest')
@@ -2037,6 +2073,7 @@ export async function loadMessageContext(
             const liveAhead = contextNewest !== null
                 && snapshotHead !== null
                 && comparePosition(contextNewest, snapshotHead) < 0
+            const responseRows = reconcilePageRows(filteredRows, previous, forwardGap ? contextNewest : null)
             const concurrentMessages = previous.messages.filter((message) => (
                 requestBaseline.get(message.id) !== message
             ))
@@ -2075,12 +2112,6 @@ export async function loadMessageContext(
                 warning: null
             })
         }, true)
-        // An edit of a row past the old gap was not kept, and this response may
-        // predate it. The new window holds that row, so one more is enough.
-        if (applied && !options.isRetry && initial.hasMoreNewer
-            && getState(sessionId).tailRevision !== initial.tailRevision) {
-            return await loadMessageContext(api, sessionId, messageId, { isCurrent, isRetry: true })
-        }
         return applied
     } catch (error) {
         if (getState(sessionId).olderGeneration !== generation) {
@@ -2170,20 +2201,15 @@ export async function fetchNewerMessages(
                 cursorMoved = true
                 return buildState(previous, { isLoadingMore: false, warning: null })
             }
-            const responseRows = response.messages.filter(shouldRetainWindowMessage)
+            const filteredRows = response.messages.filter(shouldRetainWindowMessage)
             // Advance from the page's own boundary rather than the merged
             // window: an SSE row appended at the live head would otherwise
             // look like we had caught up, skipping everything in between.
             const contextNewest = pagePosition(
                 response.page.nextAfterAt,
                 response.page.nextAfterSeq
-            ) ?? derivePosition(responseRows, 'newest') ?? after
-            // A prompt listed as queued may have been acked since. Past this
-            // page it belongs to a later one, like any other row.
-            const stampedRows = applyPendingPromptAcks(responseRows, previous.pendingPromptAcks)
-            const pageRows = stampedRows.filter((message, index) => (
-                message === responseRows[index] || !isPositionPastForwardCursor(message, contextNewest)
-            ))
+            ) ?? derivePosition(filteredRows, 'newest') ?? after
+            const pageRows = reconcilePageRows(filteredRows, previous, contextNewest)
             // The session can grow after the context was loaded, so trust the
             // head this response reports over the one recorded back then. A
             // page that says there is more is never "caught up", whatever an
@@ -2200,7 +2226,7 @@ export async function fetchNewerMessages(
                 ? (comparePosition(responseHead, recordedHead) > 0 ? responseHead : recordedHead)
                 : responseHead ?? recordedHead
             const liveHead = headAdvancedInFlight(initial, previous)
-            const caughtUp = pageRows.length === responseRows.length
+            const caughtUp = pageRows.length === filteredRows.length
                 && previous.newerRowsMissed === newerRowsMissedAtRequestStart
                 && !response.page.hasMore
                 && (!liveHead || comparePosition(contextNewest, liveHead) >= 0)
@@ -2292,7 +2318,9 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
     updateState(sessionId, (previous) => {
-        const merged = mergeRowsUpToForwardGap(previous, incoming)
+        const merged = mergeRowsUpToForwardGap(previous.isLoadingMore
+            ? buildState(previous, { liveRowsInFlight: [...previous.liveRowsInFlight, ...incoming] })
+            : previous, incoming)
         if (merged.epoch === null || merged.requiresLatestReset) {
             return merged
         }

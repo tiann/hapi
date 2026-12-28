@@ -13,6 +13,7 @@ import {
     VISIBLE_WINDOW_SIZE,
     activateMessageWindow,
     appendOptimisticMessage,
+    cancelOlderMessageLoad,
     clearMessageWindow,
     fetchOlderMessages,
     OLDER_LOAD_WINDOW_SIZE,
@@ -3434,22 +3435,20 @@ describe('paging evicted newer rows back into ordinary history', () => {
     it('knows about a live row that a trimmed window skipped while a context was loading', async () => {
         const id = sessionId('context-live-in-flight')
         const { api } = await openAndLoadOlder(id, 7)
-        let head = TOTAL
         api.getMessageContext = vi.fn(async () => {
-            const snapshotHead = head
-            ingestIncomingMessages(id, [row(++head)])
-            return contextResponse(range(TOTAL - 20, snapshotHead), {
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return contextResponse(range(TOTAL - 20, TOTAL), {
                 epoch: 0,
                 hasMore: true,
                 nextBeforeAt: (TOTAL - 20) * 1_000,
                 nextBeforeSeq: TOTAL - 20,
-                snapshotHeadAt: snapshotHead * 1_000,
-                snapshotHeadSeq: snapshotHead,
+                snapshotHeadAt: TOTAL * 1_000,
+                snapshotHeadSeq: TOTAL,
                 targetMessageId: `row-${TOTAL}`
             })
         })
         expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
-        expect(seqs(id).at(-1)).toBe(TOTAL + 1)
+        expect(seqs(id).at(-1)).toBe(TOTAL)
         expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
     })
 
@@ -3531,7 +3530,7 @@ describe('paging evicted newer rows back into ordinary history', () => {
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('row-521')
     })
 
-    it('reloads context once when a live row past the gap was withheld during the request', async () => {
+    it('keeps a live row that arrived past the gap during a context load (one request)', async () => {
         const id = sessionId('context-reload-withheld-live-row')
         const first = deferred<MessageContextResponse>()
         const getMessages = vi.fn()
@@ -3547,18 +3546,6 @@ describe('paging evicted newer rows back into ordinary history', () => {
                 targetMessageId: 'row-500'
             }))
             .mockImplementationOnce(async () => await first.promise)
-            .mockResolvedValueOnce(contextResponse([
-                ...range(480, 520),
-                makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })
-            ], {
-                epoch: 7,
-                hasMore: true,
-                nextBeforeAt: 480_000,
-                nextBeforeSeq: 480,
-                snapshotHeadAt: 521_000,
-                snapshotHeadSeq: 521,
-                targetMessageId: 'row-500'
-            }))
 
         await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
 
@@ -3566,6 +3553,7 @@ describe('paging evicted newer rows back into ordinary history', () => {
         await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledTimes(2))
         ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })])
 
+        // The response snapshot is stale; the live row must win.
         first.resolve(contextResponse([
             ...range(480, 520),
             makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_000 })
@@ -3580,42 +3568,12 @@ describe('paging evicted newer rows back into ordinary history', () => {
         }))
 
         expect(await loading).toBe(true)
-        expect(api.getMessageContext).toHaveBeenCalledTimes(3)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(2)
         const row = getMessageWindowState(id).messages.find((message) => message.id === 'row-521')
         expect(row?.invokedAt).toBe(521_999)
     })
 
-    it('makes one context request when no row was withheld during a gap context load', async () => {
-        const id = sessionId('context-load-no-retry-gap')
-        const api = createApi(vi.fn())
-        api.getMessageContext = vi.fn()
-            .mockResolvedValueOnce(contextResponse(range(480, 520), {
-                epoch: 7,
-                hasMore: true,
-                nextBeforeAt: 480_000,
-                nextBeforeSeq: 480,
-                snapshotHeadAt: 521_000,
-                snapshotHeadSeq: 521,
-                targetMessageId: 'row-500'
-            }))
-            .mockResolvedValueOnce(contextResponse(range(480, 520), {
-                epoch: 7,
-                hasMore: true,
-                nextBeforeAt: 480_000,
-                nextBeforeSeq: 480,
-                snapshotHeadAt: 521_000,
-                snapshotHeadSeq: 521,
-                targetMessageId: 'row-500'
-            }))
-
-        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
-        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
-
-        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
-        expect(api.getMessageContext).toHaveBeenCalledTimes(2)
-    })
-
-    it('does not apply a second context response after the jump is cancelled', async () => {
+    it('does not apply a cancelled context response over a live row that arrived during the request', async () => {
         const id = sessionId('context-reload-cancelled')
         const first = deferred<MessageContextResponse>()
         let current = true
@@ -3626,21 +3584,12 @@ describe('paging evicted newer rows back into ordinary history', () => {
                 snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
             }))
             .mockImplementationOnce(async () => await first.promise)
-            .mockImplementationOnce(async () => {
-                current = false
-                return contextResponse([
-                    ...range(480, 520),
-                    makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })
-                ], {
-                    epoch: 7, hasMore: true, nextBeforeAt: 480_000, nextBeforeSeq: 480,
-                    snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
-                })
-            })
 
         await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
 
         const loading = loadMessageContext(api, id, 'row-500', { isCurrent: () => current })
         await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledTimes(2))
+        current = false
         ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })])
 
         first.resolve(contextResponse([
@@ -3652,9 +3601,10 @@ describe('paging evicted newer rows back into ordinary history', () => {
         }))
 
         expect(await loading).toBe(false)
-        expect(api.getMessageContext).toHaveBeenCalledTimes(3)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(2)
+        // The cancelled stale response must not overwrite the live row.
         const row = getMessageWindowState(id).messages.find((message) => message.id === 'row-521')
-        expect(row?.invokedAt).toBe(521_000)
+        expect(row?.invokedAt).not.toBe(521_000)
     })
 
     it('keeps a steered badge when the ack moves a held prompt out of the window', async () => {
@@ -5828,5 +5778,127 @@ describe('live events while a page request is in flight', () => {
         await loadMessageContext(api, id, 'row-110')
 
         expect(heldIds(id)).toEqual(range(100, 120).map((message) => message.id))
+    })
+
+    const requests = {
+        'older page': {
+            rows: range(1, 9),
+            changed: 5,
+            load: fetchOlderMessages,
+            respond: (getMessages: ReturnType<typeof vi.fn>, _api: ApiClient, rows: Promise<DecryptedMessage[]>) => getMessages
+                .mockImplementationOnce(async () => beforeResponse(await rows, {
+                    epoch: 0, hasMore: false, nextBeforeAt: null, nextBeforeSeq: null
+                }))
+        },
+        'forward page': {
+            rows: range(21, 40),
+            changed: 30,
+            load: fetchNewerMessages,
+            respond: (getMessages: ReturnType<typeof vi.fn>, _api: ApiClient, rows: Promise<DecryptedMessage[]>) => getMessages
+                .mockImplementationOnce(async () => afterResponse(await rows, {
+                    epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40,
+                    snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+                }))
+        },
+        'context jump': {
+            rows: range(25, 35),
+            changed: 30,
+            load: (api: ApiClient, id: string) => loadMessageContext(api, id, 'row-28'),
+            respond: (_getMessages: ReturnType<typeof vi.fn>, api: ApiClient, rows: Promise<DecryptedMessage[]>) => {
+                api.getMessageContext = vi.fn(async () => contextResponse(await rows, {
+                    epoch: 0, hasMore: true, nextBeforeAt: 25_000, nextBeforeSeq: 25,
+                    snapshotHeadAt: 40_000, snapshotHeadSeq: 40, targetMessageId: 'row-28'
+                }))
+            }
+        }
+    }
+
+    describe.each(Object.entries(requests))('%s response older than a live change', (kind, request) => {
+        async function loadDuring(event: (id: string) => void, stale: DecryptedMessage): Promise<string> {
+            const id = sessionId(`stale-response-${kind}-${stale.id}`)
+            const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
+            await openGapWindow(id, getMessages)
+            const rows = deferred<DecryptedMessage[]>()
+            request.respond(getMessages, api, rows.promise)
+            getMessages.mockClear()
+            const loading = request.load(api, id)
+            await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+            event(id)
+            rows.resolve(request.rows.map((message) => message.seq === request.changed ? stale : message))
+            await loading
+            expect(getMessages.mock.calls.length + (vi.isMockFunction(api.getMessageContext)
+                ? vi.mocked(api.getMessageContext).mock.calls.length : 0)).toBe(1)
+            return id
+        }
+        const prompt = makeUserMessage({
+            id: 'prompt', localId: 'prompt-local', seq: request.changed,
+            createdAt: request.changed * 1_000, invokedAt: null, status: 'queued'
+        })
+
+        it('keeps the live edit of a listed row', async () => {
+            const stale = row(request.changed)
+            const edited = editedRow(request.changed)
+            const id = await loadDuring((session) => ingestIncomingMessages(session, [edited]), stale)
+            expect(textOf(getMessageWindowState(id).messages.find((message) => message.id === stale.id))).toBe(textOf(edited))
+        })
+
+        it('places a listed prompt where it was consumed', async () => {
+            const invokedAt = request.changed * 1_000 + 500
+            const id = await loadDuring((session) => markMessagesConsumed(session, ['prompt-local'], invokedAt), prompt)
+            expect(getMessageWindowState(id).messages.find((message) => message.id === 'prompt'))
+                .toMatchObject({ invokedAt, status: 'sent' })
+        })
+
+        it('leaves a listed prompt consumed past the window to forward paging', async () => {
+            const id = await loadDuring((session) => markMessagesConsumed(session, ['prompt-local'], 90_000), {
+                ...prompt, id: 'prompt-past'
+            })
+            expect(heldIds(id)).not.toContain('prompt-past')
+            expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+        })
+    })
+
+    it('catches up on a last page that lists a prompt sent meanwhile', async () => {
+        const id = sessionId('forward-prompt-sent-meanwhile')
+        const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
+        await openGapWindow(id, getMessages)
+        getMessages.mockImplementationOnce(async () => {
+            ingestIncomingMessages(id, [queuedPrompt()])
+            return afterResponse([...range(21, 40), queuedPrompt()], {
+                epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40,
+                snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+            })
+        })
+        expect((await fetchNewerMessages(api, id)).kind).toBe('caught-up')
+        expect(heldIds(id)).toContain('prompt')
+    })
+
+    it('live rows in flight are not reused by the next request and a cancelled request leaves nothing behind', async () => {
+        const id = sessionId('inflight-cleared')
+        const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
+        await openGapWindow(id, getMessages)
+
+        // First request is cancelled after a live row arrived.
+        const first = deferred<MessagesResponse>()
+        getMessages.mockImplementationOnce(async () => await first.promise)
+        const loading1 = fetchNewerMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+        ingestIncomingMessages(id, [{ ...row(30), content: { role: 'agent', content: { type: 'text', text: 'row-30-stale-inflight' } } } as DecryptedMessage])
+        cancelOlderMessageLoad(id)
+        first.resolve(afterResponse(range(21, 40), {
+            epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40, snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+        }))
+        await loading1
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+
+        // Next request should not reuse the cancelled request's live row.
+        getMessages.mockImplementationOnce(async () => afterResponse(range(21, 40), {
+            epoch: 0, hasMore: false, nextAfterAt: 40_000, nextAfterSeq: 40, snapshotHeadAt: 40_000, snapshotHeadSeq: 40
+        }))
+        await fetchNewerMessages(api, id)
+
+        // The row shown is from the response (no stale in-flight reuse) because
+        // there was no live edit during the second request.
+        expect(textOf(getMessageWindowState(id).messages.find(m => m.id === 'row-30'))).toBe('row-30')
     })
 })
