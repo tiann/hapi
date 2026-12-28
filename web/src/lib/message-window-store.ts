@@ -1933,14 +1933,14 @@ export async function loadMessageContext(
     api: ApiClient,
     sessionId: string,
     messageId: string,
-    options: { isCurrent?: () => boolean } = {}
+    options: { isCurrent?: () => boolean; isRetry?: boolean } = {}
 ): Promise<boolean> {
     const isCurrent = options.isCurrent ?? (() => true)
     // HappyThread may call this from a child layout effect. Yield to the next
     // task so the parent useMessages layout effect can register the initial
     // tail sync before we inspect the window and start a competing context
     // request.
-    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    if (!options.isRetry) await new Promise<void>((resolve) => setTimeout(resolve, 0))
     let initial = getState(sessionId)
     const activeTailSync = tailSyncControllers.get(sessionId)
     if (initial.isSyncingTail || activeTailSync?.running) {
@@ -2075,6 +2075,12 @@ export async function loadMessageContext(
                 warning: null
             })
         }, true)
+        // An edit of a row past the old gap was not kept, and this response may
+        // predate it. The new window holds that row, so one more is enough.
+        if (applied && !options.isRetry && initial.hasMoreNewer
+            && getState(sessionId).tailRevision !== initial.tailRevision) {
+            return await loadMessageContext(api, sessionId, messageId, { isCurrent, isRetry: true })
+        }
         return applied
     } catch (error) {
         if (getState(sessionId).olderGeneration !== generation) {

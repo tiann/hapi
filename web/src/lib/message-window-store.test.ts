@@ -3434,20 +3434,22 @@ describe('paging evicted newer rows back into ordinary history', () => {
     it('knows about a live row that a trimmed window skipped while a context was loading', async () => {
         const id = sessionId('context-live-in-flight')
         const { api } = await openAndLoadOlder(id, 7)
+        let head = TOTAL
         api.getMessageContext = vi.fn(async () => {
-            ingestIncomingMessages(id, [row(TOTAL + 1)])
-            return contextResponse(range(TOTAL - 20, TOTAL), {
+            const snapshotHead = head
+            ingestIncomingMessages(id, [row(++head)])
+            return contextResponse(range(TOTAL - 20, snapshotHead), {
                 epoch: 0,
                 hasMore: true,
                 nextBeforeAt: (TOTAL - 20) * 1_000,
                 nextBeforeSeq: TOTAL - 20,
-                snapshotHeadAt: TOTAL * 1_000,
-                snapshotHeadSeq: TOTAL,
+                snapshotHeadAt: snapshotHead * 1_000,
+                snapshotHeadSeq: snapshotHead,
                 targetMessageId: `row-${TOTAL}`
             })
         })
         expect(await loadMessageContext(api, id, `row-${TOTAL}`)).toBe(true)
-        expect(seqs(id).at(-1)).toBe(TOTAL)
+        expect(seqs(id).at(-1)).toBe(TOTAL + 1)
         expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
     })
 
@@ -3527,6 +3529,132 @@ describe('paging evicted newer rows back into ordinary history', () => {
         }))
         expect(await fetchNewerMessages(api, id)).toEqual({ kind: 'caught-up', added: 1 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('row-521')
+    })
+
+    it('reloads context once when a live row past the gap was withheld during the request', async () => {
+        const id = sessionId('context-reload-withheld-live-row')
+        const first = deferred<MessageContextResponse>()
+        const getMessages = vi.fn()
+        const api = createApi(getMessages)
+        api.getMessageContext = vi.fn()
+            .mockResolvedValueOnce(contextResponse(range(480, 520), {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 480_000,
+                nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000,
+                snapshotHeadSeq: 521,
+                targetMessageId: 'row-500'
+            }))
+            .mockImplementationOnce(async () => await first.promise)
+            .mockResolvedValueOnce(contextResponse([
+                ...range(480, 520),
+                makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })
+            ], {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 480_000,
+                nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000,
+                snapshotHeadSeq: 521,
+                targetMessageId: 'row-500'
+            }))
+
+        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
+
+        const loading = loadMessageContext(api, id, 'row-500')
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledTimes(2))
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })])
+
+        first.resolve(contextResponse([
+            ...range(480, 520),
+            makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_000 })
+        ], {
+            epoch: 7,
+            hasMore: true,
+            nextBeforeAt: 480_000,
+            nextBeforeSeq: 480,
+            snapshotHeadAt: 521_000,
+            snapshotHeadSeq: 521,
+            targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(true)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(3)
+        const row = getMessageWindowState(id).messages.find((message) => message.id === 'row-521')
+        expect(row?.invokedAt).toBe(521_999)
+    })
+
+    it('makes one context request when no row was withheld during a gap context load', async () => {
+        const id = sessionId('context-load-no-retry-gap')
+        const api = createApi(vi.fn())
+        api.getMessageContext = vi.fn()
+            .mockResolvedValueOnce(contextResponse(range(480, 520), {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 480_000,
+                nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000,
+                snapshotHeadSeq: 521,
+                targetMessageId: 'row-500'
+            }))
+            .mockResolvedValueOnce(contextResponse(range(480, 520), {
+                epoch: 7,
+                hasMore: true,
+                nextBeforeAt: 480_000,
+                nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000,
+                snapshotHeadSeq: 521,
+                targetMessageId: 'row-500'
+            }))
+
+        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
+        expect(getMessageWindowState(id).hasMoreNewer).toBe(true)
+
+        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not apply a second context response after the jump is cancelled', async () => {
+        const id = sessionId('context-reload-cancelled')
+        const first = deferred<MessageContextResponse>()
+        let current = true
+        const api = createApi(vi.fn())
+        api.getMessageContext = vi.fn()
+            .mockResolvedValueOnce(contextResponse(range(480, 520), {
+                epoch: 7, hasMore: true, nextBeforeAt: 480_000, nextBeforeSeq: 480,
+                snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
+            }))
+            .mockImplementationOnce(async () => await first.promise)
+            .mockImplementationOnce(async () => {
+                current = false
+                return contextResponse([
+                    ...range(480, 520),
+                    makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })
+                ], {
+                    epoch: 7, hasMore: true, nextBeforeAt: 480_000, nextBeforeSeq: 480,
+                    snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
+                })
+            })
+
+        await expect(loadMessageContext(api, id, 'row-500')).resolves.toBe(true)
+
+        const loading = loadMessageContext(api, id, 'row-500', { isCurrent: () => current })
+        await vi.waitFor(() => expect(api.getMessageContext).toHaveBeenCalledTimes(2))
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_999 })])
+
+        first.resolve(contextResponse([
+            ...range(480, 520),
+            makeAgentMessage({ id: 'row-521', seq: 521, at: 521_000, invokedAt: 521_000 })
+        ], {
+            epoch: 7, hasMore: true, nextBeforeAt: 480_000, nextBeforeSeq: 480,
+            snapshotHeadAt: 521_000, snapshotHeadSeq: 521, targetMessageId: 'row-500'
+        }))
+
+        expect(await loading).toBe(false)
+        expect(api.getMessageContext).toHaveBeenCalledTimes(3)
+        const row = getMessageWindowState(id).messages.find((message) => message.id === 'row-521')
+        expect(row?.invokedAt).toBe(521_000)
     })
 
     it('keeps a steered badge when the ack moves a held prompt out of the window', async () => {
