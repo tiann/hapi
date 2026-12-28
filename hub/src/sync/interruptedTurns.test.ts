@@ -85,6 +85,16 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.sent).toEqual(['b'])
     })
 
+    it('leaves a session alone that got a prompt between two reports of the same turn', async () => {
+        const h = harness()
+        const interruptedAt = h.state.now
+        h.cutOff('a', {}, interruptedAt)
+        h.state.now += 1_000
+        h.cutOff('a', { lastUserMessageAt: h.state.now }, interruptedAt)
+        await h.tick()
+        expect(h.woken).toEqual([])
+    })
+
     it('leaves a turn alone that was cut off more than a day ago', async () => {
         const h = harness()
         h.state.online = false

@@ -45,8 +45,9 @@ export class InterruptedTurnContinuer {
     }) {}
 
     add(sessionId: string, machineId: string, interruptedAt: number): void {
-        const turn = { sessionId, machineId, interruptedAt, addedAt: this.now(), attempts: 0, retryAt: 0 }
         const known = this.find(sessionId)
+        const addedAt = known?.interruptedAt === interruptedAt ? known.addedAt : this.now()
+        const turn = { sessionId, machineId, interruptedAt, addedAt, attempts: 0, retryAt: 0 }
         if (known) Object.assign(known, turn)
         else this.pending.add(turn)
     }
