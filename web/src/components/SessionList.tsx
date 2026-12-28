@@ -5949,7 +5949,9 @@ export function SessionList(props: {
                 ref={scrollContainerRef}
                 className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1"
                 onClickCapture={applyTypedTextBeforeFold}
-                onKeyDownCapture={applyTypedTextBeforeFold}
+                onKeyDownCapture={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') applyTypedTextBeforeFold(event)
+                }}
             >
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>
             <BlockedDialogHoldContext.Provider value={holdBlockedDialog}>

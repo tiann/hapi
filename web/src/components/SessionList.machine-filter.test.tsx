@@ -1738,6 +1738,30 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledExactlyOnceWith('only', undefined, undefined)
     })
 
+    it('changes the search scope from the header of a project that the typed query hides', async () => {
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/' + id, name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'project' } })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        const header = dialog.getByTitle('/work/alpha')
+        header.focus()
+        header.dispatchEvent(createEvent.keyDown(header, { key: 'k', ctrlKey: true }))
+        await act(async () => {})
+        expect(dialog.getByTestId('session-list-search-scope')).toHaveAttribute('data-search-scope', 'content')
+        expect(input).toHaveValue('beta')
+    })
+
     it.each(['shortcut', 'button'])('does not render the pending results before the %s changes the search scope', async (control) => {
         renderWithProviders(
             <SessionList
