@@ -3,7 +3,7 @@ import { createContext, Fragment, memo, useCallback, useContext, useEffect, useE
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import { collectGroupMembers, layoutSessionGroups, summarizeGroupMembers } from '@/lib/sessionGroups'
 import { canDissolveGroup, DissolveGroupDialog } from '@/components/DissolveGroupDialog'
 import {
@@ -3610,10 +3610,12 @@ export function SessionList(props: {
                 setContentSearchError(false)
                 setLastContentSearch({ signature, finishedAt: Date.now() })
             })
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (signal.aborted) return
                 // Without a signature, the search stays outdated and is tried again.
-                setLastContentSearch({ signature: null, finishedAt: Date.now() })
+                // The hub would reject an invalid query again, so that one isn't.
+                const invalid = error instanceof ApiError && error.status === 400
+                setLastContentSearch({ signature: invalid ? signature : null, finishedAt: Date.now() })
                 // A failed refresh leaves the results it was meant to update.
                 if (isRefresh) return
                 setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })

@@ -2758,7 +2758,7 @@ describe('SessionList search toggle', () => {
         }
     })
 
-    it('retries a failed content search, but does not search again when only the session order changes', async () => {
+    it('retries a failed content search, but not for an invalid query or a changed session order', async () => {
         vi.useFakeTimers()
         try {
             const sessions = ['first', 'second'].map(id => makeSession({
@@ -2803,6 +2803,13 @@ describe('SessionList search toggle', () => {
             act(() => update([sessions[1], { ...sessions[0], contentRevision: 2 }]))
             await advance(30_000)
             expect(searchSessionContent).toHaveBeenCalledTimes(4)
+
+            searchSessionContent.mockRejectedValueOnce(new ApiError('Query is too long', 400))
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'a rejected query' } })
+            await advance(180)
+            await advance(30_000)
+            expect(searchSessionContent).toHaveBeenCalledTimes(5)
+            expect(screen.getByText('Message content search failed.')).toBeInTheDocument()
         } finally {
             vi.useRealTimers()
         }
