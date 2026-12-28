@@ -1558,6 +1558,10 @@ describe('SessionList session filter menu', () => {
 
 
 describe('session search keyboard navigation', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
     it('floats the existing search field and opens the highlighted filtered session', () => {
         const onSelect = vi.fn()
         const onClose = vi.fn()
@@ -1641,6 +1645,36 @@ describe('session search keyboard navigation', () => {
         }
         expect(shownSessions()).toEqual(['beta'])
         expect(onSelect).toHaveBeenCalledExactlyOnceWith('beta', undefined, undefined)
+    })
+
+    it.each(['Pinned sessions', 'Blocked'])('opens a match in the folded section "%s" with an Enter right after typing', (title) => {
+        // As in browsers. Without it, the list measures its header after every commit and
+        // renders once more, which would hide an unfolding that comes too late.
+        vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[
+                    makeSession({ id: 'alpha', metadata: { path: '/work/a', name: 'Project alpha' } }),
+                    title === 'Blocked'
+                        ? makeSession({ id: 'folded', active: true, pendingRequestsCount: 1, pendingRequestKinds: ['permission'], metadata: { path: '/work/a', name: 'Project alpha' } })
+                        : makeSession({ id: 'folded', globalPinned: true, metadata: { path: '/work/a', name: 'Project alpha' } }),
+                ]}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'al' } })
+        fireEvent.click(dialog.getByTitle(title))
+        expect(dialog.getByTitle(title)).toHaveAttribute('aria-expanded', 'false')
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual(['folded'])
     })
 
     it('drops message results as soon as the query changes', async () => {

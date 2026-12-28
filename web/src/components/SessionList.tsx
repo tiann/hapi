@@ -4052,7 +4052,8 @@ export function SessionList(props: {
             setFoldedPinnedIds(null)
         }
     })
-    useEffect(() => {
+    // A layout effect, because an Enter right after typing already needs the unfolded rows.
+    useLayoutEffect(() => {
         // A fold made under another filter must not hide the new search matches.
         // `isSearchFiltering` alone is not enough: a text query starting (or
         // changing) while a date range is already active — or vice versa —
