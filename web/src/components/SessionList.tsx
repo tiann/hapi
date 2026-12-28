@@ -3159,8 +3159,8 @@ export function SessionList(props: {
     const [, renderSearch] = useState(latestSearch.current)
     const setSearchQuery = useCallback((query: string) => {
         latestSearch.current = { query }
-        // An edit cancels an Enter that is still held down.
-        enterResult.current = null
+        // Not only once the list catches up, because Enter already acts on the new text.
+        resetSearchResult()
         renderSearch(latestSearch.current)
     }, [])
     const search = latestSearch.current
@@ -5025,11 +5025,12 @@ export function SessionList(props: {
         setSearchResultAnnouncement(row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : '')
     }, [])
 
-    useLayoutEffect(() => {
+    const resetSearchResult = useCallback(() => {
         searchResultKey.current = undefined
         enterResult.current = null
         showSearchResult([], -1)
-    }, [searchExpanded, search, searchMode, searchDialogOpen, showSearchResult])
+    }, [showSearchResult])
+    useLayoutEffect(resetSearchResult, [searchExpanded, searchQuery, searchMode, searchDialogOpen, resetSearchResult])
 
     // Reconcile after either scope renders new rows, including live metadata changes.
     useLayoutEffect(() => {
