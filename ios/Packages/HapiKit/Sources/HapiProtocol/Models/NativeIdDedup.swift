@@ -69,7 +69,7 @@ public enum NativeIdDedup {
     ]
 
     /// Every known flavor, including those never merged by raw id.
-    private static let knownFlavors: Set<String> = Set(dedupFieldByFlavor.keys).union(["kimi", "dsh"])
+    static let knownFlavors: Set<String> = Set(dedupFieldByFlavor.keys).union(["kimi", "dsh"])
 
     /// Hub legacy dedup order for rows without a known flavor (not the summary display order).
     private static let legacyDedupFields: [String] = [
