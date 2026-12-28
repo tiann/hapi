@@ -3164,9 +3164,10 @@ export function SessionList(props: {
         enterResult.current = null
         renderSearch(latestSearch.current)
     }, [])
-    const searchQuery = latestSearch.current.query
+    const search = latestSearch.current
+    const searchQuery = search.query
     const applyTypedText = () => {
-        if (latestSearch.current.query !== searchQuery) flushSync(() => renderSearch(latestSearch.current))
+        if (latestSearch.current !== search) flushSync(() => renderSearch(latestSearch.current))
     }
     const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
@@ -5023,7 +5024,7 @@ export function SessionList(props: {
         searchResultKey.current = undefined
         enterResult.current = null
         showSearchResult([], -1)
-    }, [searchExpanded, searchQuery, searchMode, searchDialogOpen, showSearchResult])
+    }, [searchExpanded, search, searchMode, searchDialogOpen, showSearchResult])
 
     // Reconcile after either scope renders new rows, including live metadata changes.
     useLayoutEffect(() => {

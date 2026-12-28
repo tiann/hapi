@@ -1779,6 +1779,33 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
+    it('opens the first match again after an edit that is undone right away', () => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha 1', 'alpha 2'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        fireEvent.keyDown(input, { key: 'ArrowDown' })
+        const [first, second] = dialog.querySelectorAll<HTMLElement>('button.session-list-item')
+        expect(second).toHaveAttribute('data-search-highlighted')
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha 1' } }))
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual([first.dataset.sessionId])
+    })
+
     it('shows the results of the typed text with the next live update', () => {
         const sessions = ['alpha', 'beta'].map(id => makeSession({
             id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
