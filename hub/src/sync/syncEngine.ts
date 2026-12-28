@@ -634,6 +634,7 @@ export class SyncEngine {
         ? new InterruptedTurnContinuer({
             getSession: (sessionId) => this.sessionCache.getSession(sessionId),
             isMachineOnline: (machineId) => this.machineCache.getMachine(machineId)?.active === true,
+            openedInTerminalAt: (sessionId) => this.localStarts.get(sessionId),
             getNewestPromptIds: (sessionId, limit) => this.store.messages.getNewestPromptLocalIds(sessionId, limit),
             wake: (sessionId) => this.wakeSession(sessionId),
             whenTranslated: (sessionId) => this.messageService.whenTranslated(sessionId),

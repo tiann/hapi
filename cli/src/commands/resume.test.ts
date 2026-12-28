@@ -137,6 +137,7 @@ describe('resumeCommand', () => {
         await resumeCommand.run(createContext(['hapi-session-1']))
 
         expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(prepareSessionForLocalResumeMock).not.toHaveBeenCalled()
         expect(runCodexMock).toHaveBeenCalledWith({
             existingSessionId: 'hapi-session-1',
             workingDirectory: '/tmp/project',
@@ -147,6 +148,23 @@ describe('resumeCommand', () => {
             modelReasoningEffort: 'xhigh',
             collaborationMode: 'default'
         })
+    })
+
+    it('tells the hub before it reopens an inactive Codex session', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-1',
+            flavor: 'codex',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            agentSessionId: 'codex-thread-1'
+        })
+
+        await resumeCommand.run(createContext(['hapi-session-1']))
+
+        expect(prepareSessionForLocalResumeMock).toHaveBeenCalledWith('hapi-session-1')
+        expect(prepareSessionForLocalResumeMock.mock.invocationCallOrder[0])
+            .toBeLessThan(runCodexMock.mock.invocationCallOrder[0]!)
     })
 
     it('rejects resuming an active AGY session (turn could start before handoff)', async () => {

@@ -38,6 +38,8 @@ export class InterruptedTurnContinuer {
     constructor(private readonly deps: {
         getSession: (sessionId: string) => Session | undefined
         isMachineOnline: (machineId: string) => boolean
+        /** When a terminal last went on to open it. */
+        openedInTerminalAt: (sessionId: string) => number | undefined
         /** localIds of the newest prompts that reached the agent, newest first. */
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
         /** Starts the session if needed; the id it runs under, or null when that failed. */
@@ -52,10 +54,7 @@ export class InterruptedTurnContinuer {
         const known = this.find(sessionId)
         // The runner repeats a report until it hears that it arrived.
         if (interruptedAt === (known?.interruptedAt ?? this.settled.get(sessionId))) return
-        const turn = Object.assign(known ?? {}, { sessionId, machineId, interruptedAt, addedAt: this.now(), attempts: 0, retryAt: 0 })
-        this.pending.add(turn)
-        // Prompts from before are stored late if they had to be translated.
-        void this.deps.whenTranslated(sessionId)?.then(() => { turn.addedAt = this.now() })
+        this.pending.add(Object.assign(known ?? {}, { sessionId, machineId, interruptedAt, addedAt: this.now(), attempts: 0, retryAt: 0 }))
     }
 
     /** Both expiring a session and resuming it can merge it into another one. */
@@ -113,6 +112,8 @@ export class InterruptedTurnContinuer {
         if (!session || session.metadata?.lifecycleState === 'archived') return false
         // Somebody has already picked the session up again.
         if ((session.lastUserMessageAt ?? 0) > turn.addedAt) return false
+        const openedInTerminalAt = this.deps.openedInTerminalAt(sessionId)
+        if (openedInTerminalAt !== undefined && openedInTerminalAt >= turn.interruptedAt) return false
         // A person works in its terminal, or has to answer something first.
         if (session.agentState?.controlledByUser === true || session.agentState?.startingMode === 'pty') return false
         if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
