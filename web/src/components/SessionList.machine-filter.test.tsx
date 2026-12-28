@@ -2,6 +2,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState, type ComponentProps, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { ApiClient } from '@/api/client'
 import type { Machine, SessionSummary } from '@/types/api'
 import { useMachines } from '@/hooks/queries/useMachines'
@@ -1531,26 +1532,6 @@ describe('SessionList session filter menu', () => {
         expect(screen.queryByRole('button', { name: SEARCH_SCOPE_LABEL })).toBeNull()
     })
 
-    it('applies the typed text directly when the list has not caught up in time', () => {
-        vi.useFakeTimers()
-        try {
-            const onChange = vi.fn()
-            renderWithProviders(<SessionListSearch value="" onChange={onChange} expanded onExpandedChange={vi.fn()} />)
-            const input = screen.getByRole('searchbox')
-            // fireEvent would finish the transition: it waits for all pending React work.
-            input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
-            expect(input).toHaveValue('beta')
-            expect(onChange).toHaveBeenCalledOnce()
-
-            vi.advanceTimersByTime(499)
-            expect(onChange).toHaveBeenCalledOnce()
-            vi.advanceTimersByTime(1)
-            expect(onChange.mock.calls).toEqual([['beta'], ['beta']])
-        } finally {
-            vi.useRealTimers()
-        }
-    })
-
     it('returns focus to the input so an outside blur still collapses search', () => {
         renderSessionList([
             makeSession({
@@ -1745,6 +1726,98 @@ describe('session search keyboard navigation', () => {
         row.dispatchEvent(createEvent.keyUp(row, { key: 'Enter' }))
         expect(row).not.toBeInTheDocument()
         expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('does not open a result when the text changes before Enter is released', () => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const input = within(screen.getByRole('dialog')).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        fireEvent.keyDown(input, { key: 'Enter' })
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
+    it('shows the results of the typed text with the next live update', () => {
+        const sessions = ['alpha', 'beta'].map(id => makeSession({
+            id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+        }))
+        let update: (sessions: SessionSummary[]) => void = () => {}
+        function Search() {
+            const [current, setCurrent] = useState(sessions)
+            update = setCurrent
+            return (
+                <SessionList
+                    sessions={current} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                    onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                />
+            )
+        }
+        renderWithProviders(<Search />)
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        const shownSessions = () => Array.from(dialog.querySelectorAll<HTMLElement>('button.session-list-item'))
+            .map(row => row.dataset.sessionId)
+        fireEvent.change(input, { target: { value: 'alpha' } })
+
+        // fireEvent and act would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        expect(shownSessions()).toEqual(['alpha'])
+        flushSync(() => update([...sessions]))
+        expect(shownSessions()).toEqual(['beta'])
+
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        expect(shownSessions()).toEqual(['alpha'])
+    })
+
+    it('catches up with the typed text after 500 ms even if other updates keep interrupting it', () => {
+        let updateChat: () => void = () => {}
+        function Chat() {
+            const [, setRevision] = useState(0)
+            updateChat = () => flushSync(() => setRevision(previous => previous + 1))
+            return null
+        }
+        vi.useFakeTimers()
+        try {
+            renderWithProviders(
+                <>
+                    <Chat />
+                    <SessionList
+                        sessions={['alpha', 'beta'].map(id => makeSession({
+                            id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                        }))}
+                        searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                        onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                    />
+                </>
+            )
+            const dialog = screen.getByRole('dialog')
+            const input = within(dialog).getByRole('searchbox')
+            const shownSessions = () => Array.from(dialog.querySelectorAll<HTMLElement>('button.session-list-item'))
+                .map(row => row.dataset.sessionId)
+            fireEvent.change(input, { target: { value: 'alpha' } })
+
+            // fireEvent would also finish pending transitions.
+            input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+            vi.advanceTimersByTime(499)
+            updateChat()
+            expect(shownSessions()).toEqual(['alpha'])
+            vi.advanceTimersByTime(1)
+            updateChat()
+            expect(shownSessions()).toEqual(['beta'])
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('dismisses a result menu before closing the search dialog on Escape', async () => {

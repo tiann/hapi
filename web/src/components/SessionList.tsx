@@ -1,5 +1,5 @@
 import { canArchiveSession } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
@@ -1573,6 +1573,7 @@ export function SessionListSearch(props: {
     searchRef?: (node: HTMLDivElement | null) => void
     value: string
     onChange: (value: string) => void
+    onCatchUp?: () => void
     customStart?: string
     customEnd?: string
     sessionActivityDates?: ReadonlySet<string>
@@ -1610,12 +1611,12 @@ export function SessionListSearch(props: {
             if (!applyNow) props.onChange(value)
         })
     }
-    const applyText = useEffectEvent(() => props.onChange(text))
+    const catchUp = useEffectEvent(() => props.onCatchUp?.())
     useEffect(() => {
         if (text === props.value) return
-        // Every live session update restarts an unfinished transition. Without
-        // a limit, that can postpone the results for seconds on a slow device.
-        const timer = setTimeout(() => applyText(), SEARCH_CATCH_UP_LIMIT_MS)
+        // Updates elsewhere in the app, such as a running chat, also restart an
+        // unfinished transition. Without a limit, that can go on for seconds.
+        const timer = setTimeout(() => catchUp(), SEARCH_CATCH_UP_LIMIT_MS)
         return () => clearTimeout(timer)
     }, [text, props.value])
 
@@ -1755,8 +1756,6 @@ export function SessionListSearch(props: {
                 data-search-scope={searchMode}
                 onClick={() => {
                     if (!props.hideScopeTip) scopeFue.engage()
-                    // Otherwise the new scope could start with the previous query.
-                    props.onChange(text)
                     props.onSearchModeChange?.(otherSearchMode)
                 }}
                 // Hit target matches the clear endcap so the scope is as tappable
@@ -3137,7 +3136,16 @@ export function SessionList(props: {
     const machineFilter = searchDialogOpen ? dialogMachineFilter : sidebarMachineFilter
     const setMachineFilter = searchDialogOpen ? setDialogMachineFilter : setSidebarMachineFilter
     const showDetailedStatus = sessionListStatusMode === 'detailed'
-    const [searchQuery, setSearchQuery] = useState('')
+    // Every render uses the newest text, even if the transition of the last key
+    // press isn't finished. Otherwise a live update that interrupts it would
+    // first render the previous results again.
+    const latestSearchQuery = useRef('')
+    const [, renderSearchQuery] = useReducer((revision: number) => revision + 1, 0)
+    const setSearchQuery = useCallback((query: string) => {
+        latestSearchQuery.current = query
+        renderSearchQuery()
+    }, [])
+    const searchQuery = latestSearchQuery.current
     const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
@@ -5008,17 +5016,13 @@ export function SessionList(props: {
         showSearchResult(rows, index)
     })
 
-    // Right after typing, the list still shows the previous query.
-    const readTypedQuery = () => searchDialogRef.current
-        ?.querySelector<HTMLInputElement>('input[type="search"]')?.value ?? searchQuery
-
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLElement>, focusedRow?: HTMLButtonElement) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
         if (searchResultsUnavailable) return
-        const typedQuery = readTypedQuery()
-        if (typedQuery !== searchQuery) flushSync(() => setSearchQuery(typedQuery))
+        // Right after typing, the rows are still those of the previous query.
+        if (latestSearchQuery.current !== searchQuery) flushSync(renderSearchQuery)
 
         // Use the same visible order and click behavior as the regular sidebar.
         const rows = getSearchRows(Boolean(focusedRow))
@@ -5056,7 +5060,7 @@ export function SessionList(props: {
         enterResult.current = null
         if (!result || (!result.fromFocusedRow && searchResultKey.current === null) || event.defaultPrevented || event.nativeEvent.isComposing
             || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-        if (searchResultsUnavailable) return
+        if (searchResultsUnavailable || latestSearchQuery.current !== searchQuery) return
 
         // Move focus only when Enter is released, after key repeats have stopped.
         event.preventDefault()
@@ -5621,6 +5625,7 @@ export function SessionList(props: {
                             searchRef={setSearchNode}
                             value={searchQuery}
                             onChange={setSearchQuery}
+                            onCatchUp={renderSearchQuery}
                             expanded={searchExpanded}
                             onExpandedChange={setSearchExpanded}
                             keepExpandedOnBlur={props.keepSearchExpanded}
@@ -6218,7 +6223,6 @@ export function SessionList(props: {
                     }
                     if (!isChatShortcutEvent(event.nativeEvent)) return
                     event.preventDefault()
-                    setSearchQuery(readTypedQuery())
                     setSearchMode(mode => mode === 'metadata' ? 'content' : 'metadata')
                     event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
                 }}

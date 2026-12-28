@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
@@ -922,6 +922,34 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(document.querySelector('[data-session-id="stuck"]')).not.toBeNull()
         expect(document.querySelector('[data-session-id="other"]')).toBeNull()
         expect(localStorage.getItem(key)).toBe('true')
+    })
+
+    it('keeps the search cleared after a jump that follows an edit right away', async () => {
+        Element.prototype.scrollIntoView = vi.fn()
+        vi.useFakeTimers()
+        try {
+            renderList([blocked('stuck'), makeSession({ id: 'alpha' }), makeSession({ id: 'beta' })])
+            const searchButton = screen.getByRole('button', { name: /^Search sessions/ })
+            const label = searchButton.getAttribute('aria-label')!
+            fireEvent.click(searchButton)
+            const input = screen.getByRole('searchbox')
+            fireEvent.change(input, { target: { value: 'alpha' } })
+            expect(document.querySelector('[data-session-id="stuck"]')).toBeNull()
+
+            // fireEvent would also finish pending transitions.
+            input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+            const pill = screen.getByTestId('blocked-jump-pill')
+            pill.dispatchEvent(createEvent.click(pill))
+            await Promise.resolve()
+            vi.advanceTimersByTime(500)
+            vi.useRealTimers()
+
+            // The jump collapses the search. Its label would contain a query.
+            expect(await screen.findByRole('button', { name: label })).toBeInTheDocument()
+            expect(document.querySelector('[data-session-id="stuck"]')).not.toBeNull()
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('reveals a jump target that the operator\'s saved status filter hides', () => {
