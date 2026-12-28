@@ -473,11 +473,16 @@ export function probeLeftoverProcesses(pid: number): 'none' | 'left' | 'unknown'
       && !(ownerSince && startMarker && startMarker >= ownerSince)) ? 'left' : 'none';
   }
   // A detached child leads its own process group.
+  return exists(-pid) ? 'left' : 'none';
+}
+
+/** For a process or, if negative, a process group. Also true if it is another user's. */
+function exists(target: number): boolean {
   try {
-    process.kill(-pid, 0);
-    return 'left';
+    process.kill(target, 0);
+    return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM' ? 'left' : 'none';
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
@@ -534,7 +539,8 @@ type RunningProcess = {
   pid: number;
   parentPid: number;
   groupId: number;
-  state: string;
+  /** In a container, nobody may ever collect one. */
+  isZombie: boolean;
   /** In seconds: on Linux since the boot, elsewhere since 1970. */
   startedAt: number;
 };
@@ -546,7 +552,7 @@ function listLinuxProcesses(): RunningProcess[] {
     try {
       stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     } catch {
-      // It has ended in the meantime.
+      // It has ended in the meantime or is hidden.
       return [];
     }
     // The name of the command, in parentheses, can contain anything.
@@ -555,7 +561,7 @@ function listLinuxProcesses(): RunningProcess[] {
       pid: Number(pid),
       parentPid: Number(parentPid),
       groupId: Number(groupId),
-      state,
+      isZombie: state === 'Z',
       startedAt: Number(fields[16]) / 100,
     }];
   });
@@ -575,19 +581,27 @@ function listProcessesWithPs(): RunningProcess[] {
       pid: Number(pid),
       parentPid: Number(parentPid),
       groupId: Number(groupId),
-      state,
+      isZombie: state.startsWith('Z'),
       startedAt: Date.parse(`${startedAt.join(' ')} UTC`) / 1000,
     };
   });
 }
 
 /** Null if they cannot be listed. */
-function listRunningProcesses(): RunningProcess[] | null {
+function listProcesses(): RunningProcess[] | null {
   const processes = process.platform === 'linux' ? listLinuxProcesses() : listProcessesWithPs();
   // Without this process, the listing is not complete.
-  if (!processes.some((running) => running.pid === process.pid)) return null;
-  // In a container, nobody may ever collect a zombie.
-  return processes.filter(({ state }) => !state.startsWith('Z'));
+  return processes.some(({ pid }) => pid === process.pid) ? processes : null;
+}
+
+/** Whether a group without a running process in the listing may have one: some systems hide those of other users. */
+function mayHaveHiddenMembers(groupId: number, listed: RunningProcess[]): boolean {
+  const leader = listed.find(({ pid }) => pid === groupId);
+  // Nobody gets this PID while the group has members.
+  if (leader ? !leader.isZombie : exists(groupId)) return false;
+  // Zombies are members, too. If even init is listed, nothing is hidden.
+  const hasOnlyZombies = listed.some((member) => member.groupId === groupId) && listed.some(({ pid }) => pid === 1);
+  return !hasOnlyZombies && exists(-groupId);
 }
 
 /** Whether it is certain, although start times are cut off: on Linux to hundredths of a second, by `ps` to seconds. */
@@ -648,8 +662,9 @@ export async function stopLeftoverProcesses(
 
   for (const signal of ['SIGTERM', 'SIGKILL', 'SIGKILL', null] as const) {
     // Listed anew before every signal: by now, a PID may be somebody else's.
-    const processes = listRunningProcesses();
-    if (!processes) return false;
+    const listed = listProcesses();
+    if (!listed) return false;
+    const processes = listed.filter(({ isZombie }) => !isZombie);
     // Only read now: whoever else stops them notes them down before it signals.
     known = new Map([...known, ...leftovers.read()]);
     const group = processes.filter(({ groupId }) => groupId === pid);
@@ -668,7 +683,7 @@ export async function stopLeftoverProcesses(
     }
     known = new Map([...left].map((running) => [running.pid, running.startedAt]));
     leftovers.write([...known]);
-    if (left.size === 0) return true;
+    if (left.size === 0) return !mayHaveHiddenMembers(pid, listed);
     if (!signal) break;
     for (const running of left) {
       try {

@@ -53,6 +53,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     }
 
     const listThisProcess = `echo ' ${process.pid} 1 1 S Mon Dec 28 12:00:00 2020'`
+    const listInit = `echo ' 1 0 1 S Mon Dec 28 12:00:00 2020'`
 
     afterEach(() => {
         vi.useRealTimers()
@@ -145,6 +146,16 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(left.some(isProcessAlive)).toBe(false)
     })
 
+    it.runIf(process.platform === 'linux')('does not wait for a zombie that nobody collects', async () => {
+        const { pid, left: [zombie, parent] } = await killedChild('(sleep 60 & echo $!; echo $BASHPID; exec setsid sleep 60) & true', 2)
+        await vi.waitFor(() => expect(readFileSync(`/proc/${parent}/comm`, 'utf8')).toBe('sleep\n'))
+        process.kill(zombie!, 'SIGKILL')
+        await vi.waitFor(() => expect(readFileSync(`/proc/${zombie}/stat`, 'utf8')).toContain(') Z '))
+        expect(probeLeftoverProcesses(pid)).toBe('left')
+        await expect(stopLeftoverProcesses(pid, seenAlive(), notes())).resolves.toBe(true)
+        expect(isProcessAlive(parent!)).toBe(true)
+    })
+
     it('leaves a process alone that has the PID of the child by now, which also proves that nothing is left', async () => {
         const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' })
         started.push(child.pid!)
@@ -157,7 +168,10 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         { others: 'a group with a new leader', group: 'child', leader: true, result: true },
         { others: 'a process in another group', group: 'other', leader: false, result: true }
     ])('does not signal $others that has the same IDs after the first round', async ({ group, leader, result }) => {
-        const { pid, left: [agent, other] } = await killedChild(`sleep 60 & echo $!; (trap '' TERM; echo $BASHPID; while :; do sleep 0.1; done) & true`, 2)
+        const { pid, left: [agent, other] } = await killedChild(`
+            sleep 60 & echo $!
+            ${group === 'other' ? 'set -m' : ''}
+            (trap '' TERM; echo $BASHPID; while :; do sleep 0.1; done) & true`, 2)
         const later = 'Thu Jan 1 12:00:00 2099'
         const groupId = group === 'child' ? pid : other
         replacePs(`
@@ -259,7 +273,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         { kind: 'a zombie', state: 'Z', result: true }
     ])('answers $result if $kind stays in the group', async ({ state, isDenied, result }) => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
-        replacePs(`${listThisProcess}; echo ' ${left[0]} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`)
+        replacePs(`${listThisProcess}; ${listInit}; echo ' ${left[0]} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`)
         const kill = process.kill.bind(process)
         vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
             if (target !== left[0]) return kill(target, signal)
@@ -270,5 +284,26 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         const stopped = stopLeftoverProcesses(pid, seenAlive(), notes())
         await vi.advanceTimersByTimeAsync(3 * 2000)
         await expect(stopped).resolves.toBe(result)
+    })
+
+    it.each([
+        { others: 'may be left in the group', result: false },
+        { others: 'may be left in the group, although init is not hidden', isInitListed: true, result: false },
+        { others: 'have the PID of the child by now', isPidTaken: true, result: true },
+        { others: 'may be left in the group, too, not only a zombie', state: 'Z', result: false },
+        { others: 'are not left in the group, only a zombie, because init is not hidden either', state: 'Z', isInitListed: true, result: true },
+        { others: 'are not left in the group because the PID of the child is used again', state: 'S', result: true }
+    ])('answers $result if hidden processes $others', async ({ state, isPidTaken, isInitListed, result }) => {
+        const pid = 4_000_001
+        replacePs([
+            listThisProcess,
+            ...(isInitListed ? [listInit] : []),
+            ...(state ? [`echo ' ${pid} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`] : [])
+        ].join('; '))
+        vi.spyOn(process, 'kill').mockImplementation((target) => {
+            const isOthers = target === -pid || (target === pid && isPidTaken)
+            throw Object.assign(new Error('kill'), { code: isOthers ? 'EPERM' : 'ESRCH' })
+        })
+        await expect(stopLeftoverProcesses(pid, { sessionIds: [] }, notes())).resolves.toBe(result)
     })
 })
