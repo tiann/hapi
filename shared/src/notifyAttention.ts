@@ -107,9 +107,9 @@ export const BLOCKED_ACK_REASON_MAX_CHARS = 500
  * makes one uniform mechanism cover both blocker sources — a stale notify
  * footer and an abandoned prompt — without the UI needing to know which it is.
  *
- * `reason` is mandatory by design. Replying to an agent carries the rationale
- * implicitly (it is right there in the transcript); dismissing silently would
- * leave the event log with a state change and no "why".
+ * `reason` is optional and empty when the operator gave none (#2895): clearing
+ * a stale blocker is routine, and the event log still records when it was
+ * dismissed and what was dismissed.
  */
 export type SessionBlockedAck = {
     at: number

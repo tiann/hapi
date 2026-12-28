@@ -536,7 +536,7 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(screen.queryByTestId('blocked-jump-pill')).toBeNull()
     })
 
-    it('offers Mark unblocked only on blocked rows, and demands a reason', async () => {
+    it('offers Mark unblocked only on blocked rows', async () => {
         renderList([blocked('stuck-one')])
 
         const row = document.querySelector('[data-session-id="stuck-one"]') as HTMLElement
@@ -547,12 +547,6 @@ describe('SessionList blocked chrome (#1717)', () => {
 
         const dialog = await screen.findByTestId('unblock-reason-dialog')
         expect(dialog).toBeTruthy()
-
-        // Empty reason must be refused — a silent dismissal is the whole thing
-        // this dialog exists to prevent.
-        fireEvent.click(screen.getByTestId('unblock-confirm'))
-        expect(await screen.findByRole('alert')).toBeTruthy()
-        expect(screen.getByTestId('unblock-reason-dialog')).toBeTruthy()
     })
 
     it('keeps an open dismissal draft when the row leaves the Blocked section', async () => {

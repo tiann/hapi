@@ -1865,8 +1865,7 @@ export function createSessionsRoutes(
         return c.json({ ok: true })
     })
 
-    // #1717: manual unblock. Reason is required by the schema — a dismissal
-    // with no rationale is exactly what this endpoint exists to prevent.
+    // #1717: manual unblock. The reason is optional and defaults to ''.
     app.put('/sessions/:id/blocked-ack', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
@@ -1877,7 +1876,7 @@ export function createSessionsRoutes(
         const body = await c.req.json().catch(() => null)
         const parsed = SetSessionBlockedAckRequestSchema.safeParse(body)
         if (!parsed.success) {
-            return c.json({ error: 'Invalid body: reason is required' }, 400)
+            return c.json({ error: 'Invalid body' }, 400)
         }
 
         let ack: ReturnType<typeof engine.acknowledgeSessionBlocked>

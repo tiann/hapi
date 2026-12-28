@@ -6,8 +6,7 @@ import { cn } from '@/lib/utils'
 /**
  * Presets for the common dismissals (#1717).
  *
- * The reason is mandatory, and mandatory free-text at fleet scale would either
- * get skipped or get filled with "x". One tap writes a real, machine-comparable
+ * The reason is optional (#2895). One tap writes a real, machine-comparable
  * rationale into the ledger; the free-text box stays for the cases that
  * deserve one.
  */
@@ -35,7 +34,6 @@ export function UnblockReasonDialog(props: {
     const { t } = useTranslation()
     const [reason, setReason] = useState('')
     const [error, setError] = useState<string | null>(null)
-    const inputRef = useRef<HTMLTextAreaElement>(null)
     const dialogRef = useRef<HTMLDivElement>(null)
     // Synchronous in-flight latch; see `submit`.
     const inFlightRef = useRef(false)
@@ -71,11 +69,6 @@ export function UnblockReasonDialog(props: {
         // `inFlightRef`, not `props.isPending`: that arrives via a re-render,
         // which is too late for two keystrokes in the same tick.
         if (inFlightRef.current || props.isPending) return
-        if (trimmed.length === 0) {
-            setError(t('sessions.unblock.reasonRequired'))
-            inputRef.current?.focus()
-            return
-        }
         inFlightRef.current = true
         try {
             await props.onConfirm(trimmed.slice(0, BLOCKED_ACK_REASON_MAX_CHARS))
@@ -171,7 +164,6 @@ export function UnblockReasonDialog(props: {
                 </div>
 
                 <textarea
-                    ref={inputRef}
                     value={reason}
                     onChange={(event) => { setReason(event.target.value); setError(null) }}
                     onKeyDown={(event) => {

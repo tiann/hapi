@@ -638,6 +638,29 @@ describe('sessions routes', () => {
         expect(calls).toEqual([['session-1', 'handled', undefined, 'request:r0']])
     })
 
+    it.each([
+        ['missing', { observedKey: 'request:r0' }],
+        ['empty', { reason: '', observedKey: 'request:r0' }],
+        ['blank', { reason: '   ', observedKey: 'request:r0' }]
+    ])('accepts a blocked-ack with a %s reason', async (_name, body) => {
+        const reasons: string[] = []
+        const { app } = createApp(createSession(), {
+            acknowledgeSessionBlocked: (_sessionId, reason) => {
+                reasons.push(reason)
+                return { at: Date.now(), reason }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/blocked-ack', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        })
+
+        expect(response.status).toBe(200)
+        expect(reasons).toEqual([''])
+    })
+
     it('uses session-scoped Codex model discovery for the fallback endpoint', async () => {
         const session = createSession({
             metadata: {
