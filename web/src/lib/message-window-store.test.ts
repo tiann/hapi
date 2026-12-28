@@ -146,6 +146,46 @@ function makeAgentRunMessage(id: string, seq: number, at: number): DecryptedMess
     } as DecryptedMessage
 }
 
+/** A row written by Claude: a step of the subagent that `parentToolUseId`
+ *  started, or of the conversation. It calls a subagent, holds the result of
+ *  such a call, or says its id. */
+function makeClaudeMessage(props: {
+    id: string
+    seq: number
+    parentToolUseId?: string
+    startsToolUseId?: string
+    resultOfToolUseId?: string
+}): DecryptedMessage {
+    const role = props.resultOfToolUseId ? 'user' : 'assistant'
+    const block = props.resultOfToolUseId
+        ? { type: 'tool_result', tool_use_id: props.resultOfToolUseId, content: props.id }
+        : props.startsToolUseId
+            ? { type: 'tool_use', id: props.startsToolUseId, name: 'Agent', input: { prompt: props.id } }
+            : { type: 'text', text: props.id }
+    return {
+        id: props.id,
+        seq: props.seq,
+        localId: null,
+        content: {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: role,
+                    uuid: props.id,
+                    parentUuid: `before-${props.id}`,
+                    ...(props.parentToolUseId
+                        ? { isSidechain: true, parentToolUseId: props.parentToolUseId }
+                        : {}),
+                    message: { role, content: [block] }
+                }
+            }
+        },
+        createdAt: props.seq * 1_000,
+        invokedAt: props.seq * 1_000
+    } as DecryptedMessage
+}
+
 function latestResponse(
     messages: DecryptedMessage[],
     options: {
@@ -1873,6 +1913,188 @@ describe('history view and older pagination', () => {
         expect(getMessageWindowState(id).messages.some((message) => message.id === 'root')).toBe(true)
     })
 
+    describe('with more subagent rows than the window holds', () => {
+        const makeRows = (count: number, firstSeq: number, parentToolUseId?: string) => (
+            Array.from({ length: count }, (_, index) => makeClaudeMessage({
+                id: `row-${firstSeq + index}`,
+                seq: firstSeq + index,
+                parentToolUseId
+            }))
+        )
+        const shownSeqs = (id: string) => getMessageWindowState(id).messages.map((message) => message.seq)
+
+        it('keeps the conversation and the newest rows of the subagent', () => {
+            const id = sessionId('subagent-flood')
+            const conversation = makeRows(50, 1)
+            const steps = makeRows(VISIBLE_WINDOW_SIZE * 2, 51, 'toolu_agent')
+
+            ingestIncomingMessages(id, conversation)
+            for (let index = 0; index < steps.length; index += 100) {
+                ingestIncomingMessages(id, steps.slice(index, index + 100))
+            }
+
+            expect(shownSeqs(id)).toEqual(
+                [...conversation, ...steps.slice(-(VISIBLE_WINDOW_SIZE - 50))].map((message) => message.seq)
+            )
+            expect(getMessageWindowState(id).hasMore).toBe(false)
+        })
+
+        it('trims the conversation once the subagent is down to half of the window', () => {
+            const id = sessionId('subagent-half')
+            const conversation = makeRows(VISIBLE_WINDOW_SIZE, 1)
+            const steps = makeRows(VISIBLE_WINDOW_SIZE, VISIBLE_WINDOW_SIZE + 1, 'toolu_agent')
+
+            ingestIncomingMessages(id, [...conversation, ...steps])
+
+            const half = VISIBLE_WINDOW_SIZE / 2
+            expect(shownSeqs(id)).toEqual(
+                [...conversation.slice(-half), ...steps.slice(-half)].map((message) => message.seq)
+            )
+            expect(getMessageWindowState(id).hasMore).toBe(true)
+        })
+
+        it('leaves a quiet subagent its rows while another one floods the window', () => {
+            const id = sessionId('subagent-quiet')
+            const quiet = makeRows(10, 1, 'toolu_quiet')
+
+            ingestIncomingMessages(id, [...quiet, ...makeRows(VISIBLE_WINDOW_SIZE * 2, 11, 'toolu_busy')])
+
+            expect(shownSeqs(id).slice(0, 10)).toEqual(quiet.map((message) => message.seq))
+        })
+
+        it('keeps the call of a nested subagent and its result as long as its rows', () => {
+            const id = sessionId('subagent-nested-call')
+            const call = makeClaudeMessage({
+                id: 'inner-call',
+                seq: 1,
+                parentToolUseId: 'toolu_outer',
+                startsToolUseId: 'toolu_inner'
+            })
+            const launched = makeClaudeMessage({
+                id: 'inner-launched',
+                seq: 2,
+                parentToolUseId: 'toolu_outer',
+                resultOfToolUseId: 'toolu_inner'
+            })
+
+            ingestIncomingMessages(id, [
+                call,
+                launched,
+                ...makeRows(VISIBLE_WINDOW_SIZE, 3, 'toolu_outer'),
+                ...makeRows(VISIBLE_WINDOW_SIZE, VISIBLE_WINDOW_SIZE + 3, 'toolu_inner')
+            ])
+
+            expect(shownSeqs(id).slice(0, 2)).toEqual([1, 2])
+        })
+
+        it('drops a call together with its result', () => {
+            const id = sessionId('subagent-call-pair')
+            const inOuter = { parentToolUseId: 'toolu_outer' }
+
+            ingestIncomingMessages(id, [
+                makeClaudeMessage({ id: 'call', seq: 1, startsToolUseId: 'toolu_tool', ...inOuter }),
+                makeClaudeMessage({ id: 'text', seq: 2, ...inOuter }),
+                makeClaudeMessage({ id: 'result', seq: 3, resultOfToolUseId: 'toolu_tool', ...inOuter }),
+                ...makeRows(VISIBLE_WINDOW_SIZE - 2, 4, 'toolu_outer')
+            ])
+
+            expect(shownSeqs(id).slice(0, 2)).toEqual([2, 4])
+        })
+
+        it('keeps a result until its call is loaded', async () => {
+            const id = sessionId('subagent-result-first')
+            const inOuter = { parentToolUseId: 'toolu_outer' }
+            const result = makeClaudeMessage({ id: 'result', seq: 10, resultOfToolUseId: 'toolu_inner', ...inOuter })
+
+            ingestIncomingMessages(id, [result, ...makeRows(VISIBLE_WINDOW_SIZE * 2, 11, 'toolu_outer')])
+            expect(shownSeqs(id)[0]).toBe(10)
+
+            ingestIncomingMessages(id, [
+                makeClaudeMessage({ id: 'call', seq: 1, startsToolUseId: 'toolu_inner', ...inOuter }),
+                ...makeRows(5, 2, 'toolu_inner')
+            ])
+            expect(shownSeqs(id).slice(0, 7)).toEqual([1, 2, 3, 4, 5, 6, 10])
+        })
+
+        const pageOf = (messages: DecryptedMessage[], epoch = 4) => beforeResponse(messages, {
+            epoch,
+            hasMore: true,
+            nextBeforeAt: messages[0]!.createdAt,
+            nextBeforeSeq: messages[0]!.seq
+        })
+        const openAt = async (id: string, getMessages: ReturnType<typeof vi.fn>) => {
+            const latest = makeClaudeMessage({ id: 'latest', seq: 900 })
+            getMessages.mockResolvedValueOnce({ ...pageOf([latest]), page: { ...pageOf([latest]).page, direction: 'latest' } })
+            const api = createApi(getMessages as ApiClient['getMessages'])
+            await syncTailMessages(api, id)
+            return api
+        }
+
+        it('reads on past pages that hold nothing else, up to the conversation', async () => {
+            const id = sessionId('subagent-read-on')
+            const getMessages = vi.fn()
+            const api = await openAt(id, getMessages)
+            const { historyVersion } = getMessageWindowState(id)
+            getMessages
+                .mockResolvedValueOnce(pageOf(makeRows(3, 800, 'toolu_agent')))
+                .mockResolvedValueOnce(pageOf(makeRows(3, 700, 'toolu_agent')))
+                .mockResolvedValueOnce(pageOf(makeRows(1, 600)))
+
+            const outcome = await fetchOlderMessages(api, id)
+
+            expect(getMessages.mock.calls.slice(1).map(([, query]) => query.beforeSeq)).toEqual([900, 800, 700])
+            expect(outcome).toMatchObject({ kind: 'applied', hasMore: true, addedRenderableCount: 7 })
+            expect(getMessageWindowState(id).historyVersion).toBe(historyVersion + 1)
+            expect(shownSeqs(id)).toEqual([600, 700, 701, 702, 800, 801, 802, 900])
+
+            getMessages.mockResolvedValueOnce(pageOf(makeRows(1, 500)))
+            await fetchOlderMessages(api, id)
+            expect(getMessages.mock.lastCall?.[1]).toMatchObject({ beforeSeq: 600 })
+        })
+
+        it('stops reading on after five pages', async () => {
+            const id = sessionId('subagent-read-on-limit')
+            const getMessages = vi.fn()
+            const api = await openAt(id, getMessages)
+            getMessages.mockImplementation(async (_sessionId, query) => (
+                pageOf(makeRows(3, query.beforeSeq - 3, 'toolu_agent'))
+            ))
+
+            await fetchOlderMessages(api, id)
+
+            expect(getMessages).toHaveBeenCalledTimes(6)
+            expect(shownSeqs(id)[0]).toBe(885)
+        })
+
+        it('stops reading on when the window is reset meanwhile', async () => {
+            const id = sessionId('subagent-read-on-invalidated')
+            const getMessages = vi.fn()
+            const api = await openAt(id, getMessages)
+            getMessages.mockImplementation(async () => {
+                clearMessageWindow(id)
+                return pageOf(makeRows(3, 800, 'toolu_agent'))
+            })
+
+            expect(await fetchOlderMessages(api, id)).toEqual({ kind: 'stopped', reason: 'invalidated' })
+            expect(getMessages).toHaveBeenCalledTimes(2)
+        })
+
+        it('stops reading on when the epoch changes, so that no page is skipped', async () => {
+            const id = sessionId('subagent-read-on-epoch')
+            const getMessages = vi.fn()
+            const api = await openAt(id, getMessages)
+            getMessages
+                .mockResolvedValueOnce(pageOf(makeRows(3, 800, 'toolu_agent')))
+                .mockResolvedValue(pageOf(makeRows(3, 700, 'toolu_agent'), 5))
+
+            expect(await fetchOlderMessages(api, id)).toMatchObject({ kind: 'applied', hasMore: true })
+            expect(shownSeqs(id)).toEqual([800, 801, 802, 900])
+
+            expect(await fetchOlderMessages(api, id)).toEqual({ kind: 'stopped', reason: 'epoch-reset' })
+            expect(getMessages.mock.calls[3]?.[1]).toMatchObject({ beforeSeq: 800 })
+        })
+    })
+
     it('keeps the Agent tool call whose sidechain rows survive the trim', async () => {
         const id = sessionId('subagent-parent')
         const claudeOutput = (msgId: string, seq: number, data: Record<string, unknown>) => ({
@@ -1888,14 +2110,17 @@ describe('history view and older pagination', () => {
             uuid: 'agent-call',
             message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_agent', name: 'Agent', input: { prompt: 'work' } }] }
         })
-        const sidechain = Array.from({ length: VISIBLE_WINDOW_SIZE + 5 }, (_, index) => claudeOutput(`side-${index}`, index + 2, {
+        const conversation = Array.from({ length: VISIBLE_WINDOW_SIZE }, (_, index) => (
+            makeAgentMessage({ id: `answer-${index}`, seq: index + 2, at: index + 2 })
+        ))
+        const sidechain = Array.from({ length: 5 }, (_, index) => claudeOutput(`side-${index}`, VISIBLE_WINDOW_SIZE + index + 2, {
             type: 'assistant',
             uuid: `side-${index}`,
             isSidechain: true,
             parentToolUseId: 'toolu_agent',
             message: { role: 'assistant', content: [{ type: 'text', text: `step ${index}` }] }
         }))
-        ingestIncomingMessages(id, [parent, ...sidechain])
+        ingestIncomingMessages(id, [parent, ...conversation, ...sidechain])
 
         const state = getMessageWindowState(id)
         expect(state.messages[0]?.id).toBe('agent-call')
@@ -1904,7 +2129,7 @@ describe('history view and older pagination', () => {
         // Paging older resumes at the window edge, not at the pinned parent.
         setMessageViewMode(id, 'history')
         const getMessages = vi.fn().mockResolvedValue(beforeResponse(
-            [parent, ...sidechain.slice(0, 5)],
+            [parent, ...conversation.slice(0, 5)],
             { nextBeforeAt: null, nextBeforeSeq: null }
         ))
         await fetchOlderMessages(createApi(getMessages), id)

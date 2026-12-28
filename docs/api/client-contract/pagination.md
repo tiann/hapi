@@ -131,11 +131,14 @@ Constants from the web reference (`web/src/lib/message-window-store.ts`):
 | `HISTORY_WINDOW_SIZE` | 600 | Max regular rows kept in **history** mode (user scrolled back). |
 | `OLDER_LOAD_WINDOW_SIZE` | 800 | Temporary cap while an older page is being merged (prepend). |
 | `AGENT_RUN_WINDOW_SIZE` | 800 | Separate trim bucket for codex `agent-run-*` rows so background-agent traces don't evict chat. |
+| `MAX_PAGES_PER_LOAD` | 5 | Older pages fetched per load while they hold only rows of Claude subagents. |
 
 Rules:
 
 - **Tail mode** trims from the top (oldest dropped). Dropping rows ⇒ set `hasMore: true` and recompute the older-page cursor from the oldest kept row.
 - **History mode** trims from the bottom (newest dropped). Dropping newest rows means your window no longer reaches the tail ⇒ flag "latest reset required": on returning to tail mode, discard cursors and fetch a fresh latest page rather than trusting stale ones.
+- **Subagent rows go first.** All rows of a Claude subagent (`isSidechain` with `parentToolUseId`) render inside one card, so a long run must not evict the conversation. In both modes, before trimming as above, drop the oldest subagent rows until the window fits. Leave each subagent an even share of half the window, and keep the call of a nested subagent and its result while its rows are loaded. These rows come out of the middle of the window, so they change neither the cursors nor `hasMore`.
+- **Read on past pages of subagent rows.** An older page that holds nothing else adds no conversation, so fetch the next one in the same load, up to `MAX_PAGES_PER_LOAD`. Otherwise scrolling up seems to do nothing.
 - **Queued rows are never trimmed** (user messages with `invokedAt === null`, see below) — they are re-merged after every trim.
 - Persist the window (messages + cursors + epoch) per session for instant cold-start rendering; a genuinely cold window and cached re-activation request a small latest page for first paint, while structural resets request the ordinary full latest page and reconcile. Another client may have advanced the session by many pages; cached re-activation keeps the returned older cursor available for on-demand history loading.
 
