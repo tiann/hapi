@@ -32,6 +32,17 @@ describe('ClaudePluginStatus', () => {
         ])
     })
 
+    it.each([
+        ['(see https://example.com/a_(b))', 'https://example.com/a_(b)'],
+        ['[https://example.com/x].', 'https://example.com/x'],
+        ['http://[::1]', 'http://[::1]'],
+        ['[http://[::1]:3000/]', 'http://[::1]:3000/']
+    ])('ends the bare address in "%s" before brackets that open outside it', (text, href) => {
+        render(<ClaudePluginStatus status={{ p: text }} />)
+        expect(screen.getByTestId('claude-plugin-status').textContent).toBe(`p: ${text}`)
+        expect(links()).toEqual([[href, href]])
+    })
+
     it('leaves other schemes and Markdown as text', () => {
         const text = '3. **step** [x](javascript:alert(1)) [y](/sessions/1) `a` <b>'
         render(<ClaudePluginStatus status={{ p: text }} />)

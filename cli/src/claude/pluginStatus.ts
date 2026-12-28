@@ -10,6 +10,18 @@ function cutLine(text: string): string {
     return text.length > MAX_STATUS_LINE ? text.slice(0, MAX_STATUS_LINE - 1).replace(/\S*$/, '…') : text;
 }
 
+type StatusSession = Pick<ApiSessionClient, 'updateAgentState' | 'getAgentStateSnapshot'>;
+
+/**
+ * Removes the lines of an earlier HAPI process from the persisted state. It
+ * leaves them there when it ends outside its launcher (handoff to a terminal,
+ * archive, crash).
+ */
+export function dropStalePluginStatus(session: StatusSession): void {
+    if (!session.getAgentStateSnapshot?.()?.claudePluginStatus) return;
+    session.updateAgentState(({ claudePluginStatus: _stale, ...state }) => state);
+}
+
 /**
  * Status lines that Claude Code plugins set with `$.ui.status`. With stream-json
  * there is no terminal to draw them in, so Claude Code sends each change as a
@@ -20,10 +32,9 @@ export class ClaudePluginStatus {
     private processEnded = false;
     private readonly display: AgentStateDisplayWriter<'claudePluginStatus'>;
 
-    constructor(session: Pick<ApiSessionClient, 'updateAgentState' | 'getAgentStateSnapshot'>) {
+    constructor(session: StatusSession) {
         this.display = new AgentStateDisplayWriter(session, 'claudePluginStatus');
-        // Left in the persisted state by an earlier launcher.
-        if (session.getAgentStateSnapshot?.()?.claudePluginStatus) this.display.write(undefined);
+        dropStalePluginStatus(session);
     }
 
     /**

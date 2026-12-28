@@ -6,9 +6,15 @@ type Link = { label: string; href: string }
 // `[label](address)`, or a bare address up to the punctuation that ends it.
 const LINK = /\[([^[\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"、。，；：！？（）「」『』《》【】]+/gi
 
+const OPENING: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+
 function trimAddress(address: string): string {
-    const trimmed = address.replace(/[.,;:!?'"\]}]+$/, '')
-    return trimmed.endsWith(')') && !trimmed.includes('(') ? trimAddress(trimmed.slice(0, -1)) : trimmed
+    const last = address.slice(-1)
+    const opening = OPENING[last]
+    const isOutside = opening
+        ? address.split(last).length > address.split(opening).length
+        : /[.,;:!?']/.test(last)
+    return isOutside ? trimAddress(address.slice(0, -1)) : address
 }
 
 function splitLinks(text: string): Array<string | Link> {

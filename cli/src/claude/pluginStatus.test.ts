@@ -89,9 +89,8 @@ describe('ClaudePluginStatus', () => {
         expect(h.published()).toEqual({ ci: 'build 2' });
     });
 
-    it('drops what an earlier launcher left behind', () => {
+    it('drops what an earlier process left behind', () => {
         const h = createHarness({ claudePluginStatus: { old: 'x' }, requests: {} });
-        h.published();
         expect(h.state()).toEqual({ requests: {} });
     });
 });
