@@ -13,14 +13,14 @@ function harness() {
     const texts: string[] = []
     const woken: string[] = []
     let wake = async (sessionId: string): Promise<string | null> => sessionId
-    let waitForTranslations = async (_sessionId: string): Promise<void> => {}
+    const translations: Array<Promise<void>> = []
     const continuer = new InterruptedTurnContinuer({
         getSession: (sessionId) => sessions.get(sessionId),
         isMachineOnline: () => state.online,
         getMachineHealth: () => state.health,
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
         wake: (sessionId) => { woken.push(sessionId); return wake(sessionId) },
-        waitForTranslations: (sessionId) => waitForTranslations(sessionId),
+        whenTranslated: () => translations.shift(),
         sendMessage: async (sessionId, { text, localId }) => {
             sent.push(sessionId)
             texts.push(text)
@@ -29,9 +29,8 @@ function harness() {
         now: () => state.now
     })
     return {
-        state, sessions, prompts, sent, texts, woken,
+        state, sessions, prompts, sent, texts, woken, translations,
         setWake: (next: typeof wake) => { wake = next },
-        setWaitForTranslations: (next: typeof waitForTranslations) => { waitForTranslations = next },
         merge: (from: string, to: string) => {
             sessions.set(to, { ...sessions.get(from)!, id: to })
             sessions.delete(from)
@@ -123,30 +122,58 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.sent).toEqual(['a'])
     })
 
-    it('continues a newer turn that was cut off while the one before was still waiting', async () => {
+    it.each([
+        { isPrompted: true },
+        { isPrompted: false }
+    ])('continues once if a newer turn was cut off while the one before was still waiting (prompt in between: $isPrompted)', async ({ isPrompted }) => {
         const h = harness()
         h.state.online = false
         h.cutOff('a')
         h.state.now += 60_000
-        h.cutOff('a', { lastUserMessageAt: h.state.now - 1 })
+        h.cutOff('a', isPrompted ? { lastUserMessageAt: h.state.now - 1 } : {})
         h.state.online = true
         await h.tick()
         expect(h.sent).toEqual(['a'])
     })
 
     it.each([
-        { isTranslated: false, prompt: 'a prompt' },
-        { isTranslated: true, prompt: 'a prompt that is still being translated' }
-    ])('stays quiet when somebody sent $prompt while the session was starting', async ({ isTranslated }) => {
+        { translations: 0, prompt: 'a prompt' },
+        { translations: 1, prompt: 'a prompt that is still being translated' },
+        { translations: 2, prompt: 'a prompt that has to wait for the translation of another one' }
+    ])('stays quiet when somebody sent $prompt while the session was starting', async ({ translations }) => {
         const h = harness()
-        const storePrompt = (id: string) => { h.sessions.get(id)!.lastUserMessageAt = h.state.now + 1 }
-        if (isTranslated) h.setWaitForTranslations(async (id) => storePrompt(id))
-        else h.setWake(async (id) => { storePrompt(id); return id })
+        h.setWake(async (id) => {
+            const storePrompt = () => { h.sessions.get(id)!.lastUserMessageAt = h.state.now + 1 }
+            if (translations === 0) storePrompt()
+            for (let left = translations; left > 0; left -= 1) {
+                h.translations.push(settle().then(() => { if (left === 1) storePrompt() }))
+            }
+            return id
+        })
         h.cutOff('a')
         await h.tick()
         await h.tick()
         expect(h.woken).toEqual(['a'])
         expect(h.sent).toHaveLength(0)
+    })
+
+    it('continues a session although a prompt from before was only stored later because it had to be translated', async () => {
+        const h = harness()
+        h.translations.push(settle().then(() => { h.sessions.get('a')!.lastUserMessageAt = h.state.now }))
+        h.cutOff('a')
+        h.state.now += 1_000
+        await settle()
+        await h.tick()
+        expect(h.sent).toEqual(['a'])
+
+        h.state.now += 60_000
+        h.translations.push(settle().then(() => {}))
+        h.cutOff('a')
+        h.state.now += 1_000
+        await settle()
+        h.sessions.get('a')!.lastUserMessageAt = h.state.now + 1
+        await h.tick()
+        expect(h.sent).toEqual(['a'])
     })
 
     it('waits for the machine, retries with a growing delay, then gives up', async () => {

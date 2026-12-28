@@ -179,25 +179,27 @@ describe('MessageService input translation', () => {
         expect(content.meta.translationFailed).toBe(true)
     })
 
-    it('tells when no prompt is being translated any more', async () => {
+    it('tells when the prompts that are being translated are stored', async () => {
         const translations: Array<(text: string) => void> = []
         const { service, session, sentContents } = setup({
             translate: () => new Promise((resolve) => { translations.push(resolve) })
         })
         const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+        expect(service.whenTranslated(session.id)).toBeUndefined()
         const invalid = service.sendMessage(session.id, { text: '你好', scheduledAt: 1, attachments: [{} as never] })
-        let stored: number | null = null
-        const waiting = service.waitForTranslations(session.id).then(() => { stored = sentContents().length })
-        void service.sendMessage(session.id, { text: '再见', localId: 'l1' })
+        const afterFirst = service.whenTranslated(session.id)!
+        const valid = service.sendMessage(session.id, { text: '再见', localId: 'l1' })
+        const stored = service.whenTranslated(session.id)!.then(() => sentContents().length)
         await settle()
         translations[0]!('Hello')
         await expect(invalid).rejects.toThrow('not supported')
+        await afterFirst
+        expect(sentContents()).toHaveLength(0)
         await settle()
-        expect(stored).toBeNull()
-
         translations[1]!('Bye')
-        await waiting
-        expect(stored!).toBe(1)
+        expect(await stored).toBe(1)
+        await valid
+        expect(service.whenTranslated(session.id)).toBeUndefined()
     })
 
     it('does not flag skipped inputs as failed translations', async () => {

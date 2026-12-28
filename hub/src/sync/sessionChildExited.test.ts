@@ -675,6 +675,34 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         }
     })
 
+    it('sends a prompt that came due in the meantime before it tells the agent to continue', async () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const sentPrompts: Array<{ body: { message: { localId: string } } }> = []
+        const { engine } = createEngine(new Map(), undefined, sentPrompts)
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'cut-off')
+            markActive(engine, id)
+            const scheduledAt = Date.now() + 10
+            await engine.sendMessage(id, { text: 'hello', localId: 'scheduled', scheduledAt })
+            engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+            })
+            engine.resumeSession = async (sessionId) => {
+                await new Promise((resolve) => setTimeout(resolve, scheduledAt - Date.now() + 5))
+                sentPrompts.length = 0
+                markActive(engine, sessionId, false)
+                return { type: 'success', sessionId }
+            }
+            engine['expireInactive']()
+            await new Promise((resolve) => setTimeout(resolve, 40))
+            expect(sentPrompts.map(({ body }) => body.message.localId)).toEqual(['scheduled', expect.stringMatching(/^hapi-continue:/)])
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('ends an idle session whose process was killed', async () => {
         process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: false, killed: true })).toEqual({ resumed: 0, ended: ['error'], prompts: [] })

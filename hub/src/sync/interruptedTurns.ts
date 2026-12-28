@@ -61,7 +61,8 @@ export class InterruptedTurnContinuer {
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
         /** Starts the session if needed; the id it runs under, or null when that failed. */
         wake: (sessionId: string) => Promise<string | null>
-        waitForTranslations: (sessionId: string) => Promise<void>
+        /** Resolves once the prompts that are being translated for it are stored. Undefined if there are none. */
+        whenTranslated: (sessionId: string) => Promise<void> | undefined
         sendMessage: (sessionId: string, payload: { text: string; localId: string }) => Promise<void>
         now?: () => number
     }) {}
@@ -71,9 +72,10 @@ export class InterruptedTurnContinuer {
         // The runner repeats a report until it hears that it arrived.
         if (interruption.at === (known?.at ?? this.settled.get(sessionId))) return
         if (interruption.killed) this.expectNewReading(machineId)
-        const turn = { ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 }
-        if (known) Object.assign(known, turn)
-        else this.pending.add(turn)
+        const turn = Object.assign(known ?? {}, { ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 })
+        this.pending.add(turn)
+        // Prompts from before are stored late if they had to be translated.
+        void this.deps.whenTranslated(sessionId)?.then(() => { turn.addedAt = this.now() })
     }
 
     /** Both expiring a session and resuming it can merge it into another one. */
@@ -162,7 +164,8 @@ export class InterruptedTurnContinuer {
             const activeSessionId = await this.deps.wake(turn.sessionId)
             if (!activeSessionId) return false
             // Somebody may have picked it up while it was starting.
-            await this.deps.waitForTranslations(activeSessionId)
+            let translated: Promise<void> | undefined
+            while ((translated = this.deps.whenTranslated(activeSessionId))) await translated
             if (!this.shouldContinue(activeSessionId, turn)) return true
             await this.deps.sendMessage(activeSessionId, {
                 text: continuePrompt(turn),

@@ -35,7 +35,7 @@ vi.mock('@/runner/orphanReap', () => ({
 }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
-    isWindows: () => false,
+    isWindows: () => process.platform === 'win32',
     isProcessAlive: (pid: number) => processes.has(pid),
     getSystemBootId: () => BOOT,
     probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
@@ -82,6 +82,8 @@ describe('sessions that died while no runner was watching', () => {
     const verifiedExits = () => JSON.parse(readFileSync(verifiedExitsFile, 'utf8'))
 
     beforeEach(() => {
+        // Every shutdown leaves a timer that would end the process during a later test.
+        vi.useFakeTimers({ toFake: ['setTimeout'], shouldAdvanceTime: true })
         vi.clearAllMocks()
         processes.clear()
         processes.set(PID_ALIVE, 'generation')
@@ -103,6 +105,7 @@ describe('sessions that died while no runner was watching', () => {
     })
 
     afterEach(() => {
+        vi.useRealTimers()
         vi.restoreAllMocks()
         vi.unstubAllEnvs()
         rmSync(home, { recursive: true, force: true })
@@ -236,6 +239,7 @@ describe('sessions that died while no runner was watching', () => {
     it.each([
         { platform: 'linux', isExit: false },
         { platform: 'darwin', isExit: true },
+        { platform: 'win32', isExit: true },
     ])('on $platform, a different start time alone proves the exit of a live PID: $isExit', async ({ platform, isExit }) => {
         vi.spyOn(process, 'platform', 'get').mockReturnValue(platform as NodeJS.Platform)
         const reused = (id: string, bootId?: string) => ({ ...pidReused, requestedSessionId: id, confirmedSessionId: id, bootId })

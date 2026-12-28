@@ -633,8 +633,12 @@ export class SyncEngine {
             getMachineHealth: (machineId) => this.machineCache.getMachine(machineId)?.health,
             getNewestPromptIds: (sessionId, limit) => this.store.messages.getNewestPromptLocalIds(sessionId, limit),
             wake: (sessionId) => this.wakeSession(sessionId),
-            waitForTranslations: (sessionId) => this.messageService.waitForTranslations(sessionId),
-            sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' })
+            whenTranslated: (sessionId) => this.messageService.whenTranslated(sessionId),
+            sendMessage: (sessionId, payload) => {
+                // Those that came due while the session was away go first.
+                this.releaseDuePrompts()
+                return this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' })
+            }
         })
         : null
 
@@ -3140,12 +3144,16 @@ export class SyncEngine {
         this.sessionCache.reconcileKeepaliveIdle()
         // Piggybacked on the inactivity tick; not a logical part of expireInactive
         // but shares its 5s cadence (avoids a second timer).
-        const held = new Set(this.historyActionsInFlight)
-        for (const session of this.sessionCache.getSessions()) if (this.openCodeRewindPending(session.id)) held.add(session.id)
-        this.messageService.releaseMatureScheduledMessages(Date.now(), held)
+        this.releaseDuePrompts()
         void this.reconcileOpenCodeClears()
         this.reconcileDerivedToolWork()
         this.interruptedTurns?.tick()
+    }
+
+    private releaseDuePrompts(): void {
+        const held = new Set(this.historyActionsInFlight)
+        for (const session of this.sessionCache.getSessions()) if (this.openCodeRewindPending(session.id)) held.add(session.id)
+        this.messageService.releaseMatureScheduledMessages(Date.now(), held)
     }
 
     /**
