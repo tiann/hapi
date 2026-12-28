@@ -2334,9 +2334,7 @@ export class SyncEngine {
             || this.sessionCache.getInterruptedWaitAt(session.id) !== null
         const expires = payload.whileRunnerDown || (payload.killed && wasCutOff && this.interruptedTurns !== null)
         // The CLI may have lost session-end while disconnected from the Hub.
-        if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
-            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, payload.whileRunnerDown || payload.killed ? 'sent' : true)
-        }
+        this.holdOpenCodePrompts(session, payload.whileRunnerDown || payload.killed ? 'sent' : true)
         if (expires) {
             // The session did not end, its machine or process went away: let it
             // expire as its silence would have, only without waiting for the
@@ -3542,6 +3540,12 @@ export class SyncEngine {
         const current = this.store.messages.lookupQueuedMessage(sessionId, messageId)
         if (current.status === 'invoked') return invokedResponse(current.message)
         return { status: 'failed', error: failure, localId }
+    }
+
+    /** Its process is gone, and nobody knows what became of the prompts that it had received. */
+    private holdOpenCodePrompts(session: Session, which: true | 'sent'): void {
+        if (session.metadata?.flavor !== 'opencode' || !session.metadata.opencodeSessionId || session.agentState?.controlledByUser === true) return
+        this.sweepImmediateQueuedOnSessionEnd(session.id, Date.now(), which)
     }
 
     sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number, holdUndelivered?: boolean | 'sent'): void {
@@ -6460,6 +6464,8 @@ export class SyncEngine {
             return { type: 'error', message: 'Session is being reopened right now. Try again in a moment', code: 'session_active' }
         }
         this.localStarts.set(access.sessionId, Date.now())
+        // Once the terminal has started it, a report of the old process's exit is not accepted any more.
+        this.holdOpenCodePrompts(access.session, 'sent')
         const metadata = access.session.metadata
         if (metadata?.lifecycleState !== 'archived' || metadata.archivedBy !== 'hub') {
             return { type: 'success', revived: false }

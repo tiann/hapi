@@ -206,6 +206,28 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
+    it.each([
+        { isConnected: true, isLocal: false, status: 'indeterminate' },
+        { isConnected: false, isLocal: false, status: 'queued' },
+        { isConnected: true, isLocal: true, status: 'queued' }
+    ])('finds an OpenCode prompt $status if a terminal opens the session before its exit is reported (sent while connected: $isConnected, to a terminal: $isLocal)', async ({ isConnected, isLocal, status }) => {
+        const rooms = new Map<string, Set<string>>()
+        const { engine, store } = createEngine(rooms)
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'opened', { flavor: 'opencode', opencodeSessionId: 'native' })
+            markActive(engine, id)
+            if (isLocal) engine.getSession(id)!.agentState = { controlledByUser: true }
+            if (isConnected) rooms.set(`session:${id}`, new Set(['socket']))
+            await engine.sendMessage(id, { text: 'hello', localId: 'prompt' })
+            engine['sessionCache'].expireInactive(Date.now() + 310_000)
+            expect(await engine.prepareLocalResume(id, NAMESPACE)).toMatchObject({ type: 'success' })
+            expect(store.messages.lookupQueuedMessage(id, 'prompt').status).toBe(status)
+        } finally {
+            engine.stop()
+        }
+    })
+
     it('holds remote OpenCode input after expiry', () => {
         const { engine, store } = createEngine(new Map())
         try {
