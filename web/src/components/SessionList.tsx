@@ -4988,7 +4988,8 @@ export function SessionList(props: {
     // undefined is untouched; null marks a selection that disappeared.
     const searchResultKey = useRef<string | null | undefined>(undefined)
     const enterResult = useRef<{ key: string; fromFocusedRow: boolean } | null>(null)
-    const [searchResultAnnouncement, setSearchResultAnnouncement] = useState('')
+    // Set directly, like the highlight: as state, the text would only change once the list catches up.
+    const searchResultStatusRef = useRef<HTMLParagraphElement>(null)
     const searchResultsUnavailable = contentSearchActive
         && (!contentSearchReady || contentSearchLoading || contentSearchError || !contentSearchResponse)
     // Group leaders may be rendered solely to show where a match belongs.
@@ -5023,7 +5024,9 @@ export function SessionList(props: {
             searchResultRef.current = row
         }
         if (row && !row.hasAttribute('data-search-highlighted')) row.setAttribute('data-search-highlighted', '')
-        setSearchResultAnnouncement(row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : '')
+        const status = searchResultStatusRef.current
+        const announcement = row ? `${index + 1}/${rows.length} — ${row.dataset.searchResultLabel ?? ''}` : ''
+        if (status && status.textContent !== announcement) status.textContent = announcement
     }, [])
 
     const resetSearchResult = useCallback(() => {
@@ -6287,7 +6290,7 @@ export function SessionList(props: {
                 }}
             >
                 <DialogTitle className="sr-only">{t('settings.shortcuts.action.sessionSearch')}</DialogTitle>
-                <p role="status" aria-atomic="true" className="sr-only" data-testid="search-result-announcement">{searchResultAnnouncement}</p>
+                <p ref={searchResultStatusRef} role="status" aria-atomic="true" className="sr-only" data-testid="search-result-announcement" />
                 {list}
             </DialogContent>
         </Dialog>

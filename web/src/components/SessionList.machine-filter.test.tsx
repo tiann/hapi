@@ -1830,11 +1830,15 @@ describe('session search keyboard navigation', () => {
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         fireEvent.keyDown(input, { key: 'ArrowDown' })
         const [first, second] = dialog.querySelectorAll<HTMLElement>('button.session-list-item')
+        const status = within(dialog).getByTestId('search-result-announcement')
         expect(second).toHaveAttribute('data-search-highlighted')
+        expect(status).toHaveTextContent('2/2')
 
         // fireEvent would also finish pending transitions.
         input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha 1' } }))
         expect(second).not.toHaveAttribute('data-search-highlighted')
+        expect(status).toBeEmptyDOMElement()
+        expect(second).toBeInTheDocument()
         input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
         input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
         input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
