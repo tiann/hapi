@@ -606,13 +606,23 @@ export function isZombie(pid: number): boolean {
   return readLinuxProcess(pid)?.isZombie === true;
 }
 
-/** Whether a group without a running process in the listing may have one: some systems hide those of other users. */
+/** Whether /proc leaves out processes of other users. */
+function hidesProcesses(): boolean {
+  if (process.platform !== 'linux') return false;
+  try {
+    return /^\S+ \/proc proc \S*\bhidepid=/m.test(readFileSync('/proc/self/mounts', 'utf8'));
+  } catch {
+    return true;
+  }
+}
+
+/** Whether a group without a running process in the listing may have one that is hidden. */
 function mayHaveHiddenMembers(groupId: number, listed: RunningProcess[]): boolean {
   const leader = listed.find(({ pid }) => pid === groupId);
   // Nobody gets this PID while the group has members.
   if (leader ? !leader.isZombie : exists(groupId)) return false;
-  // Zombies are members, too. If even init is listed, nothing is hidden.
-  const hasOnlyZombies = listed.some((member) => member.groupId === groupId) && listed.some(({ pid }) => pid === 1);
+  // Zombies are members, too.
+  const hasOnlyZombies = listed.some((member) => member.groupId === groupId) && !hidesProcesses();
   return !hasOnlyZombies && exists(-groupId);
 }
 

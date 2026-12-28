@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os, { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isProcessAlive, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
+import { isProcessAlive, isZombie, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
 
 /** By path, what reading a file returns instead of its content. */
 const replacedFiles = vi.hoisted(() => new Map<string, () => string>())
@@ -53,9 +53,10 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     /** In seconds since the boot. */
     const readLinuxStart = (pid: number) => Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ')[21]) / 100
 
-    /** Linux does not use it. */
+    /** Linux does not use it, but has /proc. */
     function replacePs(script: string): void {
         vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+        replacedFiles.set('/proc/self/mounts', () => { throw new Error('ENOENT') })
         const directory = mkdtempSync(join(tmpdir(), 'hapi-fake-ps-'))
         directories.push(directory)
         writeFileSync(join(directory, 'ps'), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
@@ -63,7 +64,6 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     }
 
     const listThisProcess = `echo ' ${process.pid} 1 1 S Mon Dec 28 12:00:00 2020'`
-    const listInit = `echo ' 1 0 1 S Mon Dec 28 12:00:00 2020'`
 
     afterEach(() => {
         vi.useRealTimers()
@@ -157,13 +157,24 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(left.some(isProcessAlive)).toBe(false)
     })
 
-    it.runIf(process.platform === 'linux')('does not wait for a zombie that nobody collects', async () => {
+    it.runIf(process.platform === 'linux').each([
+        { mounts: 'proc /srv/proc proc rw,hidepid=2 0 0\nproc /proc proc rw,relatime 0 0\n', result: true },
+        { mounts: 'sysfs /sys sysfs rw 0 0\nproc /proc proc rw,relatime,gid=10,hidepid=2 0 0\n', result: false },
+        { mounts: 'proc /proc proc rw,relatime,hidepid=invisible 0 0\n', result: false },
+        { mounts: null, result: false }
+    ])('answers $result if a zombie is left that nobody collects, as others may be hidden (mounts: $mounts)', async ({ mounts, result }) => {
         const { pid, left: [zombie, parent] } = await killedChild('(sleep 60 & echo $!; echo $BASHPID; exec setsid sleep 60) & true', 2)
         await vi.waitFor(() => expect(readFileSync(`/proc/${parent}/comm`, 'utf8')).toBe('sleep\n'))
+        expect(isZombie(zombie!)).toBe(false)
         process.kill(zombie!, 'SIGKILL')
-        await vi.waitFor(() => expect(readFileSync(`/proc/${zombie}/stat`, 'utf8')).toContain(') Z '))
+        await vi.waitFor(() => expect(isZombie(zombie!)).toBe(true))
         expect(probeLeftoverProcesses(pid)).toBe('left')
-        await expect(stopLeftoverProcesses(pid, seenAlive(), notes())).resolves.toBe(true)
+
+        replacedFiles.set('/proc/self/mounts', () => {
+            if (mounts === null) throw new Error('EACCES')
+            return mounts
+        })
+        await expect(stopLeftoverProcesses(pid, seenAlive(), notes())).resolves.toBe(result)
         expect(isProcessAlive(parent!)).toBe(true)
     })
 
@@ -304,7 +315,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         { kind: 'a zombie', state: 'Z', result: true }
     ])('answers $result if $kind stays in the group', async ({ state, isDenied, result }) => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
-        replacePs(`${listThisProcess}; ${listInit}; echo ' ${left[0]} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`)
+        replacePs(`${listThisProcess}; echo ' ${left[0]} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`)
         const kill = process.kill.bind(process)
         vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
             if (target !== left[0]) return kill(target, signal)
@@ -319,18 +330,11 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
 
     it.each([
         { others: 'may be left in the group', result: false },
-        { others: 'may be left in the group, although init is not hidden', isInitListed: true, result: false },
         { others: 'have the PID of the child by now', isPidTaken: true, result: true },
-        { others: 'may be left in the group, too, not only a zombie', state: 'Z', result: false },
-        { others: 'are not left in the group, only a zombie, because init is not hidden either', state: 'Z', isInitListed: true, result: true },
-        { others: 'are not left in the group because the PID of the child is used again', state: 'S', result: true }
-    ])('answers $result if hidden processes $others', async ({ state, isPidTaken, isInitListed, result }) => {
+        { others: 'are not left in the group because the PID of the child is used again', isPidListed: true, result: true }
+    ])('answers $result if hidden processes $others', async ({ isPidTaken, isPidListed, result }) => {
         const pid = 4_000_001
-        replacePs([
-            listThisProcess,
-            ...(isInitListed ? [listInit] : []),
-            ...(state ? [`echo ' ${pid} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`] : [])
-        ].join('; '))
+        replacePs([listThisProcess, ...(isPidListed ? [`echo ' ${pid} 1 ${pid} S Mon Dec 28 12:00:00 2020'`] : [])].join('; '))
         vi.spyOn(process, 'kill').mockImplementation((target) => {
             const isOthers = target === -pid || (target === pid && isPidTaken)
             throw Object.assign(new Error('kill'), { code: isOthers ? 'EPERM' : 'ESRCH' })
