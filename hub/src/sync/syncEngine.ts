@@ -2324,7 +2324,7 @@ export class SyncEngine {
         const expires = payload.whileRunnerDown || (payload.killed && wasCutOff && this.interruptedTurns !== null)
         // The CLI may have lost session-end while disconnected from the Hub.
         if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
-            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, expires ? 'sent' : true)
+            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, payload.whileRunnerDown || payload.killed ? 'sent' : true)
         }
         if (expires) {
             // The session did not end, its machine or process went away: let it

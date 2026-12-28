@@ -606,19 +606,27 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         })
     })
 
-    it('holds OpenCode input that a killed session may already have taken', () => {
-        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
-        const { engine, store } = createEngine(new Map())
+    it.each([
+        { isConnected: true, thinking: true, setting: '1', status: 'indeterminate' },
+        { isConnected: false, thinking: true, setting: '1', status: 'queued' },
+        { isConnected: false, thinking: false, setting: '1', status: 'queued' },
+        { isConnected: true, thinking: true, setting: '0', status: 'indeterminate' },
+        { isConnected: false, thinking: true, setting: '0', status: 'queued' }
+    ])('finds an OpenCode prompt $status after a kill (sent while connected: $isConnected, mid-turn: $thinking, setting: $setting)', async ({ isConnected, thinking, setting, status }) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = setting
+        const rooms = new Map<string, Set<string>>()
+        const { engine, store } = createEngine(rooms)
         try {
             registerMachine(engine)
             const { id } = createOwnedSession(engine, 'killed', { flavor: 'opencode', opencodeSessionId: 'native' })
-            markActive(engine, id)
-            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            markActive(engine, id, thinking)
+            if (isConnected) rooms.set(`session:${id}`, new Set(['socket']))
+            await engine.sendMessage(id, { text: 'hello', localId: 'prompt' })
             engine.handleSessionChildExited({
                 machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
                 processStartMarker: START_MARKER, time: Date.now(), killed: true
             })
-            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+            expect(store.messages.lookupQueuedMessage(id, 'prompt').status).toBe(status)
         } finally {
             engine.stop()
         }
