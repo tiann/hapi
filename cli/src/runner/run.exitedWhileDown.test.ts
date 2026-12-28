@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     getOrCreateMachine: vi.fn(),
     reportExit: vi.fn(),
 }))
+/** PID -> start marker */
+const processes = vi.hoisted(() => new Map<number, string>())
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
@@ -33,10 +35,10 @@ vi.mock('@/runner/orphanReap', () => ({
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
-    isProcessAlive: (pid: number) => pid === PID_ALIVE,
+    isProcessAlive: (pid: number) => processes.has(pid),
     getSystemBootId: () => BOOT,
-    probeProcessLiveness: (pid: number) => pid === PID_ALIVE ? 'alive' : pid === PID_UNCLEAR ? 'unknown' : 'exited',
-    getProcessStartMarker: () => 'generation',
+    probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
+    getProcessStartMarker: (pid: number) => processes.get(pid) ?? null,
     getProcessThreadGroupId: () => null,
 }))
 vi.mock('@/api/api', () => ({
@@ -75,9 +77,12 @@ describe('sessions that died while no runner was watching', () => {
     let requestShutdown: Parameters<typeof startRunnerControlServer>[0]['requestShutdown']
     const persistedSessions = () => (JSON.parse(readFileSync(recordsFile, 'utf8')) as Array<{ confirmedSessionId: string }>)
         .map((record) => record.confirmedSessionId)
+    const verifiedExits = () => JSON.parse(readFileSync(verifiedExitsFile, 'utf8'))
 
     beforeEach(() => {
         vi.clearAllMocks()
+        processes.clear()
+        processes.set(PID_ALIVE, 'generation')
         home = mkdtempSync(join(tmpdir(), 'hapi-exited-while-down-'))
         const stateFile = join(home, 'runner.json')
         recordsFile = `${stateFile}.resume-processes.json`
@@ -105,8 +110,9 @@ describe('sessions that died while no runner was watching', () => {
         await expect(startRunner()).rejects.toBe(exited)
         expect(mocks.reportExit).not.toHaveBeenCalled()
         expect(persistedSessions()).toEqual(['gone', 'pid reused', 'alive', 'unclear'])
-        expect(JSON.parse(readFileSync(verifiedExitsFile, 'utf8'))).toEqual(['reserved', 'gone'])
+        expect(verifiedExits()).toEqual(['reserved', 'gone'])
 
+        processes.set(PID_GONE, 'another process')
         const confirm: Array<() => void> = []
         mocks.reportExit.mockImplementation(() => new Promise<void>((resolve) => confirm.push(resolve)))
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
@@ -123,6 +129,7 @@ describe('sessions that died while no runner was watching', () => {
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['gone', 'alive', 'unclear']))
         confirm[1]!()
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive', 'unclear']))
+        expect(verifiedExits()).toEqual(['reserved', 'gone'])
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)

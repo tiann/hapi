@@ -388,6 +388,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       bootId?: string;
       // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
       flavor?: string;
+      // An earlier start found it gone. Its PID may belong to another process by now.
+      exited?: true;
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const recordedProcesses = ((): PersistedResumeProcess[] => {
@@ -409,6 +411,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
+            exited: record.exited === true || undefined,
           }];
         });
       } catch (error) {
@@ -431,6 +434,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
     for (const record of recordedProcesses) {
+      if (record.exited) {
+        exitedWhileDown.add(record);
+        continue;
+      }
       const { pid } = record;
       const liveness = probeProcessLiveness(pid);
       const generation = liveness === 'alive' ? probeRecoveredProcessGeneration(pid, record, undefined, true)
@@ -445,7 +452,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // PID needs other proof, a different boot or a PID that is now a thread.
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
-        if (proven) exitedWhileDown.add(record);
+        if (proven) exitedWhileDown.add({ ...record, exited: true });
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
