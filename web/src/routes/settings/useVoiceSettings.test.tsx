@@ -86,6 +86,23 @@ describe('useVoiceSettings', () => {
         expect(result.current.savedVoiceMissing).toBe(false)
     })
 
+    it('checks the saved voice again when the ElevenLabs key changes', async () => {
+        localStorage.setItem('hapi-voice-elevenlabs', 'dynamic-1')
+        const { result } = renderHook(() => useVoiceSettings(), { wrapper: Wrapper })
+        await waitFor(() => expect(result.current.savedVoiceMissing).toBe(true))
+
+        let finish: (voices: unknown[]) => void = () => {}
+        fetchVoices.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+        act(() => result.current.refreshBackends())
+        expect(result.current.savedVoiceMissing).toBe(false)
+        await act(async () => finish([{ id: 'dynamic-1', name: 'Dynamic Voice', previewUrl: '', category: 'cloned' }]))
+
+        await waitFor(() => expect(result.current.voices[0]?.id).toBe('dynamic-1'))
+        expect(result.current.backend).toBe('elevenlabs')
+        expect(result.current.savedVoiceMissing).toBe(false)
+        expect(fetchVoices).toHaveBeenCalledTimes(2)
+    })
+
     it('does not report an unknown voice missing on backends that replace it', async () => {
         localStorage.setItem(getVoiceStorageKey('gemini-live'), 'retired')
         localStorage.setItem('hapi-voice-elevenlabs', 'retired')

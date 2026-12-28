@@ -23,6 +23,7 @@ export function useVoiceSettings() {
     const [voiceId, setVoiceIdState] = useState<string | null>(null)
     const [dynamicVoices, setDynamicVoices] = useState<VoiceInfo[] | null>(null)
     const [dynamicVoicesSettled, setDynamicVoicesSettled] = useState(false)
+    const [voicesRefresh, setVoicesRefresh] = useState(0)
     const [voiceLanguage, setVoiceLanguageState] = useState<string | null>(() => localStorage.getItem('hapi-voice-lang'))
     const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null)
     const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -45,7 +46,11 @@ export function useVoiceSettings() {
             })
         }
         load()
-        const onRefresh = () => load()
+        const onRefresh = () => {
+            load()
+            // A new key can list other voices while the backend stays the same.
+            setVoicesRefresh((count) => count + 1)
+        }
         window.addEventListener('hapi-voice-backends-refresh', onRefresh)
         return () => {
             cancelled = true
@@ -72,7 +77,7 @@ export function useVoiceSettings() {
             if (!cancelled) setDynamicVoicesSettled(true)
         })
         return () => { cancelled = true }
-    }, [api, backend])
+    }, [api, backend, voicesRefresh])
 
     const voices = useMemo<VoiceInfo[]>(() => {
         const fallback = getFallbackVoices(locale)
