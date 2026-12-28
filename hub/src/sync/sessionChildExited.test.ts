@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import type { SyncEvent } from '@hapi/protocol/types'
-import { CONTINUE_PROMPT } from './interruptedTurns'
+import { continuePrompt } from './interruptedTurns'
 import { SyncEngine } from './syncEngine'
 
 const NAMESPACE = 'default'
@@ -426,13 +426,17 @@ describe('handleSessionChildExited owner guard', () => {
 })
 
 describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
-    async function restartMachine(options: { thinking: boolean; promptWhileDown?: boolean; hubToo?: boolean; duplicate?: boolean }) {
-        let { engine, store } = createEngine(new Map())
+    async function restartMachine(options: {
+        thinking: boolean; promptWhileDown?: boolean; hubToo?: boolean; duplicate?: boolean
+        waiting?: 'background task' | 'waiting mark'; killed?: boolean; expiredBefore?: boolean; memoryPercent?: number
+    }) {
+        let { engine, store, events } = createEngine(new Map())
         const resumed: string[] = []
         try {
             registerMachine(engine)
-            const { id } = createOwnedSession(engine, 'cut-off')
+            const { id } = createOwnedSession(engine, 'cut-off', options.waiting === 'waiting mark' ? { waiting: { since: 1 } } : {})
             markActive(engine, id, options.thinking)
+            if (options.waiting === 'background task') engine.handleBackgroundTasks(id, [{ id: 'b1', type: 'local_bash', description: 'build' }])
             const pids = new Map([[id, PID]])
             if (options.duplicate) {
                 const duplicate = createOwnedSession(engine, 'duplicate', { hostPid: PID + 1 })
@@ -452,10 +456,15 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
                 markActive(engine, sessionId, false)
                 return { type: 'success', sessionId }
             }
+            if (options.memoryPercent !== undefined) {
+                engine.handleMachineAlive({ machineId: MACHINE, time: Date.now(), health: { collectedAt: Date.now(), memoryPercent: options.memoryPercent } })
+            }
+            if (options.expiredBefore) engine['sessionCache'].expireInactive(Date.now() + 10 * 60_000)
             for (const [sid, pid] of pids) {
                 engine.handleSessionChildExited({
                     machineId: MACHINE, namespace: NAMESPACE, sid, pid,
-                    processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
+                    processStartMarker: START_MARKER, time: Date.now(),
+                    ...(options.killed ? { killed: true } : { whileRunnerDown: true })
                 })
             }
             await new Promise((resolve) => setTimeout(resolve, 20))
@@ -463,6 +472,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
             await new Promise((resolve) => setTimeout(resolve, 20))
             return {
                 resumed: resumed.length,
+                ended: events.flatMap((event) => event.type === 'session-ended' ? [event.reason] : []),
                 prompts: engine.getSessions().flatMap((session) => store.messages.getMessages(session.id, 10)).map((message) => message.content)
             }
         } finally {
@@ -478,7 +488,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: true })).toMatchObject({
             resumed: 1,
-            prompts: [{ role: 'user', content: { text: CONTINUE_PROMPT }, meta: { sentFrom: 'hapi-system' } }]
+            prompts: [{ role: 'user', content: { text: continuePrompt({}) }, meta: { sentFrom: 'hapi-system' } }]
         })
     })
 
@@ -486,21 +496,79 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: true, hubToo: true })).toMatchObject({
             resumed: 1,
-            prompts: [{ content: { text: CONTINUE_PROMPT } }]
+            prompts: [{ content: { text: continuePrompt({}) } }]
         })
     })
 
-    it('does so in the duplicate that the session is merged into when it expires', async () => {
+    it.each([
+        { thinking: true },
+        { thinking: false, waiting: 'background task' as const }
+    ])('does so in the duplicate that the session is merged into when it expires ($thinking, $waiting)', async (options) => {
         process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
-        expect(await restartMachine({ thinking: true, duplicate: true })).toMatchObject({
+        expect(await restartMachine({ ...options, duplicate: true })).toMatchObject({
             resumed: 1,
-            prompts: [{ content: { text: CONTINUE_PROMPT } }]
+            prompts: [{ content: { text: continuePrompt({ waiting: Boolean(options.waiting) }) } }]
         })
+    })
+
+    it.each([
+        { waiting: 'background task' as const },
+        { waiting: 'waiting mark' as const },
+        { waiting: 'waiting mark' as const, hubToo: true }
+    ])('reopens an idle session that was waiting for something ($waiting, hub restarts too: $hubToo)', async (options) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        expect(await restartMachine({ thinking: false, ...options })).toMatchObject({
+            resumed: 1,
+            prompts: [{ content: { text: continuePrompt({ waiting: true }) } }]
+        })
+    })
+
+    it.each([
+        { thinking: true },
+        { thinking: false, waiting: 'background task' as const },
+        { thinking: false, waiting: 'background task' as const, expiredBefore: true }
+    ])('reopens a session whose process was killed ($thinking, $waiting, expired before: $expiredBefore)', async (options) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        expect(await restartMachine({ ...options, killed: true })).toMatchObject({
+            resumed: 1,
+            ended: [],
+            prompts: [{ content: { text: continuePrompt({ waiting: Boolean(options.waiting), killed: true }) } }]
+        })
+    })
+
+    it('holds OpenCode input that a killed session may already have taken', () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const { engine, store } = createEngine(new Map())
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'killed', { flavor: 'opencode', opencodeSessionId: 'native' })
+            markActive(engine, id)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            engine.handleSessionChildExited({
+                machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                processStartMarker: START_MARKER, time: Date.now(), killed: true
+            })
+            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('indeterminate')
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('does not reopen one while its machine is short of memory', async () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        expect(await restartMachine({ thinking: true, killed: true, memoryPercent: 90 })).toMatchObject({ resumed: 0 })
+        expect(await restartMachine({ thinking: true, killed: true, memoryPercent: 89 })).toMatchObject({ resumed: 1 })
+        expect(await restartMachine({ thinking: true, memoryPercent: 90 })).toMatchObject({ resumed: 1 })
+    })
+
+    it('ends an idle session whose process was killed', async () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        expect(await restartMachine({ thinking: false, killed: true })).toEqual({ resumed: 0, ended: ['error'], prompts: [] })
     })
 
     it('leaves an idle session closed', async () => {
         process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
-        expect(await restartMachine({ thinking: false })).toEqual({ resumed: 0, prompts: [] })
+        expect(await restartMachine({ thinking: false })).toEqual({ resumed: 0, ended: [], prompts: [] })
     })
 
     it('leaves an idle session closed that was sent a prompt while the machine was down', async () => {
@@ -512,6 +580,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
     })
 
     it('is off by default', async () => {
-        expect(await restartMachine({ thinking: true })).toEqual({ resumed: 0, prompts: [] })
+        expect(await restartMachine({ thinking: true })).toEqual({ resumed: 0, ended: [], prompts: [] })
+        expect(await restartMachine({ thinking: true, killed: true })).toEqual({ resumed: 0, ended: ['error'], prompts: [] })
     })
 })

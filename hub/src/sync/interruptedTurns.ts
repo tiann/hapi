@@ -1,12 +1,26 @@
 import { randomUUID } from 'node:crypto'
-import { isBlockedNotifyStatus, notifyBlockerKey } from '@hapi/protocol'
+import { isBlockedNotifyStatus, normalizeNotifyStatus, notifyBlockerKey } from '@hapi/protocol'
 import type { Session } from '@hapi/protocol/types'
 
 export const CONTINUE_MESSAGE_LOCAL_ID_PREFIX = 'hapi-continue:'
 
-export const CONTINUE_PROMPT = '[hapi] This session was cut off mid-turn when its machine restarted. '
-    + 'Commands and background tasks you had running are gone. '
-    + 'Check what was already done, then continue.'
+export type Interruption = {
+    /** When the session was last known to be running. */
+    at: number
+    /** It was idle, but waiting for something that its process would have told it about. */
+    waiting?: boolean
+    /** Its process died by itself, not with the machine. */
+    killed?: boolean
+}
+
+export function continuePrompt({ waiting, killed }: Omit<Interruption, 'at'>): string {
+    return `[hapi] This session was ${waiting ? 'waiting for something' : 'cut off mid-turn'} when `
+        + `${killed ? 'its process was killed, possibly because the machine ran out of memory' : 'its machine restarted'}. `
+        + 'Commands and background tasks you had running are gone. '
+        + (waiting
+            ? 'Check what you were waiting for, then continue or start waiting for it again.'
+            : 'Check what was already done, then continue.')
+}
 
 /** After this many without another prompt in between, the work itself may be what takes the machine down. */
 const MAX_IN_A_ROW = 3
@@ -14,19 +28,19 @@ const MAX_AGE_MS = 24 * 60 * 60_000
 const MAX_ATTEMPTS = 5
 const RETRY_BASE_MS = 15_000
 
-type PendingTurn = {
+type PendingTurn = Interruption & {
     sessionId: string
     machineId: string
-    interruptedAt: number
     addedAt: number
     attempts: number
     retryAt: number
 }
 
 /**
- * Continues turns that a machine restart cut off: reopens their sessions and
- * tells each agent to carry on. Each machine starts them one after another, to
- * spread the load; the turns themselves run side by side, as they did before.
+ * Continues sessions that a machine restart or the death of their process cut
+ * off mid-turn, or while they waited for something: reopens them and tells each
+ * agent to carry on. Each machine starts them one after another, to spread the
+ * load; the turns themselves run side by side, as they did before.
  * Opt-in through HAPI_CONTINUE_INTERRUPTED_SESSIONS.
  */
 export class InterruptedTurnContinuer {
@@ -36,6 +50,8 @@ export class InterruptedTurnContinuer {
     constructor(private readonly deps: {
         getSession: (sessionId: string) => Session | undefined
         isMachineOnline: (machineId: string) => boolean
+        /** Whether another session can start there without getting the next process killed. */
+        hasFreeMemory: (machineId: string) => boolean
         /** localIds of the newest prompts that reached the agent, newest first. */
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
         /** Starts the session if needed; the id it runs under, or null when that failed. */
@@ -44,10 +60,10 @@ export class InterruptedTurnContinuer {
         now?: () => number
     }) {}
 
-    add(sessionId: string, machineId: string, interruptedAt: number): void {
+    add(sessionId: string, machineId: string, interruption: Interruption): void {
         const known = this.find(sessionId)
-        const addedAt = known?.interruptedAt === interruptedAt ? known.addedAt : this.now()
-        const turn = { sessionId, machineId, interruptedAt, addedAt, attempts: 0, retryAt: 0 }
+        const addedAt = known?.at === interruption.at ? known.addedAt : this.now()
+        const turn = { ...interruption, sessionId, machineId, addedAt, attempts: 0, retryAt: 0 }
         if (known) Object.assign(known, turn)
         else this.pending.add(turn)
     }
@@ -79,6 +95,7 @@ export class InterruptedTurnContinuer {
     private async continueTurnsOn(machineId: string): Promise<void> {
         for (const turn of this.pending) {
             if (turn.machineId !== machineId || turn.retryAt > this.now()) continue
+            if (turn.killed && !this.deps.hasFreeMemory(machineId)) continue
             try {
                 if (!this.shouldContinue(turn.sessionId, turn) || await this.continueTurn(turn)) {
                     this.pending.delete(turn)
@@ -97,7 +114,7 @@ export class InterruptedTurnContinuer {
     }
 
     private shouldContinue(sessionId: string, turn: PendingTurn): boolean {
-        if (this.now() - turn.interruptedAt > MAX_AGE_MS) return false
+        if (this.now() - turn.at > MAX_AGE_MS) return false
         const session = this.deps.getSession(sessionId)
         if (!session || session.metadata?.lifecycleState === 'archived') return false
         // Somebody has already picked the session up again.
@@ -107,6 +124,8 @@ export class InterruptedTurnContinuer {
         if (Object.keys(session.agentState?.requests ?? {}).length > 0) return false
         const report = session.lastNotify
         if (report && isBlockedNotifyStatus(report.status)
+            // These only say that it waits, not that it needs somebody.
+            && !['waiting', 'pending'].includes(normalizeNotifyStatus(report.status))
             && !session.blockedAck?.keys?.includes(notifyBlockerKey(report.at))) return false
         const prompts = this.deps.getNewestPromptIds(sessionId, MAX_IN_A_ROW)
         return prompts.length < MAX_IN_A_ROW || prompts.some((id) => !id.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))
@@ -118,7 +137,7 @@ export class InterruptedTurnContinuer {
         // Somebody may have picked it up while it was starting.
         if (!this.shouldContinue(activeSessionId, turn)) return true
         await this.deps.sendMessage(activeSessionId, {
-            text: CONTINUE_PROMPT,
+            text: continuePrompt(turn),
             localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
         })
         console.log(`[interrupted-turns] continued ${activeSessionId}`)

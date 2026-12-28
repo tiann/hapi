@@ -44,7 +44,8 @@ const sessionChildExitedSchema = z.object({
     pid: z.number().int().positive(),
     processStartMarker: z.string().optional(),
     time: z.number(),
-    whileRunnerDown: z.boolean().optional()
+    whileRunnerDown: z.boolean().optional(),
+    killed: z.boolean().optional()
 })
 
 export type SessionChildExitedPayload = z.infer<typeof sessionChildExitedSchema>

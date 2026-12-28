@@ -91,6 +91,7 @@ import {
     type RpcUploadFileResponse
 } from './rpcGateway'
 import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
+import { isWaiting } from './sessionIdle'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
 import { InterruptedTurnContinuer } from './interruptedTurns'
@@ -540,6 +541,7 @@ export class SyncEngine {
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
         this.sessionCache.closeTurnsLeftOpen()
         this.reloadAll()
+        this.sessionCache.restoreInterruptedWaits()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
         // Only startup can prove a pending wake belonged to a dead Hub.
         // A runner reconnect must not steal a live delivery's claim.
@@ -623,11 +625,12 @@ export class SyncEngine {
         return becameActive ? resume.sessionId : null
     }
 
-    // ---- Turns a machine restart cut off -------------------------------------
+    // ---- Sessions cut off by a machine restart or the death of their process -
     private readonly interruptedTurns = process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS === '1'
         ? new InterruptedTurnContinuer({
             getSession: (sessionId) => this.sessionCache.getSession(sessionId),
             isMachineOnline: (machineId) => this.machineCache.getMachine(machineId)?.active === true,
+            hasFreeMemory: (machineId) => (this.machineCache.getMachine(machineId)?.health?.memoryPercent ?? 0) < 90,
             getNewestPromptIds: (sessionId, limit) => this.store.messages.getNewestPromptLocalIds(sessionId, limit),
             wake: (sessionId) => this.wakeSession(sessionId),
             sendMessage: (sessionId, payload) => this.sendMessage(sessionId, { ...payload, sentFrom: 'hapi-system' })
@@ -2294,6 +2297,7 @@ export class SyncEngine {
         processStartMarker?: string
         time: number
         whileRunnerDown?: boolean
+        killed?: boolean
     }): boolean {
         const session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
         if (!session) return false
@@ -2315,18 +2319,22 @@ export class SyncEngine {
         }
         const isRemoteOpenCode = session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId
             && session.agentState?.controlledByUser !== true
-        if (payload.whileRunnerDown) {
-            // The machine went away, the session did not end: let it expire as
-            // its silence would have, only without waiting for the timeout.
-            // Prompts queued meanwhile stay queued and are replayed. Earlier
-            // ones may have reached OpenCode, so those are held.
+        const wasCutOff = session.thinking || isWaiting(session)
+            || this.sessionCache.getInterruptedAt(session.id) !== null
+            || this.sessionCache.getInterruptedWaitAt(session.id) !== null
+        if (payload.whileRunnerDown || (payload.killed && wasCutOff && this.interruptedTurns)) {
+            // The session did not end, its machine or process went away: let it
+            // expire as its silence would have, only without waiting for the
+            // timeout. Prompts queued meanwhile stay queued and are replayed.
+            // Earlier ones may have reached OpenCode, so those are held.
             if (isRemoteOpenCode) {
                 this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true, session.activeAt + KEEP_ALIVE_INTERVAL_MS)
             }
             this.expireSessions(session.id)
-            const interruptedAt = this.sessionCache.getInterruptedAt(session.id)
-            if (interruptedAt !== null) {
-                this.interruptedTurns?.add(session.id, payload.machineId, interruptedAt)
+            const turnAt = this.sessionCache.getInterruptedAt(session.id)
+            const at = turnAt ?? this.sessionCache.getInterruptedWaitAt(session.id)
+            if (at !== null) {
+                this.interruptedTurns?.add(session.id, payload.machineId, { at, waiting: turnAt === null, killed: payload.killed })
             }
             return true
         }

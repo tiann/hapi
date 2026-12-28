@@ -91,6 +91,45 @@ describe('SessionCache turn recording', () => {
         }
     })
 
+    it('knows that an idle session was cut off while waiting for something', () => {
+        for (const wait of [
+            { backgroundTaskCount: 1 },
+            { derivedToolWork: true },
+            { metadata: { path: '/tmp/project', host: 'mac', waiting: { since: 1 } } },
+            { metadata: { path: '/tmp/project', host: 'mac', peerReplyWaits: 1 } }
+        ]) {
+            const { store, cache, session } = setup()
+            const { metadata } = session
+            try {
+                const now = Date.now()
+                const alive = () => cache.handleSessionAlive({ sid: session.id, time: now, thinking: false })
+                alive()
+                cache.expireInactive(now + 60_000)
+                expect(cache.getInterruptedWaitAt(session.id)).toBeNull()
+
+                alive()
+                Object.assign(cache.getSession(session.id)!, wait)
+                expect(cache.getInterruptedWaitAt(session.id)).toBeNull()
+                const lastKeepalive = cache.getSession(session.id)!.activeAt
+                cache.expireInactive(now + 60_000)
+                expect(cache.getInterruptedWaitAt(session.id)).toBe(lastKeepalive)
+                expect(cache.getInterruptedAt(session.id)).toBeNull()
+
+                alive()
+                Object.assign(cache.getSession(session.id)!, wait)
+                cache.handleSessionEnd({ sid: session.id, time: now })
+                expect(cache.getInterruptedWaitAt(session.id)).toBeNull()
+
+                Object.assign(cache.getSession(session.id)!, { metadata })
+                alive()
+                cache.expireInactive(now + 60_000)
+                expect(cache.getInterruptedWaitAt(session.id)).toBeNull()
+            } finally {
+                store.close()
+            }
+        }
+    })
+
     it('does not count a queued prompt as an interrupted turn until the agent got it', () => {
         for (const hubRestarts of [false, true]) {
             const { store, cache, session } = setup()

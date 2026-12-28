@@ -62,6 +62,14 @@ export function hasLiveWork(session: Session): boolean {
     return false
 }
 
+/** Idle, but waiting for something that only its own process would tell it about. */
+export function isWaiting(session: Session): boolean {
+    return (session.backgroundTaskCount ?? 0) > 0
+        || session.derivedToolWork === true
+        || Boolean(session.metadata?.waiting)
+        || (session.metadata?.peerReplyWaits ?? 0) > 0
+}
+
 /**
  * Should this session be reconciled `running` → `idle` right now?
  *

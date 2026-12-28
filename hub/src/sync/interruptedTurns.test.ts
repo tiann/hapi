@@ -1,39 +1,42 @@
 import { describe, expect, it } from 'bun:test'
 import type { Session } from '@hapi/protocol/types'
-import { CONTINUE_MESSAGE_LOCAL_ID_PREFIX, InterruptedTurnContinuer } from './interruptedTurns'
+import { CONTINUE_MESSAGE_LOCAL_ID_PREFIX, type Interruption, InterruptedTurnContinuer } from './interruptedTurns'
 
 const MACHINE = 'machine-1'
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function harness() {
-    const state = { now: 1_000_000, online: true }
+    const state = { now: 1_000_000, online: true, freeMemory: true }
     const sessions = new Map<string, Session>()
     const prompts = new Map<string, string[]>()
     const sent: string[] = []
+    const texts: string[] = []
     const woken: string[] = []
     let wake = async (sessionId: string): Promise<string | null> => sessionId
     const continuer = new InterruptedTurnContinuer({
         getSession: (sessionId) => sessions.get(sessionId),
         isMachineOnline: () => state.online,
+        hasFreeMemory: () => state.freeMemory,
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
         wake: (sessionId) => { woken.push(sessionId); return wake(sessionId) },
-        sendMessage: async (sessionId, { localId }) => {
+        sendMessage: async (sessionId, { text, localId }) => {
             sent.push(sessionId)
+            texts.push(text)
             prompts.set(sessionId, [localId, ...prompts.get(sessionId) ?? []])
         },
         now: () => state.now
     })
     return {
-        state, sessions, prompts, sent, woken,
+        state, sessions, prompts, sent, texts, woken,
         setWake: (next: typeof wake) => { wake = next },
         merge: (from: string, to: string) => {
             sessions.set(to, { ...sessions.get(from)!, id: to })
             sessions.delete(from)
             continuer.followMergedSession(from, to)
         },
-        cutOff: (id: string, session: Partial<Session> = {}, interruptedAt = state.now) => {
+        cutOff: (id: string, session: Partial<Session> = {}, interruption: Partial<Interruption> = {}) => {
             sessions.set(id, { id, metadata: {}, agentState: null, ...session } as Session)
-            continuer.add(id, MACHINE, interruptedAt)
+            continuer.add(id, MACHINE, { at: state.now, ...interruption })
         },
         tick: async () => { continuer.tick(); await settle() }
     }
@@ -87,10 +90,10 @@ describe('InterruptedTurnContinuer', () => {
 
     it('leaves a session alone that got a prompt between two reports of the same turn', async () => {
         const h = harness()
-        const interruptedAt = h.state.now
-        h.cutOff('a', {}, interruptedAt)
+        const at = h.state.now
+        h.cutOff('a', {}, { at })
         h.state.now += 1_000
-        h.cutOff('a', { lastUserMessageAt: h.state.now }, interruptedAt)
+        h.cutOff('a', { lastUserMessageAt: h.state.now }, { at })
         await h.tick()
         expect(h.woken).toEqual([])
     })
@@ -98,8 +101,8 @@ describe('InterruptedTurnContinuer', () => {
     it('leaves a turn alone that was cut off more than a day ago', async () => {
         const h = harness()
         h.state.online = false
-        h.cutOff('a', {}, h.state.now - 22 * 60 * 60_000)
-        h.cutOff('b', {}, h.state.now - 23 * 60 * 60_000)
+        h.cutOff('a', {}, { at: h.state.now - 22 * 60 * 60_000 })
+        h.cutOff('b', {}, { at: h.state.now - 23 * 60 * 60_000 })
         h.state.now += 90 * 60_000
         h.state.online = true
         await h.tick()
@@ -169,8 +172,49 @@ describe('InterruptedTurnContinuer', () => {
     ])('leaves a session alone that %s', async (_reason, session) => {
         const h = harness()
         h.cutOff('a', session)
+        h.cutOff('b', session, { waiting: true })
         await h.tick()
         expect(h.woken).toHaveLength(0)
+    })
+
+    it.each(['waiting', 'pending'])('continues a session that only reported that it is %s', async (status) => {
+        const h = harness()
+        const session = { lastNotify: { status, at: 999_000, note: null } }
+        h.cutOff('a', session)
+        h.cutOff('b', session, { waiting: true })
+        await h.tick()
+        expect(h.sent).toEqual(['a', 'b'])
+    })
+
+    it('tells the agent what cut it off, and from what', async () => {
+        const h = harness()
+        h.cutOff('a')
+        h.cutOff('b', {}, { waiting: true })
+        h.cutOff('c', {}, { killed: true })
+        h.cutOff('d', {}, { waiting: true, killed: true })
+        await h.tick()
+        expect(h.texts).toEqual([
+            '[hapi] This session was cut off mid-turn when its machine restarted. Commands and background tasks you had running are gone. Check what was already done, then continue.',
+            '[hapi] This session was waiting for something when its machine restarted. Commands and background tasks you had running are gone. Check what you were waiting for, then continue or start waiting for it again.',
+            '[hapi] This session was cut off mid-turn when its process was killed, possibly because the machine ran out of memory. Commands and background tasks you had running are gone. Check what was already done, then continue.',
+            '[hapi] This session was waiting for something when its process was killed, possibly because the machine ran out of memory. Commands and background tasks you had running are gone. Check what you were waiting for, then continue or start waiting for it again.'
+        ])
+    })
+
+    it('holds back a killed session until its machine has free memory', async () => {
+        const h = harness()
+        h.state.freeMemory = false
+        h.cutOff('killed', {}, { killed: true })
+        h.cutOff('restarted')
+        for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 5_000) {
+            await h.tick()
+            h.state.now += 5_000
+        }
+        expect(h.sent).toEqual(['restarted'])
+
+        h.state.freeMemory = true
+        await h.tick()
+        expect(h.sent).toEqual(['restarted', 'killed'])
     })
 
     it.each<[string, Partial<Session>]>([
