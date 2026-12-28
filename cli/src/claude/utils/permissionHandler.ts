@@ -199,6 +199,10 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             this.session.setPermissionMode(response.mode);
         }
 
+        if (response.allowTools?.length || response.mode) {
+            this.approveNewlyAllowedRequests();
+        }
+
         // Handle ask_user_question
         if (isAskUserQuestionToolName(pending.toolName)) {
             const answers = response.answers ?? {};
@@ -259,9 +263,25 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     }
 
     /**
-     * Creates the canCallTool callback for the SDK
+     * Claude can ask about several calls at once. Apply a new grant or mode to
+     * the requests already waiting, so the user is not asked again for them.
      */
-    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult> => {
+    private approveNewlyAllowedRequests(): void {
+        for (const [id, pending] of this.pendingRequests) {
+            // A plan always needs its own answer.
+            if (isExitPlanModeToolName(pending.toolName)) continue;
+            const decision = this.decideWithoutAsking(pending.toolName, pending.input);
+            if (!decision) continue;
+            this.pendingRequests.delete(id);
+            pending.resolve(decision);
+            this.finalizeRequest(id, { status: 'approved' });
+        }
+    }
+
+    /**
+     * Decide a call from the session grants and permission mode; null means ask the user
+     */
+    private decideWithoutAsking(toolName: string, input: unknown): PermissionResult | null {
         const isQuestionTool = isQuestionToolName(toolName);
 
         // Check if tool is explicitly allowed
@@ -304,6 +324,18 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
 
         if (!isQuestionTool && this.permissionMode === 'acceptEdits' && descriptor.edit) {
             return { behavior: 'allow', updatedInput: input as Record<string, unknown> };
+        }
+
+        return null;
+    }
+
+    /**
+     * Creates the canCallTool callback for the SDK
+     */
+    handleToolCall = async (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal; toolUseId?: string }): Promise<PermissionResult> => {
+        const decision = this.decideWithoutAsking(toolName, input);
+        if (decision) {
+            return decision;
         }
 
         //

@@ -36,7 +36,7 @@ function createFakeSession() {
         session,
         queueItems,
         getAgentState: () => agentState,
-        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[]; answers?: Record<string, string[]> }) => rpcHandler!(r),
+        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[]; answers?: Record<string, string[]>; mode?: string }) => rpcHandler!(r),
     };
 }
 
@@ -434,6 +434,27 @@ describe('PermissionHandler — tool call tracking', () => {
         await deliverRpcResponse({ id: 'tc-1', approved: true });
         await expect(first).resolves.toMatchObject({ behavior: 'allow' });
         await expect(second).resolves.toMatchObject({ behavior: 'deny' });
+    });
+
+    it('applies a session grant to the requests already waiting', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+
+        const granted = requestPermission(handler, 'Bash', { command: 'npm test' }, 'tc-1');
+        const covered = requestPermission(handler, 'Bash', { command: 'npm run lint' }, 'tc-2');
+        void requestPermission(handler, 'Bash', { command: 'rm -rf build' }, 'tc-3');
+        void requestPermission(handler, 'AskUserQuestion', { questions: [] }, 'tc-4');
+        void requestPermission(handler, 'ExitPlanMode', { plan: 'test' }, 'tc-5');
+
+        await deliverRpcResponse({ id: 'tc-1', approved: true, allowTools: ['Bash(npm:*)'] });
+
+        await expect(granted).resolves.toMatchObject({ behavior: 'allow' });
+        await expect(covered).resolves.toEqual({ behavior: 'allow', updatedInput: { command: 'npm run lint' } });
+        expect(getAgentState().completedRequests?.['tc-2']).toMatchObject({ status: 'approved' });
+        expect(Object.keys(getAgentState().requests ?? {})).toEqual(['tc-3', 'tc-4', 'tc-5']);
+
+        await deliverRpcResponse({ id: 'tc-3', approved: true, mode: 'bypassPermissions' });
+        expect(Object.keys(getAgentState().requests ?? {})).toEqual(['tc-4', 'tc-5']);
     });
 
     it('does not resolve a request to a call that already finished', async () => {
