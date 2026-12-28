@@ -454,9 +454,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
         // If only the wrapper was killed, its agent works on. Continuing the
-        // session would put a second agent on the same conversation.
+        // session would put a second agent on the same conversation. On Windows,
+        // the PID can have a new owner by then.
         const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
-        const agentLeft = liveness === 'exited' && !rebooted && hasLeftoverProcesses(pid);
+        const agentLeft = (liveness === 'exited' || isWindows()) && !rebooted && hasLeftoverProcesses(pid);
         if (proven && !agentLeft) exitedWhileDown.add({ ...record, exited: true });
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);

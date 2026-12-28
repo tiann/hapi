@@ -142,14 +142,15 @@ export function getProcessStartMarker(pid: number): string | null {
   return result.stdout?.toString().trim() || null;
 }
 
+type WindowsProcess = { pid: number; parentPid: unknown; startMarker: string | null };
+
 /** A fresh complete listing. Null means unavailable, never proof of absence. */
-export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | null> | null {
-  if (!isWindows()) return null;
+function listWindowsProcesses(): WindowsProcess[] | null {
   try {
     const command = [
       "$ErrorActionPreference='Stop'",
       'trap { exit 1 }',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,'
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,'
         + `@{N='CreationDate';E={if ($_.CreationDate) { ${WINDOWS_CIM_CREATION_DATE_MARKER_EXPR} } else { $null }}}`
         + ' | ConvertTo-Json -Compress',
     ].join('\n');
@@ -159,19 +160,28 @@ export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | n
     if (result.error || result.status !== 0) return null;
     const parsed: unknown = JSON.parse(result.stdout?.toString() ?? '');
     const rows = Array.isArray(parsed) ? parsed : [parsed];
-    const markers = new Map<number, string | null>();
+    const processes = new Map<number, WindowsProcess>();
     for (const value of rows) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
       const row = value as Record<string, unknown>;
       if (typeof row.ProcessId !== 'number' || !Number.isInteger(row.ProcessId)
-        || row.ProcessId < 0 || markers.has(row.ProcessId)) return null;
-      markers.set(row.ProcessId, typeof row.CreationDate === 'string' && row.CreationDate.length > 0
-        ? row.CreationDate : null);
+        || row.ProcessId < 0 || processes.has(row.ProcessId)) return null;
+      processes.set(row.ProcessId, {
+        pid: row.ProcessId,
+        parentPid: row.ParentProcessId,
+        startMarker: typeof row.CreationDate === 'string' && row.CreationDate.length > 0 ? row.CreationDate : null,
+      });
     }
     // This caller remains alive for the whole query. Missing it makes the
     // listing unverifiable; do not infer that any other PID has exited.
-    return markers.has(process.pid) ? markers : null;
+    return processes.has(process.pid) ? [...processes.values()] : null;
   } catch { return null; }
+}
+
+export function readWindowsProcessStartMarkers(): ReadonlyMap<number, string | null> | null {
+  if (!isWindows()) return null;
+  const processes = listWindowsProcesses();
+  return processes && new Map(processes.map(({ pid, startMarker }) => [pid, startMarker]));
 }
 
 // ponytail: ps -p is cheap and avoids PID-reuse false positives after OS upgrades/reboots
@@ -453,8 +463,11 @@ export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
 export function hasLeftoverProcesses(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   if (isWindows()) {
-    const tree = collectWindowsProcessTree(pid);
-    return tree === 'scan_failed' || tree.length > 1;
+    const processes = listWindowsProcesses();
+    // Windows reuses a PID even if children of its last owner are still running.
+    const ownerSince = processes?.find((running) => running.pid === pid)?.startMarker;
+    return !processes || processes.some(({ parentPid, startMarker }) => parentPid === pid
+      && !(ownerSince && startMarker && startMarker >= ownerSince));
   }
   // A detached child leads its own process group.
   try {

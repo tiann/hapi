@@ -36,7 +36,7 @@ vi.mock('@/runner/orphanReap', () => ({
 }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
-    isWindows: () => false,
+    isWindows: () => process.platform === 'win32',
     isProcessAlive: (pid: number) => processes.has(pid),
     getSystemBootId: () => BOOT,
     probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
@@ -155,6 +155,23 @@ describe('sessions that died while no runner was watching', () => {
         expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(['earlier boot', 'pid reused'])
         expect(persistedSessions()).toEqual(['earlier boot', 'pid reused'])
         expect(verifiedExits()).toEqual(['same boot', 'boot unknown', 'earlier boot'])
+
+        requestShutdown()
+        await expect(running).rejects.toBe(exited)
+    })
+
+    it.each([
+        { platform: 'darwin', reported: ['pid reused', 'gone'] },
+        { platform: 'win32', reported: ['gone'] },
+    ])('can have left an agent although their PID has a new owner, but only on Windows ($platform)', async ({ platform, reported }) => {
+        vi.spyOn(process, 'platform', 'get').mockReturnValue(platform as NodeJS.Platform)
+        leftovers.add(PID_ALIVE)
+        writeFileSync(recordsFile, JSON.stringify([{ ...pidReused, bootId: undefined }, { ...gone, requestedSessionId: 'gone' }]))
+        mocks.reportExit.mockResolvedValue(undefined)
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const running = startRunner()
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(reported.length))
+        expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(reported)
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)
