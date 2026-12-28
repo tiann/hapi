@@ -339,8 +339,15 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
             await vi.waitFor(() => expect(nextSession.messages).toContainEqual(expect.objectContaining({
                 type: 'turn_duration', generationMs: expect.any(Number), generationOutputTokens: 3
             })), { timeout: 15_000 });
+            let finishClosing!: () => void;
+            nextSession.flush = () => new Promise<void>(resolve => { finishClosing = resolve; });
             await first.request('thread/archive', { threadId: next }); roots = [initial];
             await vi.waitFor(() => expect(nextSession.dead).toBe(true)); expect(web.dead).toBe(false);
+            const { readRuntimes } = await import('./registry');
+            const savedBinding = async () => (await readRuntimes())[0].sessions[nextSession.sessionId];
+            expect(await savedBinding()).toMatchObject({ active: false, closing: true });
+            finishClosing();
+            await vi.waitFor(async () => expect(await savedBinding()).toEqual({ threadId: next, namespace: 'test', active: false }));
             await second.request('turn/start', { threadId: initial, model: 'second-mock', input: [{ type: 'text', text: 'HELLO FROM TERMINAL', text_elements: [] }], clientUserMessageId: 'native-1' });
             await vi.waitFor(() => expect(web.messages).toContainEqual({ user: 'HELLO FROM TERMINAL' }), { timeout: 15_000 });
             await vi.waitFor(() => {

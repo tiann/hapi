@@ -3,7 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import type { ApiSessionClient } from '@/api/apiSession';
-import type { Metadata } from '@/api/types';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
 import { withRetry } from '@/utils/time';
@@ -1028,17 +1027,13 @@ export class SharedCodexRoot {
             this.stopAccepting(); this.closed = true; clearInterval(this.heartbeat);
             this.permissions?.close(); this.asyncQuestions?.close();
             await this.client.disconnect();
-            if (this.host.attached) { await this.work.catch(() => {}); await Promise.allSettled([...this.controls]); }
+            // Work that already started can still write to the queue ledger.
+            await this.work.catch(() => {});
+            if (this.host.attached) await Promise.allSettled([...this.controls]);
             await this.notifications; await this.queue?.flush(); this.bridge?.server.stop();
-            // A reopened session can already run in another process by now.
-            const isOwner = (metadata: Metadata | null): boolean => !metadata?.hostPid || metadata.hostPid === process.pid;
-            if (archived) {
-                this.session.updateMetadata(metadata => isOwner(metadata)
-                    ? { ...metadata, lifecycleState: 'archived', lifecycleStateSince: Date.now() } : metadata, { skipUnchanged: true });
-                await this.session.flushMetadata();
-            }
+            if (archived) this.session.updateMetadata(metadata => ({ ...metadata, lifecycleState: 'archived', lifecycleStateSince: Date.now() }));
             // Inactive is resumable; uploads referenced by pending input must survive.
-            if (isOwner(this.session.getMetadata())) this.session.sendSessionDeath(undefined, { preserveUploads: !archived });
+            this.session.sendSessionDeath(undefined, { preserveUploads: !archived });
             await this.session.flush(); this.session.close();
         })();
     }

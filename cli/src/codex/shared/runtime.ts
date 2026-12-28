@@ -79,6 +79,15 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     if (!runtime.marker) throw new Error('Cannot verify the runtime process generation');
     let writes = Promise.resolve();
     const persist = () => { writes = writes.catch(() => {}).then(() => saveRuntime(runtime)); return writes; };
+    type Binding = CodexRuntimeRecord['sessions'][string];
+    // An inactive thread can be resumed elsewhere; `closing` holds that back until its root here has written its last.
+    const release = (bindings: Binding[]) => {
+        for (const binding of bindings) { if (binding.active) binding.closing = true; binding.active = false; }
+    };
+    const confirmClosed = async (bindings: Binding[]) => {
+        for (const binding of bindings) delete binding.closing;
+        await persist().catch(error => logger.debug('[Codex shared] closed binding', error));
+    };
     const control = new CodexAppServerClient({ endpoint: upstream, token: upstreamToken, cwd: launch.cwd });
     control.setServerRequestHandler(() => {});
     // An independent observer preserves settings when a root's side-client
@@ -139,7 +148,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             }
             // Release ownership only after the engine is dead, BEFORE inactive
             // reaches the hub. Web may immediately resume through the Runner.
-            for (const binding of Object.values(runtime.sessions)) binding.active = false;
+            release(Object.values(runtime.sessions));
             runtime.pendingCreations = [];
             await persist();
         })().catch(error => {
@@ -147,16 +156,18 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             logger.debug('[Codex shared] shutdown', error);
         }).finally(async () => {
             await Promise.allSettled([...prepared].map(root => root.close(archived.has(root))));
+            await confirmClosed(Object.values(runtime.sessions));
             await rm(sockets, { recursive: true, force: true }).catch(error => logger.debug('[Codex shared] socket cleanup', error));
             finish();
         });
         return shutdownPromise;
     };
     const { end, confirmPendingArchive } = createRootArchive(roots, archived, async root => {
-        runtime.sessions[root.session.sessionId].active = false; await persist();
+        const binding = runtime.sessions[root.session.sessionId];
+        release([binding]); await persist();
         // Let the RPC acknowledgement leave both gateway and hub sockets before detach.
         setTimeout(() => {
-            void root.close(true).then(async () => {
+            void root.close(true).finally(() => confirmClosed([binding])).then(async () => {
                 prepared.delete(root);
                 await notifyRunnerSessionStarted(root.session.sessionId, { ...root.bootstrap.metadata, lifecycleState: 'archived' });
                 if (roots.size === 0 && reservations.size === 0) await shutdown();
@@ -313,9 +324,10 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         const reservation = reservations.get(key(connection, request)); reservations.delete(key(connection, request));
         if (reservation) {
             if (response.error) {
-                const binding = runtime.sessions[reservation.root.session.sessionId]; if (binding) binding.active = false;
+                const binding = runtime.sessions[reservation.root.session.sessionId]; if (binding) release([binding]);
                 runtime.pendingCreations = runtime.pendingCreations?.filter(sid => sid !== reservation.root.session.sessionId);
-                await persist(); prepared.delete(reservation.root); await reservation.root.close(true); return;
+                await persist(); prepared.delete(reservation.root);
+                await reservation.root.close(true).finally(() => binding && confirmClosed([binding])); return;
             }
             await bind(reservation.root, record(response.result), true, undefined, request.method === 'thread/start',
                 request.method === 'thread/start' || request.method === 'thread/fork');

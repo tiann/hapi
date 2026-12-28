@@ -1258,25 +1258,23 @@ describe('shared steering availability', () => {
         }
     });
 
-    it.each([
-        ['archive', true],
-        ['suspend', false]
-    ])('leaves the row alone when it was reopened during %s cleanup', async (_, archived) => {
-        const f = await fixture({ metadata: { hostPid: process.pid } });
-        const death = vi.spyOn(f.session, 'sendSessionDeath');
-        const closing = f.root.close(archived);
-        f.session.updateMetadata(metadata => ({ ...metadata, hostPid: process.pid + 1, lifecycleState: 'running' }));
+    it('writes nothing to the queue ledger after it has closed', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const command = Promise.withResolvers<string>();
+        const running = vi.spyOn(f.root as unknown as { command: (text: string) => Promise<string> }, 'command').mockReturnValue(command.promise);
+        f.submit('/expand', 'late');
+        await vi.waitFor(() => expect(running).toHaveBeenCalled());
+        vi.spyOn(f.root.client, 'request').mockImplementation(async () => {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            throw new Error('Shared Codex client detached');
+        });
+        const closing = f.root.close(true);
+        command.resolve('expanded');
         await closing;
-        expect(death).not.toHaveBeenCalled();
-        expect(f.session.getMetadata()).toMatchObject({ hostPid: process.pid + 1, lifecycleState: 'running' });
-    });
-
-    it('archives and ends a row that this process still runs', async () => {
-        const f = await fixture({ metadata: { hostPid: process.pid } });
-        const death = vi.spyOn(f.session, 'sendSessionDeath');
-        await f.root.close(true);
-        expect(death).toHaveBeenCalledOnce();
-        expect(f.session.getMetadata()).toMatchObject({ lifecycleState: 'archived' });
+        const closed = await f.ledger();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(await f.ledger()).toEqual(closed);
     });
 
     it('only confirms an archive notification for the bound root', async () => {

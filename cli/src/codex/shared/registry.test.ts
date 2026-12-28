@@ -95,6 +95,29 @@ describe('shared runtime ownership', () => {
         await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {})).rejects.toThrow('hapi resume sid');
         state.processes.clear(); expect(await withThreadOwnership(owner.codexHome, 'thread', 'new', async () => 'safe')).toBe('safe');
     });
+    it('holds back a resume until the previous runtime has closed the thread', async () => {
+        const owner = await fixture(); state.processes.set(owner.pid, owner.marker);
+        owner.sessions.sid = { ...owner.sessions.sid, active: false, closing: true }; await saveRuntime(owner);
+        const work = vi.fn(async () => 'resumed');
+        const resumed = withThreadOwnership(owner.codexHome, 'thread', 'new', work);
+        await expect(withThreadOwnership(owner.codexHome, 'other-thread', 'new', async () => 'independent')).resolves.toBe('independent');
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(work).not.toHaveBeenCalled();
+        delete owner.sessions.sid.closing; await saveRuntime(owner);
+        await expect(resumed).resolves.toBe('resumed');
+    });
+    it('rejects a resume when the previous runtime does not finish closing, unless it exited', async () => {
+        const owner = await fixture(); state.processes.set(owner.pid, owner.marker);
+        owner.sessions.sid = { ...owner.sessions.sid, active: false, closing: true }; await saveRuntime(owner);
+        const now = vi.spyOn(Date, 'now');
+        try {
+            const real = performance.timeOrigin;
+            now.mockImplementation(() => real + performance.now() * 100);
+            await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => {})).rejects.toThrow('still closing');
+        } finally { now.mockRestore(); }
+        state.processes.delete(owner.pid);
+        await expect(withThreadOwnership(owner.codexHome, 'thread', 'new', async () => 'resumed')).resolves.toBe('resumed');
+    });
     it('fails closed on corrupt records and unknown thread IDs after a creation timeout', async () => {
         const owner = await fixture(); owner.pendingCreations = ['unbound']; state.processes.set(1111, owner.marker); await saveRuntime(owner);
         await expect(withThreadOwnership(owner.codexHome, 'unknown-thread', 'new', async () => {})).rejects.toThrow('unconfirmed creation');
