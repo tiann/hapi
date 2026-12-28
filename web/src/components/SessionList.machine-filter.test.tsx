@@ -1693,6 +1693,60 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledExactlyOnceWith('match', undefined, undefined)
     })
 
+    it.each(['shortcut', 'button'])('keeps the typed query when the $0 changes the search scope right after typing', async (control) => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={[makeSession({ id: 'only', active: true, metadata: { path: '/work/a', name: 'Only session' } })]}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'o' } })
+
+        // fireEvent would also finish pending transitions. A browser only applies
+        // the updates of the previous event before the next one.
+        const dispatch = async (target: Element, event: Event) => {
+            target.dispatchEvent(event)
+            await Promise.resolve()
+        }
+        await dispatch(input, createEvent.input(input, { target: { value: '' } }))
+        const scope = dialog.getByTestId('session-list-search-scope')
+        if (control === 'button') await dispatch(scope, createEvent.click(scope))
+        else await dispatch(input, createEvent.keyDown(input, { key: 'k', ctrlKey: true }))
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+        await dispatch(input, createEvent.keyDown(input, { key: 'Enter' }))
+        await dispatch(input, createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('only', undefined, undefined)
+    })
+
+    it('does not open a focused result that the typed query no longer matches', () => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = within(screen.getByRole('dialog'))
+        const input = dialog.getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        const row = dialog.getByRole('button', { name: /^Project alpha/ })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        row.focus()
+        row.dispatchEvent(createEvent.keyDown(row, { key: 'Enter' }))
+        row.dispatchEvent(createEvent.keyUp(row, { key: 'Enter' }))
+        expect(row).not.toBeInTheDocument()
+        expect(onSelect).not.toHaveBeenCalled()
+    })
+
     it('dismisses a result menu before closing the search dialog on Escape', async () => {
         const session = makeSession({ id: 'menu', active: true, metadata: { path: '/work/a', name: 'Project menu' } })
         const onClose = vi.fn()

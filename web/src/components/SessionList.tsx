@@ -1755,6 +1755,8 @@ export function SessionListSearch(props: {
                 data-search-scope={searchMode}
                 onClick={() => {
                     if (!props.hideScopeTip) scopeFue.engage()
+                    // Otherwise the new scope could start with the previous query.
+                    props.onChange(text)
                     props.onSearchModeChange?.(otherSearchMode)
                 }}
                 // Hit target matches the clear endcap so the scope is as tappable
@@ -5006,14 +5008,17 @@ export function SessionList(props: {
         showSearchResult(rows, index)
     })
 
+    // Right after typing, the list still shows the previous query.
+    const readTypedQuery = () => searchDialogRef.current
+        ?.querySelector<HTMLInputElement>('input[type="search"]')?.value ?? searchQuery
+
     const handleSearchKeyDown = (event: KeyboardEvent<HTMLElement>, focusedRow?: HTMLButtonElement) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
         if (searchResultsUnavailable) return
-        const typed = event.target instanceof HTMLInputElement ? event.target.value : searchQuery
-        // Right after typing, the rows are still those of the previous query.
-        if (typed !== searchQuery) flushSync(() => setSearchQuery(typed))
+        const typedQuery = readTypedQuery()
+        if (typedQuery !== searchQuery) flushSync(() => setSearchQuery(typedQuery))
 
         // Use the same visible order and click behavior as the regular sidebar.
         const rows = getSearchRows(Boolean(focusedRow))
@@ -6213,6 +6218,7 @@ export function SessionList(props: {
                     }
                     if (!isChatShortcutEvent(event.nativeEvent)) return
                     event.preventDefault()
+                    setSearchQuery(readTypedQuery())
                     setSearchMode(mode => mode === 'metadata' ? 'content' : 'metadata')
                     event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()
                 }}
