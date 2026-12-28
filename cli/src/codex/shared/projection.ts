@@ -54,6 +54,8 @@ function turnTimestamp(value: unknown): number | undefined {
     return typeof value === 'number' && value > 0 && Number.isSafeInteger(value * 1000) ? value * 1000 : undefined;
 }
 
+const IMAGE_LOOKUP_CONCURRENCY = 16;
+
 /** Canonical V2 stream only. Stable message IDs also deduplicate snapshot replay at the hub. */
 export class SharedCodexProjection {
     private converter = new AppServerEventConverter();
@@ -78,7 +80,7 @@ export class SharedCodexProjection {
     private readonly compactionSummaries: CodexCompactionSummaryLookup;
     private summaryThread?: { id: string | undefined; path: string | undefined };
     constructor(private readonly session: ApiSessionClient, readonly threadId: string,
-        private readonly committed: (id: string, content?: unknown) => Promise<void | Array<{ id: string; input: unknown }>>,
+        private readonly committed: (id: string, content?: unknown, turnPrompt?: string) => Promise<void | Array<{ id: string; input: unknown }>>,
         private readonly parentThreadId?: string, private readonly readSummaryThread?: () => Promise<unknown>,
         private readonly observeItem?: (threadId: string, item: unknown) => void) {
         this.compactionSummaries = new CodexCompactionSummaryLookup(threadId);
@@ -162,6 +164,54 @@ export class SharedCodexProjection {
         }
     }
 
+    private async prefetchHistoryImageIds(
+        turns: unknown[],
+        stored: string[] | undefined,
+    ): Promise<Map<string, string | null | undefined>> {
+        const results = new Map<string, string | null | undefined>();
+        if (typeof this.session.getStoredGeneratedImageId !== 'function') return results;
+        const converter = new AppServerEventConverter();
+        const localIds = new Set<string>();
+        for (const value of turns) {
+            const turn = record(value);
+            if (!Array.isArray(turn.items)) continue;
+            if (stored?.includes(string(turn.id) ?? '')) continue;
+            const turnId = string(turn.id);
+            for (const item of turn.items) {
+                if (asyncQuestionsForItem(this.threadId, item).length > 0) continue;
+                const itemRecord = record(item);
+                const itemId = string(itemRecord.id);
+                const phases: Array<'item/started' | 'item/completed'> = ['item/started'];
+                if (turn.status !== 'inProgress' || itemRecord.status === 'completed' || itemRecord.type === 'userMessage') {
+                    phases.push('item/completed');
+                }
+                for (const method of phases) {
+                    const events = converter.handleNotification(method, { threadId: this.threadId, turnId: turn.id, item });
+                    for (const event of events) {
+                        if ((event.type === 'generated_image' && typeof event.saved_path === 'string')
+                            || (event.type === 'viewed_image' && typeof event.path === 'string')) {
+                            const callId = string(event.call_id);
+                            const key = `${turnId ?? 'thread'}:${itemId ?? callId ?? createHash('sha256').update(JSON.stringify(event)).digest('hex')}:${event.type}`;
+                            if (!this.emitted.has(key) || this.unpersistedImages.has(key)) {
+                                localIds.add(`codex:${this.threadId}:${key}`);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        const pending = [...localIds];
+        let index = 0;
+        const workerCount = Math.min(IMAGE_LOOKUP_CONCURRENCY, pending.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (index < pending.length) {
+                const localId = pending[index++];
+                results.set(localId, await this.session.getStoredGeneratedImageId(localId));
+            }
+        }));
+        return results;
+    }
+
     private async projectPathImage(
         args: {
             path: string;
@@ -169,6 +219,7 @@ export class SharedCodexProjection {
             fileName?: string | null;
             source?: Record<string, unknown>;
             fromHistory: boolean;
+            prefetchedImageIds?: Map<string, string | null | undefined>;
         },
         send: (body: Record<string, unknown>, key: string, options?: { legacyGeneratedImageId?: string }) => void,
     ): Promise<void> {
@@ -176,7 +227,10 @@ export class SharedCodexProjection {
         if (this.emitted.has(args.key) && !unpersistedId) return;
         const sessionId = this.session.sessionId;
         const legacyId = createHash('sha256').update(`${this.threadId}:${args.key}`).digest('hex');
-        const storedId = await this.session.getStoredGeneratedImageId(`codex:${this.threadId}:${args.key}`);
+        const localId = `codex:${this.threadId}:${args.key}`;
+        const storedId = args.prefetchedImageIds?.has(localId)
+            ? args.prefetchedImageIds.get(localId)
+            : await this.session.getStoredGeneratedImageId(localId);
         // The hub never rebinds a published content-addressed ID, so changed
         // source bytes could only waste cache space other images still need.
         const publishedId = storedId && storedId !== legacyId ? storedId : unpersistedId;
@@ -195,8 +249,12 @@ export class SharedCodexProjection {
             });
         if (!image) return;
         const shouldMigrate = image.id !== legacyId;
+        // Only retry on later refreshes when a legacy or unconfirmed row still
+        // needs migration; an already-published row deferred by a full cache
+        // must not trigger hub lookups and disk scans on every prompt refresh.
+        const needsLegacyRepair = shouldMigrate && storedId !== image.id;
         const persisted = shouldMigrate && await ensureGeneratedImagePersisted(image.id, sessionId, keepExisting);
-        if (shouldMigrate && !persisted) {
+        if (needsLegacyRepair && !persisted) {
             this.unpersistedImages.set(args.key, image.id);
             if (this.emitted.has(args.key)) return;
         } else if (this.unpersistedImages.delete(args.key)) {
@@ -282,12 +340,29 @@ export class SharedCodexProjection {
                 const completed = turn.status === 'completed';
                 const duration = this.roundDuration.finish(turnId, receivedAt, completed);
                 const generation = this.generation.settle(turnId, receivedAt, completed);
-                if (duration) this.send({ ...duration, ...(generation ?? {}) }, `duration:${turnId}`);
+                if (duration) {
+                    // Only measured fields ride along: a steered turn without a
+                    // token baseline carries segments without the whole-turn pair.
+                    const { generationMs, generationOutputTokens, segments } = generation ?? {};
+                    this.send({
+                        ...duration,
+                        ...(generationMs !== undefined && generationOutputTokens !== undefined
+                            ? { generationMs, generationOutputTokens } : {}),
+                        ...(segments ? { segments } : {})
+                    }, `duration:${turnId}`);
+                }
             }
         }
     }
 
-    private async project(method: string, params: unknown, modelAtReceipt?: string, fromHistory = false, receivedAt = Date.now()): Promise<void> {
+    private async project(
+        method: string,
+        params: unknown,
+        modelAtReceipt?: string,
+        fromHistory = false,
+        receivedAt = Date.now(),
+        prefetchedImageIds?: Map<string, string | null | undefined>,
+    ): Promise<void> {
         if (method.startsWith('codex/event/')) return;
         const p = record(params);
         const item = record(p.item);
@@ -318,10 +393,14 @@ export class SharedCodexProjection {
         if (!this.parentThreadId && (method === 'item/started' || method === 'item/completed') && item.type === 'userMessage') {
             const id = string(item.clientId ?? item.clientUserMessageId) ?? (itemId ? `codex:${this.threadId}:user:${itemId}` : undefined);
             if (id) {
-                const aliases = await this.committed(id, item.content);
+                const prompt = turnId ? this.firstUserByTurn.get(turnId) : undefined;
+                const aliases = await this.committed(id, item.content, prompt);
                 const currentMetadata = this.session.getMetadata();
                 let needsPublish = false;
-                for (const member of aliases ?? [{ id, input: item.content }]) {
+                const members = aliases ?? [{ id, input: item.content }];
+                // One item can carry several queued messages; together they are the prompt or a steer.
+                const steer = prompt !== undefined && !members.some((member) => member.id === prompt);
+                for (const member of members) {
                     if (turnId) {
                         if (!this.firstUserByTurn.has(turnId)) this.firstUserByTurn.set(turnId, member.id);
                         const isHistoryPoint = this.firstUserByTurn.get(turnId) === member.id;
@@ -331,11 +410,12 @@ export class SharedCodexProjection {
                             || (isHistoryPoint && currentMetadata?.conversationHistoryPoints?.[member.id] !== true)) {
                             needsPublish = true;
                         }
+                        if (steer && !fromHistory) this.generation.noteSteer(turnId, member.id, receivedAt);
                     }
                     const text = inputText(member.input);
                     const replies = asyncQuestionReplies(text);
                     const displayText = replies.length ? replies.map(reply => [reply.question, reply.answer].filter(Boolean).join('\n')).join('\n\n') : text;
-                    if (displayText) this.session.sendUserMessage(displayText, undefined, member.id);
+                    if (displayText) this.session.sendUserMessage(displayText, undefined, member.id, ...(steer ? [{ steered: true }] : []));
                 }
                 if (!fromHistory || needsPublish) this.publishHistoryMetadata(needsPublish);
             }
@@ -414,7 +494,7 @@ export class SharedCodexProjection {
                 send({ type: 'tool-call-result', callId, output: { plan: event.plan, source: 'codex', status: 'updated' } }, `${key}:result`);
             } else if (event.type === 'generated_image' && typeof event.saved_path === 'string') {
                 await this.projectPathImage(
-                    { path: event.saved_path, key, fileName: string(event.file_name), fromHistory },
+                    { path: event.saved_path, key, fileName: string(event.file_name), fromHistory, prefetchedImageIds },
                     send,
                 );
             } else if (event.type === 'viewed_image' && typeof event.path === 'string') {
@@ -423,6 +503,7 @@ export class SharedCodexProjection {
                         path: event.path,
                         key,
                         fromHistory,
+                        prefetchedImageIds,
                         source: { ingress: 'tool_result', flavor: 'codex', toolName: 'view_image', ...(callId ? { toolCallId: callId } : {}) },
                     },
                     send,
@@ -518,6 +599,7 @@ export class SharedCodexProjection {
     private async projectHistory(turns: unknown[], stored: string[] | undefined, replayChildLifecycle: boolean): Promise<void> {
         const titleRevision = this.titleRevision;
         let latestTitle: string | undefined;
+        const prefetchedImageIds = await this.prefetchHistoryImageIds(turns, stored);
         for (const value of turns) {
             const turn = record(value);
             if (!Array.isArray(turn.items)) continue;
@@ -530,7 +612,7 @@ export class SharedCodexProjection {
                 if (!this.parentThreadId && string(record(item).id) && pendingTitle && !this.completedTitles.has(titleKey)) {
                     this.pendingTitles.set(titleKey, pendingTitle);
                 }
-                await this.project('item/started', params, undefined, true);
+                await this.project('item/started', params, undefined, true, undefined, prefetchedImageIds);
                 // Active snapshots can contain partial assistant text. Do not
                 // settle it under the final stable id and suppress completion.
                 if (turn.status !== 'inProgress' || record(item).status === 'completed' || record(item).type === 'userMessage'
@@ -543,7 +625,7 @@ export class SharedCodexProjection {
                         }
                         this.pendingTitles.delete(titleKey);
                     }
-                    await this.project('item/completed', params, undefined, true);
+                    await this.project('item/completed', params, undefined, true, undefined, prefetchedImageIds);
                 }
             }
         }

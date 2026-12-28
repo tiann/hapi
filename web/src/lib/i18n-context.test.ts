@@ -35,6 +35,10 @@ describe('normalizeLocaleTag', () => {
         expect(normalizeLocaleTag('ru_RU')).toBe('ru')
     })
 
+    it.each(['uk', 'uk-UA', 'UK_ua'])('maps %s to Ukrainian', (tag) => {
+        expect(normalizeLocaleTag(tag)).toBe('uk')
+    })
+
     it('maps Chinese tags to the simplified locale we ship', () => {
         expect(normalizeLocaleTag('zh')).toBe('zh-CN')
         expect(normalizeLocaleTag('zh-Hans')).toBe('zh-CN')
@@ -79,6 +83,15 @@ describe('detectInitialLocale', () => {
         vi.spyOn(navigator, 'language', 'get').mockReturnValue('ru-RU')
 
         expect(detectInitialLocale()).toBe('ru')
+    })
+
+    it('uses Ukrainian for a Ukrainian browser or Telegram Mini App', () => {
+        vi.spyOn(navigator, 'language', 'get').mockReturnValue('uk-UA')
+        expect(detectInitialLocale()).toBe('uk')
+
+        vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-US')
+        setTelegramLanguage('uk')
+        expect(detectInitialLocale()).toBe('uk')
     })
 
     it('falls back to English for unsupported languages', () => {

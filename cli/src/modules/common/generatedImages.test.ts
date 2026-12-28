@@ -23,6 +23,7 @@ import {
     isPathWithinGeneratedMediaCache,
     MAX_GENERATED_IMAGE_BASE64_CHARS,
     MAX_GENERATED_IMAGE_BYTES,
+    parseWindowsWhoamiSid,
     readBoundedRegularFile,
     registerGeneratedImage,
     registerGeneratedImageFromAcpBlock,
@@ -32,6 +33,7 @@ import {
     resolveGeneratedImage,
     safeAcpFileName,
     setGeneratedMediaSession,
+    verifyWindowsOwnerOnlyAcl,
     ensureGeneratedImagePersisted
 } from './generatedImages'
 
@@ -834,5 +836,115 @@ describe('generatedImages', () => {
             else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevOverride
             await rm(repo, { recursive: true, force: true })
         }
+    })
+
+    it.skipIf(process.platform === 'win32')('refuses to initialize a symlinked cache directory and leaves its target untouched', async () => {
+        const prevOverride = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+        const root = await mkdtemp(join(tmpdir(), 'hapi-genimg-dir-link-'))
+        const targetDir = join(root, 'target-checkout')
+        const cacheBase = join(root, 'cache-base')
+        try {
+            await mkdir(targetDir, { recursive: true })
+            await chmod(targetDir, 0o755)
+            await writeFile(join(targetDir, '.gitignore'), '*.log\n')
+            await mkdir(cacheBase, { recursive: true })
+            await symlink(targetDir, join(cacheBase, 'generated-media'), 'dir')
+
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = cacheBase
+            registerGeneratedImage({
+                id: 'dir-symlink-refused',
+                path: 'shot.png',
+                mimeType: 'image/png',
+                bytes: Buffer.from('secret-bytes'),
+            })
+            expect(await ensureGeneratedImagePersisted('dir-symlink-refused')).toBe(false)
+            expect((await stat(targetDir)).mode & 0o777).toBe(0o755)
+            expect(await readFile(join(targetDir, '.gitignore'), 'utf8')).toBe('*.log\n')
+            expect(await readdir(targetDir)).toEqual(['.gitignore'])
+        } finally {
+            clearGeneratedImages()
+            await flushGeneratedImageDiskWritesForTesting()
+            if (prevOverride === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = prevOverride
+            await rm(root, { recursive: true, force: true })
+        }
+    })
+
+    it('keeps all 199 retained snapshots when two replay workers compete for the final slot', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'hapi-genimg-race-'))
+        const cacheDir = join(root, 'generated-media')
+        try {
+            await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+            const existingNames = Array.from({ length: 199 }, (_, index) => `${index.toString(16).padStart(64, '0')}.bin`)
+            await Promise.all(existingNames.map((name) => writeFile(join(cacheDir, name), 'kept')))
+
+            const script = `
+                import { registerGeneratedImage, flushGeneratedImageDiskWritesForTesting } from './src/modules/common/generatedImages.ts'
+                registerGeneratedImage({
+                    id: process.env.TEST_IMAGE_ID,
+                    path: 'shot.png',
+                    mimeType: 'image/png',
+                    bytes: Buffer.from(process.env.TEST_IMAGE_ID),
+                    sessionId: 'race-session',
+                    keepExisting: true,
+                })
+                await flushGeneratedImageDiskWritesForTesting()
+            `
+            const runWorker = (id: string) => execFileAsync('bun', ['--eval', script], {
+                cwd: process.cwd(),
+                env: {
+                    ...process.env,
+                    HAPI_GENERATED_MEDIA_CACHE_DIR: root,
+                    CLI_API_TOKEN: 'race-namespace',
+                    HAPI_API_URL: configuration.apiUrl,
+                    TEST_IMAGE_ID: id,
+                },
+            })
+            await Promise.all([runWorker('worker-a-final-slot'), runWorker('worker-b-final-slot')])
+            const finalBins = (await readdir(cacheDir)).filter((name) => name.endsWith('.bin'))
+            expect(finalBins).toHaveLength(200)
+            for (const name of existingNames) {
+                expect(finalBins).toContain(name)
+            }
+        } finally {
+            await rm(root, { recursive: true, force: true })
+        }
+    })
+
+    it('parses Windows user SIDs and rejects inherited or shared-folder ACLs', () => {
+        const sid = 'S-1-5-21-1000-2000-3000-1001'
+        expect(parseWindowsWhoamiSid(`"MYHOST\\Alice Smith","${sid}"\r\n`)).toBe(sid)
+        expect(parseWindowsWhoamiSid('unparseable output')).toBeNull()
+
+        const cacheDir = 'C:\\Program Files\\Hapi Cache\\generated-media'
+        expect(verifyWindowsOwnerOnlyAcl(
+            `${cacheDir} MYHOST\\Alice Smith:(OI)(CI)(F)\r\nSuccessfully processed 1 files; Failed processing 0 files\r\n`,
+            cacheDir,
+            sid,
+            'MYHOST\\Alice Smith',
+        )).toBe(true)
+        expect(verifyWindowsOwnerOnlyAcl(
+            `${cacheDir} *${sid}:(OI)(CI)(F)\r\n`,
+            cacheDir,
+            sid,
+        )).toBe(true)
+        expect(verifyWindowsOwnerOnlyAcl(
+            `${cacheDir} MYHOST\\Alice Smith:(OI)(CI)(F)\r\n        BUILTIN\\Users:(RX)\r\n`,
+            cacheDir,
+            sid,
+            'MYHOST\\Alice Smith',
+        )).toBe(false)
+        expect(verifyWindowsOwnerOnlyAcl(
+            `${cacheDir} MYHOST\\Alice Smith:(I)(OI)(CI)(F)\r\n`,
+            cacheDir,
+            sid,
+            'MYHOST\\Alice Smith',
+        )).toBe(false)
+        expect(verifyWindowsOwnerOnlyAcl(
+            `${cacheDir} NT AUTHORITY\\Authenticated Users:(I)(M)\r\n`,
+            cacheDir,
+            sid,
+            'MYHOST\\Alice Smith',
+        )).toBe(false)
     })
 })

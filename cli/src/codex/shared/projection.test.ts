@@ -91,7 +91,7 @@ describe('shared history projection', () => {
         ];
 
         const replayPromise = projection.history({ id: 'thread', turns });
-        await vi.waitFor(() => expect(committed).toHaveBeenCalledWith('u-2', expect.anything()));
+        await vi.waitFor(() => expect(committed).toHaveBeenCalledWith('u-2', expect.anything(), undefined));
         expect([...sentUsers]).toEqual(['u-1']);
         expect(updates).toHaveLength(1);
 
@@ -275,6 +275,110 @@ describe('shared history projection', () => {
             resetGeneratedImageMemoryCacheForTesting();
             expect(await resolveGeneratedImage(send.mock.calls[0]?.[0].imageId, 'full-session')).not.toBeNull();
             expect(await snapshots()).toHaveLength(200);
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('does not repeat hub lookups or cache scans for already-published images deferred by a full cache', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-full-repeat-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-full-repeat-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('full-repeat-session');
+            const cache = join(directory, 'generated-media');
+            await mkdir(cache);
+            const others = Array.from({ length: 200 }, (_, index) => `${index.toString(16).padStart(64, '0')}.bin`);
+            await Promise.all(others.map(name => writeFile(join(cache, name), 'x')));
+
+            const path = join(directory, 'shot.png');
+            const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]);
+            await writeFile(path, bytes);
+            const { rows, send, session } = imageHub('full-repeat-session');
+            const lookup = vi.spyOn(session, 'getStoredGeneratedImageId');
+            const projection = new SharedCodexProjection(session, 'thread', async () => {});
+            const legacyId = createHash('sha256').update('thread:turn-1:view-old:viewed_image').digest('hex');
+            const publishedId = createHash('sha256').update(legacyId).update(bytes).digest('hex');
+            rows.set('codex:thread:turn-1:view-old:viewed_image', publishedId);
+            const replay = { turns: [{ id: 'turn-1', status: 'completed', items: [{ type: 'imageView', id: 'view-old', path }] }] };
+
+            await projection.history(replay);
+            await flushGeneratedImageDiskWritesForTesting();
+            expect(send).toHaveBeenCalledOnce();
+            expect(lookup).toHaveBeenCalledTimes(1);
+
+            // Repeated refreshes on the same projection must skip the already-published image completely.
+            await projection.history(replay);
+            await projection.history(replay);
+            expect(send).toHaveBeenCalledOnce();
+            expect(lookup).toHaveBeenCalledTimes(1);
+        } finally {
+            clearGeneratedImages();
+            await flushGeneratedImageDiskWritesForTesting();
+            resetGeneratedMediaSessionForTesting();
+            configuration._setCliApiToken(oldToken);
+            if (oldCacheDir === undefined) delete process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+            else process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = oldCacheDir;
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('prefetches historical image IDs with bounded concurrency instead of serial round trips', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'shared-media-prefetch-'));
+        const oldToken = configuration.cliApiToken;
+        const oldCacheDir = process.env.HAPI_GENERATED_MEDIA_CACHE_DIR;
+        try {
+            process.env.HAPI_GENERATED_MEDIA_CACHE_DIR = directory;
+            configuration._setCliApiToken('shared-projection-prefetch-test');
+            resetGeneratedMediaSessionForTesting();
+            setGeneratedMediaSession('prefetch-session');
+            const path = join(directory, 'shot.png');
+            const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 8]);
+            await writeFile(path, bytes);
+
+            let inFlight = 0;
+            let maxInFlight = 0;
+            const lookupCalls = new Set<string>();
+            const send = vi.fn();
+            const session = {
+                sessionId: 'prefetch-session',
+                getMetadata: () => ({}),
+                sendAgentMessage: send,
+                getStoredGeneratedImageId: vi.fn(async (localId: string) => {
+                    lookupCalls.add(localId);
+                    inFlight += 1;
+                    maxInFlight = Math.max(maxInFlight, inFlight);
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                    inFlight -= 1;
+                    return null;
+                }),
+            } as unknown as ApiSessionClient;
+            const turns = Array.from({ length: 32 }, (_, index) => ({
+                id: `turn-${index}`,
+                status: 'completed',
+                items: [{ type: 'imageView', id: `view-${index}`, path }],
+            }));
+
+            const startedAt = Date.now();
+            await new SharedCodexProjection(session, 'thread-prefetch', async () => {}).history({ turns });
+            const elapsedMs = Date.now() - startedAt;
+
+            expect(lookupCalls.size).toBe(32);
+            expect(session.getStoredGeneratedImageId).toHaveBeenCalledTimes(32);
+            expect(maxInFlight).toBeGreaterThan(1);
+            expect(maxInFlight).toBeLessThanOrEqual(16);
+            // Serial execution would take >= 800ms (32 * 25ms); bounded batching finishes much faster.
+            expect(elapsedMs).toBeLessThan(600);
+            expect(send).toHaveBeenCalledTimes(32);
         } finally {
             clearGeneratedImages();
             await flushGeneratedImageDiskWritesForTesting();
@@ -547,7 +651,7 @@ describe('shared history projection', () => {
         const projection = new SharedCodexProjection(session, 'thread', committed);
         await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn',
             item: { id: 'item', type: 'userMessage', clientId: 'native-batch', content } });
-        expect(committed).toHaveBeenCalledWith('native-batch', content);
+        expect(committed).toHaveBeenCalledWith('native-batch', content, undefined);
         expect(user.mock.calls).toEqual([['A', undefined, 'original-A'], ['B', undefined, 'original-B']]);
         expect(metadata.conversationHistoryTurns).toEqual({ 'original-A': 'turn', 'original-B': 'turn' });
         expect(metadata.conversationHistoryPoints).toEqual({ 'original-A': true });
@@ -610,7 +714,7 @@ describe('shared history projection', () => {
         const item = { type: 'userMessage', id: 'native-answer', clientId: 'client-answer', content: [{ type: 'text', text }] };
         await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
         expect(observe).toHaveBeenCalledWith('thread', item);
-        expect(committed).toHaveBeenCalledWith('client-answer', item.content);
+        expect(committed).toHaveBeenCalledWith('client-answer', item.content, undefined);
         expect(sendUserMessage).toHaveBeenCalledWith('Which client?\nWeb', undefined, 'client-answer');
     });
     it('displays async answers per original batch member and retains the first fork boundary', async () => {
@@ -628,7 +732,7 @@ describe('shared history projection', () => {
         const projection = new SharedCodexProjection(session, 'thread', committed, undefined, undefined, observe);
         const item = { id: 'native-answer', type: 'userMessage', clientId: 'native-batch', content };
         await projection.notification('item/completed', { threadId: 'thread', turnId: 'turn', item });
-        expect(committed).toHaveBeenCalledWith('native-batch', content);
+        expect(committed).toHaveBeenCalledWith('native-batch', content, undefined);
         expect(user.mock.calls).toEqual([['Which client?\nWeb', undefined, 'answer-original'], ['Ordinary follow-up', undefined, 'followup-original']]);
         expect(metadata.conversationHistoryTurns).toEqual({ 'answer-original': 'turn', 'followup-original': 'turn' });
         expect(metadata.conversationHistoryPoints).toEqual({ 'answer-original': true });
@@ -864,6 +968,95 @@ describe('shared history projection', () => {
         expect(durations).toEqual([expect.objectContaining({
             turn_id: 'turn', durationMs: 4_000, generationMs: 2_200, generationOutputTokens: 50
         })]);
+    });
+
+    it('splits the turn at a steered message but not at its own prompt', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const message = (id: string) => ({ item: { id: `native-${id}`, type: 'userMessage', clientId: id, content: [{ type: 'text', text: id }] } });
+        projection.seedFreshUsage();
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', message('prompt'), 1_100);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 40 } } }, 3_000);
+        await notify('item/started', message('steer'), 4_000);
+        await notify('item/completed', message('steer'), 4_100);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 100 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration.segments).toEqual([
+            expect.objectContaining({ duration_ms: 3_000, output_tokens: 40 }),
+            expect.objectContaining({ steer_local_id: 'steer', duration_ms: 2_000, output_tokens: 60 })
+        ]);
+    });
+
+    it('does not split a turn at the queued messages its prompt was joined from', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const input = (text: string) => [{ type: 'text', text }];
+        const projection = new SharedCodexProjection(session, 'thread', async () => [
+            { id: 'first', input: input('first') }, { id: 'second', input: input('second') }
+        ]);
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const batch = { item: { id: 'native-batch', type: 'userMessage', clientId: 'batch', content: [...input('first'), ...input('second')] } };
+        projection.seedFreshUsage();
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', batch, 1_100);
+        await notify('item/completed', batch, 1_200);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 100 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration).toMatchObject({ generationOutputTokens: 100 });
+        expect(duration).not.toHaveProperty('segments');
+    });
+
+    it('does not split a running turn at a steer it only finds in replayed history', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const item = (id: string) => ({ id: `native-${id}`, type: 'userMessage', clientId: id, content: [{ type: 'text', text: id }] });
+        projection.seedFreshUsage();
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', { item: item('prompt') }, 1_100);
+        await projection.history({ turns: [{ id: 'turn', status: 'inProgress', items: [item('prompt'), item('steer')] }] });
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 100 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration).toMatchObject({ generationOutputTokens: 100 });
+        expect(duration).not.toHaveProperty('segments');
+    });
+
+    it('emits a steered turn as segments without the pair when no usage baseline exists', async () => {
+        const send = vi.fn();
+        const session = { getMetadata: () => ({}), sendAgentMessage: send, sendUserMessage: vi.fn(), updateMetadata: vi.fn() } as unknown as ApiSessionClient;
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        const notify = (method: string, params: object, at: number) =>
+            projection.notification(method, { threadId: 'thread', turnId: 'turn', ...params }, undefined, at);
+        const message = (id: string) => ({ item: { id: `native-${id}`, type: 'userMessage', clientId: id, content: [{ type: 'text', text: id }] } });
+        // A resumed thread: the first snapshot lands mid-turn, so no baseline.
+        await notify('turn/started', { turn: { id: 'turn' } }, 1_000);
+        await notify('item/started', message('prompt'), 1_100);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 500 } } }, 3_000);
+        await notify('item/started', message('steer'), 4_000);
+        await notify('thread/tokenUsage/updated', { tokenUsage: { total: { outputTokens: 550 } } }, 5_000);
+        await notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }, 6_000);
+
+        const duration = send.mock.calls.map(([body]) => body).find(body => body.type === 'turn_duration');
+        expect(duration).toMatchObject({ turn_id: 'turn', durationMs: 5_000 });
+        expect(duration).not.toHaveProperty('generationMs');
+        expect(duration).not.toHaveProperty('generationOutputTokens');
+        expect(duration.segments).toEqual([
+            { duration_ms: 3_000 },
+            { steer_local_id: 'steer', duration_ms: 2_000, output_tokens: 50, generation_ms: 2_000, generation_output_tokens: 50 }
+        ]);
     });
 
     it('omits the generation pair without a pre-turn usage baseline', async () => {

@@ -88,7 +88,13 @@ function createSessionStub() {
         consumeStartupResumeSessionAt: () => {
             session.startupResumeSessionAt = undefined
         },
-        recordLocalLaunchFailure: () => {}
+        recordLocalLaunchFailure: () => {},
+        armResumeGuard: vi.fn(),
+        beginUnmaterializedFreshStart: vi.fn(),
+        markFreshMaterialized: vi.fn(),
+        noteTranscriptMaterialized: vi.fn(),
+        getClaudeResumeSessionId: () => session.sessionId,
+        hasUnmaterializedFreshId: () => false
     }
     return {
         session,
@@ -197,6 +203,34 @@ describe('claudeLocalLauncher message filtering', () => {
 
         expect(sentMessages).toHaveLength(0)
         expect(getMetadata().summary?.text).toBe('Existing title')
+    })
+
+    it('forwards the transcript session id when noting that a row materialized', async () => {
+        const { session } = createSessionStub()
+        await claudeLocalLauncher(session as never)
+
+        harness.scannerOnMessage!({
+            type: 'user',
+            uuid: 'u1',
+            sessionId: 'previous-session-id',
+            message: { role: 'user', content: 'leftover' }
+        })
+
+        expect(session.noteTranscriptMaterialized).toHaveBeenCalledWith('previous-session-id')
+    })
+
+    it('does not treat a leftover subagent row without a session id as materialization', async () => {
+        const { session } = createSessionStub()
+        await claudeLocalLauncher(session as never)
+
+        harness.scannerOnMessage!({
+            type: 'user',
+            uuid: 'sub-1',
+            isSidechain: true,
+            message: { role: 'user', content: 'retired subagent leftover' }
+        })
+
+        expect(session.noteTranscriptMaterialized).not.toHaveBeenCalled()
     })
 
     it('filters out invisible system messages', async () => {
@@ -344,6 +378,43 @@ describe('claudeLocalLauncher context window seed (#1858)', () => {
                 sessionId: 'child-session-id',
                 claudeArgs: undefined
             })
+        } finally {
+            if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+            else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+
+    it('arms the local resume guard from the stripped spawn args after a fork child materializes', async () => {
+        const sourceId = 'c66b46bc-7647-491a-9cd4-06ba640b9910'
+        const childId = '3e0eb081-1111-4111-8111-111111111111'
+        const root = mkdtempSync(join(tmpdir(), 'hapi-local-fork-guard-'))
+        const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+        try {
+            process.env.CLAUDE_CONFIG_DIR = root
+            const projectDir = join(root, 'projects', '/tmp/test'.replace(/[^a-zA-Z0-9]/g, '-'))
+            mkdirSync(projectDir, { recursive: true })
+            writeFileSync(
+                join(projectDir, `${childId}.jsonl`),
+                JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'hi' } }) + '\n'
+            )
+
+            const { session } = createSessionStub()
+            session.sessionId = childId
+            session.getClaudeResumeSessionId = () => childId
+            ;(session as { claudeArgs?: string[] }).claudeArgs = [
+                '--resume',
+                sourceId,
+                '--fork-session'
+            ]
+
+            await claudeLocalLauncher(session as never)
+
+            expect(harness.launches[0]).toMatchObject({
+                sessionId: childId,
+                claudeArgs: undefined
+            })
+            expect(session.armResumeGuard).toHaveBeenCalledWith(childId, false)
         } finally {
             if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
             else process.env.CLAUDE_CONFIG_DIR = previousConfigDir

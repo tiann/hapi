@@ -1,5 +1,7 @@
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { constants, lstatSync, realpathSync, rmSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
@@ -80,8 +82,17 @@ const MAX_GENERATED_IMAGE_META_BYTES = 64 * 1024
 const MAX_PENDING_SNAPSHOT_COUNT = 32
 const MAX_PENDING_SNAPSHOT_BYTES = MAX_GENERATED_IMAGE_TOTAL_BYTES
 const DEFAULT_DISK_WRITE_FLUSH_TIMEOUT_MS = 2_000
+const CACHE_LOCK_TIMEOUT_MS = 10_000
+const CACHE_LOCK_STALE_MS = 30_000
+const CACHE_LOCK_EMPTY_STALE_MS = 5_000
+const CACHE_LOCK_RETRY_MIN_MS = 10
+const CACHE_LOCK_RETRY_JITTER_MS = 15
+const GENERATED_MEDIA_CACHE_LOCK = '.hapi-generated-media-cache.lock'
 export const GENERATED_MEDIA_CACHE_MARKER = '.hapi-generated-media-cache'
 export const GENERATED_MEDIA_CACHE_ERROR = 'Access denied: path is inside the generated media cache'
+
+const execFileAsync = promisify(execFile)
+let cachedWindowsUserSid: string | null = null
 
 type PersistedGeneratedImageMeta = {
     id: string
@@ -261,9 +272,146 @@ export async function createGeneratedMediaCachePathMatcher(): Promise<(targetPat
     }
 }
 
+export function parseWindowsWhoamiSid(stdout: string): string | null {
+    const match = /"(S-1-\d+(?:-\d+)+)"/.exec(stdout) ?? /\b(S-1-\d+(?:-\d+)+)\b/.exec(stdout)
+    return match ? match[1]! : null
+}
+
+/**
+ * Verify `icacls <dir>` output grants permissions only to the expected owner
+ * SID (or matching account name) with no inherited ACEs from a shared parent.
+ */
+export function verifyWindowsOwnerOnlyAcl(
+    icaclsOutput: string,
+    cacheDir: string,
+    ownerSid: string,
+    ownerAccount?: string,
+): boolean {
+    const normalizedSid = ownerSid.toLowerCase()
+    const normalizedAccount = ownerAccount?.trim().toLowerCase()
+    const normalizedCacheDir = cacheDir.replace(/[\\/]+$/, '').toLowerCase()
+    const lines = icaclsOutput
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !/^successfully processed\b/i.test(line))
+    if (lines.length === 0) return false
+    let sawOwnerAce = false
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i]!
+        // icacls prints the path before the first ACE, separated by a space.
+        let acePart = line
+        if (i === 0) {
+            if (!line.toLowerCase().startsWith(normalizedCacheDir)) return false
+            acePart = line.slice(normalizedCacheDir.length).replace(/^[\\/]+/, '').trim()
+        }
+        const colonIndex = acePart.lastIndexOf(':')
+        if (colonIndex <= 0) return false
+        const principal = acePart.slice(0, colonIndex).trim().replace(/^\*/, '').toLowerCase()
+        const rights = acePart.slice(colonIndex + 1).toLowerCase()
+        if (rights.includes('(i)')) return false
+        const matchesOwner = principal === normalizedSid || (normalizedAccount !== undefined && principal === normalizedAccount)
+        if (!matchesOwner) return false
+        sawOwnerAce = true
+    }
+    return sawOwnerAce
+}
+
+async function resolveWindowsUserIdentity(): Promise<{ sid: string; account?: string }> {
+    const { stdout } = await execFileAsync('whoami', ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
+    const sid = cachedWindowsUserSid ?? parseWindowsWhoamiSid(stdout)
+    if (!sid) throw new Error('Unable to resolve current Windows user SID for generated media cache')
+    cachedWindowsUserSid = sid
+    const accountMatch = /^"([^"]+)"/.exec(stdout.trim())
+    return { sid, account: accountMatch ? accountMatch[1] : undefined }
+}
+
+async function ensureWindowsPrivateAcl(cacheDir: string): Promise<void> {
+    const { sid, account } = await resolveWindowsUserIdentity()
+    await execFileAsync(
+        'icacls',
+        [cacheDir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`],
+        { windowsHide: true },
+    )
+    const { stdout } = await execFileAsync('icacls', [cacheDir], { windowsHide: true })
+    if (!verifyWindowsOwnerOnlyAcl(stdout, cacheDir, sid, account)) {
+        throw new Error('Generated media cache directory does not have owner-only Windows ACLs')
+    }
+}
+
+async function isCacheLockStale(lockPath: string): Promise<boolean> {
+    try {
+        const info = await lstat(lockPath)
+        const ageMs = Date.now() - info.mtimeMs
+        const raw = await readFile(lockPath, 'utf8').catch(() => '')
+        const pid = Number.parseInt(raw.trim(), 10)
+        if (Number.isInteger(pid) && pid > 0) {
+            try {
+                process.kill(pid, 0)
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+                    return true
+                }
+            }
+            return ageMs > CACHE_LOCK_STALE_MS
+        }
+        return ageMs > CACHE_LOCK_EMPTY_STALE_MS
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+    }
+}
+
+async function withCacheDirLock<T>(cacheDir: string, operation: () => Promise<T>): Promise<T> {
+    const lockPath = join(cacheDir, GENERATED_MEDIA_CACHE_LOCK)
+    const deadline = Date.now() + CACHE_LOCK_TIMEOUT_MS
+    let handle: Awaited<ReturnType<typeof open>> | null = null
+    while (!handle) {
+        try {
+            handle = await open(lockPath, 'wx', 0o600)
+            await handle.writeFile(`${process.pid}\n`)
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code
+            if (code !== 'EEXIST') throw error
+            if (await isCacheLockStale(lockPath)) {
+                await rm(lockPath, { force: true }).catch(() => undefined)
+                continue
+            }
+            if (Date.now() >= deadline) {
+                throw new Error('Timed out waiting for generated media cache lock')
+            }
+            const delay = CACHE_LOCK_RETRY_MIN_MS + Math.floor(Math.random() * CACHE_LOCK_RETRY_JITTER_MS)
+            await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, delay))
+        }
+    }
+    try {
+        return await operation()
+    } finally {
+        await handle.close().catch(() => undefined)
+        await rm(lockPath, { force: true }).catch(() => undefined)
+    }
+}
+
 async function ensurePrivateCacheDir(cacheDir: string): Promise<void> {
-    await mkdir(cacheDir, { recursive: true, mode: 0o700 })
-    if (process.platform !== 'win32') await chmod(cacheDir, 0o700)
+    // Reject symlinked or non-directory cache entries before mkdir/chmod so
+    // initialization never alters permissions or .gitignore on another directory.
+    const existing = await lstat(cacheDir).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
+        throw error
+    })
+    if (existing && !existing.isDirectory()) {
+        throw new Error('Generated media cache path is not a directory')
+    }
+    if (!existing) {
+        await mkdir(cacheDir, { recursive: true, mode: 0o700 })
+        const created = await lstat(cacheDir)
+        if (!created.isDirectory()) {
+            throw new Error('Generated media cache path is not a directory')
+        }
+    }
+    if (process.platform === 'win32') {
+        await ensureWindowsPrivateAcl(cacheDir)
+    } else {
+        await chmod(cacheDir, 0o700)
+    }
     const markerPath = join(cacheDir, GENERATED_MEDIA_CACHE_MARKER)
     try {
         await writeFile(markerPath, 'hapi-generated-media-cache\n', { flag: 'wx', mode: 0o600 })
@@ -378,28 +526,34 @@ function scheduleSnapshotWrite(metadata: GeneratedImageMetadata, key: string, se
     const task = diskWriteQueue.then(async () => {
         if (generation !== cacheGeneration) return
         await ensurePrivateCacheDir(cacheDir)
-        if (keepExisting) {
-            const { snapshots, totalBytes } = await listDiskSnapshots(cacheDir)
-            if (snapshots.length >= MAX_GENERATED_IMAGE_DISK_COUNT || totalBytes + byteLength > MAX_GENERATED_IMAGE_DISK_BYTES) return
-        }
-        if (generation !== cacheGeneration) return
-        writtenDiskFilePaths.add(binPath)
-        writtenDiskFilePaths.add(metaPath)
-        await writeFileAtomic(binPath, metadata.content)
-        if (generation !== cacheGeneration) {
-            await rm(binPath, { force: true }).catch(() => undefined)
-            writtenDiskFilePaths.delete(binPath)
-            return
-        }
-        await writeFileAtomic(metaPath, JSON.stringify(payload))
-        if (generation !== cacheGeneration) {
-            await rm(binPath, { force: true }).catch(() => undefined)
-            await rm(metaPath, { force: true }).catch(() => undefined)
-            writtenDiskFilePaths.delete(binPath)
-            writtenDiskFilePaths.delete(metaPath)
-            return
-        }
-        await pruneDiskCache(cacheDir, generation)
+        await withCacheDirLock(cacheDir, async () => {
+            if (generation !== cacheGeneration) return
+            if (keepExisting) {
+                const { snapshots, totalBytes } = await listDiskSnapshots(cacheDir)
+                const existing = snapshots.find((snap) => snap.key === key)
+                const nextCount = existing ? snapshots.length : snapshots.length + 1
+                const nextBytes = totalBytes - (existing?.size ?? 0) + byteLength
+                if (nextCount > MAX_GENERATED_IMAGE_DISK_COUNT || nextBytes > MAX_GENERATED_IMAGE_DISK_BYTES) return
+            }
+            if (generation !== cacheGeneration) return
+            writtenDiskFilePaths.add(binPath)
+            writtenDiskFilePaths.add(metaPath)
+            await writeFileAtomic(binPath, metadata.content)
+            if (generation !== cacheGeneration) {
+                await rm(binPath, { force: true }).catch(() => undefined)
+                writtenDiskFilePaths.delete(binPath)
+                return
+            }
+            await writeFileAtomic(metaPath, JSON.stringify(payload))
+            if (generation !== cacheGeneration) {
+                await rm(binPath, { force: true }).catch(() => undefined)
+                await rm(metaPath, { force: true }).catch(() => undefined)
+                writtenDiskFilePaths.delete(binPath)
+                writtenDiskFilePaths.delete(metaPath)
+                return
+            }
+            await pruneDiskCache(cacheDir, generation)
+        })
     }).catch(() => undefined)
 
     diskWriteQueue = task

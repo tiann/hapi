@@ -593,31 +593,6 @@ describe('MessageQueue2', () => {
         expect(batch3?.message).toBe('message3');
     });
 
-    it('should isolate messages pushed with pushIsolateAndClear', async () => {
-        const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
-        
-        // Add some regular messages
-        queue.push('message1', { type: 'A' });
-        queue.push('message2', { type: 'A' });
-        
-        // Add an isolated message that clears the queue
-        queue.pushIsolateAndClear('isolated', { type: 'A' });
-        
-        // Add more messages after
-        queue.push('message3', { type: 'A' });
-        queue.push('message4', { type: 'A' });
-        
-        // First batch should only contain the isolated message
-        const batch1 = await queue.waitForMessagesAndGetAsString();
-        expect(batch1?.message).toBe('isolated');
-        expect(batch1?.mode.type).toBe('A');
-        
-        // Second batch should contain the messages added after
-        const batch2 = await queue.waitForMessagesAndGetAsString();
-        expect(batch2?.message).toBe('message3\nmessage4');
-        expect(batch2?.mode.type).toBe('A');
-    });
-
     it('should stop batching when hitting isolated message', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
         
@@ -904,46 +879,97 @@ describe('MessageQueue2', () => {
         expect(queue.takeByLocalId('b')?.item.message).toBe('replacement');
     });
 
-    it('does not restore an indeterminate reservation after clear', () => {
+    it('keeps an indeterminate steer held when an isolated command is pushed', async () => {
+        // The command lands while a steer's outcome is unknown. The held row
+        // must neither be replayed into the queue (it may already have been
+        // delivered) nor dropped: it stays reserved for explicit resolution,
+        // and only the command is collected.
         const queue = new MessageQueue2<string>(mode => mode);
+        const consumed: string[][] = [];
+        queue.onBatchConsumed = (ids) => { consumed.push([...ids]); };
         queue.push('b', 'B', 'b');
         const reservation = queue.takeByLocalId('b');
         expect(reservation).not.toBeNull();
         expect(queue.beginReservationDispatch(reservation!)).toBe(true);
         expect(queue.markReservationIndeterminate(reservation!)).toBe(true);
-        queue.pushIsolateAndClear('clear', 'B');
-        expect(queue.restoreReservation(reservation!)).toBe(false);
+        queue.pushIsolated('clear', 'B');
+        expect(queue.restoreReservation(reservation!)).toBe(true);
         expect(queue.queue.map((item) => item.message)).toEqual(['clear']);
+        const batch = await queue.waitForMessagesAndGetAsString();
+        expect(batch?.message).toBe('clear');
+        expect(consumed).toEqual([]);
+        // The held row stays resolvable: explicit cancel still finds it.
+        expect(queue.cancelByLocalId('b')).toBe(true);
     });
 
-    it('should differentiate between pushImmediate and pushIsolateAndClear behavior', async () => {
+    it('delivers a steer committed while an isolated command is queued exactly once, and a rejected one ahead of it', async () => {
+        const queue = new MessageQueue2<string>(mode => mode);
+        const consumed: string[][] = [];
+        queue.onBatchConsumed = (ids) => { consumed.push([...ids]); };
+        queue.push('steer', 'B', 's');
+        const taken = queue.takeByLocalId('s');
+        expect(taken).not.toBeNull();
+        expect(queue.beginReservationDispatch(taken!)).toBe(true);
+        queue.pushIsolated('clear', 'B', 'clear-1');
+
+        // Delivered into the running turn: the reservation commits (the
+        // launcher acks it), the row is never re-queued, and the command is
+        // the only thing left to collect.
+        expect(queue.commitReservation(taken!)).toBe(true);
+        const batch = await queue.waitForMessagesAndGetAsString();
+        expect(batch?.message).toBe('clear');
+        expect(consumed).toEqual([['clear-1']]);
+
+        // Rejected instead: the row returns to its original position, ahead
+        // of the command that arrived after it.
+        queue.push('steer-2', 'B', 's2');
+        const rejected = queue.takeByLocalId('s2');
+        expect(rejected).not.toBeNull();
+        expect(queue.beginReservationDispatch(rejected!)).toBe(true);
+        queue.pushIsolated('clear-2', 'B', 'clear-2');
+        expect(queue.restoreReservation(rejected!)).toBe(true);
+        expect(queue.pendingLocalIds()).toEqual(['s2', 'clear-2']);
+        const first = await queue.waitForMessagesAndGetAsString();
+        expect(first?.message).toBe('steer-2');
+        const second = await queue.waitForMessagesAndGetAsString();
+        expect(second?.message).toBe('clear-2');
+        expect(second?.isolate).toBe(true);
+        expect(consumed).toEqual([['clear-1'], ['s2'], ['clear-2']]);
+    });
+
+    it('should differentiate between pushImmediate and pushIsolated behavior', async () => {
         const queue = new MessageQueue2<{ type: string }>((mode) => mode.type);
-        
-        // Test pushImmediate behavior - does NOT clear queue
+
+        // Test pushImmediate behavior - batches with siblings
         queue.push('before1', { type: 'A' });
         queue.push('before2', { type: 'A' });
         queue.pushImmediate('immediate', { type: 'A' });
         queue.push('after', { type: 'A' });
-        
+
         // All should be batched together
         const batch1 = await queue.waitForMessagesAndGetAsString();
         expect(batch1?.message).toBe('before1\nbefore2\nimmediate\nafter');
         expect(batch1?.mode.type).toBe('A');
-        
-        // Test pushIsolateAndClear behavior - DOES clear queue and isolate
-        queue.push('will-be-cleared1', { type: 'B' });
-        queue.push('will-be-cleared2', { type: 'B' });
-        queue.pushIsolateAndClear('isolated', { type: 'B' });
+
+        // Test pushIsolated behavior - never batches with siblings
+        queue.push('queued1', { type: 'B' });
+        queue.push('queued2', { type: 'B' });
+        queue.pushIsolated('isolated', { type: 'B' });
         queue.push('after-isolated', { type: 'B' });
-        
-        // First batch should only be the isolated message
+
+        // First batch should stop before the isolated message
         const batch2 = await queue.waitForMessagesAndGetAsString();
-        expect(batch2?.message).toBe('isolated');
+        expect(batch2?.message).toBe('queued1\nqueued2');
         expect(batch2?.mode.type).toBe('B');
-        
-        // Second batch should be the message added after
+
+        // Second batch should only be the isolated message
         const batch3 = await queue.waitForMessagesAndGetAsString();
-        expect(batch3?.message).toBe('after-isolated');
+        expect(batch3?.message).toBe('isolated');
         expect(batch3?.mode.type).toBe('B');
+
+        // Third batch should be the message added after
+        const batch4 = await queue.waitForMessagesAndGetAsString();
+        expect(batch4?.message).toBe('after-isolated');
+        expect(batch4?.mode.type).toBe('B');
     });
 });
