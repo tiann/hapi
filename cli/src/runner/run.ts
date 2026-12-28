@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, hasLeftoverProcesses, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -1860,7 +1860,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }, { time: Date.now(), intentional });
       if ((record || session?.startedBy === 'runner') && notices.length > 0 && !webhookTimeoutOrphanPids.has(pid)
         // Windows reports a kill as an exit code.
-        && (killed || (isWindows() && hasLeftoverProcesses(pid)))) {
+        && (killed || (isWindows() && probeLeftoverProcesses(pid) !== 'none'))) {
         const exit: SessionExit = {
           record: {
             // It has no record if its start marker could not be read.

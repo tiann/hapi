@@ -130,6 +130,8 @@ const NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES = 2
 const NOTIFY_REWIND_MESSAGE_SCAN = 60
 /** Several keepalives; a session process sends one about every 2 s. */
 const SESSION_SILENT_AFTER_MS = 10_000
+/** How long the hub leaves a session alone that a terminal went on to open. */
+const LOCAL_START_MS = 60_000
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
@@ -404,6 +406,8 @@ export class SyncEngine {
     /** Coalesce concurrent resume/reopen requests so parallel callers share in-flight startup. */
     private readonly resumeTails = new Map<string, Promise<ResumeSessionResult>>()
     private readonly reopenTails = new Map<string, Promise<ReopenSessionResult>>()
+    /** Sessions that a terminal went on to open, and when. They only show up as active once they run there. */
+    private readonly localStarts = new Map<string, number>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
     private readonly followUpSteerChains = new Map<string, Promise<void>>()
@@ -459,6 +463,7 @@ export class SyncEngine {
         this.releaseSessionEnumerations(oldSessionId)
         this.receiptService?.followMergedSession(oldSessionId, newSessionId)
         this.interruptedTurns?.followMergedSession(oldSessionId, newSessionId)
+        this.messageService.followMergedSession(oldSessionId, newSessionId)
     }
 
     /** Drop cached enumeration RPCs for a session leaving the active set
@@ -612,6 +617,7 @@ export class SyncEngine {
         const session = this.sessionCache.getSession(sessionId)
         const namespace = session?.namespace
         if (!session || !namespace) return null
+        if (Date.now() - (this.localStarts.get(sessionId) ?? 0) < LOCAL_START_MS) return null
         if (session.active) return sessionId
         const resume = await this.resumeSession(sessionId, namespace)
         if (resume.type !== 'success') return null
@@ -6449,6 +6455,10 @@ export class SyncEngine {
         if (access.session.active) {
             return { type: 'error', message: 'Session is active; hand it off before reopening locally', code: 'session_active' }
         }
+        if (this.resumeTails.has(access.sessionId)) {
+            return { type: 'error', message: 'Session is being reopened right now. Try again in a moment', code: 'session_active' }
+        }
+        this.localStarts.set(access.sessionId, Date.now())
         const metadata = access.session.metadata
         if (metadata?.lifecycleState !== 'archived' || metadata.archivedBy !== 'hub') {
             return { type: 'success', revived: false }

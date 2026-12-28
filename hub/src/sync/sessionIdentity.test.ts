@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, setSystemTime } from 'bun:test'
 import type { SyncEvent } from '@hapi/protocol/types'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
@@ -254,6 +254,51 @@ describe('SyncEngine.prepareLocalResume', () => {
             await expect(engine.prepareLocalResume(live.id, 'default')).resolves.toMatchObject({ type: 'error', code: 'session_active' })
             await expect(engine.prepareLocalResume('missing', 'default')).resolves.toMatchObject({ type: 'error', code: 'session_not_found' })
         } finally {
+            engine.stop()
+        }
+    })
+
+    it('refuses a session that the hub is reopening itself', async () => {
+        const { engine } = setup()
+        try {
+            const { id } = engine.getOrCreateSession('reopening', claudeMetadata(), null, 'default')
+            const fail: Array<() => void> = []
+            engine['resumeSessionUnlocked'] = () => new Promise((resolve) => {
+                fail.push(() => resolve({ type: 'error', message: 'failed', code: 'resume_failed' }))
+            })
+            const reopening = engine['wakeSession'](id)
+            await expect(engine.prepareLocalResume(id, 'default')).resolves.toMatchObject({ type: 'error', code: 'session_active' })
+            fail[0]!()
+            expect(await reopening).toBeNull()
+            await expect(engine.prepareLocalResume(id, 'default')).resolves.toMatchObject({ type: 'success' })
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it('keeps the hub from starting a session while a terminal does', async () => {
+        const { engine } = setup()
+        try {
+            const { id } = engine.getOrCreateSession('opened', claudeMetadata(), null, 'default')
+            let resumes = 0
+            engine['resumeSessionUnlocked'] = async () => {
+                resumes += 1
+                engine.handleSessionAlive({ sid: id, time: Date.now() })
+                return { type: 'success', sessionId: id }
+            }
+            const openedAt = Date.now()
+            setSystemTime(openedAt)
+            await engine.prepareLocalResume(id, 'default')
+            expect(await engine['wakeSession'](id)).toBeNull()
+            engine.handleSessionAlive({ sid: id, time: Date.now() })
+            expect(await engine['wakeSession'](id)).toBeNull()
+            engine.handleSessionEnd({ sid: id, time: Date.now() })
+            setSystemTime(openedAt + 60_000)
+            expect(resumes).toBe(0)
+            expect(await engine['wakeSession'](id)).toBe(id)
+            expect(resumes).toBe(1)
+        } finally {
+            setSystemTime()
             engine.stop()
         }
     })

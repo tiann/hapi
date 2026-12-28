@@ -9,6 +9,7 @@ import type { ReasoningEffort } from '@/codex/appServerTypes'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
+import { extractErrorInfo } from '@/utils/errorUtils'
 import { getResumeSessionName } from '@/ui/ink/resumeSessionPickerState'
 import type { CommandDefinition } from './types'
 
@@ -363,7 +364,8 @@ export const resumeCommand: CommandDefinition = {
             await prepareLocalResume(api, target, machineId)
             await dispatchLocalResume(target)
         } catch (error) {
-            console.error(chalk.red('Error:'), error instanceof Error ? error.message : 'Unknown error')
+            const { message, responseErrorText } = extractErrorInfo(error)
+            console.error(chalk.red('Error:'), responseErrorText || message)
             if (process.env.DEBUG) {
                 console.error(error)
             }

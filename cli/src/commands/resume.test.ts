@@ -183,6 +183,33 @@ describe('resumeCommand', () => {
         }
     })
 
+    it('tells why the hub refuses', async () => {
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-1',
+            flavor: 'claude',
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: false,
+            agentSessionId: 'claude-1'
+        })
+        prepareSessionForLocalResumeMock.mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 409'), {
+            response: { status: 409, data: { error: 'Session is being reopened right now', code: 'session_active' } }
+        }))
+
+        try {
+            await expect(resumeCommand.run(createContext(['hapi-session-1']))).rejects.toThrow('process.exit:1')
+            expect(runClaudeMock).not.toHaveBeenCalled()
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.any(String), 'Session is being reopened right now')
+        } finally {
+            consoleErrorSpy.mockRestore()
+            exitSpy.mockRestore()
+        }
+    })
+
     it('resumes an AGY target in remote mode instead of falling through to Cursor', async () => {
         getLocalResumeTargetMock.mockResolvedValue({
             sessionId: 'hapi-session-agy',

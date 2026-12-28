@@ -1001,7 +1001,8 @@ export class MessageService {
             deliveryMode?: MessageDeliveryMode
         }
     ): Promise<{ actualSessionId: string; createdAt: number; inserted: boolean }> {
-        const metadata = this.store.sessions.getSession(sessionId)?.metadata
+        const session = this.store.sessions.getSession(sessionId)
+        const metadata = session?.metadata
         // An explicit per-session choice wins; otherwise the hub-wide default
         // decides (read inside the chain so it cannot reorder prompts).
         const explicit = isObject(metadata) && typeof metadata.translateInput === 'boolean'
@@ -1019,8 +1020,12 @@ export class MessageService {
             const translation = translateInput && this.shouldTranslate(payload)
                 ? await this.inputTranslation!.translate(payload.text, payload.localId ? `${sessionId}:${payload.localId}` : null)
                 : null
+            // It may have been merged into another session by now.
+            const mergedInto = session && !this.store.sessions.getSession(sessionId)
+                ? this.store.sessionRedirects.resolve(sessionId, session.namespace)
+                : null
             return await this.sendMessageNow(
-                sessionId,
+                mergedInto ?? sessionId,
                 translation?.translated ? { ...payload, text: translation.text } : payload,
                 translation?.translated
                     ? { translatedFrom: translation.original }
@@ -1040,6 +1045,17 @@ export class MessageService {
     /** Resolves once the prompts that are being translated for the session are stored. Undefined if there are none. */
     whenTranslated(sessionId: string): Promise<void> | undefined {
         return this.translationSendChains.get(sessionId)?.then(() => undefined, () => undefined)
+    }
+
+    /** Prompts that are still being translated for the first session belong to the second one now, ahead of its next ones. */
+    followMergedSession(fromSessionId: string, toSessionId: string): void {
+        const translated = this.whenTranslated(fromSessionId)
+        if (!translated) return
+        const both = Promise.all([translated, this.whenTranslated(toSessionId)])
+        this.translationSendChains.set(toSessionId, both)
+        void both.then(() => {
+            if (this.translationSendChains.get(toSessionId) === both) this.translationSendChains.delete(toSessionId)
+        })
     }
 
     private async resolveTranslateInputDefault(): Promise<boolean> {

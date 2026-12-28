@@ -262,7 +262,7 @@ export const claudeCommand: CommandDefinition = {
                 console.error(chalk.red('Authentication error:'), message)
                 console.error(chalk.gray('  Run: hapi auth login'))
             } else {
-                console.error(chalk.red('Error:'), message)
+                console.error(chalk.red('Error:'), responseErrorText || message)
             }
 
             if (serverProtocolVersion !== undefined && serverProtocolVersion !== PROTOCOL_VERSION) {

@@ -461,21 +461,22 @@ export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
 }
 
 /** Whether a detached child that has exited left processes running, such as its agent. */
-export function hasLeftoverProcesses(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
+export function probeLeftoverProcesses(pid: number): 'none' | 'left' | 'unknown' {
+  if (!Number.isInteger(pid) || pid <= 1) return 'none';
   if (isWindows()) {
     const processes = listWindowsProcesses();
+    if (!processes) return 'unknown';
     // Windows reuses a PID even if children of its last owner are still running.
-    const ownerSince = processes?.find((running) => running.pid === pid)?.startMarker;
-    return !processes || processes.some(({ parentPid, startMarker }) => parentPid === pid
-      && !(ownerSince && startMarker && startMarker >= ownerSince));
+    const ownerSince = processes.find((running) => running.pid === pid)?.startMarker;
+    return processes.some(({ parentPid, startMarker }) => parentPid === pid
+      && !(ownerSince && startMarker && startMarker >= ownerSince)) ? 'left' : 'none';
   }
   // A detached child leads its own process group.
   try {
     process.kill(-pid, 0);
-    return true;
+    return 'left';
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    return (error as NodeJS.ErrnoException).code === 'EPERM' ? 'left' : 'none';
   }
 }
 
@@ -591,7 +592,7 @@ export async function stopLeftoverProcesses(
   remember?: (leftovers: LeftoverProcess[]) => void
 ): Promise<boolean> {
   let known = new Map(child.leftovers);
-  if (known.size === 0 && !hasLeftoverProcesses(pid)) return true;
+  if (known.size === 0 && probeLeftoverProcesses(pid) === 'none') return true;
   if (isWindows()) return false;
 
   const isInSession = (running: RunningProcess) => child.sessionIds.includes(readSessionId(running.pid) ?? '');

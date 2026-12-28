@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { hasLeftoverProcesses, isProcessAlive, stopLeftoverProcesses, type LeftoverProcess } from './process'
+import { isProcessAlive, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
 
 describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     const started: number[] = []
@@ -63,7 +63,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
 
         await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(true)
         expect(left.some(isProcessAlive)).toBe(false)
-        expect(hasLeftoverProcesses(pid)).toBe(false)
+        expect(probeLeftoverProcesses(pid)).toBe('none')
     })
 
     it.runIf(process.platform === 'linux')('recognizes the group by its session if the child was never seen alive', async () => {
@@ -128,7 +128,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         replacePs(`mkdir "$(dirname "$0")/listed" 2>/dev/null || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
         await expect(stopLeftoverProcesses(pid, seenAlive(), remember)).resolves.toBe(false)
         expect([agent, command].map((left) => isProcessAlive(left!))).toEqual([false, true])
-        expect(hasLeftoverProcesses(pid)).toBe(false)
+        expect(probeLeftoverProcesses(pid)).toBe('none')
 
         vi.unstubAllEnvs()
         await expect(stopLeftoverProcesses(pid, { ...seenAlive(), leftovers }, remember)).resolves.toBe(true)
@@ -142,7 +142,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     ])('stops a known PID whose start time has changed only if it is in its session ($session: $isStopped)', async ({ session, isStopped }) => {
         const { pid, left: [command, agent] } = await killedChild(agentWithCommand('exec sleep 60'), 2)
         process.kill(agent!, 'SIGKILL')
-        await vi.waitFor(() => expect(hasLeftoverProcesses(pid)).toBe(false))
+        await vi.waitFor(() => expect(probeLeftoverProcesses(pid)).toBe('none'))
         await expect(stopLeftoverProcesses(pid, { aliveAt: 0, sessionIds: [session], leftovers: [[command!, 1000]] })).resolves.toBe(true)
         expect(isProcessAlive(command!)).toBe(!isStopped)
     })
@@ -162,7 +162,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     it('has nothing to do when nothing is left', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         process.kill(left[0]!, 'SIGKILL')
-        await vi.waitFor(() => expect(hasLeftoverProcesses(pid)).toBe(false))
+        await vi.waitFor(() => expect(probeLeftoverProcesses(pid)).toBe('none'))
         await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(true)
     })
 

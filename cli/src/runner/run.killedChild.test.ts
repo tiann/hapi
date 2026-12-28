@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiMachineClient } from '@/api/apiMachine'
-import type { getProcessStartMarker, LeftoverProcess, stopLeftoverProcesses } from '@/utils/process'
+import type { getProcessStartMarker, LeftoverProcess, probeLeftoverProcesses, stopLeftoverProcesses } from '@/utils/process'
 import type { startRunnerControlServer } from './controlServer'
 
 const mocks = vi.hoisted(() => ({
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
     reportExitUntilConfirmed: vi.fn<ApiMachineClient['reportExitUntilConfirmed']>(),
     startMarker: vi.fn<typeof getProcessStartMarker>(() => 'generation'),
     stopLeftovers: vi.fn<typeof stopLeftoverProcesses>(),
-    hasLeftovers: vi.fn(),
+    probeLeftovers: vi.fn<typeof probeLeftoverProcesses>(),
     isWindows: vi.fn(),
 }))
 const dead = vi.hoisted(() => new Set<number>())
@@ -51,7 +51,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     killProcessTreeByPid: async () => true,
     killProcessByChildProcess: async () => true,
     stopLeftoverProcesses: mocks.stopLeftovers,
-    hasLeftoverProcesses: mocks.hasLeftovers,
+    probeLeftoverProcesses: mocks.probeLeftovers,
 }))
 vi.mock('@/utils/windowsProcessStop', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/windowsProcessStop')>(),
@@ -121,7 +121,7 @@ describe('a session process that is killed', () => {
         vi.clearAllMocks()
         mocks.startMarker.mockReturnValue('generation')
         mocks.stopLeftovers.mockResolvedValue(true)
-        mocks.hasLeftovers.mockReturnValue(true)
+        mocks.probeLeftovers.mockReturnValue('left')
         mocks.isWindows.mockReturnValue(false)
         mocks.reportExitUntilConfirmed.mockResolvedValue(undefined)
     })
@@ -275,7 +275,7 @@ describe('a session process that is killed', () => {
         const finished = await start('finished on Windows')
         mocks.isWindows.mockReturnValue(true)
         mocks.stopLeftovers.mockResolvedValue(false)
-        mocks.hasLeftovers.mockImplementation((pid) => pid === killed.pid)
+        mocks.probeLeftovers.mockImplementation((pid) => pid === killed.pid ? 'left' : 'none')
         killed.emit('exit', 1, null)
         finished.emit('exit', 1, null)
         expect(mocks.reportExit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sid: 'finished on Windows' }))
