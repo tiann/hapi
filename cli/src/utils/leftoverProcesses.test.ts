@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os, { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isProcessAlive, isZombie, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
+import { isGone, isProcessAlive, isZombie, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
 
 /** By path, what reading a file returns instead of its content. */
 const replacedFiles = vi.hoisted(() => new Map<string, () => string>())
@@ -171,9 +171,9 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         await vi.waitFor(() => {
             for (const running of [zombie, parent]) expect(readFileSync(`/proc/${running}/comm`, 'utf8')).toBe('sleep\n')
         })
-        expect(isZombie(zombie!)).toBe(false)
+        expect([isZombie, isGone].map((is) => is(zombie!))).toEqual([false, false])
         process.kill(zombie!, 'SIGKILL')
-        await vi.waitFor(() => expect(isZombie(zombie!)).toBe(true))
+        await vi.waitFor(() => expect([isZombie, isGone].map((is) => is(zombie!))).toEqual([true, true]))
         expect(probeLeftoverProcesses(pid)).toBe('left')
 
         replacedFiles.set('/proc/self/mounts', () => {

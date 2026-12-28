@@ -1,12 +1,13 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import type { LocalResumePrepareRequest } from '@hapi/protocol';
 import { readRuntimes } from '@/codex/shared/registry';
 import { configuration } from '@/configuration';
 import { readRunnerState } from '@/persistence';
 import { logger } from '@/ui/logger';
 import {
-  getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, isWindows, normalizeBootId, probeLeftoverProcesses,
-  stopLeftoverProcesses, type LeftoverProcess, type Moment
+  getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, isGone, isWindows, normalizeBootId,
+  probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess, type Moment
 } from '@/utils/process';
 import { buildChildExitNotices } from './childExitNotice';
 
@@ -142,12 +143,17 @@ async function findRunner(): Promise<number | undefined> {
 /**
  * For opening a session without the runner, which may be down or not have
  * noticed yet that the session's process is gone: stops the agent that this
- * process left running. Throws if the agent may still be there.
+ * process left running. Throws if the agent may still be there. Resolves to the
+ * processes of the session that are gone.
  */
-export async function stopLeftoverAgent(sessionId: string): Promise<void> {
+export async function stopLeftoverAgent(sessionId: string): Promise<LocalResumePrepareRequest['exited']> {
+  const exited = [];
   for (const record of readResumeProcesses()) {
     if (record.requestedSessionId !== sessionId && record.confirmedSessionId !== sessionId) continue;
-    if (record.exited || isFromEarlierBoot(record)) continue;
-    if (!await stopLeftoversOf(record, await findRunner())) throw new Error(describeLeftoverAgent(record));
+    const { pid, processStartMarker } = record;
+    const hasNothingLeft = record.exited || isFromEarlierBoot(record);
+    if (!hasNothingLeft && !await stopLeftoversOf(record, await findRunner())) throw new Error(describeLeftoverAgent(record));
+    if (hasNothingLeft || record.killed || isGone(pid)) exited.push({ pid, processStartMarker });
   }
+  return exited;
 }

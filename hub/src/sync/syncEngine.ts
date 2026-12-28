@@ -7,7 +7,7 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import { BLOCKED_NOTIFY_STALE_MS, getArchivedFork, getFlavorLabel, getForkChild, getForkPreviewCut, getForkWhileRunning, getNativeChatStore, getNativeIdDedupPolicy, getNativeIdRecoverySource, getNativeSessionId, getNativeSessionIdField, getRewindHistoryRestore, getRewindProtocol, getRewindStopPreparation, NativeIdRecovery, type NativeIdRecoverySource, notifyBlockerKey, isBlockedNotifyStatus, type SessionReadStateRequest, isKnownFlavor, isSameNativeIdDedupIdentity, matchesClaudeSessionId, resolveNativeIdDedupIdentity, isLiveLifecycleState, isSteeringSupportedForSession, hasActiveSteeringTurn, MACHINE_CAPABILITIES, type LocalResumePrepareRequest, type LocalResumeTarget, type NativeSessionIdField, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
@@ -6459,14 +6459,23 @@ export class SyncEngine {
      * `hapi claude --resume`): clear a hub-authored archive before the CLI
      * reopens the row with `--existing-session-id`, the same way hub reopen
      * does before spawning. The #1911 guard still rejects CLI metadata writes
-     * that try to un-archive on their own.
+     * that try to un-archive on their own. The CLI may also be the first to
+     * notice that the session's process is gone, above all while the runner is down.
      */
-    async prepareLocalResume(sessionId: string, namespace: string): Promise<LocalResumePrepareResult> {
+    async prepareLocalResume(sessionId: string, namespace: string, request?: LocalResumePrepareRequest): Promise<LocalResumePrepareResult> {
         const access = this.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return access.reason === 'access-denied'
                 ? { type: 'error', message: 'Session access denied', code: 'access_denied' }
                 : { type: 'error', message: 'Session not found', code: 'session_not_found' }
+        }
+        // One that is connected is not gone, only out of the terminal's sight, for example in another container.
+        if (request && !this.io.of('/cli').adapter.rooms.has(`session:${access.sessionId}`)) {
+            for (const exited of request.exited) {
+                this.handleSessionChildExited({
+                    ...exited, machineId: request.machineId, namespace, sid: access.sessionId, time: Date.now(), whileRunnerDown: true
+                })
+            }
         }
         if (access.session.active) {
             return { type: 'error', message: 'Session is active; hand it off before reopening locally', code: 'session_active' }

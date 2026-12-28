@@ -71,8 +71,8 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
     const listOnce = () => replacePs(`[ "$1" = -p ] || mkdir "$0.listed" || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
 
     it.each(['requested', 'confirmed'])('stops the agent of a killed process, whichever ID its session is known by (%s)', async (sessionId) => {
-        const { agent, command } = await startSession()
-        await stopLeftoverAgent(sessionId)
+        const { pid, agent, command } = await startSession()
+        await expect(stopLeftoverAgent(sessionId)).resolves.toEqual([{ pid, processStartMarker: 'generation' }])
         expect([agent, command].some(isProcessAlive)).toBe(false)
     })
 
@@ -145,13 +145,15 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
     })
 
     it.each([
-        { of: 'another session', sessionId: 'another' },
-        { of: 'a process that is known to have ended with all it had started', record: { exited: true as const } },
-        { of: 'a process from before the last reboot', record: { lastSeen: later(1000) } },
-        { of: 'a session that is still running', isKilled: false }
-    ])('leaves the processes of $of alone', async ({ sessionId = 'confirmed', record, isKilled }) => {
-        const { agent } = await startSession(record, isKilled)
-        await stopLeftoverAgent(sessionId)
+        { of: 'another session', sessionId: 'another', isGone: false },
+        { of: 'a process that is known to have ended with all it had started', record: { pid: 1, exited: true as const }, isGone: true },
+        { of: 'a process from before the last reboot', record: { pid: 1, lastSeen: later(1000) }, isGone: true },
+        { of: 'a session that is still running', isKilled: false, isGone: false },
+        { of: 'a process whose PID is in use', record: { pid: 1 }, isGone: false },
+        { of: 'a process whose PID is in use again since the runner saw it being killed', record: { pid: 1, killed: true as const }, isGone: true }
+    ])('leaves the processes of $of alone, and says whether it is gone: $isGone', async ({ sessionId = 'confirmed', record, isKilled, isGone }) => {
+        const { agent, pid } = await startSession(record, isKilled)
+        await expect(stopLeftoverAgent(sessionId)).resolves.toEqual(isGone ? [{ pid: record?.pid ?? pid, processStartMarker: 'generation' }] : [])
         expect(isProcessAlive(agent)).toBe(true)
     })
 
@@ -176,6 +178,6 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
     })
 
     it('has nothing to do without records', async () => {
-        await expect(stopLeftoverAgent('confirmed')).resolves.toBeUndefined()
+        await expect(stopLeftoverAgent('confirmed')).resolves.toEqual([])
     })
 })

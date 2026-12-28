@@ -8,6 +8,7 @@ const {
     getLocalResumeTargetMock,
     handoffSessionToLocalMock,
     prepareSessionForLocalResumeMock,
+    prepareExitedSessionForLocalResumeMock,
     stopLeftoverAgentMock,
     renderMock,
     runCodexMock,
@@ -29,7 +30,8 @@ const {
     getLocalResumeTargetMock: vi.fn(),
     handoffSessionToLocalMock: vi.fn(async () => {}),
     prepareSessionForLocalResumeMock: vi.fn(async () => {}),
-    stopLeftoverAgentMock: vi.fn(async () => {}),
+    prepareExitedSessionForLocalResumeMock: vi.fn(),
+    stopLeftoverAgentMock: vi.fn(),
     renderMock: vi.fn(),
     runCodexMock: vi.fn(async () => {}),
     runClaudeMock: vi.fn(async () => {}),
@@ -53,7 +55,8 @@ vi.mock('@/api/api', () => ({
             listResumableSessions: listResumableSessionsMock,
             getLocalResumeTarget: getLocalResumeTargetMock,
             handoffSessionToLocal: handoffSessionToLocalMock,
-            prepareSessionForLocalResume: prepareSessionForLocalResumeMock
+            prepareSessionForLocalResume: prepareSessionForLocalResumeMock,
+            prepareExitedSessionForLocalResume: prepareExitedSessionForLocalResumeMock
         })
     }
 }))
@@ -94,7 +97,8 @@ describe('resumeCommand', () => {
         getLocalResumeTargetMock.mockReset()
         handoffSessionToLocalMock.mockClear()
         prepareSessionForLocalResumeMock.mockClear()
-        stopLeftoverAgentMock.mockReset()
+        prepareExitedSessionForLocalResumeMock.mockReset()
+        stopLeftoverAgentMock.mockReset().mockResolvedValue([])
         renderMock.mockReset()
         renderMock.mockImplementation((element: { props?: { onSelect?: (sessionId: string) => void } }) => {
             queueMicrotask(() => element.props?.onSelect?.('picked-session'))
@@ -296,6 +300,7 @@ describe('resumeCommand', () => {
 
         await resumeCommand.run(createContext(['hapi-session-dsh-active']))
 
+        expect(prepareExitedSessionForLocalResumeMock).not.toHaveBeenCalled()
         expect(handoffSessionToLocalMock).toHaveBeenCalledWith('hapi-session-dsh-active')
         expect(runDshMock).toHaveBeenCalledWith({
             existingSessionId: 'hapi-session-dsh-active',
@@ -459,6 +464,41 @@ describe('resumeCommand', () => {
         } finally {
             consoleErrorSpy.mockRestore()
             exitSpy.mockRestore()
+        }
+    })
+
+    it.each([
+        { flavor: 'claude', isGone: true, launch: runClaudeMock },
+        { flavor: 'codex', isGone: true, launch: runCodexMock },
+        { flavor: 'agy', isGone: true, launch: runAgyMock },
+        { flavor: 'claude', isGone: false, launch: runClaudeMock, isHandedOff: true },
+        { flavor: 'codex', isGone: false, launch: runCodexMock },
+        { flavor: 'agy', isGone: false }
+    ])('asks the hub first whether an active $flavor session is that of the process that is gone (it is: $isGone)', async ({ flavor, isGone, launch, isHandedOff = false }) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {}) as never)
+        const exited = [{ pid: 4242, processStartMarker: 'generation' }]
+        stopLeftoverAgentMock.mockResolvedValue(exited)
+        prepareExitedSessionForLocalResumeMock.mockResolvedValue(isGone)
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-gone',
+            flavor,
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active: true,
+            thinking: true,
+            controlledByUser: false,
+            agentSessionId: '11111111-1111-4111-8111-111111111111'
+        })
+
+        try {
+            await resumeCommand.run(createContext(['hapi-session-gone']))
+            expect(prepareExitedSessionForLocalResumeMock).toHaveBeenCalledExactlyOnceWith('hapi-session-gone', { machineId: 'machine-1', exited })
+            expect(handoffSessionToLocalMock).toHaveBeenCalledTimes(isHandedOff ? 1 : 0)
+            expect(exitSpy).toHaveBeenCalledTimes(launch ? 0 : 1)
+            for (const mock of [runClaudeMock, runCodexMock, runAgyMock]) expect(mock).toHaveBeenCalledTimes(mock === launch ? 1 : 0)
+        } finally {
+            vi.restoreAllMocks()
         }
     })
 

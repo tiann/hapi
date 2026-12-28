@@ -608,6 +608,11 @@ export function isZombie(pid: number): boolean {
   return readLinuxProcess(pid)?.isZombie === true;
 }
 
+/** Whether a process is certainly gone. If not, a later one may also have its PID. */
+export function isGone(pid: number): boolean {
+  return isWindows() ? probeProcessLiveness(pid) === 'exited' : !exists(pid) || isZombie(pid);
+}
+
 /** Whether /proc leaves out processes of other users. */
 function hidesProcesses(): boolean {
   if (process.platform !== 'linux') return false;

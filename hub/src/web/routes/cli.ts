@@ -6,6 +6,7 @@ import {
     CreateOrLoadSessionRequestSchema,
     ClearOpencodeSessionCallbackRequestSchema,
     CursorMigrateToAcpRequestSchema,
+    LocalResumePrepareRequestSchema,
     PROTOCOL_VERSION,
     SetExternalRefsRequestSchema,
     UpsertExternalRefRequestSchema,
@@ -281,9 +282,10 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         }
 
         const namespace = c.get('namespace')
+        const request = LocalResumePrepareRequestSchema.safeParse(await c.req.json().catch(() => null)).data
         let result: Awaited<ReturnType<SyncEngine['prepareLocalResume']>>
         try {
-            result = await engine.prepareLocalResume(c.req.param('id'), namespace)
+            result = await engine.prepareLocalResume(c.req.param('id'), namespace, request)
         } catch (error) {
             return c.json({ error: error instanceof Error ? error.message : 'Failed to prepare session', code: 'prepare_failed' }, 409)
         }

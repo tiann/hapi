@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { currentMoment, getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from './process'
+import { currentMoment, getHapiRunnerProcessIdentity, isGone, isProcessAlive, killProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -688,6 +688,38 @@ describe('probeProcessLiveness', () => {
         throwingKill()
         expect(probeProcessLiveness(4242)).toBe('exited')
         expect(spawnSyncMock).not.toHaveBeenCalled()
+    })
+})
+
+describe('isGone', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+        spawnSyncMock.mockReset()
+        if (originalPlatformDescriptor) Object.defineProperty(process, 'platform', originalPlatformDescriptor)
+    })
+
+    it.each([
+        { platform: 'linux', answer: null, expected: false },
+        { platform: 'linux', answer: 'ESRCH', expected: true },
+        { platform: 'linux', answer: 'EPERM', expected: false },
+        { platform: 'win32', answer: 'EPERM', expected: false }
+    ] as const)('says $expected on $platform if a signal gets the answer $answer', ({ platform, answer, expected }) => {
+        setPlatform(platform)
+        spawnSyncMock.mockReturnValue(completed('', 1))
+        vi.spyOn(process, 'kill').mockImplementation(() => {
+            if (answer) throw Object.assign(new Error(answer), { code: answer })
+            return true
+        })
+        // No process has a PID as high as this one.
+        expect(isGone(2 ** 30)).toBe(expected)
+    })
+
+    it('believes tasklist on Windows', () => {
+        setPlatform('win32')
+        spawnSyncMock.mockReturnValue(completed('INFO: No tasks are running which match the specified criteria.'))
+        expect(isGone(4242)).toBe(true)
+        spawnSyncMock.mockReturnValue(completed('node.exe 4242 Console 1 10,000 K'))
+        expect(isGone(4242)).toBe(false)
     })
 })
 

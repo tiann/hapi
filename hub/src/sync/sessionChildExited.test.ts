@@ -722,8 +722,9 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
             engine.resumeSession = async (sessionId) => {
                 resumed += 1
                 const row = store.sessions.getSession(sessionId)!
+                // Each process shares either its PID or its start time with the last one.
                 store.sessions.updateSessionMetadata(sessionId, {
-                    ...row.metadata as object, hostPid: PID + resumed, hostStartMarker: `generation ${resumed}`
+                    ...row.metadata as object, hostPid: PID + Math.floor(resumed / 2), hostStartMarker: `generation ${Math.ceil(resumed / 2)}`
                 }, row.metadataVersion, NAMESPACE)
                 engine.handleRealtimeEvent({ type: 'session-updated', sessionId })
                 markActive(engine, sessionId, false)
@@ -788,6 +789,60 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
             engine['expireInactive']()
             await new Promise((resolve) => setTimeout(resolve, 10))
             expect(resumed).toBe(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it.each([
+        { thinking: true, isRunnerBackFirst: false },
+        { thinking: true, isRunnerBackFirst: true },
+        { thinking: false, isRunnerBackFirst: false }
+    ])('leaves a session to the terminal that finds its process gone (thinking: $thinking, reported by a runner first: $isRunnerBackFirst)', async ({ thinking, isRunnerBackFirst }) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const { engine, events } = createEngine(new Map())
+        let resumed = 0
+        try {
+            registerMachine(engine)
+            engine.resumeSession = async (sessionId) => {
+                resumed += 1
+                return { type: 'success', sessionId }
+            }
+            const { id } = createOwnedSession(engine, 'killed')
+            markActive(engine, id, thinking)
+            const gone = { pid: PID, processStartMarker: START_MARKER }
+            const report = () => engine.handleSessionChildExited({
+                ...gone, machineId: MACHINE, namespace: NAMESPACE, sid: id, time: Date.now(), whileRunnerDown: true
+            })
+            if (isRunnerBackFirst) report()
+            const exited = [{ pid: PID - 1, processStartMarker: START_MARKER }, gone]
+            await expect(engine.prepareLocalResume(id, NAMESPACE, { machineId: MACHINE, exited })).resolves.toEqual({ type: 'success', revived: false })
+            report()
+            engine['expireInactive']()
+            await new Promise((resolve) => setTimeout(resolve, 10))
+            expect(resumed).toBe(0)
+            expect(events.some((event) => event.type === 'session-ended')).toBe(false)
+        } finally {
+            engine.stop()
+        }
+    })
+
+    it.each([
+        { reason: 'its process is still connected', isConnected: true },
+        { reason: 'another process runs it by now', pid: PID - 1 },
+        { reason: 'the PID was reused', processStartMarker: 'another generation' },
+        { reason: 'it is on another machine', machineId: 'machine-2' }
+    ])('does not believe a terminal that the process of a session is gone if $reason', async ({ isConnected, machineId = MACHINE, pid = PID, processStartMarker = START_MARKER }) => {
+        const rooms = new Map<string, Set<string>>()
+        const { engine } = createEngine(rooms)
+        try {
+            registerMachine(engine)
+            const { id } = createOwnedSession(engine, 'running')
+            markActive(engine, id)
+            if (isConnected) rooms.set(`session:${id}`, new Set(['socket']))
+            await expect(engine.prepareLocalResume(id, NAMESPACE, { machineId, exited: [{ pid, processStartMarker }] }))
+                .resolves.toMatchObject({ type: 'error', code: 'session_active' })
+            expect(engine.getSession(id)).toMatchObject({ active: true, thinking: true })
         } finally {
             engine.stop()
         }
