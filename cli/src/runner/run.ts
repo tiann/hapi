@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses, type LeftoverState } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -434,7 +434,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       record: PersistedResumeProcess;
       notices: ChildExitNotice[];
       noticedAt?: number;
-      stopping?: Promise<LeftoverState>;
+      stopping?: Promise<boolean>;
     };
     const sessionExits = new Set<SessionExit>();
     const persistResumeProcesses = () => {
@@ -466,26 +466,25 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }))).then(() => forgetExit(exit));
     };
     // The agent of a killed wrapper works on, unseen, and next to the one that a
-    // new process of its session would start. Continuing it has to wait for this.
-    const stopLeftovers = (exit: SessionExit): Promise<LeftoverState> => exit.stopping ??= stopLeftoverProcesses(exit.record.pid, {
+    // new process of its session would start. Until it is gone, the session is
+    // neither reported nor started again.
+    const stopLeftovers = (exit: SessionExit): Promise<boolean> => exit.stopping ??= stopLeftoverProcesses(exit.record.pid, {
       aliveAt: exit.record.aliveAt ?? 0,
       sessionIds: exit.notices.map(({ sid }) => sid),
-    }).catch((error): LeftoverState => {
+    }).catch((error) => {
       logger.debug(`[RUNNER RUN] Failed to stop what PID ${exit.record.pid} left running:`, error);
-      return 'unknown';
-    }).then((state) => {
+      return false;
+    }).then((isGone) => {
       exit.stopping = undefined;
-      if (state === 'none') {
+      if (isGone) {
         exit.record.exited = true;
         persistResumeProcesses();
         reportExit(exit);
-      } else if (state === 'unknown') {
-        if (exit.noticedAt) for (const notice of exit.notices) reportChildExitToHub?.(notice);
-        forgetExit(exit);
       }
-      return state;
+      return isGone;
     });
     const bootId = getSystemBootId();
+    const bootedAt = Date.now() - os.uptime() * 1000;
     for (const record of recordedProcesses) {
       if (record.exited) {
         sessionExits.add({ record, notices: buildChildExitNotices(record, { intentional: false }) });
@@ -506,9 +505,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
         if (proven) {
-          const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
+          // Only Linux has boot IDs.
+          const rebooted = record.bootId && bootId ? record.bootId !== bootId : (record.aliveAt ?? bootedAt) < bootedAt;
           const exit: SessionExit = {
-            record: { ...record, killed: record.bootId === bootId || undefined, exited: liveness !== 'exited' || rebooted || undefined },
+            record: { ...record, killed: !rebooted || undefined, exited: liveness !== 'exited' || rebooted || undefined },
             notices: buildChildExitNotices(record, { intentional: false }),
           };
           sessionExits.add(exit);
@@ -736,13 +736,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const spawnSessionOnce = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
       logger.debugLargeJson('[RUNNER RUN] Spawning session', options);
 
-      const killed = [...sessionExits].find(({ record, notices }) => !record.exited
-        && notices.some(({ sid }) => sid === options.existingSessionId));
-      if (killed && await stopLeftovers(killed) === 'running') {
+      for (const exit of sessionExits) {
+        if (exit.record.exited || !exit.notices.some(({ sid }) => sid === options.existingSessionId)) continue;
+        if (await stopLeftovers(exit)) continue;
         return {
           type: 'error',
-          errorMessage: 'The process of this session was killed, but its agent is still running and cannot be stopped. '
-            + `End process group ${killed.record.pid}, then try again.`,
+          errorMessage: `The process of this session (PID ${exit.record.pid}) was killed, but its agent may still be running. `
+            + `End ${isWindows() ? 'what it started' : `process group ${exit.record.pid}`}, then try again.`,
           childStarted: false,
         };
       }

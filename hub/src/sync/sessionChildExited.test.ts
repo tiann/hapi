@@ -482,7 +482,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
                     ...(options.killed ? { killed: true } : { whileRunnerDown: true })
                 })
             }
-            readMemory(2, options.memoryAfter)
+            readMemory(2, options.memoryAfter ?? (options.memoryBefore === undefined ? 50 : undefined))
             await new Promise((resolve) => setTimeout(resolve, 20))
             engine['expireInactive']()
             await new Promise((resolve) => setTimeout(resolve, 20))

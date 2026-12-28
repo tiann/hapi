@@ -49,7 +49,7 @@ export class InterruptedTurnContinuer {
     private readonly pending = new Set<PendingTurn>()
     /** By session: when the last turn was cut off that has been dealt with. */
     private readonly settled = new Map<string, number>()
-    /** By machine: the reading from before the last kill, or before the last start that followed one. */
+    /** By machine: the newest reading when a session was last killed or started there. */
     private readonly outdatedReadings = new Map<string, number>()
     private readonly busyMachines = new Set<string>()
 
@@ -69,8 +69,7 @@ export class InterruptedTurnContinuer {
         const known = this.find(sessionId)
         // The runner repeats a report until it hears that it arrived.
         if (interruption.at === (known?.at ?? this.settled.get(sessionId))) return
-        const reading = interruption.killed && this.deps.getMachineHealth(machineId)
-        if (reading) this.outdatedReadings.set(machineId, reading.collectedAt)
+        if (interruption.killed) this.expectNewReading(machineId)
         const turn = { ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 }
         if (known) Object.assign(known, turn)
         else this.pending.add(turn)
@@ -105,14 +104,16 @@ export class InterruptedTurnContinuer {
         this.settled.set(turn.sessionId, turn.at)
     }
 
-    /** Whether one more session fits. The one after it needs a reading that includes this one. */
-    private takeFreeMemory(machineId: string): boolean {
+    private expectNewReading(machineId: string): void {
         const reading = this.deps.getMachineHealth(machineId)
-        if (!reading) return true
-        const isOutdated = reading.collectedAt === this.outdatedReadings.get(machineId)
-        if (isOutdated || (reading.memoryPercent ?? 0) >= MAX_MEMORY_PERCENT) return false
-        this.outdatedReadings.set(machineId, reading.collectedAt)
-        return true
+        if (reading) this.outdatedReadings.set(machineId, reading.collectedAt)
+    }
+
+    private hasFreeMemory(machineId: string): boolean {
+        const reading = this.deps.getMachineHealth(machineId)
+        return reading?.memoryPercent !== undefined
+            && reading.memoryPercent < MAX_MEMORY_PERCENT
+            && reading.collectedAt !== this.outdatedReadings.get(machineId)
     }
 
     private async continueTurnsOn(machineId: string): Promise<void> {
@@ -120,7 +121,7 @@ export class InterruptedTurnContinuer {
             if (turn.machineId !== machineId || turn.retryAt > this.now()) continue
             try {
                 const isDone = !this.shouldContinue(turn.sessionId, turn)
-                if (!isDone && turn.killed && !this.takeFreeMemory(machineId)) continue
+                if (!isDone && turn.killed && !this.hasFreeMemory(machineId)) continue
                 if (isDone || await this.continueTurn(turn)) {
                     this.settle(turn)
                     continue
@@ -156,15 +157,20 @@ export class InterruptedTurnContinuer {
     }
 
     private async continueTurn(turn: PendingTurn): Promise<boolean> {
-        const activeSessionId = await this.deps.wake(turn.sessionId)
-        if (!activeSessionId) return false
-        // Somebody may have picked it up while it was starting.
-        if (!this.shouldContinue(activeSessionId, turn)) return true
-        await this.deps.sendMessage(activeSessionId, {
-            text: continuePrompt(turn),
-            localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
-        })
-        console.log(`[interrupted-turns] continued ${activeSessionId}`)
-        return true
+        try {
+            const activeSessionId = await this.deps.wake(turn.sessionId)
+            if (!activeSessionId) return false
+            // Somebody may have picked it up while it was starting.
+            if (!this.shouldContinue(activeSessionId, turn)) return true
+            await this.deps.sendMessage(activeSessionId, {
+                text: continuePrompt(turn),
+                localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
+            })
+            console.log(`[interrupted-turns] continued ${activeSessionId}`)
+            return true
+        } finally {
+            // One that came in meanwhile does not include all of this session.
+            this.expectNewReading(turn.machineId)
+        }
     }
 }

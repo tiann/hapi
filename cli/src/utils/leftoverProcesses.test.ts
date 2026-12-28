@@ -24,6 +24,8 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
             if (output.split('\n').length > printed) break
         }
         const left = output.trim().split('\n').map(Number)
+        // Signalling 0 would end the test run itself.
+        expect(left.every((pid) => pid > 1)).toBe(true)
         started.push(...left)
         const exited = new Promise((resolve) => child.once('exit', resolve))
         process.kill(child.pid!, 'SIGKILL')
@@ -55,47 +57,68 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         const { pid, left } = await killedChild(`(${agent}) & sleep 60 & echo $!`, 3)
         expect(left.every(isProcessAlive)).toBe(true)
 
-        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe('none')
+        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(true)
         expect(left.some(isProcessAlive)).toBe(false)
         expect(hasLeftoverProcesses(pid)).toBe(false)
     })
 
     it.runIf(process.platform === 'linux')('recognizes the group by its session if the child was never seen alive', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
-        await expect(stopLeftoverProcesses(pid, { aliveAt: 0, sessionIds: ['reserved', 'own'] })).resolves.toBe('none')
+        await expect(stopLeftoverProcesses(pid, { aliveAt: 0, sessionIds: ['reserved', 'own'] })).resolves.toBe(true)
         expect(left.some(isProcessAlive)).toBe(false)
     })
 
     it('leaves a group alone that may belong to a later process with the same PID', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
-        await expect(stopLeftoverProcesses(pid, { aliveAt: Date.now() - 60_000, sessionIds: ['another'] })).resolves.toBe('unknown')
+        await expect(stopLeftoverProcesses(pid, { aliveAt: Date.now() - 60_000, sessionIds: ['another'] })).resolves.toBe(false)
         expect(left.every(isProcessAlive)).toBe(true)
     })
 
-    it('leaves a child alone that is alive after all', async () => {
+    it('leaves a process alone that has the PID of the child by now, which also proves that nothing is left', async () => {
         const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' })
         started.push(child.pid!)
-        await expect(stopLeftoverProcesses(child.pid!, seenAlive())).resolves.toBe('unknown')
+        await expect(stopLeftoverProcesses(child.pid!, seenAlive())).resolves.toBe(true)
         expect(isProcessAlive(child.pid!)).toBe(true)
+    })
+
+    it.each([
+        { others: 'a group without a leader', group: 'child', leader: false, result: false },
+        { others: 'a group with a new leader', group: 'child', leader: true, result: true },
+        { others: 'a process in another group', group: 'other', leader: false, result: true }
+    ])('does not signal $others that has the same IDs after the first round', async ({ group, leader, result }) => {
+        const { pid, left: [agent, other] } = await killedChild(`sleep 60 & echo $!; (trap '' TERM; echo $BASHPID; while :; do sleep 0.1; done) & true`, 2)
+        const later = 'Thu Jan 1 12:00:00 2099'
+        const groupId = group === 'child' ? pid : other
+        replacePs(`
+            if mkdir "$(dirname "$0")/listed" 2>/dev/null; then
+                echo ' ${agent} 1 ${pid} S Mon Dec 28 12:00:00 2020'
+                echo ' ${other} ${agent} ${other} S Mon Dec 28 12:00:00 2020'
+            else
+                echo ' ${other} 1 ${groupId} S ${later}'
+                ${leader ? `echo ' ${pid} 1 ${pid} S ${later}'` : ''}
+            fi`)
+        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(result)
+        expect(isProcessAlive(agent!)).toBe(false)
+        expect(isProcessAlive(other!)).toBe(true)
     })
 
     it('has nothing to do when nothing is left', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         process.kill(left[0]!, 'SIGKILL')
         await vi.waitFor(() => expect(hasLeftoverProcesses(pid)).toBe(false))
-        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe('none')
+        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(true)
     })
 
     it('stops nothing if it cannot tell what is left', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         replacePs('exit 1')
-        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe('unknown')
+        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(false)
         expect(left.every(isProcessAlive)).toBe(true)
     })
 
     it.each([
-        { state: 'S', result: 'running' },
-        { state: 'Z', result: 'none' }
+        { state: 'S', result: false },
+        { state: 'Z', result: true }
     ])('answers $result if a process stays in state $state', async ({ state, result }) => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         replacePs(`echo ' ${left[0]} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`)

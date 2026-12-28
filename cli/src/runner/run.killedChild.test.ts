@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiMachineClient } from '@/api/apiMachine'
-import type { LeftoverState, stopLeftoverProcesses } from '@/utils/process'
+import type { stopLeftoverProcesses } from '@/utils/process'
 import type { startRunnerControlServer } from './controlServer'
 
 const mocks = vi.hoisted(() => ({
@@ -111,7 +111,7 @@ describe('a session process that is killed', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
-        mocks.stopLeftovers.mockResolvedValue('none')
+        mocks.stopLeftovers.mockResolvedValue(true)
         mocks.reportExitUntilConfirmed.mockResolvedValue(undefined)
     })
 
@@ -130,7 +130,7 @@ describe('a session process that is killed', () => {
     })
 
     it('is reported once nothing that it started is running any more, and only then started again', async () => {
-        let finish!: (state: LeftoverState) => void
+        let finish!: (isGone: boolean) => void
         mocks.stopLeftovers.mockReturnValue(new Promise((resolve) => { finish = resolve }))
         let confirm!: () => void
         mocks.reportExitUntilConfirmed.mockReturnValue(new Promise((resolve) => { confirm = resolve }))
@@ -147,7 +147,7 @@ describe('a session process that is killed', () => {
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
         expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
 
-        finish('none')
+        finish(true)
         await restarted
         expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('own', child.pid))
         const { time } = mocks.reportExitUntilConfirmed.mock.calls[0]![0]
@@ -172,8 +172,8 @@ describe('a session process that is killed', () => {
         expect(aliveAt).toBeGreaterThan(testedAt)
     })
 
-    it('is neither reported nor started again until its agent could be stopped', async () => {
-        mocks.stopLeftovers.mockResolvedValue('running')
+    it('is neither reported nor started again until its agent is known to be gone', async () => {
+        mocks.stopLeftovers.mockResolvedValue(false)
         const child = await start('stuck')
         child.emit('exit', null, 'SIGKILL')
         mocks.spawnHappyCLI.mockClear()
@@ -188,20 +188,10 @@ describe('a session process that is killed', () => {
         expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
         await start('another')
 
-        mocks.stopLeftovers.mockResolvedValue('none')
+        mocks.stopLeftovers.mockResolvedValue(true)
         await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('stuck', child.pid)))
         await start('stuck')
         expect(mocks.reportExit).not.toHaveBeenCalled()
-    })
-
-    it('is not reported as killed if what it left may belong to another process', async () => {
-        mocks.stopLeftovers.mockResolvedValue('unknown')
-        const child = await start('left')
-        child.emit('exit', null, 'SIGKILL')
-        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledExactlyOnceWith({ sid: 'left', pid: child.pid, processStartMarker: 'generation' }))
-        expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
-        expect(recordedPids()).not.toContain(child.pid)
-        await start('left')
     })
 
     it('differs from one that exits by itself or that the runner stops', async () => {

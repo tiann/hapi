@@ -85,7 +85,7 @@ describe('sessions that died while no runner was watching', () => {
         vi.clearAllMocks()
         processes.clear()
         processes.set(PID_ALIVE, 'generation')
-        mocks.stopLeftovers.mockResolvedValue('none')
+        mocks.stopLeftovers.mockResolvedValue(true)
         home = mkdtempSync(join(tmpdir(), 'hapi-exited-while-down-'))
         const stateFile = join(home, 'runner.json')
         recordsFile = `${stateFile}.resume-processes.json`
@@ -122,8 +122,8 @@ describe('sessions that died while no runner was watching', () => {
         const running = startRunner()
         await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(3))
         expect(mocks.reportExit.mock.calls).toEqual([
-            [{ sid: 'reserved', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true }],
-            [{ sid: 'gone', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true }],
+            [{ sid: 'reserved', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true, killed: true }],
+            [{ sid: 'gone', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true, killed: true }],
             [{ sid: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation', whileRunnerDown: true }],
         ])
 
@@ -138,11 +138,8 @@ describe('sessions that died while no runner was watching', () => {
         await expect(running).rejects.toBe(exited)
     })
 
-    it.each([
-        { state: 'running', stillRecorded: ['same boot', 'boot unknown'] },
-        { state: 'unknown', stillRecorded: [] }
-    ])('are not reported if something that they left is $state, unless that was before a reboot', async ({ state, stillRecorded }) => {
-        mocks.stopLeftovers.mockResolvedValue(state)
+    it('stay recorded, but are not reported, if something that they left may be running, unless that was before a reboot', async () => {
+        mocks.stopLeftovers.mockResolvedValue(false)
         const killed = (id: string, bootId?: string) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, bootId })
         writeFileSync(recordsFile, JSON.stringify([
             { ...killed('same boot', BOOT), aliveAt: 1234 },
@@ -155,7 +152,7 @@ describe('sessions that died while no runner was watching', () => {
         const running = startRunner()
         await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(2))
         expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(['earlier boot', 'pid reused'])
-        expect(persistedSessions()).toEqual([...stillRecorded, 'earlier boot', 'pid reused'])
+        expect(persistedSessions()).toEqual(['same boot', 'boot unknown', 'earlier boot', 'pid reused'])
         expect(verifiedExits()).toEqual(['same boot', 'boot unknown', 'earlier boot'])
         expect(mocks.stopLeftovers.mock.calls).toEqual([
             [PID_GONE, { aliveAt: 1234, sessionIds: ['same boot'] }],
@@ -167,7 +164,7 @@ describe('sessions that died while no runner was watching', () => {
     })
 
     it('do not hold up the others while something that they left is being stopped', async () => {
-        let finish!: (state: string) => void
+        let finish!: (isGone: boolean) => void
         mocks.stopLeftovers.mockReturnValue(new Promise((resolve) => { finish = resolve }))
         mocks.reportExit.mockResolvedValue(undefined)
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
@@ -175,7 +172,7 @@ describe('sessions that died while no runner was watching', () => {
         await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(1))
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['gone', 'alive', 'unclear']))
 
-        finish('none')
+        finish(true)
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive', 'unclear']))
         expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(['pid reused', 'reserved', 'gone'])
 
@@ -184,18 +181,28 @@ describe('sessions that died while no runner was watching', () => {
     })
 
     it('are reported as killed if the machine was not restarted, also by a later start', async () => {
-        const died = (id: string, bootId?: string) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, bootId })
-        writeFileSync(recordsFile, JSON.stringify([died('same boot', BOOT), died('earlier boot', EARLIER_BOOT), died('boot unknown')]))
+        const died = (id: string, record: { bootId?: string; aliveAt?: number }) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, ...record })
+        writeFileSync(recordsFile, JSON.stringify([
+            died('same boot', { bootId: BOOT, aliveAt: 1234 }),
+            died('earlier boot', { bootId: EARLIER_BOOT, aliveAt: Date.now() }),
+            died('seen since the boot', { aliveAt: Date.now() }),
+            died('seen before the boot', { aliveAt: 1234 }),
+            died('boot unknown', {}),
+        ]))
         mocks.getOrCreateMachine.mockRejectedValueOnce(new Error('getaddrinfo EAI_AGAIN'))
         await expect(startRunner()).rejects.toBe(exited)
 
         mocks.reportExit.mockReturnValue(new Promise<void>(() => {}))
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
         const running = startRunner()
-        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(3))
-        expect(mocks.reportExit.mock.calls.map(([{ sid, killed }]) => [sid, killed])).toEqual([
-            ['same boot', true], ['earlier boot', undefined], ['boot unknown', undefined]
-        ])
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(5))
+        expect(Object.fromEntries(mocks.reportExit.mock.calls.map(([{ sid, killed }]) => [sid, killed]))).toEqual({
+            'same boot': true,
+            'earlier boot': undefined,
+            'seen since the boot': true,
+            'seen before the boot': undefined,
+            'boot unknown': true
+        })
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)

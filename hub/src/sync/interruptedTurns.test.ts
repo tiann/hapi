@@ -40,7 +40,7 @@ function harness() {
         },
         tick: async () => { continuer.tick(); await settle() },
         /** The machine reports its memory, and enough ticks pass to start every session that may. */
-        readMemory: async (memoryPercent: number) => {
+        readMemory: async (memoryPercent?: number) => {
             state.now += 20_000
             state.health = { collectedAt: state.now, memoryPercent }
             for (let i = 0; i < 4; i++) { continuer.tick(); await settle() }
@@ -204,7 +204,7 @@ describe('InterruptedTurnContinuer', () => {
         h.cutOff('b', {}, { waiting: true })
         h.cutOff('c', {}, { killed: true })
         h.cutOff('d', {}, { waiting: true, killed: true })
-        await h.tick()
+        for (let i = 0; i < 3; i++) await h.readMemory(50)
         expect(h.texts).toEqual([
             '[hapi] This session was cut off mid-turn when its machine restarted. Commands and background tasks you had running are gone. Check what was already done, then continue.',
             '[hapi] This session was waiting for something when its machine restarted. Commands and background tasks you had running are gone. Check what you were waiting for, then continue or start waiting for it again.',
@@ -221,7 +221,7 @@ describe('InterruptedTurnContinuer', () => {
         await h.tick()
         expect(h.sent).toEqual(['restarted'])
 
-        for (let i = 0; i < 30; i++) await h.readMemory(90)
+        for (let i = 0; i < 30; i++) await h.readMemory(i % 2 ? 90 : undefined)
         expect(h.sent).toEqual(['restarted'])
 
         await h.readMemory(89)
@@ -242,6 +242,27 @@ describe('InterruptedTurnContinuer', () => {
         expect(h.sent).toEqual(['a', 'b'])
         await h.readMemory(80)
         expect(h.sent).toEqual(['a', 'b', 'c'])
+    })
+
+    it.each([
+        { outcome: 'started', wakes: 'a' },
+        { outcome: 'failed', wakes: null }
+    ])('does not count a memory reading from before a start has $outcome', async ({ wakes }) => {
+        const h = harness()
+        let finish!: (sessionId: string | null) => void
+        h.setWake(() => new Promise((resolve) => { finish = resolve }))
+        h.cutOff('a', {}, { killed: true })
+        h.cutOff('b', {}, { killed: true })
+        await h.readMemory(80)
+        await h.readMemory(80)
+        expect(h.woken).toEqual(['a'])
+
+        finish(wakes)
+        await settle()
+        await h.tick()
+        expect(h.woken).toEqual(['a'])
+        await h.readMemory(80)
+        expect(h.woken[1]).toBe(wakes ? 'b' : 'a')
     })
 
     it.each<[string, Partial<Session>]>([
