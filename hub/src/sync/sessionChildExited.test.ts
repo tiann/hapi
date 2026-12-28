@@ -705,6 +705,58 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         }
     })
 
+    it.each([
+        { flavor: 'claude', isConnected: true, hubToo: false, resumed: [1, 2, 2], status: 'queued' },
+        { flavor: 'claude', isConnected: true, hubToo: true, resumed: [1, 2, 3], status: 'queued' },
+        // Once it was sent, nobody knows whether the agent took it.
+        { flavor: 'opencode', isConnected: true, hubToo: false, resumed: [1, 1, 1], status: 'indeterminate' },
+        { flavor: 'opencode', isConnected: false, hubToo: false, resumed: [1, 2, 2], status: 'indeterminate' }
+    ])('reopens a session once more that is killed before it takes the message ($flavor, sent while connected: $isConnected, hub restarts too: $hubToo)', async (options) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const rooms = new Map<string, Set<string>>()
+        const { engine: firstEngine, store } = createEngine(rooms)
+        let engine = firstEngine
+        let resumed = 0
+        const start = () => {
+            registerMachine(engine)
+            engine.resumeSession = async (sessionId) => {
+                resumed += 1
+                markActive(engine, sessionId, false)
+                return { type: 'success', sessionId }
+            }
+        }
+        try {
+            start()
+            const { id } = createOwnedSession(engine, 'killed', { flavor: options.flavor, opencodeSessionId: 'native' })
+            markActive(engine, id)
+            if (options.isConnected) rooms.set(`session:${id}`, new Set(['socket']))
+            // Interruptions are told apart by their time, and starting a session takes a while.
+            await new Promise((resolve) => setTimeout(resolve, 5))
+            const counts: number[] = []
+            for (let kills = 1; kills <= 3; kills += 1) {
+                if (options.hubToo && kills > 1) {
+                    engine.stop()
+                    engine = createEngine(rooms, store).engine
+                    start()
+                }
+                engine.handleSessionChildExited({
+                    machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                    processStartMarker: START_MARKER, time: Date.now(), killed: true
+                })
+                engine.handleMachineAlive({ machineId: MACHINE, time: Date.now(), health: { collectedAt: kills, memoryPercent: 50 } })
+                engine['expireInactive']()
+                await new Promise((resolve) => setTimeout(resolve, 10))
+                counts.push(resumed)
+            }
+            expect(counts).toEqual([...options.resumed])
+            const messages = store.messages.getMessages(id, 10)
+            expect(messages).toHaveLength(1)
+            expect(store.messages.lookupQueuedMessage(id, messages[0]!.id).status).toBe(options.status)
+        } finally {
+            engine.stop()
+        }
+    })
+
     /** A prompt for the cut-off session is still being translated when its machine goes down. Later the session is merged into another one. */
     async function mergeWhileTranslating(beforeMerge: (engine: SyncEngine, otherId: string, translate: () => Promise<void>) => Promise<void>) {
         const { engine, store } = createEngine(new Map())

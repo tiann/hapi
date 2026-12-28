@@ -9,11 +9,13 @@ export type Interruption = {
     at: number
     /** It was idle, but waiting for something that its process would have told it about. */
     waiting?: boolean
+    /** All it had to do was take an earlier message to continue. */
+    queued?: boolean
     /** Its process died by itself, not with the machine. */
     killed?: boolean
 }
 
-export function continuePrompt({ waiting, killed }: Omit<Interruption, 'at'>): string {
+export function continuePrompt({ waiting, killed }: Pick<Interruption, 'waiting' | 'killed'>): string {
     return `[hapi] This session was ${waiting ? 'waiting for something' : 'cut off mid-turn'} when `
         + `${killed ? 'its process was killed, possibly because the machine ran out of memory' : 'its machine restarted'}. `
         + 'Commands and background tasks you had running are gone. '
@@ -61,6 +63,8 @@ export class InterruptedTurnContinuer {
         openedInTerminalAt: (sessionId: string) => number | undefined
         /** localIds of the newest prompts that reached the agent, newest first. */
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
+        /** Whether an earlier message to continue has not reached the agent yet. */
+        hasQueuedMessage: (sessionId: string) => boolean
         /** Starts the session if needed; the id it runs under, or null when that failed. */
         wake: (sessionId: string) => Promise<string | null>
         /** Resolves once the prompts that are being translated for it are stored. Undefined if there are none. */
@@ -163,6 +167,9 @@ export class InterruptedTurnContinuer {
     }
 
     private async continueTurn(turn: PendingTurn): Promise<boolean> {
+        const hasQueuedMessage = this.deps.hasQueuedMessage(turn.sessionId)
+        // Somebody has cancelled it.
+        if (turn.queued && !hasQueuedMessage) return true
         try {
             const activeSessionId = await this.deps.wake(turn.sessionId)
             if (!activeSessionId) return false
@@ -172,10 +179,12 @@ export class InterruptedTurnContinuer {
             // Or it was cut off again.
             if (!this.pending.has(turn) || !this.shouldContinue(activeSessionId, turn)) return true
             if (!this.deps.getSession(activeSessionId)?.active) return false
-            await this.deps.sendMessage(activeSessionId, {
-                text: continuePrompt(turn),
-                localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
-            })
+            if (!hasQueuedMessage) {
+                await this.deps.sendMessage(activeSessionId, {
+                    text: continuePrompt(turn),
+                    localId: `${CONTINUE_MESSAGE_LOCAL_ID_PREFIX}${randomUUID()}`
+                })
+            }
             console.log(`[interrupted-turns] continued ${activeSessionId}`)
             return true
         } finally {

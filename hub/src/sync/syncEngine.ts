@@ -94,7 +94,7 @@ import { resolveConfirmedDshIdentity, SessionCache } from './sessionCache'
 import { isWaiting } from './sessionIdle'
 import { ArchiveCleanupError } from './archiveCleanupError'
 import { AutomaticTitleSuggestionService } from './automaticTitleSuggestion'
-import { InterruptedTurnContinuer } from './interruptedTurns'
+import { CONTINUE_MESSAGE_LOCAL_ID_PREFIX, InterruptedTurnContinuer } from './interruptedTurns'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { SessionEnumerationCache } from './sessionEnumerationCache'
 import { buildOperatorUnblockEvent, deliveredOperatorReplyAt, extractSessionNotifySignal, messageReceivedAt, notifySignalIdentity, operatorReplyDeliveredAt, ingestNotifySummaryFromMessage, isDeliveredOperatorReply, isOperatorReplyMessage } from './workGraphNotifyIngest'
@@ -639,6 +639,7 @@ export class SyncEngine {
             getMachineHealth: (machineId) => this.machineCache.getMachine(machineId)?.health,
             openedInTerminalAt: (sessionId) => this.localStarts.get(sessionId),
             getNewestPromptIds: (sessionId, limit) => this.store.messages.getNewestPromptLocalIds(sessionId, limit),
+            hasQueuedMessage: (sessionId) => this.getQueuedContinuation(sessionId) !== undefined,
             wake: (sessionId) => this.wakeSession(sessionId),
             whenTranslated: (sessionId) => this.messageService.whenTranslated(sessionId),
             sendMessage: (sessionId, payload) => {
@@ -2329,21 +2330,24 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
-        const wasCutOff = session.thinking || isWaiting(session)
+        // The CLI may have lost session-end while disconnected from the Hub.
+        this.holdOpenCodePrompts(session, payload.whileRunnerDown || payload.killed ? 'sent' : true)
+        const continuedAt = this.getQueuedContinuation(session.id)?.createdAt ?? null
+        const wasCutOff = session.thinking || isWaiting(session) || continuedAt !== null
             || this.sessionCache.getInterruptedAt(session.id) !== null
             || this.sessionCache.getInterruptedWaitAt(session.id) !== null
         const expires = payload.whileRunnerDown || (payload.killed && wasCutOff && this.interruptedTurns !== null)
-        // The CLI may have lost session-end while disconnected from the Hub.
-        this.holdOpenCodePrompts(session, payload.whileRunnerDown || payload.killed ? 'sent' : true)
         if (expires) {
             // The session did not end, its machine or process went away: let it
             // expire as its silence would have, only without waiting for the
             // timeout.
             this.expireSessions(session.id)
             const turnAt = this.sessionCache.getInterruptedAt(session.id)
-            const at = turnAt ?? this.sessionCache.getInterruptedWaitAt(session.id)
+            const at = turnAt ?? continuedAt ?? this.sessionCache.getInterruptedWaitAt(session.id)
             if (at !== null) {
-                this.interruptedTurns?.add(session.id, payload.machineId, { at, waiting: turnAt === null, killed: payload.killed })
+                this.interruptedTurns?.add(session.id, payload.machineId, {
+                    at, waiting: turnAt === null, queued: turnAt === null && continuedAt !== null, killed: payload.killed
+                })
             }
             return true
         }
@@ -3540,6 +3544,12 @@ export class SyncEngine {
         const current = this.store.messages.lookupQueuedMessage(sessionId, messageId)
         if (current.status === 'invoked') return invokedResponse(current.message)
         return { status: 'failed', error: failure, localId }
+    }
+
+    /** The hub's message to continue, if the agent has not taken it yet. The next process of the session gets it, too. */
+    private getQueuedContinuation(sessionId: string): StoredMessage | undefined {
+        return this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+            .find(({ localId }) => localId?.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))
     }
 
     /** Its process is gone, and nobody knows what became of the prompts that it had received. */

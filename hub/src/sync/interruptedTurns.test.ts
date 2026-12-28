@@ -15,12 +15,14 @@ function harness() {
     let wake = async (sessionId: string): Promise<string | null> => sessionId
     const translations: Array<Promise<void>> = []
     const openedInTerminal = new Map<string, number>()
+    const queued = new Set<string>()
     const continuer = new InterruptedTurnContinuer({
         getSession: (sessionId) => sessions.get(sessionId),
         isMachineOnline: () => state.online,
         getMachineHealth: () => state.health,
         openedInTerminalAt: (sessionId) => openedInTerminal.get(sessionId),
         getNewestPromptIds: (sessionId, limit) => (prompts.get(sessionId) ?? []).slice(0, limit),
+        hasQueuedMessage: (sessionId) => queued.has(sessionId),
         wake: async (sessionId) => {
             woken.push(sessionId)
             const activeSessionId = await wake(sessionId)
@@ -36,7 +38,7 @@ function harness() {
         now: () => state.now
     })
     return {
-        state, sessions, prompts, sent, texts, woken, translations, openedInTerminal,
+        state, sessions, prompts, sent, texts, woken, translations, openedInTerminal, queued,
         setWake: (next: typeof wake) => { wake = next },
         merge: (from: string, to: string) => {
             sessions.set(to, { ...sessions.get(from)!, id: to })
@@ -221,6 +223,34 @@ describe('InterruptedTurnContinuer', () => {
         await h.tick()
         expect(h.woken).toEqual(['a', 'a'])
         expect(h.sent).toEqual(['a'])
+    })
+
+    it.each([
+        { queued: true, takenAt: 'later' },
+        { queued: true, takenAt: 'while it starts' },
+        { queued: false, takenAt: 'later' }
+    ])('does not send another message to a session that has yet to take the last one (nothing else to do: $queued, takes it $takenAt)', async ({ queued, takenAt }) => {
+        const h = harness()
+        h.setWake(async (id) => {
+            if (takenAt === 'while it starts') h.queued.delete(id)
+            return id
+        })
+        h.queued.add('a')
+        h.cutOff('a', {}, { queued })
+        await h.tick()
+        h.state.now += 60_000
+        await h.tick()
+        expect(h.woken).toEqual(['a'])
+        expect(h.sent).toEqual([])
+    })
+
+    it('leaves a session closed if somebody cancelled the message that it had yet to take', async () => {
+        const h = harness()
+        h.cutOff('a', {}, { queued: true })
+        await h.tick()
+        h.state.now += 60_000
+        await h.tick()
+        expect(h.woken).toEqual([])
     })
 
     it('leaves a session alone that a terminal went on to open after it was cut off', async () => {
