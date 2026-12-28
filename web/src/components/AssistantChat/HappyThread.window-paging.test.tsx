@@ -115,10 +115,12 @@ function ReasoningGroup({ ids, collapsed, scrollOffset }: {
 /**
  * An expanded tool group rendered through the real ToolGroupCard, so its rows
  * carry the same tool-call anchors the real thread shows. The spec names the
- * tools in order; growing it appends rows and renames nothing else.
+ * tools in order; growing it appends rows and renames nothing else. A trailing
+ * `@<id>` fixes the group's id, which survives a page that keeps its last tool.
  */
 function ExpandedToolGroup({ spec, defaultOpen = true }: { spec: string; defaultOpen?: boolean }) {
-    const tools = spec.split('+').map((id) => ({
+    const [toolIds, groupId] = spec.split('@')
+    const tools = toolIds!.split('+').map((id) => ({
         kind: 'tool-call',
         id,
         localId: null,
@@ -142,7 +144,7 @@ function ExpandedToolGroup({ spec, defaultOpen = true }: { spec: string; default
     })) as ToolCallBlock[]
     const block: ToolGroupBlock = {
         kind: 'tool-group',
-        id: `tool-group:${tools[0]!.id}`,
+        id: `tool-group:${groupId ?? tools[0]!.id}`,
         createdAt: 1,
         invokedAt: null,
         firstToolId: tools[0]!.id,
@@ -616,8 +618,11 @@ describe('reading down a window whose newest rows were trimmed', () => {
         expect(thread.topRow()).toBe('m16')
     })
 
-    it('keeps the tool row under the reader at its offset when a forward page grows an expanded group', async () => {
-        const group = (reply: string, ids: string[]) => `${reply} tool-group:${ids.join('+')}`
+    it.each([
+        ['is renamed too', ''],
+        ['keeps its id', '@group']
+    ])('keeps the tool row under the reader when a page grows an expanded group that %s', async (_, groupId) => {
+        const group = (reply: string, ids: string[]) => `${reply} tool-group:${ids.join('+')}${groupId}`
         runtime.rows = [group('m-reply', ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8'])]
         const thread = renderThread()
         thread.update({ hasMoreNewerMessages: true })

@@ -413,14 +413,17 @@ function reasoningPartClipping(
 /**
  * A reply is one row named after its first loaded part, so a page that trims or
  * prepends parts of that reply renames the row. Keep every visible part and row
- * on screen too: they still say where the reader is. Reasoning parts go last
- * among the fallbacks because their panel can scroll independently of the chat.
+ * on screen too: they still say where the reader is. A tool group that starts
+ * above the viewport comes after the rows inside it, because a page can grow it
+ * above them. Reasoning parts go last among the fallbacks because their panel
+ * can scroll independently of the chat.
  */
 function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
     const anchor = captureScrollAnchor(viewport)
     if (!anchor) return null
     const viewportRect = viewport.getBoundingClientRect()
     const fallbacks: ScrollAnchor[] = []
+    const groupFallbacks: ScrollAnchor[] = []
     const reasoningFallbacks: ScrollAnchor[] = []
     let messageId: string | null = null
     for (const { element, key, sourceId } of listPagingAnchors(viewport)) {
@@ -450,10 +453,12 @@ function capturePagingAnchor(viewport: HTMLElement): ScrollAnchor | null {
                     fallback.nestedTopOffset = rect.top - scroller.getBoundingClientRect().top
                 }
             }
-            (isReasoning ? reasoningFallbacks : fallbacks).push(fallback)
+            const startsAbove = sourceId?.startsWith('tool-group:') && fallback.topOffset < 0
+            const target = isReasoning ? reasoningFallbacks : startsAbove ? groupFallbacks : fallbacks
+            target.push(fallback)
         }
     }
-    return { ...anchor, fallbacks: [...fallbacks, ...reasoningFallbacks], messageId }
+    return { ...anchor, fallbacks: [...fallbacks, ...groupFallbacks, ...reasoningFallbacks], messageId }
 }
 
 function capturePrependFirstCardMetrics(
