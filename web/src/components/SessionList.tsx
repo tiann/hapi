@@ -1601,10 +1601,15 @@ export function SessionListSearch(props: {
     // The typed text shows at once. The list follows in a transition, so that
     // rendering hundreds of matches cannot hold up the next key press.
     const [text, setText] = useOptimistic(props.value)
-    const changeText = (value: string) => startTransition(() => {
-        setText(value)
-        props.onChange(value)
-    })
+    const changeText = (value: string) => {
+        // Message search renders few rows, and must drop those of the old query at once.
+        const applyNow = props.searchMode === 'content'
+        if (applyNow) props.onChange(value)
+        startTransition(() => {
+            setText(value)
+            if (!applyNow) props.onChange(value)
+        })
+    }
     const applyText = useEffectEvent(() => props.onChange(text))
     useEffect(() => {
         if (text === props.value) return

@@ -1661,8 +1661,8 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledExactlyOnceWith('beta', undefined, undefined)
     })
 
-    it('opens no message result of the previous query right after typing a new one', async () => {
-        const session = makeSession({ id: 'match', metadata: { path: '/work/a', name: 'Match' } })
+    it('drops message results as soon as the query changes', async () => {
+        const session = makeSession({ id: 'match', active: true, metadata: { path: '/work/a', name: 'Match' } })
         const api = {
             searchSessionContent: vi.fn().mockResolvedValue({
                 results: [{ session, match: { messageId: 'message-1', snippet: 'first', truncated: false } }],
@@ -1683,10 +1683,14 @@ describe('session search keyboard navigation', () => {
         fireEvent.change(input, { target: { value: 'first' } })
         await dialog.findByRole('button', { name: /^Match\b/ })
 
-        input.dispatchEvent(createEvent.input(input, { target: { value: 'second' } }))
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'f' } }))
+        expect(dialog.queryByRole('button', { name: /^Match\b/ })).toBeNull()
+
+        input.dispatchEvent(createEvent.input(input, { target: { value: '' } }))
         input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
         input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
-        expect(onSelect).not.toHaveBeenCalled()
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith('match', undefined, undefined)
     })
 
     it('dismisses a result menu before closing the search dialog on Escape', async () => {
