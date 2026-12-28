@@ -2010,13 +2010,14 @@ function SessionSearchField({ latestSearch, onCatchUp, ...props }: Omit<Componen
 }) {
     const [, showTypedText] = useReducer((revision: number) => revision + 1, 0)
     const search = latestSearch.current
+    const catchUp = useEffectEvent(onCatchUp)
 
     useEffect(() => {
         // On a slow device, the transition can take seconds: The browser draws
         // frames in between, and updates elsewhere in the app restart it.
-        const timer = setTimeout(onCatchUp, SEARCH_CATCH_UP_LIMIT_MS)
+        const timer = setTimeout(() => catchUp(), SEARCH_CATCH_UP_LIMIT_MS)
         return () => clearTimeout(timer)
-    }, [search, onCatchUp])
+    }, [search])
 
     return (
         <SessionListSearch
@@ -3150,20 +3151,22 @@ export function SessionList(props: {
     const machineFilter = searchDialogOpen ? dialogMachineFilter : sidebarMachineFilter
     const setMachineFilter = searchDialogOpen ? setDialogMachineFilter : setSidebarMachineFilter
     const showDetailedStatus = sessionListStatusMode === 'detailed'
-    // Every render uses the newest text, even if the transition of the last key
-    // press isn't finished. Otherwise a live update that interrupts it would
-    // first render the previous results again.
     const latestSearch = useRef({ query: '' })
     // Every edit is a new object. React then skips an edit that the list has
     // already rendered, but not one that restores an earlier text.
-    const [, renderSearch] = useState(latestSearch.current)
+    const [editedSearch, renderSearch] = useState(latestSearch.current)
     const setSearchQuery = useCallback((query: string) => {
         latestSearch.current = { query }
         // Not only once the list catches up, because Enter already acts on the new text.
         resetSearchResult()
         renderSearch(latestSearch.current)
     }, [])
-    const search = latestSearch.current
+    const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
+    // A live update or a new search scope has to render the list anyway, so it
+    // already uses the newest text, even if the transition of the last key press
+    // isn't finished. Any other update keeps the text: if it turns out to change
+    // nothing, React discards the render, and the effects of a new text never run.
+    const search = useMemo(() => latestSearch.current, [editedSearch, props.sessions, searchMode])
     const searchQuery = search.query
     const applyTypedText = () => {
         if (latestSearch.current !== search) flushSync(() => renderSearch(latestSearch.current))
@@ -3174,7 +3177,6 @@ export function SessionList(props: {
         const control = (event.target as Element).closest('button, [role="button"]')
         if (control?.hasAttribute('aria-expanded')) applyTypedText()
     }
-    const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)

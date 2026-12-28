@@ -1845,6 +1845,33 @@ describe('session search keyboard navigation', () => {
         expect(onSelect.mock.calls.map(([id]) => id)).toEqual([first.dataset.sessionId])
     })
 
+    it('opens the first session if the field loses the focus right after the search is cleared', async () => {
+        const onSelect = vi.fn()
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'beta' } })
+        input.focus()
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: '' } }))
+        // Losing the focus sets a state that is already set, so React discards the render.
+        dialog.querySelector<HTMLElement>('button.session-list-item')!.focus()
+        await Promise.resolve()
+        input.focus()
+        input.dispatchEvent(createEvent.keyDown(input, { key: 'Enter' }))
+        input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual(['alpha'])
+    })
+
     it('shows the results of the typed text with the next live update', () => {
         const sessions = ['alpha', 'beta'].map(id => makeSession({
             id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
@@ -1884,21 +1911,24 @@ describe('session search keyboard navigation', () => {
             updateChat = () => flushSync(() => setRevision(previous => previous + 1))
             return null
         }
+        const sessions = ['alpha', 'beta'].map(id => makeSession({
+            id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+        }))
+        let updateParent: () => void = () => {}
+        function Search() {
+            const [, setRevision] = useState(0)
+            updateParent = () => flushSync(() => setRevision(previous => previous + 1))
+            return (
+                <SessionList
+                    sessions={sessions} searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                    onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+                />
+            )
+        }
         const renderRows = vi.spyOn(SessionListScrollAnchor.prototype, 'render')
         vi.useFakeTimers()
         try {
-            renderWithProviders(
-                <>
-                    <Chat />
-                    <SessionList
-                        sessions={['alpha', 'beta'].map(id => makeSession({
-                            id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
-                        }))}
-                        searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
-                        onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
-                    />
-                </>
-            )
+            renderWithProviders(<><Chat /><Search /></>)
             const dialog = screen.getByRole('dialog')
             const input = within(dialog).getByRole('searchbox')
             const shownSessions = () => Array.from(dialog.querySelectorAll<HTMLElement>('button.session-list-item'))
@@ -1907,7 +1937,9 @@ describe('session search keyboard navigation', () => {
 
             // fireEvent would also finish pending transitions.
             input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
-            vi.advanceTimersByTime(499)
+            vi.advanceTimersByTime(300)
+            updateParent()
+            vi.advanceTimersByTime(199)
             updateChat()
             expect(shownSessions()).toEqual(['alpha'])
             renderRows.mockClear()
