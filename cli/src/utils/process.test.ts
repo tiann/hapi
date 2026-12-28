@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, hasLeftoverProcesses, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness } from './process'
+import { getHapiRunnerProcessIdentity, hasLeftoverProcesses, isProcessAlive, killProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -713,13 +713,20 @@ describe('hasLeftoverProcesses', () => {
     })
 
     it.each([
-        { scan: completed('OK:4300,4242'), left: true },
-        { scan: completed('OK:4242'), left: false },
-        { scan: completed('', 1), left: true },
-    ])('looks for children on Windows and assumes some after a failed scan ($scan.status, $left)', ({ scan, left }) => {
+        { running: 'its agent', processes: [[4300, 4242, 1]], left: true },
+        { running: 'nothing', processes: [[4300, 4100, 1]], left: false },
+        { running: 'its agent and a process that has its PID by now', processes: [[4300, 4242, 1], [4242, 4100, 2]], left: true },
+        { running: 'only that process and its child', processes: [[4242, 4100, 2], [4300, 4242, 3]], left: false },
+        { running: 'who knows what', processes: null, left: true },
+    ])('says $left on Windows if $running is running', async ({ processes, left }) => {
         setPlatform('win32')
-        spawnSyncMock.mockReturnValue(scan)
+        const rows = processes?.map(([ProcessId, ParentProcessId, second]) =>
+            ({ ProcessId, ParentProcessId, CreationDate: `2026-01-01T00:00:0${second}.0000000Z` }))
+        spawnSyncMock.mockReturnValue(rows ? completed(JSON.stringify([{ ProcessId: process.pid }, ...rows])) : completed('', 1))
         expect(hasLeftoverProcesses(4242)).toBe(left)
+        const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+        await expect(stopLeftoverProcesses(4242, { aliveAt: Date.now(), sessionIds: [] })).resolves.toBe(!left)
+        expect(kill).not.toHaveBeenCalled()
     })
 
     it.each([0, 1, -1, NaN])('does not signal every process for the PID %s', (pid) => {

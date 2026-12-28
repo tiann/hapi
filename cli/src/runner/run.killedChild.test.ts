@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     spawnHappyCLI: vi.fn(),
     reportExit: vi.fn(),
     reportExitUntilConfirmed: vi.fn<ApiMachineClient['reportExitUntilConfirmed']>(),
+    startMarker: vi.fn<() => string | null>(() => 'generation'),
     stopLeftovers: vi.fn<typeof stopLeftoverProcesses>(),
 }))
 const dead = vi.hoisted(() => new Set<number>())
@@ -43,7 +44,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     isWindows: () => false,
     isProcessAlive: (pid: number) => !dead.has(pid),
     probeProcessLiveness: (pid: number) => dead.has(pid) ? 'exited' : 'alive',
-    getProcessStartMarker: () => 'generation',
+    getProcessStartMarker: mocks.startMarker,
     getProcessThreadGroupId: () => null,
     killProcessTreeByPid: async () => true,
     killProcessByChildProcess: async () => true,
@@ -111,6 +112,7 @@ describe('a session process that is killed', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
+        mocks.startMarker.mockReturnValue('generation')
         mocks.stopLeftovers.mockResolvedValue(true)
         mocks.reportExitUntilConfirmed.mockResolvedValue(undefined)
     })
@@ -119,7 +121,7 @@ describe('a session process that is killed', () => {
         const child = Object.assign(new EventEmitter(), { pid: nextPid++ })
         mocks.spawnHappyCLI.mockReturnValue(child)
         const spawned = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: sessionId })
-        await vi.waitFor(() => expect(recordedPids()).toContain(child.pid))
+        await vi.waitFor(() => expect(mocks.spawnHappyCLI).toHaveReturnedWith(child))
         handlers.onHappySessionWebhook(sessionId, { path: home, host: 'localhost', machineId: 'machine', hostPid: child.pid, startedBy: 'runner' })
         await expect(spawned).resolves.toEqual({ type: 'success', sessionId })
         return child
@@ -142,7 +144,7 @@ describe('a session process that is killed', () => {
         mocks.spawnHappyCLI.mockClear()
         const restarted = start('own')
         await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(child.pid, { aliveAt: expect.any(Number), sessionIds: ['own'] })
+        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(child.pid, { aliveAt: expect.any(Number), sessionIds: ['own'] }, expect.any(Function))
         const { aliveAt } = mocks.stopLeftovers.mock.calls[0]![1]
         expect(aliveAt).toBeGreaterThanOrEqual(killedAt)
         expect(aliveAt).toBeLessThanOrEqual(killedBy)
@@ -193,6 +195,44 @@ describe('a session process that is killed', () => {
         mocks.stopLeftovers.mockResolvedValue(true)
         await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('stuck', child.pid)))
         await start('stuck')
+        expect(mocks.reportExit).not.toHaveBeenCalled()
+    })
+
+    it('stays closed until everything that was found is gone', async () => {
+        const leftovers = ['123 1000', '456 2000']
+        mocks.stopLeftovers.mockImplementation(async (_pid, _child, remember) => {
+            remember!(leftovers)
+            return false
+        })
+        const child = await start('commands left')
+        child.emit('exit', null, 'SIGKILL')
+        await expect(handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'commands left' })).resolves.toMatchObject({
+            type: 'error',
+            errorMessage: expect.stringContaining('End PID 123, 456, then try again')
+        })
+        expect(records()).toContainEqual(expect.objectContaining({ pid: child.pid, killed: true, leftovers }))
+
+        mocks.stopLeftovers.mockResolvedValue(true)
+        await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledOnce())
+        expect(mocks.stopLeftovers.mock.lastCall![1].leftovers).toEqual(leftovers)
+    })
+
+    it('is handled in the same way if its start marker could not be read', async () => {
+        mocks.startMarker.mockReturnValue(null)
+        mocks.stopLeftovers.mockResolvedValue(false)
+        const child = await start('unmarked')
+        expect(recordedPids()).not.toContain(child.pid)
+        const killedAt = Date.now()
+        child.emit('exit', null, 'SIGKILL')
+        await expect(handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'unmarked' })).resolves.toMatchObject({ type: 'error' })
+        expect(records()).toContainEqual(expect.objectContaining({ pid: child.pid, requestedSessionId: 'unmarked', killed: true }))
+        expect(mocks.stopLeftovers.mock.calls[0]![1].aliveAt).toBeGreaterThanOrEqual(killedAt)
+
+        mocks.startMarker.mockReturnValue('generation')
+        mocks.stopLeftovers.mockResolvedValue(true)
+        await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith({
+            sid: 'unmarked', pid: child.pid, time: expect.any(Number), killed: true
+        }))
         expect(mocks.reportExit).not.toHaveBeenCalled()
     })
 

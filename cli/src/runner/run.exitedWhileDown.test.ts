@@ -155,9 +155,34 @@ describe('sessions that died while no runner was watching', () => {
         expect(persistedSessions()).toEqual(['same boot', 'boot unknown', 'earlier boot', 'pid reused'])
         expect(verifiedExits()).toEqual(['same boot', 'boot unknown', 'earlier boot'])
         expect(mocks.stopLeftovers.mock.calls).toEqual([
-            [PID_GONE, { aliveAt: 1234, sessionIds: ['same boot'] }],
-            [PID_GONE, { aliveAt: 0, sessionIds: ['boot unknown'] }]
+            [PID_GONE, { aliveAt: 1234, sessionIds: ['same boot'] }, expect.any(Function)],
+            [PID_GONE, { aliveAt: 0, sessionIds: ['boot unknown'] }, expect.any(Function)]
         ])
+
+        requestShutdown()
+        await expect(running).rejects.toBe(exited)
+    })
+
+    it('stay dead for the next runner if they were killed, even if their PID is in use again', async () => {
+        const leftovers = ['123 1000']
+        writeFileSync(recordsFile, JSON.stringify([
+            { ...alive, killed: true, bootId: BOOT, leftovers },
+            { ...gone, killed: true, bootId: EARLIER_BOOT, leftovers },
+            unclear,
+        ]))
+        let persistedMeanwhile: string[] = []
+        mocks.stopLeftovers.mockImplementation(async (_pid, _child, remember) => {
+            remember(leftovers)
+            persistedMeanwhile = persistedSessions()
+            return false
+        })
+        mocks.reportExit.mockReturnValue(new Promise<void>(() => {}))
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const running = startRunner()
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(2))
+        expect(mocks.reportExit.mock.calls.map(([{ sid, killed }]) => [sid, killed])).toEqual([['reserved', true], ['gone', true]])
+        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(PID_ALIVE, { aliveAt: 0, sessionIds: ['alive'], leftovers }, expect.any(Function))
+        expect(persistedMeanwhile).toEqual(['alive', 'gone', 'unclear'])
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)
@@ -225,6 +250,8 @@ describe('sessions that died while no runner was watching', () => {
         const running = startRunner()
         await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(reported.length))
         expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(reported)
+        // Only of this process: others that it started may still be running.
+        expect(mocks.stopLeftovers.mock.calls.map(([, { sessionIds }]) => sessionIds)).toEqual(reported.map((sid) => [sid]))
         await vi.waitFor(() => expect(persistedSessions()).toEqual([]))
 
         requestShutdown()

@@ -394,6 +394,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       killed?: true;
       // When a runner last saw it alive.
       aliveAt?: number;
+      // What it started and what could not be stopped yet (see stopLeftoverProcesses).
+      leftovers?: string[];
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const recordedProcesses = ((): PersistedResumeProcess[] => {
@@ -418,6 +420,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             exited: record.exited === true || undefined,
             killed: record.killed === true || undefined,
             aliveAt: typeof record.aliveAt === 'number' ? record.aliveAt : undefined,
+            leftovers: Array.isArray(record.leftovers) ? record.leftovers : undefined,
           }];
         });
       } catch (error) {
@@ -471,6 +474,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const stopLeftovers = (exit: SessionExit): Promise<boolean> => exit.stopping ??= stopLeftoverProcesses(exit.record.pid, {
       aliveAt: exit.record.aliveAt ?? 0,
       sessionIds: exit.notices.map(({ sid }) => sid),
+      leftovers: exit.record.leftovers,
+    }, (leftovers) => {
+      exit.record.leftovers = leftovers;
+      persistResumeProcesses();
     }).catch((error) => {
       logger.debug(`[RUNNER RUN] Failed to stop what PID ${exit.record.pid} left running:`, error);
       return false;
@@ -486,8 +493,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     const bootId = getSystemBootId();
     const bootedAt = Date.now() - os.uptime() * 1000;
     for (const record of recordedProcesses) {
-      if (record.exited) {
-        sessionExits.add({ record, notices: buildChildExitNotices(record, { intentional: false }) });
+      // Only Linux has boot IDs.
+      const rebooted = record.bootId && bootId ? record.bootId !== bootId : (record.aliveAt ?? bootedAt) < bootedAt;
+      const addExit = (state: Pick<PersistedResumeProcess, 'killed' | 'exited'>) => sessionExits.add({
+        record: { ...record, ...state },
+        notices: buildChildExitNotices(record, { intentional: false }),
+      });
+      if (record.exited || record.killed) {
+        addExit({ killed: record.killed, exited: record.exited || rebooted || undefined });
         continue;
       }
       const { pid } = record;
@@ -504,16 +517,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // PID needs other proof, a different boot or a PID that is now a thread.
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
-        if (proven) {
-          // Only Linux has boot IDs.
-          const rebooted = record.bootId && bootId ? record.bootId !== bootId : (record.aliveAt ?? bootedAt) < bootedAt;
-          const exit: SessionExit = {
-            record: { ...record, killed: !rebooted || undefined, exited: liveness !== 'exited' || rebooted || undefined },
-            notices: buildChildExitNotices(record, { intentional: false }),
-          };
-          sessionExits.add(exit);
-          if (!exit.record.exited) void stopLeftovers(exit);
-        }
+        if (proven) addExit({ killed: !rebooted || undefined, exited: rebooted || undefined });
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
@@ -526,6 +530,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     }
     persistResumeProcesses();
+    for (const exit of sessionExits) {
+      if (!exit.record.exited) void stopLeftovers(exit);
+    }
 
     // Session spawning awaiter system
     const pidToAwaiter = new Map<number, (session: TrackedSession) => void>();
@@ -739,10 +746,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       for (const exit of sessionExits) {
         if (exit.record.exited || !exit.notices.some(({ sid }) => sid === options.existingSessionId)) continue;
         if (await stopLeftovers(exit)) continue;
+        const { pid, leftovers } = exit.record;
+        const left = leftovers?.length ? `PID ${leftovers.map((leftover) => leftover.split(' ')[0]).join(', ')}`
+          : isWindows() ? 'what it started' : `process group ${pid}`;
         return {
           type: 'error',
-          errorMessage: `The process of this session (PID ${exit.record.pid}) was killed, but its agent may still be running. `
-            + `End ${isWindows() ? 'what it started' : `process group ${exit.record.pid}`}, then try again.`,
+          errorMessage: `The process of this session (PID ${pid}) was killed, but its agent may still be running. End ${left}, then try again.`,
           childStarted: false,
         };
       }
@@ -1122,9 +1131,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
           }
           // Nobody else can have had its PID until now.
-          const record = persistedResumeProcesses.get(pid);
-          if (record) record.aliveAt = Date.now();
-          onChildExited(pid, !!signal);
+          onChildExited(pid, !!signal, Date.now());
         });
 
         happyProcess.on('error', (error) => {
@@ -1878,7 +1885,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
 
     // Handle child process exit. `killed`: or it went away without a word.
-    const onChildExited = (pid: number, killed = false) => {
+    const onChildExited = (pid: number, killed = false, aliveAt = persistedResumeProcesses.get(pid)?.aliveAt) => {
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
       const session = pidToTrackedSession.get(pid);
       for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
@@ -1907,9 +1914,26 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         confirmedSessionId,
         existingSessionId
       }, { time: Date.now(), intentional });
-      if (killed && record && !intentional && !webhookTimeoutOrphanPids.has(pid)) {
-        const exit: SessionExit = { record: { ...record, killed: true }, notices, noticedAt: Date.now() };
+      if (killed && (record || session?.startedBy === 'runner') && notices.length > 0 && !webhookTimeoutOrphanPids.has(pid)) {
+        const exit: SessionExit = {
+          record: {
+            // It has no record if its start marker could not be read.
+            ...(record ?? {
+              requestedSessionId: notices[0].sid,
+              confirmedSessionId,
+              pid,
+              processStartMarker: notices[0].processStartMarker ?? '',
+              bootId: bootId ?? undefined,
+            }),
+            killed: true,
+            aliveAt,
+          },
+          notices,
+          noticedAt: Date.now(),
+        };
+        persistedResumeProcesses.delete(pid);
         sessionExits.add(exit);
+        persistResumeProcesses();
         void stopLeftovers(exit);
       } else {
         for (const notice of notices) reportChildExitToHub?.(notice);

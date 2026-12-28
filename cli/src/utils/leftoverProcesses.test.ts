@@ -41,6 +41,8 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     }
 
     afterEach(() => {
+        vi.useRealTimers()
+        vi.restoreAllMocks()
         vi.unstubAllEnvs()
         for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
         for (const pid of started.splice(0)) {
@@ -102,6 +104,36 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(isProcessAlive(other!)).toBe(true)
     })
 
+    /** An agent, and its command in a group of its own. */
+    const agentWithCommand = (command: string) => `(set -m; (${command}) & echo $!; echo $BASHPID; wait) & true`
+
+    it('finds a command again that it could not stop the first time, although its agent is gone', async () => {
+        const { pid, left: [command, agent] } = await killedChild(agentWithCommand(`trap '' TERM; while :; do sleep 0.1; done`), 2)
+        let leftovers: string[] = []
+        const remember = (found: string[]) => { leftovers = found }
+        replacePs(`mkdir "$(dirname "$0")/listed" 2>/dev/null || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
+        await expect(stopLeftoverProcesses(pid, seenAlive(), remember)).resolves.toBe(false)
+        expect([agent, command].map((left) => isProcessAlive(left!))).toEqual([false, true])
+        expect(hasLeftoverProcesses(pid)).toBe(false)
+
+        vi.unstubAllEnvs()
+        await expect(stopLeftoverProcesses(pid, { ...seenAlive(), leftovers }, remember)).resolves.toBe(true)
+        expect(isProcessAlive(command!)).toBe(false)
+        expect(leftovers).toEqual([])
+    }, 15_000)
+
+    it('does not wait for a command that another user runs', async () => {
+        const { pid, left: [command, agent] } = await killedChild(agentWithCommand('exec sleep 60'), 2)
+        const kill = process.kill.bind(process)
+        vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+            if (target === command) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+            return kill(target, signal)
+        })
+        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(true)
+        vi.restoreAllMocks()
+        expect([agent, command].map((left) => isProcessAlive(left!))).toEqual([false, true])
+    })
+
     it('has nothing to do when nothing is left', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         process.kill(left[0]!, 'SIGKILL')
@@ -119,9 +151,14 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     it.each([
         { state: 'S', result: false },
         { state: 'Z', result: true }
-    ])('answers $result if a process stays in state $state', async ({ state, result }) => {
+    ])('answers $result if a process stays in state $state, whatever it is sent', async ({ state, result }) => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         replacePs(`echo ' ${left[0]} 1 ${pid} ${state} Mon Dec 28 12:00:00 2020'`)
-        await expect(stopLeftoverProcesses(pid, seenAlive())).resolves.toBe(result)
+        const kill = process.kill.bind(process)
+        vi.spyOn(process, 'kill').mockImplementation((target, signal) => target === left[0] || kill(target, signal))
+        vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+        const stopped = stopLeftoverProcesses(pid, seenAlive())
+        await vi.advanceTimersByTimeAsync(3 * 2000)
+        await expect(stopped).resolves.toBe(result)
     })
 })
