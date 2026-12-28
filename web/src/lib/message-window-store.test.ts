@@ -5815,7 +5815,7 @@ describe('live events while a page request is in flight', () => {
 
     describe.each(Object.entries(requests))('%s response older than a live change', (kind, request) => {
         async function loadDuring(event: (id: string) => void, stale: DecryptedMessage): Promise<string> {
-            const id = sessionId(`stale-response-${kind}-${stale.id}`)
+            const id = sessionId(`stale-response-${kind}-${expect.getState().currentTestName}`)
             const { api, getMessages } = createMatrixApi({ head: 40, extra: [] })
             await openGapWindow(id, getMessages)
             const rows = deferred<DecryptedMessage[]>()
@@ -5840,6 +5840,13 @@ describe('live events while a page request is in flight', () => {
             const edited = editedRow(request.changed)
             const id = await loadDuring((session) => ingestIncomingMessages(session, [edited]), stale)
             expect(textOf(getMessageWindowState(id).messages.find((message) => message.id === stale.id))).toBe(textOf(edited))
+        })
+
+        it('keeps a row delivered late with a time inside the page', async () => {
+            const late = makeAgentMessage({ id: 'late', seq: 41, at: request.changed * 1_000 + 500 })
+            const id = await loadDuring((session) => ingestIncomingMessages(session, [late]), row(request.changed))
+            const ids = heldIds(id)
+            expect(ids[ids.indexOf('late') - 1]).toBe(`row-${request.changed}`)
         })
 
         it('places a listed prompt where it was consumed', async () => {

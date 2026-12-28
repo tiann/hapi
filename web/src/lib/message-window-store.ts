@@ -707,6 +707,23 @@ function reconcilePageRows(
     ))
 }
 
+/** Live rows a response misses although they lie inside it: the hub orders rows
+ *  by the time the CLI gave them, so one delivered late can land mid-page. */
+function liveRowsMissingFrom(
+    rows: DecryptedMessage[],
+    previous: InternalState,
+    after: MessagePosition | null,
+    through: MessagePosition | null
+): DecryptedMessage[] {
+    const missing = new Map(previous.liveRowsInFlight.map((message) => [message.id, message]))
+    for (const message of rows) missing.delete(message.id)
+    return [...missing.values()].filter((message) => {
+        const position = messagePosition(message)
+        return position && after && through && !isQueuedForInvocation(message)
+            && comparePosition(position, after) > 0 && comparePosition(position, through) <= 0
+    })
+}
+
 function buildState(
     previous: InternalState,
     updates: Partial<Pick<InternalState,
@@ -2073,7 +2090,10 @@ export async function loadMessageContext(
             const liveAhead = contextNewest !== null
                 && snapshotHead !== null
                 && comparePosition(contextNewest, snapshotHead) < 0
-            const responseRows = reconcilePageRows(filteredRows, previous, forwardGap ? contextNewest : null)
+            const responseRows = reconcilePageRows([
+                ...filteredRows,
+                ...liveRowsMissingFrom(filteredRows, previous, derivePosition(contiguous, 'oldest'), contextNewest)
+            ], previous, forwardGap ? contextNewest : null)
             const concurrentMessages = previous.messages.filter((message) => (
                 requestBaseline.get(message.id) !== message
             ))
@@ -2230,7 +2250,10 @@ export async function fetchNewerMessages(
                 && previous.newerRowsMissed === newerRowsMissedAtRequestStart
                 && !response.page.hasMore
                 && (!liveHead || comparePosition(contextNewest, liveHead) >= 0)
-            const merged = mergeMessages(previous.messages, pageRows)
+            const merged = mergeMessages(previous.messages, [
+                ...pageRows,
+                ...liveRowsMissingFrom(filteredRows, previous, after, contextNewest)
+            ])
             // Trim from the old end: the reader is moving forward, so the
             // newly appended rows are the ones that must survive — unless the
             // reader is anchored in the rows that would go, in which case keep
