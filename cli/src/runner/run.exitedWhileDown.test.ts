@@ -83,6 +83,8 @@ describe('sessions that died while no runner was watching', () => {
     const verifiedExits = () => JSON.parse(readFileSync(verifiedExitsFile, 'utf8'))
 
     beforeEach(() => {
+        // Every shutdown leaves a timer that would end the process during a later test.
+        vi.useFakeTimers({ toFake: ['setTimeout'], shouldAdvanceTime: true })
         vi.clearAllMocks()
         processes.clear()
         processes.set(PID_ALIVE, 'generation')
@@ -104,6 +106,7 @@ describe('sessions that died while no runner was watching', () => {
     })
 
     afterEach(() => {
+        vi.useRealTimers()
         vi.restoreAllMocks()
         vi.unstubAllEnvs()
         rmSync(home, { recursive: true, force: true })
