@@ -1258,6 +1258,27 @@ describe('shared steering availability', () => {
         }
     });
 
+    it.each([
+        ['archive', true],
+        ['suspend', false]
+    ])('leaves the row alone when it was reopened during %s cleanup', async (_, archived) => {
+        const f = await fixture({ metadata: { hostPid: process.pid } });
+        const death = vi.spyOn(f.session, 'sendSessionDeath');
+        const closing = f.root.close(archived);
+        f.session.updateMetadata(metadata => ({ ...metadata, hostPid: process.pid + 1, lifecycleState: 'running' }));
+        await closing;
+        expect(death).not.toHaveBeenCalled();
+        expect(f.session.getMetadata()).toMatchObject({ hostPid: process.pid + 1, lifecycleState: 'running' });
+    });
+
+    it('archives and ends a row that this process still runs', async () => {
+        const f = await fixture({ metadata: { hostPid: process.pid } });
+        const death = vi.spyOn(f.session, 'sendSessionDeath');
+        await f.root.close(true);
+        expect(death).toHaveBeenCalledOnce();
+        expect(f.session.getMetadata()).toMatchObject({ lifecycleState: 'archived' });
+    });
+
     it('only confirms an archive notification for the bound root', async () => {
         const end = vi.fn<RootHost['end']>(async () => {});
         const f = await fixture({ end });
