@@ -98,6 +98,11 @@ export default defineConfig({
         host: true,
         allowedHosts: ['hapidev.weishu.me'],
         proxy: {
+            '/api/voice/openai-live-ws': {
+                target: hubTarget,
+                changeOrigin: true,
+                ws: true
+            },
             '/api': {
                 target: hubTarget,
                 changeOrigin: true

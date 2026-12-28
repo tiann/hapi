@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { VOICE_SYSTEM_PROMPT } from './voice'
 import {
     ELEVENLABS_WEBRTC_CONTEXT_MAX_BYTES,
+    OPENAI_LIVE_PROMPT_MAX_BYTES,
     getDefaultVoiceSystemPrompt,
     getVoicePersonalityPreset,
     isDefaultVoicePersonality,
@@ -77,6 +78,32 @@ describe('voicePersonality', () => {
         expect(text).toBe('hello 🎙️ world')
         const huge = truncateUtf8ByteLength('a'.repeat(50_000), 100)
         expect(utf8ByteLength(huge)).toBeLessThanOrEqual(100)
+    })
+
+    test('shows GPT-Live transport truncation while keeping delivery instructions', () => {
+        const prefs = parseVoicePersonalityPreferences({
+            character: '🎙'.repeat(4_000),
+            responseLength: 'brief',
+        })
+        const result = resolveComposedVoiceSystemPrompt(prefs, { backend: 'openai-live', language: 'zh' })
+        expect(result.truncated).toBe(true)
+        expect(result.wireBytes).toBe(utf8ByteLength(result.prompt))
+        expect(result.wireBytes).toBeLessThanOrEqual(OPENAI_LIVE_PROMPT_MAX_BYTES)
+        expect(result.prompt).toContain('Always respond in Chinese (Mandarin)')
+        expect(result.prompt).toContain('Keep all voice responses to 1–2 sentences.')
+        expect(new TextDecoder().decode(new TextEncoder().encode(result.prompt))).toBe(result.prompt)
+    })
+
+    test('uses the selected language when testing the GPT-Live prompt budget near the limit', () => {
+        const prefs = parseVoicePersonalityPreferences({ character: 'x' })
+        const minimum = resolveComposedVoiceSystemPrompt(prefs, { backend: 'openai-live' }).wireBytes
+        const almostFull = { ...prefs, character: 'x'.repeat(8970 - minimum + 1) }
+        const autodetect = resolveComposedVoiceSystemPrompt(almostFull, { backend: 'openai-live' })
+        const mandarin = resolveComposedVoiceSystemPrompt(almostFull, { backend: 'openai-live', language: 'zh' })
+        expect(autodetect.wireBytes).toBe(8970)
+        expect(autodetect.truncated).toBe(false)
+        expect(mandarin.truncated).toBe(true)
+        expect(mandarin.prompt).toContain('Always respond in Chinese (Mandarin)')
     })
 
     test('settings fixtures preview returns full platform rules by default', () => {

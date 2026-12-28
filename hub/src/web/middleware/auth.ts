@@ -1,6 +1,5 @@
 import type { MiddlewareHandler } from 'hono'
-import { z } from 'zod'
-import { jwtVerify } from 'jose'
+import { verifyWebJwt } from '../authTokens'
 
 export type WebAppEnv = {
     Bindings: {
@@ -11,11 +10,6 @@ export type WebAppEnv = {
         namespace: string
     }
 }
-
-const jwtPayloadSchema = z.object({
-    uid: z.number(),
-    ns: z.string()
-})
 
 export function createAuthMiddleware(jwtSecret: Uint8Array): MiddlewareHandler<WebAppEnv> {
     return async (c, next) => {
@@ -39,14 +33,13 @@ export function createAuthMiddleware(jwtSecret: Uint8Array): MiddlewareHandler<W
         }
 
         try {
-            const verified = await jwtVerify(token, jwtSecret, { algorithms: ['HS256'] })
-            const parsed = jwtPayloadSchema.safeParse(verified.payload)
-            if (!parsed.success) {
+            const claims = await verifyWebJwt(jwtSecret, token)
+            if (!claims) {
                 return c.json({ error: 'Invalid token payload' }, 401)
             }
 
-            c.set('userId', parsed.data.uid)
-            c.set('namespace', parsed.data.ns)
+            c.set('userId', claims.uid)
+            c.set('namespace', claims.ns)
             await next()
             return
         } catch {

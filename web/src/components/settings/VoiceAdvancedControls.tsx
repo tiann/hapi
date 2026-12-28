@@ -20,6 +20,7 @@ import {
     type ResponseLengthOption
 } from '@hapi/protocol/voice-personality'
 import { readVoiceContextNotice } from '@/lib/voiceContextStream'
+import { getElevenLabsCodeFromPreference } from '@/lib/languages'
 import { useVoicePersonality } from '@/hooks/useVoicePersonality'
 import { useMemo } from 'react'
 
@@ -301,16 +302,18 @@ export function VoiceSoundsControls(props: {
 export function VoiceDiagnosticsControls(props: {
     t: Translate
     voiceBackend?: VoiceBackendKind | null
+    voiceLanguage?: string | null
 }) {
     const { prefs } = useVoicePersonality()
     const [fixturesOpen, setFixturesOpen] = useState(false)
 
     const backend = props.voiceBackend ?? 'elevenlabs'
     const wireHint = getVoiceWireBudgetHint(backend)
+    const language = getElevenLabsCodeFromPreference(props.voiceLanguage ?? null)
     const fixturesPreview = useMemo(() => getVoicePlatformFixturesPreview(), [])
     const composed = useMemo(
-        () => resolveComposedVoiceSystemPrompt(prefs, { backend }),
-        [prefs, backend]
+        () => resolveComposedVoiceSystemPrompt(prefs, { backend, language }),
+        [prefs, backend, language]
     )
     const contextNotice = readVoiceContextNotice()
 

@@ -4,6 +4,7 @@ import type { ElevenLabsLanguage } from '@/lib/languages'
 let voiceSession: VoiceSession | null = null
 let voiceSessionStarted = false
 let currentSessionId: string | null = null
+let sessionAttempt = 0
 
 export interface VoiceStartContext {
     bootstrap: string
@@ -26,8 +27,10 @@ export async function startRealtimeSession(
         return
     }
 
+    const attempt = ++sessionAttempt
     try {
         currentSessionId = sessionId
+        voiceSessionStarted = false
         await voiceSession.startSession({
             sessionId,
             initialContext: normalized.bootstrap,
@@ -37,8 +40,9 @@ export async function startRealtimeSession(
             voiceId,
             voiceName
         })
-        voiceSessionStarted = true
+        if (attempt === sessionAttempt) voiceSessionStarted = true
     } catch (error) {
+        if (attempt !== sessionAttempt) return
         console.error('[Voice] Failed to start realtime session:', error)
         currentSessionId = null
         voiceSessionStarted = false
@@ -50,16 +54,17 @@ export async function stopRealtimeSession() {
         return
     }
 
+    const attempt = ++sessionAttempt
     try {
         await voiceSession.endSession()
-        currentSessionId = null
-        voiceSessionStarted = false
+        if (attempt === sessionAttempt) resetRealtimeSessionState()
     } catch (error) {
         console.error('[Voice] Failed to stop realtime session:', error)
     }
 }
 
 export function resetRealtimeSessionState() {
+    sessionAttempt += 1
     currentSessionId = null
     voiceSessionStarted = false
 }
