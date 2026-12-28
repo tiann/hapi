@@ -2788,6 +2788,9 @@ describe('SessionList search toggle', () => {
             fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } })
             await advance(180)
             expect(screen.getByText('Message content search failed.')).toBeInTheDocument()
+            expect(screen.queryByText('Searching message content…')).toBeNull()
+            // Stops other requests of the same search before the next attempt.
+            expect(searchSessionContent.mock.lastCall?.[2].aborted).toBe(true)
             await advance(10_000)
             expect(searchSessionContent).toHaveBeenCalledTimes(2)
             expect(screen.queryByText('Message content search failed.')).toBeNull()

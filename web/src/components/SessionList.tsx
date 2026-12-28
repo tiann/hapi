@@ -3595,7 +3595,8 @@ export function SessionList(props: {
         })
         .join(',')
 
-    const searchContent = useEffectEvent((signal: AbortSignal, isRefresh: boolean) => {
+    const searchContent = useEffectEvent((controller: AbortController, isRefresh: boolean) => {
+        const { signal } = controller
         const signature = contentSearchRevisionSignature
         const limit = Math.min(100, Math.max(50, contentSearchSessionIds.length))
         void api?.searchSessionContent(
@@ -3608,10 +3609,14 @@ export function SessionList(props: {
                 if (signal.aborted) return
                 setContentSearchResponse(response)
                 setContentSearchError(false)
+                setContentSearchLoading(false)
                 setLastContentSearch({ signature, finishedAt: Date.now() })
             })
             .catch((error: unknown) => {
                 if (signal.aborted) return
+                // A large search is split into several requests. The others may still be running.
+                controller.abort()
+                setContentSearchLoading(false)
                 // Without a signature, the search stays outdated and is tried again.
                 // The hub would reject an invalid query again, so that one isn't.
                 const invalid = error instanceof ApiError && error.status === 400
@@ -3620,9 +3625,6 @@ export function SessionList(props: {
                 if (isRefresh) return
                 setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
                 setContentSearchError(true)
-            })
-            .finally(() => {
-                if (!signal.aborted) setContentSearchLoading(false)
             })
     })
 
@@ -3646,7 +3648,7 @@ export function SessionList(props: {
 
         const controller = new AbortController()
         setContentSearchLoading(true)
-        const timer = window.setTimeout(() => searchContent(controller.signal, false), CONTENT_SEARCH_DEBOUNCE_MS)
+        const timer = window.setTimeout(() => searchContent(controller, false), CONTENT_SEARCH_DEBOUNCE_MS)
 
         return () => {
             window.clearTimeout(timer)
@@ -3665,7 +3667,7 @@ export function SessionList(props: {
         if (!contentSearchOutdated) return
         const controller = new AbortController()
         const timer = window.setTimeout(
-            () => searchContent(controller.signal, true),
+            () => searchContent(controller, true),
             // Counted from the end of the last search, so that a slow hub gets a break in between.
             Math.max(CONTENT_SEARCH_DEBOUNCE_MS, lastContentSearch.finishedAt + CONTENT_SEARCH_REFRESH_MS - Date.now())
         )
