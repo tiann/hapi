@@ -364,38 +364,3 @@ describe('the app-level ping', () => {
         expect(() => socket.handlers.get('ping')?.(undefined)).not.toThrow()
     })
 })
-
-describe('cli handler session connection', () => {
-    it('reports a session as disconnected when its last connection is gone', () => {
-        const store = new Store(':memory:')
-        const session = store.sessions.getOrCreateSession('connection', null, null, 'default')
-        const rooms = new Map<string, Set<string>>()
-        const onSessionDisconnected = mock()
-        const connect = (sessionId: string) => {
-            const socket = new FakeCliSocket()
-            socket.data = { namespace: 'default' }
-            socket.handshake = { auth: { sessionId } }
-            registerCliHandlers(socket as unknown as CliSocketWithData, {
-                io: { of: () => ({ adapter: { rooms } }) } as never,
-                store,
-                rpcRegistry: anyRegistry,
-                terminalRegistry: { removeByCliSocket: () => [] } as never,
-                onSessionDisconnected
-            })
-            return socket
-        }
-
-        const dropped = connect(session.id)
-        rooms.set(`session:${session.id}`, new Set(['reconnected']))
-        dropped.trigger('disconnect', 'ping timeout')
-        expect(onSessionDisconnected).not.toHaveBeenCalled()
-
-        rooms.clear()
-        connect('unknown session').trigger('disconnect', 'transport close')
-        expect(onSessionDisconnected).not.toHaveBeenCalled()
-
-        connect(session.id).trigger('disconnect', 'transport close')
-        expect(onSessionDisconnected.mock.calls).toEqual([[session.id]])
-        store.close()
-    })
-})

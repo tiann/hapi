@@ -1196,11 +1196,12 @@ export class MessageService {
         sessionId: string,
         invokedAt: number,
         holdUndelivered = false,
-        queuedUntil = Infinity
+        skipUnsent = false
     ): { localIds: string[]; invokedAt: number } | null {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
-            .filter((m) => m.createdAt <= queuedUntil)
+            // Only the hub has seen those, so replaying them cannot run them twice.
+            .filter((m) => !skipUnsent || m.agentDelivered !== 0)
             .map((m) => m.localId)
             .filter((id): id is string =>
                 typeof id === 'string'
@@ -1228,10 +1229,16 @@ export class MessageService {
         return { localIds, invokedAt }
     }
 
+    private noteHandedOver(sessionId: string, messages: StoredMessageForDelivery[]): void {
+        const localIds = messages.flatMap((msg) => msg.agentDelivered === 0 && msg.localId ? [msg.localId] : [])
+        this.store.messages.markMessagesHandedOver(sessionId, localIds, true)
+    }
+
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         if (queued.length === 0 || this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        this.noteHandedOver(sessionId, queued)
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1259,6 +1266,7 @@ export class MessageService {
         if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
             .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
+        this.noteHandedOver(sessionId, queued)
         for (const msg of queued) {
             const update = {
                 id: msg.id,
