@@ -469,8 +469,10 @@ export function probeLeftoverProcesses(pid: number): 'none' | 'left' | 'unknown'
     if (!processes) return 'unknown';
     // Windows reuses a PID even if children of its last owner are still running.
     const ownerSince = processes.find((running) => running.pid === pid)?.startMarker;
-    return processes.some(({ parentPid, startMarker }) => parentPid === pid
-      && !(ownerSince && startMarker && startMarker >= ownerSince)) ? 'left' : 'none';
+    return processes.some((running) => running.parentPid === pid
+      // The first session after an upgrade starts the new runner.
+      && running.pid !== process.pid
+      && !(ownerSince && running.startMarker && running.startMarker >= ownerSince)) ? 'left' : 'none';
   }
   // A detached child leads its own process group.
   return exists(-pid) ? 'left' : 'none';
@@ -696,7 +698,10 @@ export async function stopLeftoverProcesses(
 
     const left = new Set(processes.filter((running) => isKnown(running) || (isGroupOurs && running.groupId === pid)));
     for (const { pid: parent } of left) {
-      for (const running of processes) if (running.parentPid === parent) left.add(running);
+      for (const running of processes) {
+        // An agent can have started this runner, and that has started all the other sessions.
+        if (running.parentPid === parent && running.pid !== process.pid) left.add(running);
+      }
     }
     for (const running of left) {
       // With sudo, a command runs as another user and can't be stopped from

@@ -237,6 +237,18 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(isProcessAlive(other!)).toBe(true)
     })
 
+    it('leaves its own process and what that started alone, even if an agent had started it', async () => {
+        const { pid, left: [agent, session] } = await killedChild('sleep 60 & echo $!; sleep 60 & echo $!', 2)
+        const print = (running: number, parent: number, group: number) => `echo ' ${running} ${parent} ${group} S Mon Dec 28 12:00:00 2020'`
+        replacePs([print(agent!, 1, pid), print(process.pid, agent!, process.pid), print(session!, process.pid, session!)].join('; '))
+        const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+        const stopped = stopLeftoverProcesses(pid, seenAlive(), notes())
+        await vi.advanceTimersByTimeAsync(3 * 2000)
+        await expect(stopped).resolves.toBe(false)
+        expect(kill.mock.calls.filter(([, signal]) => signal)).toEqual([[agent, 'SIGTERM'], [agent, 'SIGKILL'], [agent, 'SIGKILL']])
+    })
+
     /** An agent, and its command in a group of its own. */
     const agentWithCommand = (command: string) => `(set -m; (${command}) & echo $!; echo $BASHPID; wait) & true`
 

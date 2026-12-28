@@ -717,12 +717,13 @@ describe('probeLeftoverProcesses', () => {
         { running: 'nothing', processes: [[4300, 4100, 1]], left: 'none' },
         { running: 'its agent and a process that has its PID by now', processes: [[4300, 4242, 1], [4242, 4100, 2]], left: 'left' },
         { running: 'only that process and its child', processes: [[4242, 4100, 2], [4300, 4242, 3]], left: 'none' },
+        { running: 'only the runner, as its child', processes: [], runnerParent: 4242, left: 'none' },
         { running: 'who knows what', processes: null, left: 'unknown' },
-    ])('says $left on Windows if $running is running', async ({ processes, left }) => {
+    ])('says $left on Windows if $running is running', async ({ processes, runnerParent, left }) => {
         setPlatform('win32')
         const rows = processes?.map(([ProcessId, ParentProcessId, second]) =>
             ({ ProcessId, ParentProcessId, CreationDate: `2026-01-01T00:00:0${second}.0000000Z` }))
-        spawnSyncMock.mockReturnValue(rows ? completed(JSON.stringify([{ ProcessId: process.pid }, ...rows])) : completed('', 1))
+        spawnSyncMock.mockReturnValue(rows ? completed(JSON.stringify([{ ProcessId: process.pid, ParentProcessId: runnerParent }, ...rows])) : completed('', 1))
         expect(probeLeftoverProcesses(4242)).toBe(left)
         const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
         await expect(stopLeftoverProcesses(4242, { lastSeen: currentMoment(), sessionIds: [] }, { read: () => [], write: () => {} })).resolves.toBe(left === 'none')
