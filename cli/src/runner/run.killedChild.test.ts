@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     isWindows: vi.fn(),
 }))
 const dead = vi.hoisted(() => new Set<number>())
+const zombies = vi.hoisted(() => new Set<number>())
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
@@ -45,6 +46,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: mocks.isWindows,
     isProcessAlive: (pid: number) => !dead.has(pid),
+    isZombie: (pid: number) => zombies.has(pid),
     probeProcessLiveness: (pid: number) => dead.has(pid) ? 'exited' : 'alive',
     getProcessStartMarker: mocks.startMarker,
     getProcessThreadGroupId: () => null,
@@ -80,6 +82,7 @@ import { startRunner } from './run'
 const PID_RECOVERED = 5000
 const PID_REUSED = 5001
 const PID_CLOCK_SET = 5002
+const PID_ZOMBIE = 5003
 
 describe('a session process that is killed', () => {
     const stopped = new Error('process.exit')
@@ -99,6 +102,7 @@ describe('a session process that is killed', () => {
             { requestedSessionId: 'recovered', confirmedSessionId: 'recovered', pid: PID_RECOVERED, processStartMarker: 'generation' },
             { requestedSessionId: 'reused', confirmedSessionId: 'reused', pid: PID_REUSED, processStartMarker: 'generation' },
             { requestedSessionId: 'clock set', confirmedSessionId: 'clock set', pid: PID_CLOCK_SET, processStartMarker: 'generation' },
+            { requestedSessionId: 'zombie', confirmedSessionId: 'zombie', pid: PID_ZOMBIE, processStartMarker: 'generation' },
         ]))
         vi.spyOn(process, 'on').mockReturnValue(process)
         vi.spyOn(process, 'exit').mockImplementation(() => { throw stopped })
@@ -192,16 +196,30 @@ describe('a session process that is killed', () => {
         expect(mocks.stopLeftovers.mock.calls[0]![1].lastSeen).toEqual(lastSeen)
     })
 
-    it('is noticed by the heartbeat if an earlier runner started it', async () => {
+    it.each([
+        { sessionId: 'recovered', pid: PID_RECOVERED, processes: dead },
+        // As in a container whose first process does not collect the others.
+        { sessionId: 'zombie', pid: PID_ZOMBIE, processes: zombies }
+    ])('is noticed by the heartbeat if an earlier runner started it ($sessionId)', async ({ sessionId, pid, processes }) => {
         const testedAt = Date.now()
-        await vi.waitFor(() => expect(records().find(({ pid }) => pid === PID_RECOVERED)!.lastSeen!.time).toBeGreaterThan(testedAt))
+        await vi.waitFor(() => expect(records().find((record) => record.pid === pid)!.lastSeen!.time).toBeGreaterThan(testedAt))
         const killedAt = Date.now()
-        dead.add(PID_RECOVERED)
-        await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('recovered', PID_RECOVERED)))
-        const [pid, { lastSeen }] = mocks.stopLeftovers.mock.calls[0]!
-        expect(pid).toBe(PID_RECOVERED)
+        processes.add(pid)
+        await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice(sessionId, pid)))
+        const [stoppedPid, { lastSeen }] = mocks.stopLeftovers.mock.calls[0]!
+        expect(stoppedPid).toBe(pid)
         expect(lastSeen!.time).toBeLessThanOrEqual(killedAt)
         expect(lastSeen!.time).toBeGreaterThan(testedAt)
+    })
+
+    it('is not assumed because a child of this runner has ended, before it is known how', async () => {
+        const child = await start('not collected yet')
+        zombies.add(child.pid)
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        expect(mocks.stopLeftovers).not.toHaveBeenCalled()
+        child.emit('exit', 1, null)
+        expect(mocks.reportExit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sid: 'not collected yet' }))
+        expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
     })
 
     it('is not assumed on Linux because a start time has changed, which happens whenever the clock is set', async () => {

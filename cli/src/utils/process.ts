@@ -539,7 +539,6 @@ type RunningProcess = {
   pid: number;
   parentPid: number;
   groupId: number;
-  /** In a container, nobody may ever collect one. */
   isZombie: boolean;
   /** In seconds: on Linux since the boot, elsewhere since 1970. */
   startedAt: number;
@@ -600,6 +599,11 @@ function isStillThere({ pid, startedAt }: RunningProcess): boolean {
     ? readLinuxProcess(pid)
     : readProcessesWithPs(['-p', String(pid), '-o']).find((running) => running.pid === pid);
   return current?.startedAt === startedAt;
+}
+
+/** Whether a process has ended, but its parent has not collected it. In a Linux container, that may never happen. */
+export function isZombie(pid: number): boolean {
+  return readLinuxProcess(pid)?.isZombie === true;
 }
 
 /** Whether a group without a running process in the listing may have one: some systems hide those of other users. */

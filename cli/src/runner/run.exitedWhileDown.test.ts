@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 }))
 /** PID -> start marker */
 const processes = vi.hoisted(() => new Map<number, string>())
+const zombies = vi.hoisted(() => new Set<number>())
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
@@ -40,6 +41,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => process.platform === 'win32',
     isProcessAlive: (pid: number) => processes.has(pid),
+    isZombie: (pid: number) => zombies.has(pid),
     getSystemBootId: () => BOOT,
     probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
     getProcessStartMarker: (pid: number) => processes.get(pid) ?? null,
@@ -92,6 +94,7 @@ describe('sessions that died while no runner was watching', () => {
         vi.clearAllMocks()
         processes.clear()
         processes.set(PID_ALIVE, 'generation')
+        zombies.clear()
         mocks.stopLeftovers.mockResolvedValue(true)
         mocks.probeLeftovers.mockReturnValue('none')
         home = mkdtempSync(join(tmpdir(), 'hapi-exited-while-down-'))
@@ -168,6 +171,19 @@ describe('sessions that died while no runner was watching', () => {
             [PID_GONE, { sessionIds: ['boot unknown'] }, expect.anything()]
         ]))
 
+        requestShutdown()
+        await expect(running).rejects.toBe(exited)
+    })
+
+    it('are recognized although nobody has collected their processes', async () => {
+        writeFileSync(recordsFile, JSON.stringify([alive]))
+        zombies.add(PID_ALIVE)
+        mocks.reportExit.mockResolvedValue(undefined)
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const running = startRunner()
+        await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledExactlyOnceWith({
+            sid: 'alive', pid: PID_ALIVE, processStartMarker: 'generation', whileRunnerDown: true, killed: true
+        }))
         requestShutdown()
         await expect(running).rejects.toBe(exited)
     })

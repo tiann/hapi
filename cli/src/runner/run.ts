@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { currentMoment, getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
+import { currentMoment, getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, isZombie, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -458,7 +458,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
       const { pid } = record;
       const checkedAt = currentMoment();
-      const liveness = probeProcessLiveness(pid);
+      const liveness = isZombie(pid) ? 'exited' : probeProcessLiveness(pid);
       const generation = liveness === 'alive' ? probeRecoveredProcessGeneration(pid, record, undefined, true)
         : liveness === 'exited' ? 'exited' : 'quarantined';
       if (generation === 'verified') {
@@ -2101,7 +2101,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         ? await readWindowsProcessTable(10_000, [...pidsToCheck]) : undefined;
       for (const pid of pidsToCheck) {
         if (heartbeatTable === null) continue; // Failed query is not exit proof.
-        if (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid)) {
+        // Node collects the children of this runner itself and then tells how they ended.
+        const isUncollected = !pidToTrackedSession.get(pid)?.childProcess && isZombie(pid);
+        if (isUncollected || (heartbeatTable ? !heartbeatTable.has(pid) : !isProcessAlive(pid))) {
           logger.debug(`[RUNNER RUN] Removing stale session with PID ${pid} (process no longer exists)`);
           onChildExited(pid, true);
           continue;
