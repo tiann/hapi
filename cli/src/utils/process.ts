@@ -546,29 +546,27 @@ type RunningProcess = {
 };
 
 /** On Linux, the start times that `ps` shows change whenever the clock is set. */
-function listLinuxProcesses(): RunningProcess[] {
-  return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).flatMap((pid) => {
-    let stat: string;
-    try {
-      stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    } catch {
-      // It has ended in the meantime or is hidden.
-      return [];
-    }
-    // The name of the command, in parentheses, can contain anything.
-    const [state, parentPid, groupId, ...fields] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return [{
-      pid: Number(pid),
-      parentPid: Number(parentPid),
-      groupId: Number(groupId),
-      isZombie: state === 'Z',
-      startedAt: Number(fields[16]) / 100,
-    }];
-  });
+function readLinuxProcess(pid: number): RunningProcess | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  } catch {
+    // It has ended or is hidden.
+    return undefined;
+  }
+  // The name of the command, in parentheses, can contain anything.
+  const [state, parentPid, groupId, ...fields] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+  return {
+    pid,
+    parentPid: Number(parentPid),
+    groupId: Number(groupId),
+    isZombie: state === 'Z',
+    startedAt: Number(fields[16]) / 100,
+  };
 }
 
-function listProcessesWithPs(): RunningProcess[] {
-  const result = spawn.sync('ps', ['axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
+function readProcessesWithPs(selection: string[]): RunningProcess[] {
+  const result = spawn.sync('ps', [...selection, 'pid=,ppid=,pgid=,stat=,lstart='], {
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
     maxBuffer: 64 * 1024 * 1024,
@@ -589,9 +587,19 @@ function listProcessesWithPs(): RunningProcess[] {
 
 /** Null if they cannot be listed. */
 function listProcesses(): RunningProcess[] | null {
-  const processes = process.platform === 'linux' ? listLinuxProcesses() : listProcessesWithPs();
+  const processes = process.platform === 'linux'
+    ? readdirSync('/proc').flatMap((name) => /^\d+$/.test(name) ? readLinuxProcess(Number(name)) ?? [] : [])
+    : readProcessesWithPs(['axo']);
   // Without this process, the listing is not complete.
   return processes.some(({ pid }) => pid === process.pid) ? processes : null;
+}
+
+/** Whether its PID still belongs to it and not to a later process. */
+function isStillThere({ pid, startedAt }: RunningProcess): boolean {
+  const current = process.platform === 'linux'
+    ? readLinuxProcess(pid)
+    : readProcessesWithPs(['-p', String(pid), '-o']).find((running) => running.pid === pid);
+  return current?.startedAt === startedAt;
 }
 
 /** Whether a group without a running process in the listing may have one: some systems hide those of other users. */
@@ -686,6 +694,7 @@ export async function stopLeftoverProcesses(
     if (left.size === 0) return !mayHaveHiddenMembers(pid, listed);
     if (!signal) break;
     for (const running of left) {
+      if (!isStillThere(running)) continue;
       try {
         process.kill(running.pid, signal);
       } catch {

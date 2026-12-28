@@ -5,6 +5,16 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isProcessAlive, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
 
+/** By path, what reading a file returns instead of its content. */
+const replacedFiles = vi.hoisted(() => new Map<string, () => string>())
+vi.mock('node:fs', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs')>()
+    return {
+        ...fs,
+        readFileSync: (path: string, encoding: BufferEncoding) => replacedFiles.get(path)?.() ?? fs.readFileSync(path, encoding)
+    }
+})
+
 describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     const started: number[] = []
     const directories: string[] = []
@@ -59,6 +69,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         vi.useRealTimers()
         vi.restoreAllMocks()
         vi.unstubAllEnvs()
+        replacedFiles.clear()
         for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
         for (const pid of started.splice(0)) {
             try {
@@ -156,6 +167,25 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(isProcessAlive(parent!)).toBe(true)
     })
 
+    it.each(process.platform === 'linux' ? ['/proc', 'ps'] : ['ps'])('does not signal a process that got the PID of one that %s has just listed', async (source) => {
+        const { pid, left: [agent] } = await killedChild('sleep 60 & echo $!', 1)
+        if (source === '/proc') {
+            const path = `/proc/${agent}/stat`
+            const listed = readFileSync(path, 'utf8')
+            const started = listed.split(' ')[21]!
+            let reads = 0
+            replacedFiles.set(path, () => reads++ % 2 ? listed.replace(` ${started} `, ` ${Number(started) + 1} `) : listed)
+        } else {
+            const print = (year: number) => `echo ' ${agent} 1 ${pid} S Mon Dec 28 12:00:00 ${year}'`
+            replacePs(`${listThisProcess}; if [ "$1" = -p ]; then ${print(2021)}; else ${print(2020)}; fi`)
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+        const stopped = stopLeftoverProcesses(pid, seenAlive(), notes())
+        await vi.advanceTimersByTimeAsync(3 * 2000)
+        await expect(stopped).resolves.toBe(false)
+        expect(isProcessAlive(agent!)).toBe(true)
+    })
+
     it('leaves a process alone that has the PID of the child by now, which also proves that nothing is left', async () => {
         const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' })
         started.push(child.pid!)
@@ -176,7 +206,8 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         const groupId = group === 'child' ? pid : other
         replacePs(`
             ${listThisProcess}
-            if mkdir "$(dirname "$0")/listed" 2>/dev/null; then
+            if [ "$1" = axo ]; then mkdir "$0.first" 2>/dev/null || mkdir "$0.later"; fi
+            if [ ! -d "$0.later" ]; then
                 echo ' ${agent} 1 ${pid} S Mon Dec 28 12:00:00 2020'
                 echo ' ${other} ${agent} ${other} S Mon Dec 28 12:00:00 2020'
             else
@@ -194,7 +225,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     it('finds a command again that it could not stop the first time, although its agent is gone', async () => {
         const { pid, left: [command, agent] } = await killedChild(agentWithCommand(`trap '' TERM; while :; do sleep 0.1; done`), 2)
         const leftovers = notes()
-        replacePs(`mkdir "$(dirname "$0")/listed" 2>/dev/null || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
+        replacePs(`[ "$1" = -p ] || mkdir "$0.listed" || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
         await expect(stopLeftoverProcesses(pid, seenAlive(), leftovers)).resolves.toBe(false)
         expect([agent, command].map((left) => isProcessAlive(left!))).toEqual([false, true])
         expect(probeLeftoverProcesses(pid)).toBe('none')

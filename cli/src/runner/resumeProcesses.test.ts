@@ -68,7 +68,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
     }
 
     /** A listing that works only once. */
-    const listOnce = () => replacePs(`mkdir "$(dirname "$0")/listed" 2>/dev/null || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
+    const listOnce = () => replacePs(`[ "$1" = -p ] || mkdir "$0.listed" || exit 1; PATH='${process.env.PATH}' exec ps "$@"`)
 
     it.each(['requested', 'confirmed'])('stops the agent of a killed process, whichever ID its session is known by (%s)', async (sessionId) => {
         const { agent, command } = await startSession()
