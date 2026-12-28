@@ -93,6 +93,11 @@ describe('InterruptedTurnContinuer', () => {
         h.cutOff('a', { lastUserMessageAt: h.state.now }, interruptedAt)
         await h.tick()
         expect(h.woken).toEqual([])
+
+        h.state.now += 1_000
+        h.cutOff('a', { lastUserMessageAt: h.state.now - 1_000 }, interruptedAt)
+        await h.tick()
+        expect(h.woken).toEqual([])
     })
 
     it('leaves a turn alone that was cut off more than a day ago', async () => {
@@ -146,16 +151,17 @@ describe('InterruptedTurnContinuer', () => {
 
     it('stops after three restarts in a row without another prompt', async () => {
         const h = harness()
-        for (let restart = 0; restart < 5; restart += 1) {
+        const restart = async () => {
+            h.state.now += 60_000
             h.cutOff('a')
             await h.tick()
         }
+        for (let restarts = 0; restarts < 5; restarts += 1) await restart()
         expect(h.sent).toHaveLength(3)
         expect(h.prompts.get('a')!.every((id) => id.startsWith(CONTINUE_MESSAGE_LOCAL_ID_PREFIX))).toBe(true)
 
         h.prompts.get('a')!.unshift('from-the-user')
-        h.cutOff('a')
-        await h.tick()
+        await restart()
         expect(h.sent).toHaveLength(4)
     })
 

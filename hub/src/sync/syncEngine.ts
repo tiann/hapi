@@ -128,9 +128,6 @@ const NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES = 2
  *  does not merely delay the signal — the replacement write clears it. */
 const NOTIFY_REWIND_MESSAGE_SCAN = 60
 
-/** How often a running session reports itself, `SESSION_KEEP_ALIVE_INTERVAL_MS` in the CLI. */
-const KEEP_ALIVE_INTERVAL_MS = 10_000
-
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
 
@@ -378,6 +375,9 @@ export class SyncEngine {
     private readonly titleTurnCompletedIds = new Set<string>()
     private readonly rpcGateway: RpcGateway
     private inactivityTimer: NodeJS.Timeout | null = null
+    private readonly startedAt = Date.now()
+    /** Until when prompts could reach each session's process. Not listed: it never connected to this hub process. */
+    private readonly reachableUntil = new Map<string, number>()
     /** Sessions that emitted `session-ready` (Cursor ACP or validated Pi get_state). */
     private readonly sessionReadyIds = new Set<string>()
     /** Same-ID PTY rows with a resume currently in flight. */
@@ -2024,6 +2024,7 @@ export class SyncEngine {
             this.titleTurnCompletedIds.add(payload.sid)
             void this.automaticTitleSuggestionService.onTurnCompleted(payload.sid)
         }
+        this.reachableUntil.set(payload.sid, Infinity)
         this.messageService.replayImmediateQueuedMessages(payload.sid)
         this.triggerDedupIfNeeded(payload.sid)
         // First inactive → active: catch toggles while inactive (fanout is
@@ -2031,6 +2032,11 @@ export class SyncEngine {
         if (!wasActive || this.pendingAutoBridgeReconcile.has(payload.sid)) {
             void this.reconcileCursorAutoBridgeSetting(payload.sid)
         }
+    }
+
+    /** The last connection of its process is gone. */
+    handleSessionDisconnected(sessionId: string): void {
+        this.reachableUntil.set(sessionId, Date.now())
     }
 
     handleSessionReady(payload: { sid: string; time: number }): void {
@@ -2321,7 +2327,8 @@ export class SyncEngine {
             // Prompts queued meanwhile stay queued and are replayed. Earlier
             // ones may have reached OpenCode, so those are held.
             if (isRemoteOpenCode) {
-                this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true, session.activeAt + KEEP_ALIVE_INTERVAL_MS)
+                const reachableUntil = this.reachableUntil.get(session.id) ?? this.startedAt
+                this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true, reachableUntil)
             }
             this.expireSessions(session.id)
             const interruptedAt = this.sessionCache.getInterruptedAt(session.id)

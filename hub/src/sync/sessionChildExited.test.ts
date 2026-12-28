@@ -117,22 +117,34 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
-    it('holds only the OpenCode input from before the machine went down', () => {
-        const { engine, store } = createEngine(new Map())
+    it.each([
+        ['the connection ended', 'queued'],
+        ['the hub restarted', 'queued'],
+        ['nothing the hub noticed', 'indeterminate'],
+    ] as const)('holds the OpenCode input that may have arrived before the machine went down: %s, then it is %s', (event, status) => {
+        const { engine: firstEngine, store } = createEngine(new Map())
+        let engine = firstEngine
+        const queue = (localId: string) => {
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, localId)
+        }
+        registerMachine(engine)
+        const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
         try {
-            registerMachine(engine)
-            const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
             markActive(engine, id)
-            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'before')
-            setSystemTime(Date.now() + 60_000)
-            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'after')
+            queue('before')
+            if (event === 'the connection ended') engine.handleSessionDisconnected(id)
+            if (event === 'the hub restarted') {
+                engine.stop()
+                engine = createEngine(new Map(), store).engine
+            }
+            setSystemTime(Date.now() + 1_000)
+            queue('after')
             engine.handleSessionChildExited({
                 machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
                 processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
             })
             expect(store.messages.lookupQueuedMessage(id, 'before').status).toBe('indeterminate')
-            expect(store.messages.lookupQueuedMessage(id, 'after').status).toBe('queued')
-            expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(1)
+            expect(store.messages.lookupQueuedMessage(id, 'after').status).toBe(status)
         } finally {
             setSystemTime()
             engine.stop()
