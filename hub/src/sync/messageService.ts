@@ -1298,7 +1298,7 @@ export class MessageService {
 
     /** Release a completed clear handoff in finalized seq order. */
     releaseDeliverableQueuedMessages(sessionId: string, now: number = Date.now()): number {
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        if (this.store.isOpenCodeClearDeliveryGated(sessionId) || !this.canReceivePrompt(sessionId)) return 0
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
             .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
         this.noteHandedOver(sessionId, queued)

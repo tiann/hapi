@@ -3,11 +3,11 @@ import { RpcRegistry } from '../socket/rpcRegistry'
 import { Store } from '../store'
 import { SyncEngine, type SyncEvent } from './syncEngine'
 
-function createEngine(onCliEmit?: (payload: unknown) => void) {
+function createEngine(onCliEmit?: (payload: unknown) => void, rooms = new Map<string, Set<string>>()) {
     const store = new Store(':memory:')
     const engine = new SyncEngine(store, {
         of: () => ({
-            adapter: { rooms: new Map() },
+            adapter: { rooms },
             to: () => ({ emit: (_event: string, payload: unknown) => onCliEmit?.(payload) })
         })
     } as never, new RpcRegistry(), { broadcast() {} } as never)
@@ -185,16 +185,20 @@ describe('SyncEngine.clearOpenCodeSession', () => {
         } finally { engine.stop() }
     })
 
-    it('gates replacement delivery during spawn and releases finalized FIFO after linking', async () => {
+    it.each([
+        { isOffline: false, after: 'linking' },
+        { isOffline: true, after: 'the replacement, offline by then, reports again' }
+    ])('gates replacement delivery during spawn and releases finalized FIFO after $after', async ({ isOffline }) => {
         const emitted: Array<{ body?: { message?: { localId?: string | null } } }> = []
-        const { store, engine } = createEngine((payload) => emitted.push(payload as typeof emitted[number]))
+        const rooms = new Map<string, Set<string>>()
+        const { store, engine } = createEngine((payload) => emitted.push(payload as typeof emitted[number]), rooms)
         try {
             const source = engine.getOrCreateSession('spawn-delivery-gate', {
                 path: '/tmp/project', host: 'host', machineId: 'machine-1', flavor: 'opencode', startedBy: 'runner'
             }, null, 'default')
             engine.handleSessionAlive({ sid: source.id, time: Date.now() })
             emitted.length = 0
-            store.messages.addMessage(source.id, { text: 'A before reservation' }, 'gated-a')
+            store.messages.addMessage(source.id, { role: 'user', content: { type: 'text', text: 'A before reservation' } }, 'gated-a')
             const reserved = engine.reserveOpenCodeClearSession(source.id, 'default')
             if (reserved.type !== 'success') throw new Error('reservation failed')
             await engine.sendMessage(source.id, { text: 'B after reservation', localId: 'gated-b' })
@@ -213,15 +217,23 @@ describe('SyncEngine.clearOpenCodeSession', () => {
             const reconcile = (engine as unknown as { reconcileOpenCodeClears(): Promise<void> }).reconcileOpenCodeClears()
             while (!spawnStarted) await Promise.resolve()
             expect(store.isOpenCodeClearDeliveryGated(reserved.sessionId)).toBe(true)
+            rooms.set(`session:${reserved.sessionId}`, new Set(['socket']))
             engine.handleSessionAlive({ sid: reserved.sessionId, time: Date.now() })
             engine.handleSessionAlive({ sid: reserved.sessionId, time: Date.now() + 1 })
             ;(engine as unknown as { messageService: { releaseMatureScheduledMessages(now: number): void } })
                 .messageService.releaseMatureScheduledMessages(Date.now())
             expect(emitted.filter((update) => update.body?.message)).toEqual([])
 
+            if (isOffline) rooms.clear()
             releaseSpawn()
             await reconcile
             expect(store.isOpenCodeClearDeliveryGated(reserved.sessionId)).toBe(false)
+            if (isOffline) {
+                expect(emitted.filter((update) => update.body?.message)).toEqual([])
+                rooms.set(`session:${reserved.sessionId}`, new Set(['socket']))
+                engine.handleSessionAlive({ sid: reserved.sessionId, time: Date.now() })
+                ;(engine as unknown as { expireInactive(): void }).expireInactive()
+            }
             expect(emitted.filter((update) => update.body?.message).map((update) => update.body?.message?.localId)).toEqual([
                 'gated-a', 'gated-b', 'gated-scheduled'
             ])
