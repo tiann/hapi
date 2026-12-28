@@ -955,6 +955,34 @@ describe('SessionList blocked chrome (#1717)', () => {
         }
     })
 
+    it('jumps to the off-screen blocker that an edit right before the jump brings back', async () => {
+        const scrollIntoView = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoView
+        const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+            const top = this.getAttribute('data-session-id') === 'older' ? 200 : 0
+            const height = this.classList.contains('session-list-scrollbar-left') ? 100 : 40
+            return new DOMRect(0, top, 300, height)
+        })
+        try {
+            renderList([
+                blocked('newer', { updatedAt: Date.now() }),
+                blocked('older', { updatedAt: Date.now() - 60_000 })
+            ])
+            fireEvent.click(screen.getByRole('button', { name: /^Search sessions/ }))
+            const input = screen.getByRole('searchbox')
+            fireEvent.change(input, { target: { value: 'newer' } })
+
+            // fireEvent would also finish pending transitions.
+            input.dispatchEvent(createEvent.input(input, { target: { value: '' } }))
+            const pill = screen.getByTestId('blocked-jump-pill')
+            pill.dispatchEvent(createEvent.click(pill))
+            await Promise.resolve()
+            expect(scrollIntoView.mock.contexts.map(row => (row as Element).getAttribute('data-session-id'))).toEqual(['older'])
+        } finally {
+            rects.mockRestore()
+        }
+    })
+
     it.each([
         ['Blocked', '', 'click'],
         ['Blocked', 'al', 'Enter'],

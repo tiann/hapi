@@ -845,6 +845,12 @@ function UnblockDialogHost(props: {
     )
 }
 
+function blockedJumpDirection(above: number, below: number): BlockedJumpDirection {
+    if (above > 0 && below > 0) return 'both'
+    if (above > 0) return 'up'
+    return below > 0 ? 'down' : 'none'
+}
+
 /**
  * Which blocked row the jump pill should travel to (#1717).
  *
@@ -5359,7 +5365,8 @@ export function SessionList(props: {
         // repeated clicks rather than being skipped forever.
         const fallbackOrder = [...blockedIds.slice(cursor), ...blockedIds.slice(0, cursor)]
         const targetId = chooseBlockedJumpTarget({
-            direction: blockedDirection,
+            // The arrow is a frame behind if the click has just brought the list up to date.
+            direction: blockedJumpDirection(above.length, below.length),
             above,
             below,
             visited,
@@ -5611,13 +5618,7 @@ export function SessionList(props: {
         }
     }, [measureOffscreenBlockers, machineFilteredSessions])
 
-    const blockedDirection: BlockedJumpDirection = blockedOffscreen.above > 0 && blockedOffscreen.below > 0
-        ? 'both'
-        : blockedOffscreen.above > 0
-            ? 'up'
-            : blockedOffscreen.below > 0
-                ? 'down'
-                : 'none'
+    const blockedDirection = blockedJumpDirection(blockedOffscreen.above, blockedOffscreen.below)
 
     const list = (
         <div ref={sessionListRef} className="flex min-h-0 w-full flex-1 flex-col">
