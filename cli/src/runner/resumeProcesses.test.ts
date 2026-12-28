@@ -38,16 +38,16 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
         }
     })
 
-    async function startSession(record: Partial<PersistedResumeProcess> = {}, isKilled = true) {
-        // The agent runs a command that ignores SIGTERM, in a group of its own.
-        const command = `trap '' TERM; echo $BASHPID; while :; do sleep 0.1; done`
+    /** The agent runs a command in a group of its own, which prints its PID and that of its child. */
+    async function startSession(record: Partial<PersistedResumeProcess> = {}, isKilled = true,
+        command = `trap '' TERM; echo $BASHPID; sleep 60 & echo $!; while :; do sleep 0.1; done`) {
         const child = spawn('bash', ['-c', `(set -m; echo $BASHPID; (${command}) & wait) & wait`], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
         let output = ''
-        while (output.split('\n').length < 3) output += (await once(child.stdout, 'data'))[0]
-        const [agent, commandPid] = output.split('\n').map(Number) as [number, number]
+        while (output.split('\n').length < 4) output += (await once(child.stdout, 'data'))[0]
+        const [agent, commandPid, commandChild] = output.split('\n').map(Number) as [number, number, number]
         // Signalling 0 would end the test run itself.
-        expect(Math.min(agent, commandPid)).toBeGreaterThan(1)
-        started.push(agent, commandPid, child.pid!)
+        expect(Math.min(agent, commandPid, commandChild)).toBeGreaterThan(1)
+        started.push(agent, commandPid, commandChild, child.pid!)
         if (isKilled) {
             const exited = once(child, 'exit')
             child.kill('SIGKILL')
@@ -57,7 +57,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
             requestedSessionId: 'requested', confirmedSessionId: 'confirmed', pid: child.pid,
             processStartMarker: 'generation', lastSeen: later(), ...record
         }]))
-        return { pid: child.pid!, agent, command: commandPid }
+        return { pid: child.pid!, agent, command: commandPid, commandChild }
     }
 
     /** Linux does not use it. */
@@ -153,6 +153,21 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
         const { agent } = await startSession(record, isKilled)
         await stopLeftoverAgent(sessionId)
         expect(isProcessAlive(agent)).toBe(true)
+    })
+
+    it.each([
+        { runner: 'the runner', args: 'runner start-sync', isStopped: false },
+        { runner: 'what may be the runner', args: 'unknown', isUnclear: true, isStopped: false },
+        { runner: 'a command that has the PID of an earlier runner by now', args: 'another command', isStopped: true }
+    ])('stops $runner, which the agent has started, and what that started: $isStopped', async ({ args, isUnclear, isStopped }) => {
+        const { agent, command: runner, commandChild: session } = await startSession({}, true, `exec bash -c 'echo $$; sleep 60 & echo $!; wait' ${args}`)
+        writeFileSync(configuration.runnerStateFile, JSON.stringify({ pid: runner }))
+        if (isUnclear) {
+            writeFileSync(join(home, 'ps'), `#!/bin/sh\ncase "$*" in *command=*) exit 1; esac\nPATH='${process.env.PATH}' exec ps "$@"\n`, { mode: 0o755 })
+            vi.stubEnv('PATH', `${home}:${process.env.PATH}`)
+        }
+        await stopLeftoverAgent('confirmed')
+        expect([agent, runner, session].map(isProcessAlive)).toEqual([false, !isStopped, !isStopped])
     })
 
     it('does not take the runner down if the list of what was left cannot be deleted', () => {

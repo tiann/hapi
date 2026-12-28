@@ -2,10 +2,11 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import { readRuntimes } from '@/codex/shared/registry';
 import { configuration } from '@/configuration';
+import { readRunnerState } from '@/persistence';
 import { logger } from '@/ui/logger';
 import {
-  getProcessStartMarker, getSystemBootId, isWindows, normalizeBootId, probeLeftoverProcesses, stopLeftoverProcesses,
-  type LeftoverProcess, type Moment
+  getHapiRunnerProcessIdentity, getProcessStartMarker, getSystemBootId, isWindows, normalizeBootId, probeLeftoverProcesses,
+  stopLeftoverProcesses, type LeftoverProcess, type Moment
 } from '@/utils/process';
 import { buildChildExitNotices } from './childExitNotice';
 
@@ -112,11 +113,12 @@ async function findCodexServer({ pid, processStartMarker }: PersistedResumeProce
 }
 
 /** Stops what the killed process of a record left running. Resolves to false if something may still be running. */
-export async function stopLeftoversOf(record: PersistedResumeProcess): Promise<boolean> {
+export async function stopLeftoversOf(record: PersistedResumeProcess, runnerPid?: number): Promise<boolean> {
   return stopLeftoverProcesses(record.pid, {
     lastSeen: record.lastSeen,
     sessionIds: buildChildExitNotices(record, { intentional: false }).map(({ sid }) => sid),
     serverPid: await findCodexServer(record),
+    runnerPid,
   }, {
     read: () => readLeftovers(record),
     write: (leftovers) => writeLeftovers(record, leftovers),
@@ -131,6 +133,12 @@ export function describeLeftoverAgent(record: PersistedResumeProcess): string {
   return `The agent of this session's last process (PID ${pid}) may still be running. End ${left}, then try again.`;
 }
 
+/** Undefined if no runner is running. */
+async function findRunner(): Promise<number | undefined> {
+  const { pid } = await readRunnerState() ?? {};
+  return pid && ['runner', 'unknown'].includes(getHapiRunnerProcessIdentity(pid)) ? pid : undefined;
+}
+
 /**
  * For opening a session without the runner, which may be down or not have
  * noticed yet that the session's process is gone: stops the agent that this
@@ -140,6 +148,6 @@ export async function stopLeftoverAgent(sessionId: string): Promise<void> {
   for (const record of readResumeProcesses()) {
     if (record.requestedSessionId !== sessionId && record.confirmedSessionId !== sessionId) continue;
     if (record.exited || isFromEarlierBoot(record)) continue;
-    if (!await stopLeftoversOf(record)) throw new Error(describeLeftoverAgent(record));
+    if (!await stopLeftoversOf(record, await findRunner())) throw new Error(describeLeftoverAgent(record));
   }
 }

@@ -462,7 +462,7 @@ export function collectProcessTreePids(pid: number): number[] | 'scan_failed' {
 }
 
 /** Whether a detached child that has exited left processes running, such as its agent. */
-export function probeLeftoverProcesses(pid: number): 'none' | 'left' | 'unknown' {
+export function probeLeftoverProcesses(pid: number, runnerPid = process.pid): 'none' | 'left' | 'unknown' {
   if (!Number.isInteger(pid) || pid <= 1) return 'none';
   if (isWindows()) {
     const processes = listWindowsProcesses();
@@ -471,7 +471,7 @@ export function probeLeftoverProcesses(pid: number): 'none' | 'left' | 'unknown'
     const ownerSince = processes.find((running) => running.pid === pid)?.startMarker;
     return processes.some((running) => running.parentPid === pid
       // The first session after an upgrade starts the new runner.
-      && running.pid !== process.pid
+      && running.pid !== runnerPid
       && !(ownerSince && running.startMarker && running.startMarker >= ownerSince)) ? 'left' : 'none';
   }
   // A detached child leads its own process group.
@@ -668,15 +668,20 @@ export type LeftoverProcess = [pid: number, startedAt: number];
  *
  * Commands run in groups of their own. Once their parent is gone, only the
  * `leftovers` that an earlier attempt noted down lead to them.
+ *
+ * An agent can have started the runner, and that has started all the other
+ * sessions. So it is left alone, but not everything below it: in a container
+ * where it is the first process, what a killed child left moves there.
  */
 export async function stopLeftoverProcesses(
   pid: number,
-  child: { lastSeen?: Moment; sessionIds: string[]; serverPid?: number },
+  child: { lastSeen?: Moment; sessionIds: string[]; serverPid?: number; runnerPid?: number },
   leftovers: { read: () => LeftoverProcess[]; write: (found: LeftoverProcess[]) => void }
 ): Promise<boolean> {
-  if (probeLeftoverProcesses(pid) === 'none' && leftovers.read().length === 0) return true;
+  if (probeLeftoverProcesses(pid, child.runnerPid) === 'none' && leftovers.read().length === 0) return true;
   if (isWindows()) return false;
 
+  const isRunner = (running: RunningProcess) => running.pid === process.pid || running.pid === child.runnerPid;
   let known = new Map<number, number>();
   const isKnown = (running: RunningProcess) => known.get(running.pid) === running.startedAt;
   const isOurs = (running: RunningProcess) => isKnown(running)
@@ -696,11 +701,11 @@ export async function stopLeftoverProcesses(
     const isGroupOurs = !hasNewLeader && group.some(isOurs);
     if (group.length > 0 && !hasNewLeader && !isGroupOurs) return false;
 
-    const left = new Set(processes.filter((running) => isKnown(running) || (isGroupOurs && running.groupId === pid)));
+    const left = new Set(processes.filter((running) => !isRunner(running)
+      && (isKnown(running) || (isGroupOurs && running.groupId === pid))));
     for (const { pid: parent } of left) {
       for (const running of processes) {
-        // An agent can have started this runner, and that has started all the other sessions.
-        if (running.parentPid === parent && running.pid !== process.pid) left.add(running);
+        if (running.parentPid === parent && !isRunner(running)) left.add(running);
       }
     }
     for (const running of left) {

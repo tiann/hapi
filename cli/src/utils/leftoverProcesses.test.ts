@@ -237,13 +237,26 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(isProcessAlive(other!)).toBe(true)
     })
 
-    it('leaves its own process and what that started alone, even if an agent had started it', async () => {
-        const { pid, left: [agent, session] } = await killedChild('sleep 60 & echo $!; sleep 60 & echo $!', 2)
+    it.each([
+        { who: 'its own process', where: 'below the agent' },
+        { who: 'its own process', where: 'in the group of the agent' },
+        { who: 'its own process', where: 'above the agent' },
+        { who: 'the runner', where: 'below the agent' },
+        { who: 'the runner', where: 'in the group of the agent' },
+        { who: 'the runner', where: 'above the agent' }
+    ])('leaves $who and what that started alone, but not the agent, if it is $where', async ({ who, where }) => {
+        const { pid, left: [agent, session, other] } = await killedChild('sleep 60 & echo $!; sleep 60 & echo $!; sleep 60 & echo $!', 3)
+        const runner = who === 'the runner' ? other! : process.pid
         const print = (running: number, parent: number, group: number) => `echo ' ${running} ${parent} ${group} S Mon Dec 28 12:00:00 2020'`
-        replacePs([print(agent!, 1, pid), print(process.pid, agent!, process.pid), print(session!, process.pid, session!)].join('; '))
+        replacePs([
+            print(agent!, where === 'above the agent' ? runner : 1, pid),
+            print(runner, where === 'below the agent' ? agent! : 1, where === 'in the group of the agent' ? pid : runner),
+            print(session!, runner, session!),
+            ...(who === 'the runner' ? [listThisProcess] : [])
+        ].join('; '))
         const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
         vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
-        const stopped = stopLeftoverProcesses(pid, seenAlive(), notes())
+        const stopped = stopLeftoverProcesses(pid, { ...seenAlive(), runnerPid: who === 'the runner' ? runner : undefined }, notes())
         await vi.advanceTimersByTimeAsync(3 * 2000)
         await expect(stopped).resolves.toBe(false)
         expect(kill.mock.calls.filter(([, signal]) => signal)).toEqual([[agent, 'SIGTERM'], [agent, 'SIGKILL'], [agent, 'SIGKILL']])
