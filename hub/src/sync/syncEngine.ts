@@ -7619,7 +7619,7 @@ export class SyncEngine {
             return { type: 'error', message: 'Shared sessions attach without handoff', code: 'control_mode_not_applicable' }
         }
         if (!access.session.active) {
-            return { type: 'success' }
+            return this.claimForTerminal(access.sessionId, namespace)
         }
 
         if (access.session.agentState?.controlledByUser === true && !access.session.metadata?.capabilities?.concurrentClients) {
@@ -7649,7 +7649,13 @@ export class SyncEngine {
             }
         }
 
-        return { type: 'success' }
+        return this.claimForTerminal(access.sessionId, namespace)
+    }
+
+    /** Its process may also have been killed, and then the hub must not reopen it, too. */
+    private async claimForTerminal(sessionId: string, namespace: string): Promise<LocalHandoffResult> {
+        const result = await this.prepareLocalResume(sessionId, namespace)
+        return result.type === 'success' ? { type: 'success' } : { type: 'error', message: result.message, code: 'handoff_failed' }
     }
 
     private recoverClaudeSessionIdFromMessages(sessionId: string, namespace: string, field: NativeSessionIdField): string | null {

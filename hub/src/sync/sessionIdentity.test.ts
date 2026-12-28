@@ -268,6 +268,7 @@ describe('SyncEngine.prepareLocalResume', () => {
             })
             const reopening = engine['wakeSession'](id)
             await expect(engine.prepareLocalResume(id, 'default')).resolves.toMatchObject({ type: 'error', code: 'session_active' })
+            await expect(engine.handoffSessionToLocal(id, 'default')).resolves.toMatchObject({ type: 'error', code: 'handoff_failed' })
             fail[0]!()
             expect(await reopening).toBeNull()
             await expect(engine.prepareLocalResume(id, 'default')).resolves.toMatchObject({ type: 'success' })

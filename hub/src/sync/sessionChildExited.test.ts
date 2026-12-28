@@ -757,6 +757,36 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         }
     })
 
+    it.each(['before', 'during'])('leaves a session to the terminal whose process is killed %s the handoff', async (when) => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        const { engine } = createEngine(new Map())
+        let resumed = 0
+        try {
+            registerMachine(engine)
+            engine.resumeSession = async (sessionId) => {
+                resumed += 1
+                return { type: 'success', sessionId }
+            }
+            const { id } = createOwnedSession(engine, 'killed')
+            markActive(engine, id)
+            const kill = async () => {
+                engine.handleSessionChildExited({
+                    machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
+                    processStartMarker: START_MARKER, time: Date.now(), killed: true
+                })
+            }
+            if (when === 'before') await kill()
+            engine['rpcGateway'].handoffSessionToLocal = kill
+            await expect(engine.handoffSessionToLocal(id, NAMESPACE)).resolves.toEqual({ type: 'success' })
+            engine.handleMachineAlive({ machineId: MACHINE, time: Date.now(), health: { collectedAt: 1, memoryPercent: 50 } })
+            engine['expireInactive']()
+            await new Promise((resolve) => setTimeout(resolve, 10))
+            expect(resumed).toBe(0)
+        } finally {
+            engine.stop()
+        }
+    })
+
     /** A prompt for the cut-off session is still being translated when its machine goes down. Later the session is merged into another one. */
     async function mergeWhileTranslating(beforeMerge: (engine: SyncEngine, otherId: string, translate: () => Promise<void>) => Promise<void>) {
         const { engine, store } = createEngine(new Map())
