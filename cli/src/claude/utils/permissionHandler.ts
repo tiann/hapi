@@ -199,7 +199,7 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             this.session.setPermissionMode(response.mode);
         }
 
-        if (response.allowTools?.length || response.mode) {
+        if (response.approved) {
             this.approveNewlyAllowedRequests();
         }
 
@@ -263,8 +263,9 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
     }
 
     /**
-     * Claude can ask about several calls at once. Apply a new grant or mode to
-     * the requests already waiting, so the user is not asked again for them.
+     * Claude can ask about several calls at once. After an approval, release the
+     * waiting requests that session grants or the current mode now cover,
+     * including a mode picked while they waited.
      */
     private approveNewlyAllowedRequests(): void {
         for (const [id, pending] of this.pendingRequests) {
@@ -352,6 +353,10 @@ export class PermissionHandler extends BasePermissionHandler<PermissionResponse,
             toolCallId = this.resolveToolCallId(toolName, input);
             if (!toolCallId) {
                 throw new Error(`Could not resolve tool call ID for ${toolName}`);
+            }
+            // Claude may have withdrawn the request during the wait.
+            if (options.signal.aborted) {
+                throw new Error('Permission request aborted');
             }
         }
         return this.handlePermissionRequest(toolCallId, toolName, input, options.signal);

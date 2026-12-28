@@ -457,6 +457,43 @@ describe('PermissionHandler — tool call tracking', () => {
         expect(Object.keys(getAgentState().requests ?? {})).toEqual(['tc-4', 'tc-5']);
     });
 
+    it('applies a mode picked while requests wait once one of them is approved', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+
+        void requestPermission(handler, 'Edit', { file_path: '/tmp/a.txt' }, 'tc-1');
+        const covered = requestPermission(handler, 'Edit', { file_path: '/tmp/b.txt' }, 'tc-2');
+        void requestPermission(handler, 'Bash', { command: 'npm test' }, 'tc-3');
+
+        // The session mode picker sets the mode without answering a request.
+        session.setPermissionMode('acceptEdits');
+        await deliverRpcResponse({ id: 'tc-1', approved: true });
+
+        expect(Object.keys(getAgentState().requests ?? {})).toEqual(['tc-3']);
+        await expect(covered).resolves.toMatchObject({ behavior: 'allow' });
+    });
+
+    it('does not show a request Claude withdrew while its tool call was looked up', async () => {
+        vi.useFakeTimers();
+        try {
+            const { session, getAgentState } = createFakeSession();
+            const handler = new PermissionHandler(session);
+            const controller = new AbortController();
+
+            // No tool_use_id and no tool call yet, so the lookup is retried.
+            const result = handler.handleToolCall('Bash', { command: 'ls' }, { permissionMode: 'default' } as any, { signal: controller.signal });
+            const rejection = expect(result).rejects.toThrow('Permission request aborted');
+            controller.abort();
+            handler.onMessage(toolUse('tc-1', 'Bash', { command: 'ls' }));
+            await vi.advanceTimersByTimeAsync(1000);
+
+            expect(getAgentState().requests).toEqual({});
+            await rejection;
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('does not resolve a request to a call that already finished', async () => {
         vi.useFakeTimers();
         try {
