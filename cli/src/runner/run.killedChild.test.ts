@@ -143,7 +143,9 @@ describe('a session process that is killed', () => {
         const restarted = start('own')
         await new Promise((resolve) => setTimeout(resolve, 50))
         expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(child.pid, { aliveAt: expect.any(Number), sessionIds: ['own'] })
-        expect(mocks.stopLeftovers.mock.calls[0]![1].aliveAt).toBeLessThanOrEqual(killedBy)
+        const { aliveAt } = mocks.stopLeftovers.mock.calls[0]![1]
+        expect(aliveAt).toBeGreaterThanOrEqual(killedAt)
+        expect(aliveAt).toBeLessThanOrEqual(killedBy)
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
         expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
 

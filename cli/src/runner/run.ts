@@ -1121,6 +1121,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pidToAwaiter.delete(pid);
             errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
           }
+          // Nobody else can have had its PID until now.
+          const record = persistedResumeProcesses.get(pid);
+          if (record) record.aliveAt = Date.now();
           onChildExited(pid, !!signal);
         });
 
