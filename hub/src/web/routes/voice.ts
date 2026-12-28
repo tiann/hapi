@@ -434,8 +434,8 @@ async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voic
         }
         for (const category of FALLBACK_VOICE_CATEGORIES) {
             const voice = data.voices?.find(v => v.category === category
-                // One owned by someone else is a Voice Library copy.
-                && v.is_owner !== false)
+                // Others are Voice Library copies. The field is optional, so missing is not proof.
+                && v.is_owner === true)
             if (voice) return { listed: true, voiceId: voice.voice_id }
         }
         return { listed: true }
@@ -466,12 +466,17 @@ async function chooseDefaultAgentVoice(apiKey: string): Promise<string | undefin
  * Create a new "Hapi Voice Assistant" agent
  */
 async function createHapiAgent(apiKey: string): Promise<string | null> {
-    return createNamedHapiAgent(apiKey, VOICE_AGENT_NAME)
+    return createNamedHapiAgent(apiKey, VOICE_AGENT_NAME, getMaxDurationSeconds())
 }
 
-async function createNamedHapiAgent(apiKey: string, agentName: string, voiceId?: string): Promise<string | null> {
+async function createNamedHapiAgent(
+    apiKey: string,
+    agentName: string,
+    maxDurationSeconds: number,
+    voiceId?: string
+): Promise<string | null> {
     try {
-        const config = buildVoiceAgentConfig({ maxDurationSeconds: getMaxDurationSeconds() })
+        const config = buildVoiceAgentConfig({ maxDurationSeconds })
         config.name = agentName
         if (voiceId) {
             config.conversation_config.tts.voice_id = voiceId
@@ -545,9 +550,10 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
     } else {
         // Create new agent
         console.log('[Voice] No existing agent found, creating new one...')
-        const maxDurationAtCreation = getMaxDurationSeconds()
         const agentVoiceId = voiceId ?? await chooseDefaultAgentVoice(apiKey)
-        agentId = await createNamedHapiAgent(apiKey, agentName, agentVoiceId)
+        // Read once, after the lookup, so the cap recorded below is the one sent.
+        const maxDurationAtCreation = getMaxDurationSeconds()
+        agentId = await createNamedHapiAgent(apiKey, agentName, maxDurationAtCreation, agentVoiceId)
         if (agentId) {
             console.log('[Voice] Created new agent:', agentId)
             // Newly-created agents already carry the canonical overrides and the
