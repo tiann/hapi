@@ -45,6 +45,8 @@ type PendingTurn = Interruption & {
  */
 export class InterruptedTurnContinuer {
     private readonly pending = new Set<PendingTurn>()
+    /** By session: when the last turn was cut off that has been dealt with. */
+    private readonly settled = new Map<string, number>()
     private readonly busyMachines = new Set<string>()
 
     constructor(private readonly deps: {
@@ -62,8 +64,9 @@ export class InterruptedTurnContinuer {
 
     add(sessionId: string, machineId: string, interruption: Interruption): void {
         const known = this.find(sessionId)
-        const addedAt = known?.at === interruption.at ? known.addedAt : this.now()
-        const turn = { ...interruption, sessionId, machineId, addedAt, attempts: 0, retryAt: 0 }
+        // The runner repeats a report until it hears that it arrived.
+        if (interruption.at === (known?.at ?? this.settled.get(sessionId))) return
+        const turn = { ...interruption, sessionId, machineId, addedAt: this.now(), attempts: 0, retryAt: 0 }
         if (known) Object.assign(known, turn)
         else this.pending.add(turn)
     }
@@ -92,13 +95,18 @@ export class InterruptedTurnContinuer {
         return [...this.pending].find((turn) => turn.sessionId === sessionId)
     }
 
+    private settle(turn: PendingTurn): void {
+        this.pending.delete(turn)
+        this.settled.set(turn.sessionId, turn.at)
+    }
+
     private async continueTurnsOn(machineId: string): Promise<void> {
         for (const turn of this.pending) {
             if (turn.machineId !== machineId || turn.retryAt > this.now()) continue
             if (turn.killed && !this.deps.hasFreeMemory(machineId)) continue
             try {
                 if (!this.shouldContinue(turn.sessionId, turn) || await this.continueTurn(turn)) {
-                    this.pending.delete(turn)
+                    this.settle(turn)
                     continue
                 }
             } catch (error) {
@@ -108,7 +116,7 @@ export class InterruptedTurnContinuer {
             turn.retryAt = this.now() + RETRY_BASE_MS * 2 ** (turn.attempts - 1)
             if (turn.attempts >= MAX_ATTEMPTS) {
                 console.warn('[interrupted-turns] giving up', { sessionId: turn.sessionId })
-                this.pending.delete(turn)
+                this.settle(turn)
             }
         }
     }
