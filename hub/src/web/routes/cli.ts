@@ -22,6 +22,7 @@ import { mapExternalRefRouteError } from '../../sync/externalRefErrors'
 import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
 import { acceptsGzip } from '../sseCompression'
+import { readOptionalJsonBody } from './guards'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
 import { SessionIdentityConflictError, SessionNotAdoptableError } from '../../store/sessions'
 
@@ -607,20 +608,10 @@ app.post('/sessions/:id/prepare-local-resume', async (c) => {
         if (!resolved.ok) {
             return c.json({ error: resolved.error }, resolved.status)
         }
-        // Codex #34 P2 (round 13): mirror the sessions.ts route hardening —
-        // distinguish "no body" from "malformed JSON". A silent fallback to
-        // {} would run the migration with destructive defaults even when
-        // the operator's intended body was mangled in transit.
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim().length > 0) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body ?? {})
+        // Defaults remove the legacy store, so they must only apply when no body was sent.
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body', issues: parsed.error.issues }, 400)
         }

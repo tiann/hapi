@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { getForkWhileRunning } from '@hapi/protocol'
+import { getForkWhileRunning, parseSessionReceiptMessage } from '@hapi/protocol'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
@@ -10,7 +10,9 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions, isConversationHistoryBlocked } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
+import { isLongMessage } from '@/lib/longMessage'
 import { MessageTimestamp } from '@/components/AssistantChat/messages/MessageTimestamp'
+import { SessionReceiptCard } from '@/components/AssistantChat/messages/SessionReceiptCard'
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
@@ -66,6 +68,7 @@ export function HappyUserMessage() {
         s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.translationFailed === true)
     const [showSentText, setShowSentText] = useState(false)
+    const [expanded, setExpanded] = useState(false)
     const steered = useAuiState(({ message }) => (
         message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.steered === true)
@@ -76,19 +79,22 @@ export function HappyUserMessage() {
     })
     if (role !== 'user') return null
     if (isSystemNote) {
+        const receipt = parseSessionReceiptMessage(text)
         return (
             <MessagePrimitive.Root
                 id={elementId}
                 data-hapi-message-role="system-note"
                 className="happy-message scroll-mt-4 px-1"
             >
-                <div className="mx-auto w-fit max-w-[92%] px-2 text-center text-xs text-[var(--app-hint)] opacity-80">
-                    <span className="inline-flex items-center gap-1">
-                        <span aria-hidden="true">•</span>
-                        <span className="whitespace-pre-wrap text-left">{text}</span>
-                        <MessageTimestamp className="text-[10px]" />
-                    </span>
-                </div>
+                {receipt ? <SessionReceiptCard receipt={receipt} /> : (
+                    <div className="mx-auto w-fit max-w-[92%] px-2 text-center text-xs text-[var(--app-hint)] opacity-80">
+                        <span className="inline-flex items-center gap-1">
+                            <span aria-hidden="true">•</span>
+                            <span className="whitespace-pre-wrap text-left">{text}</span>
+                            <MessageTimestamp className="text-[10px]" />
+                        </span>
+                    </div>
+                )}
             </MessagePrimitive.Root>
         )
     }
@@ -159,6 +165,7 @@ export function HappyUserMessage() {
     const isTranslated = typeof translatedFrom === 'string' && importIndex < 0
     const visibleText = isTranslated && !showSentText ? translatedFrom : sentText
     const hasText = visibleText.length > 0
+    const collapsible = isLongMessage(visibleText)
     const hasAttachments = attachments && attachments.length > 0
 
     return (
@@ -171,7 +178,22 @@ export function HappyUserMessage() {
             <div className={getUserBubbleClassName(status)}>
                 <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
-                        {hasText ? <UserBubbleContent text={visibleText} /> : null}
+                        {collapsible ? (
+                            <>
+                                {/* A search match or a link reached with the keyboard opens the preview, so neither stays hidden. */}
+                                <div data-hapi-collapsible="true" className={expanded ? undefined : 'max-h-60 overflow-hidden has-[[data-hapi-source-search-match],:focus-visible]:max-h-none'}>
+                                    <UserBubbleContent text={visibleText} />
+                                </div>
+                                <button
+                                    type="button"
+                                    aria-expanded={expanded}
+                                    onClick={() => setExpanded((value) => !value)}
+                                    className="mt-1 text-xs underline underline-offset-2"
+                                >
+                                    {t(expanded ? 'chat.longMessage.showLess' : 'chat.longMessage.showMore')}
+                                </button>
+                            </>
+                        ) : hasText ? <UserBubbleContent text={visibleText} /> : null}
                         {importedReference ? <details className="mt-2 text-xs">
                             <summary className="cursor-pointer">{t('branch.importedReference')}</summary>
                             <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words">{importedReference}</pre>

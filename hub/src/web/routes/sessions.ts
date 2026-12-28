@@ -16,7 +16,7 @@ import {
     ImplementCodexPlanRequestSchema,
     InitChunkedUploadRequestSchema,
     getPermissionModesForFlavor,
-    isLiveLifecycleState,
+    canArchiveSession,
     isPermissionModeAllowedForFlavor,
     RenameSessionRequestSchema,
     resolveMaxUploadBytes,
@@ -64,7 +64,7 @@ import {
 } from '../../store/messageContentSearch'
 import { ArchiveCleanupError } from '../../sync/archiveCleanupError'
 import { BlockedAckMissingKeyError } from '../../sync/sessionCache'
-import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { readOptionalJsonBody, requireSessionFromParam, requireSyncEngine } from './guards'
 import { normalizeSessionSearchQuery, scoreSessionSearchMatch } from './sessionSearchMatch'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -776,8 +776,9 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const body = await c.req.json().catch(() => null)
-        const parsed = body ? ResumeSessionRequestSchema.safeParse(body) : { success: true as const, data: {} }
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ResumeSessionRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
@@ -1126,16 +1127,9 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim()) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = ForkConversationRequestSchema.safeParse(body)
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ForkConversationRequestSchema.safeParse(body.value)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
@@ -1239,14 +1233,15 @@ export function createSessionsRoutes(
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
-        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived') {
+        if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived'
+            && !sessionResult.session.metadata?.codexResumePending) {
             return c.json({ ok: true, alreadyArchived: true })
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
         // reconciled as keepalive-only must stay archivable once its socket
         // finally drops, exactly like a stale `running` row.
-        if (!sessionResult.session.active && !isLiveLifecycleState(lifecycleState)
+        if (!canArchiveSession(sessionResult.session)
             && !(runnerOwned && lifecycleState === 'archived')) {
             return c.json({ error: 'Session is inactive' }, 409)
         }
@@ -1392,24 +1387,10 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        // Codex #34 P2 (round 13): `c.req.json().catch(() => ({}))` silently
-        // converts malformed JSON into an empty object — which then passes
-        // CursorMigrateToAcpRequestSchema (all fields optional) and runs
-        // the migration with DESTRUCTIVE defaults (keepSource defaults to
-        // remove-after-flip). An operator who intended `{"keepSource": true}`
-        // but sent a truncated body would see the legacy store removed
-        // anyway. Distinguish "no body at all" (defaults are fine) from
-        // "malformed JSON" (reject with 400).
-        const rawBody = await c.req.text()
-        let body: unknown = {}
-        if (rawBody.trim().length > 0) {
-            try {
-                body = JSON.parse(rawBody)
-            } catch {
-                return c.json({ error: 'Invalid JSON body' }, 400)
-            }
-        }
-        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body ?? {})
+        // Defaults remove the legacy store, so they must only apply when no body was sent.
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = CursorMigrateToAcpRequestSchema.safeParse(body.value ?? {})
         if (!parsed.success) {
             return c.json({ error: 'Invalid body', issues: parsed.error.issues }, 400)
         }

@@ -141,6 +141,49 @@ extension View {
     }
 }
 
+// MARK: - Files of another session
+
+typealias OpenSessionFile = @MainActor @Sendable (_ sessionId: String, _ link: FilePathLink) -> Void
+
+private struct OpenSessionFileKey: EnvironmentKey {
+    static let defaultValue: OpenSessionFile? = nil
+}
+
+extension EnvironmentValues {
+    /// Opens a file of a named session. Kept out of the link itself, so a
+    /// message cannot name the session a path is read from.
+    var openSessionFile: OpenSessionFile? {
+        get { self[OpenSessionFileKey.self] }
+        set { self[OpenSessionFileKey.self] = newValue }
+    }
+}
+
+/// File links go to `sessionId`'s workspace, everything else to `openURL`.
+func sessionFileLinkAction(sessionId: String, openFile: OpenSessionFile?, openURL: HapiOpenURLAction) -> HapiOpenURLAction {
+    HapiOpenURLAction { url in
+        guard let openFile, let link = FilePathLink(url: url) else { return openURL(url) }
+        Task { @MainActor in openFile(sessionId, link) }
+    }
+}
+
+private struct SessionFileLinks: ViewModifier {
+    let sessionId: String
+    @Environment(\.hapiOpenURL) private var openURL
+    @Environment(\.openSessionFile) private var openFile
+
+    func body(content: Content) -> some View {
+        content.environment(\.hapiOpenURL, sessionFileLinkAction(sessionId: sessionId, openFile: openFile, openURL: openURL))
+    }
+}
+
+extension View {
+    /// Files linked in this subtree are in `sessionId`'s workspace, which may
+    /// not be the open session's.
+    func fileLinks(inSession sessionId: String) -> some View {
+        modifier(SessionFileLinks(sessionId: sessionId))
+    }
+}
+
 private struct IdentifiedURL: Identifiable {
     let id = UUID()
     let url: URL

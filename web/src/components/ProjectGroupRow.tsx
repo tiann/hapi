@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { MutationObserver, useMutation, useQueryClient } from '@tanstack/react-query'
-import { isLiveLifecycleState } from '@hapi/protocol'
+import { canArchiveSession } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { SessionSummary } from '@/types/api'
 import { useTranslation } from '@/lib/use-translation'
@@ -16,7 +16,7 @@ import { ArchiveIcon, CopyIcon, PlusIcon } from '@/components/icons'
 
 // Same liveness the hub archive route accepts.
 export function isArchivable(session: SessionSummary): boolean {
-    return session.active || isLiveLifecycleState(session.metadata?.lifecycleState)
+    return canArchiveSession(session)
 }
 
 /**
@@ -41,6 +41,7 @@ export function ProjectGroupRow(props: {
     const addToast = useAddToast()
     const queryClient = useQueryClient()
     const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
+    const menuId = useId()
     const [confirmOpen, setConfirmOpen] = useState(false)
     const liveSessions = props.sessions.filter(isArchivable)
 
@@ -102,6 +103,7 @@ export function ProjectGroupRow(props: {
                 tabIndex={0}
                 aria-expanded={props.expanded}
                 aria-haspopup="menu"
+                aria-controls={menuPoint ? menuId : undefined}
                 onClick={onClick && (() => { if (!menuPoint) onClick() })}
                 onKeyDown={(event) => {
                     // Ignore keys bubbling from the copy / new-session buttons.
@@ -130,7 +132,9 @@ export function ProjectGroupRow(props: {
             {menuPoint ? (
                 <div
                     ref={menuRef}
+                    id={menuId}
                     role="menu"
+                    data-session-list-action-menu={menuId}
                     aria-label={displayName}
                     className="fixed z-50 box-border w-max max-w-[calc(100vw-16px)] rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] p-1 shadow-lg animate-menu-pop"
                     style={menuStyle}

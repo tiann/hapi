@@ -66,7 +66,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 42
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -197,7 +197,7 @@ export class Store {
         localIds: string[],
         invokedAt: number,
         namespace: string,
-        options?: { agentDelivered?: boolean; activityAt?: number; claimId?: string }
+        options?: { agentDelivered?: boolean; joinedTurn?: boolean; activityAt?: number; claimId?: string }
     ): { updatedAt: number; consumed: number; localIds: string[]; invokedAt: number } {
         return this.db.transaction(() => {
             // Which of these rows are actually the operator's prompts? Agent
@@ -494,6 +494,7 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
+            42: () => this.migrateFromV42ToV43(),
         }
 
         if (currentVersion !== 0 && (currentVersion > SCHEMA_VERSION || !stepMigrations[currentVersion])) {
@@ -626,6 +627,7 @@ export class Store {
                 invoked_at INTEGER,
                 received_at INTEGER,
                 agent_delivered INTEGER,
+                joined_turn INTEGER,
                 swept_at INTEGER,
                 scheduled_at INTEGER,
                 delivery_state TEXT NOT NULL DEFAULT 'queued',
@@ -1481,6 +1483,14 @@ export class Store {
         // permissive reading, so an upgrade does not un-answer historical work.
         if (messageColumns.size > 0 && !messageColumns.has('agent_delivered')) {
             this.db.exec('ALTER TABLE messages ADD COLUMN agent_delivered INTEGER')
+        }
+    }
+
+    /** Whether a prompt joined a running turn, for receipts to tell whose turn a reply belongs to. NULL: consumed before this. */
+    private migrateFromV42ToV43(): void {
+        const columns = this.getMessageColumnNames()
+        if (columns.size > 0 && !columns.has('joined_turn')) {
+            this.db.exec('ALTER TABLE messages ADD COLUMN joined_turn INTEGER')
         }
     }
 
