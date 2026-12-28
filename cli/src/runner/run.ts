@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses, type LeftoverProcess } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, hasLeftoverProcesses, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -42,6 +42,7 @@ import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyIns
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
+import { describeLeftoverAgent, getResumeProcessFile, isFromEarlierBoot, readResumeProcesses, type PersistedResumeProcess } from './resumeProcesses';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
@@ -380,54 +381,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
-    type PersistedResumeProcess = {
-      requestedSessionId: string;
-      confirmedSessionId?: string;
-      pid: number;
-      processStartMarker: string;
-      bootId?: string;
-      // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
-      flavor?: string;
-      // An earlier start found it gone. Its PID may belong to another process by now.
-      exited?: true;
-      // It died by itself, not with the machine.
-      killed?: true;
-      // When a runner last saw it alive.
-      aliveAt?: number;
-      // What it started and what could not be stopped yet (see stopLeftoverProcesses).
-      leftovers?: LeftoverProcess[];
-    };
-    const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
-    const recordedProcesses = ((): PersistedResumeProcess[] => {
-      try {
-        if (!existsSync(resumeProcessFile)) return [];
-        const parsed = JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
-        const records = Array.isArray(parsed) ? parsed : [];
-        return records.flatMap((record): PersistedResumeProcess[] => {
-          const requestedSessionId = typeof record?.requestedSessionId === 'string'
-            ? record.requestedSessionId
-            : typeof record?.sessionId === 'string'
-              ? record.sessionId
-              : null;
-          if (!requestedSessionId || typeof record.pid !== 'number' || typeof record.processStartMarker !== 'string') return [];
-          return [{
-            requestedSessionId,
-            confirmedSessionId: typeof record.confirmedSessionId === 'string' ? record.confirmedSessionId : undefined,
-            pid: record.pid,
-            processStartMarker: record.processStartMarker,
-            bootId: normalizeBootId(record.bootId) ?? undefined,
-            flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
-            exited: record.exited === true || undefined,
-            killed: record.killed === true || undefined,
-            aliveAt: typeof record.aliveAt === 'number' ? record.aliveAt : undefined,
-            leftovers: Array.isArray(record.leftovers) ? record.leftovers : undefined,
-          }];
-        });
-      } catch (error) {
-        logger.debug('[RUNNER RUN] Failed to load persisted resume processes:', error);
-        return [];
-      }
-    })();
     const persistedResumeProcesses = new Map<number, PersistedResumeProcess>();
     // Sessions that were killed, or died while no runner was watching, usually
     // in a reboot. They stay on disk until the hub has confirmed it: the first
@@ -441,11 +394,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
     const sessionExits = new Set<SessionExit>();
     const persistResumeProcesses = () => {
-      const tmp = `${resumeProcessFile}.${process.pid}.tmp`;
+      const file = getResumeProcessFile();
+      const tmp = `${file}.${process.pid}.tmp`;
       const exited = [...sessionExits].map(({ record }) => record);
       try {
         writeFileSync(tmp, JSON.stringify([...exited, ...persistedResumeProcesses.values()]));
-        renameSync(tmp, resumeProcessFile);
+        renameSync(tmp, file);
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to persist resume processes:', error);
       }
@@ -490,11 +444,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
       return isGone;
     });
-    const bootId = getSystemBootId();
-    const bootedAt = Date.now() - os.uptime() * 1000;
-    for (const record of recordedProcesses) {
-      // Only Linux has boot IDs.
-      const rebooted = record.bootId && bootId ? record.bootId !== bootId : (record.aliveAt ?? bootedAt) < bootedAt;
+    for (const record of readResumeProcesses()) {
+      const rebooted = isFromEarlierBoot(record);
       const addExit = (state: Pick<PersistedResumeProcess, 'killed' | 'exited'>) => sessionExits.add({
         record: { ...record, ...state },
         notices: buildChildExitNotices(record, { intentional: false }),
@@ -504,11 +455,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         continue;
       }
       const { pid } = record;
+      const checkedAt = Date.now();
       const liveness = probeProcessLiveness(pid);
       const generation = liveness === 'alive' ? probeRecoveredProcessGeneration(pid, record, undefined, true)
         : liveness === 'exited' ? 'exited' : 'quarantined';
       if (generation === 'verified') {
-        persistedResumeProcesses.set(pid, { ...record, aliveAt: Date.now() });
+        persistedResumeProcesses.set(pid, { ...record, aliveAt: checkedAt });
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
@@ -746,14 +698,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       for (const exit of sessionExits) {
         if (exit.record.exited || !exit.notices.some(({ sid }) => sid === options.existingSessionId)) continue;
         if (await stopLeftovers(exit)) continue;
-        const { pid, leftovers } = exit.record;
-        const left = leftovers?.length ? `PID ${leftovers.map(([leftover]) => leftover).join(', ')}`
-          : isWindows() ? 'what it started' : `process group ${pid}`;
-        return {
-          type: 'error',
-          errorMessage: `The process of this session (PID ${pid}) was killed, but its agent may still be running. End ${left}, then try again.`,
-          childStarted: false,
-        };
+        return { type: 'error', errorMessage: describeLeftoverAgent(exit.record), childStarted: false };
       }
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
@@ -1130,8 +1075,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             pidToAwaiter.delete(pid);
             errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
           }
-          // Nobody else can have had its PID until now.
-          onChildExited(pid, !!signal, Date.now());
+          onChildExited(pid, !!signal);
         });
 
         happyProcess.on('error', (error) => {
@@ -1885,7 +1829,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
 
     // Handle child process exit. `killed`: or it went away without a word.
-    const onChildExited = (pid: number, killed = false, aliveAt = persistedResumeProcesses.get(pid)?.aliveAt) => {
+    const onChildExited = (pid: number, killed = false) => {
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
       const session = pidToTrackedSession.get(pid);
       for (const id of Object.keys(session?.sharedSessions ?? {})) rememberVerifiedExit(id);
@@ -1914,7 +1858,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         confirmedSessionId,
         existingSessionId
       }, { time: Date.now(), intentional });
-      if (killed && (record || session?.startedBy === 'runner') && notices.length > 0 && !webhookTimeoutOrphanPids.has(pid)) {
+      if ((record || session?.startedBy === 'runner') && notices.length > 0 && !webhookTimeoutOrphanPids.has(pid)
+        // Windows reports a kill as an exit code.
+        && (killed || (isWindows() && hasLeftoverProcesses(pid)))) {
         const exit: SessionExit = {
           record: {
             // It has no record if its start marker could not be read.
@@ -1923,10 +1869,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               confirmedSessionId,
               pid,
               processStartMarker: notices[0].processStartMarker ?? '',
-              bootId: bootId ?? undefined,
+              bootId: getSystemBootId() ?? undefined,
             }),
             killed: true,
-            aliveAt,
           },
           notices,
           noticedAt: Date.now(),
@@ -2153,6 +2098,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         ...pidToTrackedSession.keys(),
         ...existingSessionIdByChildPid.keys()
       ]);
+      const checkedAt = Date.now();
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
       // can block their acknowledgements even after tree shutdown is async.
       const heartbeatTable = isWindows() && pidsToCheck.size
@@ -2168,7 +2114,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (persisted) {
           const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
           const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
-          if (generation === 'verified') persisted.aliveAt = Date.now();
+          if (generation === 'verified') persisted.aliveAt = checkedAt;
           if (generation === 'exited') {
             logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
             discardStaleProcess(pid);

@@ -8,7 +8,7 @@ import { hasLeftoverProcesses, isProcessAlive, stopLeftoverProcesses, type Lefto
 describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     const started: number[] = []
     const directories: string[] = []
-    /** `ps` rounds start times to seconds. */
+    /** Late enough for a process that started just now (see START_TIME_PRECISION_MS). */
     const seenAlive = () => ({ aliveAt: Date.now() + 2000, sessionIds: [] })
 
     /** A detached child that was killed alone, and the PIDs that its script printed. */
@@ -76,6 +76,17 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
         await expect(stopLeftoverProcesses(pid, { aliveAt: Date.now() - 60_000, sessionIds: ['another'] })).resolves.toBe(false)
         expect(left.every(isProcessAlive)).toBe(true)
+    })
+
+    it.each([
+        { milliseconds: 1999, isStopped: false },
+        { milliseconds: 2000, isStopped: true }
+    ])('needs a start that was $milliseconds ms before the child was last known to be alive, because start times are cut off ($isStopped)', async ({ milliseconds, isStopped }) => {
+        const { pid, left: [agent] } = await killedChild('sleep 60 & echo $!', 1)
+        replacePs(`${listThisProcess}; if kill -0 ${agent}; then echo ' ${agent} 1 ${pid} S Mon Dec 28 12:00:00 2020'; fi`)
+        const aliveAt = Date.UTC(2020, 11, 28, 12) + milliseconds
+        await expect(stopLeftoverProcesses(pid, { aliveAt, sessionIds: [] })).resolves.toBe(isStopped)
+        expect(isProcessAlive(agent!)).toBe(!isStopped)
     })
 
     it('leaves a process alone that has the PID of the child by now, which also proves that nothing is left', async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiMachineClient } from '@/api/apiMachine'
-import type { LeftoverProcess, stopLeftoverProcesses } from '@/utils/process'
+import type { getProcessStartMarker, LeftoverProcess, stopLeftoverProcesses } from '@/utils/process'
 import type { startRunnerControlServer } from './controlServer'
 
 const mocks = vi.hoisted(() => ({
@@ -12,8 +12,10 @@ const mocks = vi.hoisted(() => ({
     spawnHappyCLI: vi.fn(),
     reportExit: vi.fn(),
     reportExitUntilConfirmed: vi.fn<ApiMachineClient['reportExitUntilConfirmed']>(),
-    startMarker: vi.fn<() => string | null>(() => 'generation'),
+    startMarker: vi.fn<typeof getProcessStartMarker>(() => 'generation'),
     stopLeftovers: vi.fn<typeof stopLeftoverProcesses>(),
+    hasLeftovers: vi.fn(),
+    isWindows: vi.fn(),
 }))
 const dead = vi.hoisted(() => new Set<number>())
 
@@ -41,7 +43,7 @@ vi.mock('@/runner/orphanReap', () => ({
 }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
-    isWindows: () => false,
+    isWindows: mocks.isWindows,
     isProcessAlive: (pid: number) => !dead.has(pid),
     probeProcessLiveness: (pid: number) => dead.has(pid) ? 'exited' : 'alive',
     getProcessStartMarker: mocks.startMarker,
@@ -49,6 +51,11 @@ vi.mock('@/utils/process', async importOriginal => ({
     killProcessTreeByPid: async () => true,
     killProcessByChildProcess: async () => true,
     stopLeftoverProcesses: mocks.stopLeftovers,
+    hasLeftoverProcesses: mocks.hasLeftovers,
+}))
+vi.mock('@/utils/windowsProcessStop', async importOriginal => ({
+    ...await importOriginal<typeof import('@/utils/windowsProcessStop')>(),
+    readWindowsProcessTable: async (_timeoutMs: number, pids: number[]) => new Map(pids.map((pid) => [pid, { marker: 'generation' }])),
 }))
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawnHappyCLI }))
 vi.mock('@/api/api', () => ({
@@ -114,6 +121,8 @@ describe('a session process that is killed', () => {
         vi.clearAllMocks()
         mocks.startMarker.mockReturnValue('generation')
         mocks.stopLeftovers.mockResolvedValue(true)
+        mocks.hasLeftovers.mockReturnValue(true)
+        mocks.isWindows.mockReturnValue(false)
         mocks.reportExitUntilConfirmed.mockResolvedValue(undefined)
     })
 
@@ -145,9 +154,6 @@ describe('a session process that is killed', () => {
         const restarted = start('own')
         await new Promise((resolve) => setTimeout(resolve, 50))
         expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(child.pid, { aliveAt: expect.any(Number), sessionIds: ['own'] }, expect.any(Function))
-        const { aliveAt } = mocks.stopLeftovers.mock.calls[0]![1]
-        expect(aliveAt).toBeGreaterThanOrEqual(killedAt)
-        expect(aliveAt).toBeLessThanOrEqual(killedBy)
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
         expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
 
@@ -164,9 +170,25 @@ describe('a session process that is killed', () => {
         expect(mocks.reportExit).not.toHaveBeenCalled()
     })
 
+    it('was alive when the runner last looked, not when it noticed the kill', async () => {
+        const child = await start('watched')
+        const lookedAt: number[] = []
+        mocks.startMarker.mockImplementation((pid) => {
+            if (pid === child.pid) lookedAt.push(Date.now())
+            // Its PID may have a new owner by the time the answer is there.
+            for (const askedAt = Date.now(); Date.now() === askedAt;);
+            return 'generation'
+        })
+        await vi.waitFor(() => expect(lookedAt.length).toBeGreaterThan(1))
+        child.emit('exit', null, 'SIGKILL')
+        const { aliveAt } = mocks.stopLeftovers.mock.calls[0]![1]
+        expect(aliveAt).toBeLessThanOrEqual(lookedAt.at(-1)!)
+        expect(aliveAt).toBeGreaterThan(lookedAt[0]!)
+    })
+
     it('is noticed by the heartbeat if an earlier runner started it', async () => {
         const testedAt = Date.now()
-        await vi.waitFor(() => expect(records()[0]!.aliveAt).toBeGreaterThan(testedAt))
+        await vi.waitFor(() => expect(records().find(({ pid }) => pid === PID_RECOVERED)!.aliveAt).toBeGreaterThan(testedAt))
         const killedAt = Date.now()
         dead.add(PID_RECOVERED)
         await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('recovered', PID_RECOVERED)))
@@ -222,11 +244,10 @@ describe('a session process that is killed', () => {
         mocks.stopLeftovers.mockResolvedValue(false)
         const child = await start('unmarked')
         expect(recordedPids()).not.toContain(child.pid)
-        const killedAt = Date.now()
         child.emit('exit', null, 'SIGKILL')
         await expect(handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'unmarked' })).resolves.toMatchObject({ type: 'error' })
         expect(records()).toContainEqual(expect.objectContaining({ pid: child.pid, requestedSessionId: 'unmarked', killed: true }))
-        expect(mocks.stopLeftovers.mock.calls[0]![1].aliveAt).toBeGreaterThanOrEqual(killedAt)
+        expect(mocks.stopLeftovers.mock.calls[0]![1].aliveAt).toBe(0)
 
         mocks.startMarker.mockReturnValue('generation')
         mocks.stopLeftovers.mockResolvedValue(true)
@@ -247,5 +268,23 @@ describe('a session process that is killed', () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
         expect(mocks.reportExit).toHaveBeenCalledOnce()
         expect(mocks.stopLeftovers).not.toHaveBeenCalled()
+    })
+
+    it('may be one on Windows, too, that exits with a code but leaves processes running', async () => {
+        const killed = await start('killed on Windows')
+        const finished = await start('finished on Windows')
+        mocks.isWindows.mockReturnValue(true)
+        mocks.stopLeftovers.mockResolvedValue(false)
+        mocks.hasLeftovers.mockImplementation((pid) => pid === killed.pid)
+        killed.emit('exit', 1, null)
+        finished.emit('exit', 1, null)
+        expect(mocks.reportExit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sid: 'finished on Windows' }))
+        await expect(handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'killed on Windows' })).resolves.toMatchObject({
+            type: 'error',
+            errorMessage: expect.stringContaining(`End what PID ${killed.pid} started`)
+        })
+
+        mocks.stopLeftovers.mockResolvedValue(true)
+        await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('killed on Windows', killed.pid)))
     })
 })

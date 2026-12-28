@@ -570,13 +570,16 @@ function readSessionId(pid: number): string | undefined {
 
 export type LeftoverProcess = [pid: number, startedAt: number];
 
+/** `ps` cuts off fractions of a second: of start times, and on Linux of the boot time that they count from. */
+const START_TIME_PRECISION_MS = 2000;
+
 /**
  * Stops what a detached child left running when it was killed. Resolves to
  * false if something of it is, or may be, still running.
  *
  * A PID is not reused while its process group has members. So the group is the
- * child's if one of them started before the child was last seen alive, or in
- * its session, and it has ended if there is a new leader. Any other group is
+ * child's if one of them started before the child was last known to be alive, or
+ * in its session, and it has ended if there is a new leader. Any other group is
  * left alone, and so is everything on Windows.
  *
  * Commands run in groups of their own. Once their parent is gone, only the
@@ -596,7 +599,7 @@ export async function stopLeftoverProcesses(
   const isKnown = (running: RunningProcess) => known.get(running.pid) === running.startedAt
     || (known.has(running.pid) && isInSession(running));
   const isOurs = (running: RunningProcess) => isKnown(running)
-    || running.startedAt <= child.aliveAt
+    || running.startedAt + START_TIME_PRECISION_MS <= child.aliveAt
     || isInSession(running);
 
   for (const signal of ['SIGTERM', 'SIGKILL', 'SIGKILL', null] as const) {

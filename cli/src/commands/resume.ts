@@ -4,6 +4,7 @@ import type { LocalResumeTarget, ResumableSession } from '@hapi/protocol'
 import type { AgentFlavor, PermissionMode } from '@hapi/protocol/types'
 import { Flavors, type LaunchPermissionTraits } from '@hapi/protocol/modes'
 import { ApiClient } from '@/api/api'
+import { stopLeftoverAgent } from '@/runner/resumeProcesses'
 import type { ReasoningEffort } from '@/codex/appServerTypes'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
@@ -306,7 +307,8 @@ async function resolveSessionId(api: ApiClient, machineId: string, args: string[
  * Checks and control handoff shared by `hapi resume` and `hapi claude --resume`
  * before the local launcher reopens `target.sessionId`. Rejects targets that
  * cannot be reopened here; hands an active remote session over to this
- * terminal so only one process ever drives the conversation.
+ * terminal so only one process ever drives the conversation. The same goes for
+ * an agent whose process was killed.
  */
 export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarget, machineId: string): Promise<void> {
     assertTargetMachine(target, machineId)
@@ -316,6 +318,7 @@ export async function prepareLocalResume(api: ApiClient, target: LocalResumeTarg
     if (policy.kind === 'reject') {
         throw new Error(policy.message)
     }
+    await stopLeftoverAgent(target.sessionId)
     if (policy.kind === 'skipHandoff') {
         return
     }

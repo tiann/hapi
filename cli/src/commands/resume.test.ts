@@ -8,6 +8,7 @@ const {
     getLocalResumeTargetMock,
     handoffSessionToLocalMock,
     prepareSessionForLocalResumeMock,
+    stopLeftoverAgentMock,
     renderMock,
     runCodexMock,
     runClaudeMock,
@@ -28,6 +29,7 @@ const {
     getLocalResumeTargetMock: vi.fn(),
     handoffSessionToLocalMock: vi.fn(async () => {}),
     prepareSessionForLocalResumeMock: vi.fn(async () => {}),
+    stopLeftoverAgentMock: vi.fn(async () => {}),
     renderMock: vi.fn(),
     runCodexMock: vi.fn(async () => {}),
     runClaudeMock: vi.fn(async () => {}),
@@ -55,6 +57,7 @@ vi.mock('@/api/api', () => ({
         })
     }
 }))
+vi.mock('@/runner/resumeProcesses', () => ({ stopLeftoverAgent: stopLeftoverAgentMock }))
 vi.mock('ink', () => ({ render: renderMock }))
 vi.mock('@/ui/ink/ResumeSessionPicker', () => ({
     ResumeSessionPicker: 'ResumeSessionPicker'
@@ -91,6 +94,7 @@ describe('resumeCommand', () => {
         getLocalResumeTargetMock.mockReset()
         handoffSessionToLocalMock.mockClear()
         prepareSessionForLocalResumeMock.mockClear()
+        stopLeftoverAgentMock.mockReset()
         renderMock.mockReset()
         renderMock.mockImplementation((element: { props?: { onSelect?: (sessionId: string) => void } }) => {
             queueMicrotask(() => element.props?.onSelect?.('picked-session'))
@@ -372,6 +376,40 @@ describe('resumeCommand', () => {
             await expect(resumeCommand.run(createContext(['hapi-session-3']))).rejects.toThrow('process.exit:1')
             expect(runCodexMock).not.toHaveBeenCalled()
             expect(consoleErrorSpy).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('another machine'))
+        } finally {
+            consoleErrorSpy.mockRestore()
+            exitSpy.mockRestore()
+        }
+    })
+
+    it.each([
+        { flavor: 'claude', active: false },
+        { flavor: 'claude', active: true },
+        { flavor: 'codex', active: false }
+    ])('does not launch $flavor next to an agent that a killed process left running (active: $active)', async ({ flavor, active }) => {
+        const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            throw new Error(`process.exit:${code ?? 'undefined'}`)
+        }) as never)
+        stopLeftoverAgentMock.mockRejectedValue(new Error('may still be running'))
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hapi-session-killed',
+            flavor,
+            directory: '/tmp/project',
+            machineId: 'machine-1',
+            active,
+            thinking: false,
+            controlledByUser: false,
+            agentSessionId: '11111111-1111-4111-8111-111111111111'
+        })
+
+        try {
+            await expect(resumeCommand.run(createContext(['hapi-session-killed']))).rejects.toThrow('process.exit:1')
+            expect(stopLeftoverAgentMock).toHaveBeenCalledExactlyOnceWith('hapi-session-killed')
+            expect(consoleErrorSpy).toHaveBeenCalledWith(expect.any(String), 'may still be running')
+            for (const mock of [runClaudeMock, runCodexMock, handoffSessionToLocalMock, prepareSessionForLocalResumeMock]) {
+                expect(mock).not.toHaveBeenCalled()
+            }
         } finally {
             consoleErrorSpy.mockRestore()
             exitSpy.mockRestore()

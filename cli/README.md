@@ -121,7 +121,7 @@ hapi resume
 hapi resume <session-id>
 ```
 
-`hapi resume` lists resumable sessions for the current machine. `hapi resume <session-id>` hands off an active remote session and opens the same HAPI session in the local terminal.
+`hapi resume` lists resumable sessions for the current machine. `hapi resume <session-id>` hands off an active remote session and opens the same HAPI session in the local terminal. If the session's process was killed, it first stops the agent that this may have left running, and fails if it can't.
 
 For Codex, the terminal and Web stay usable at the same time. Closing the
 original terminal stops a terminal-started run, but its history remains
