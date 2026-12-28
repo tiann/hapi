@@ -62,6 +62,7 @@ type AckCallback = (
     err: Error | null,
     responses: Array<{
         removed: boolean
+        accepted?: boolean
         inFlight?: boolean
         indeterminate?: boolean
         consumed?: boolean
@@ -113,6 +114,17 @@ describe('MessageService goal status filtering', () => {
         expect(await service.cancelQueuedMessage(session.id, 'shared-q')).toEqual({ status: 'busy', localId: 'shared-q' })
         expect(await service.retryIndeterminateMessage(session.id, 'shared-q')).toEqual({ status: 'retry-unavailable', localId: 'shared-q' })
         expect(store.messages.lookupQueuedMessage(session.id, 'shared-q').status).toBe('indeterminate')
+    })
+    it('counts a prompt as sent once it was retried', async () => {
+        const store = makeStore()
+        const { id } = makeSession(store, 'retried')
+        store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'held')
+        store.messages.markMessagesHandedOver(id, ['held'], false)
+        store.messages.markMessagesIndeterminate(id, ['held'])
+        const service = new MessageService(store, makeIo((ack) => ack(null, [{ removed: true, accepted: true }])), makePublisher() as any)
+        expect(await service.retryIndeterminateMessage(id, 'held')).toEqual({ status: 'retried', localId: 'held' })
+        service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), true, true)
+        expect(store.messages.lookupQueuedMessage(id, 'held').status).toBe('indeterminate')
     })
     it('does not discard a shared native queue when the worker is disconnected from the hub', async () => {
         const store = makeStore()

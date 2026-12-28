@@ -231,7 +231,9 @@ export class MessageService {
         private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
         private readonly inputTranslation?: InputTranslationService,
         /** Hub-wide `translateInputByDefault`, used when a session has no explicit choice. */
-        private readonly readTranslateInputDefault?: () => Promise<boolean>
+        private readonly readTranslateInputDefault?: () => Promise<boolean>,
+        /** If not, a new prompt waits for the session's next keepalive. */
+        private readonly canReceivePrompt: (sessionId: string) => boolean = () => true
     ) {
     }
 
@@ -600,6 +602,7 @@ export class MessageService {
             options.now,
             options.limit
         )
+        this.noteHandedOver(sessionId, stored)
         return stored.map((message) => ({
             id: message.id,
             seq: message.seq,
@@ -874,6 +877,7 @@ export class MessageService {
 
         const message = this.store.messages.claimIndeterminateMessage(sessionId, messageId)
         if (!message || !message.localId) return { status: 'not-found' }
+        this.noteHandedOver(sessionId, [message])
 
         const update = {
             id: message.id,
@@ -1101,10 +1105,11 @@ export class MessageService {
         // Every user message needs an identity: agents echo the turn back under
         // it (Shared Codex clientUserMessageId), and (session, localId) is the
         // only dedupe key. A sender that omits one gets a hub-minted id.
+        const localId = payload.localId ?? randomUUID()
         const inserted = this.store.addMessageForCurrentSession(
             sessionId,
             content,
-            payload.localId ?? randomUUID(),
+            localId,
             payload.scheduledAt ?? null
         )
         const actualSessionId = inserted.sessionId
@@ -1126,7 +1131,9 @@ export class MessageService {
         // the pre-insert `now` capture could misclassify a borderline scheduledAt
         // as future when it has already become past by the time we check.
         const isFutureScheduled = msg.scheduledAt !== null && msg.scheduledAt > Date.now()
-        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)) {
+        if (shouldEmitToCli && !isFutureScheduled && !this.store.isOpenCodeClearDeliveryGated(actualSessionId)
+            && this.canReceivePrompt(actualSessionId)) {
+            this.noteHandedOver(actualSessionId, [msg])
             const update = {
                 id: msg.id,
                 seq: msg.seq,
@@ -1144,6 +1151,8 @@ export class MessageService {
                 }
             }
             this.io.of('/cli').to(`session:${actualSessionId}`).emit('update', update)
+        } else if (inserted.inserted && !isFutureScheduled) {
+            this.store.messages.markMessagesHandedOver(actualSessionId, [localId], false)
         }
 
         // Always emit message-received to Web SSE so the floating bar renders.
