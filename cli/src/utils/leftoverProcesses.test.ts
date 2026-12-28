@@ -158,13 +158,19 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     })
 
     it.runIf(process.platform === 'linux').each([
-        { mounts: 'proc /srv/proc proc rw,hidepid=2 0 0\nproc /proc proc rw,relatime 0 0\n', result: true },
-        { mounts: 'sysfs /sys sysfs rw 0 0\nproc /proc proc rw,relatime,gid=10,hidepid=2 0 0\n', result: false },
-        { mounts: 'proc /proc proc rw,relatime,hidepid=invisible 0 0\n', result: false },
-        { mounts: null, result: false }
-    ])('answers $result if a zombie is left that nobody collects, as others may be hidden (mounts: $mounts)', async ({ mounts, result }) => {
-        const { pid, left: [zombie, parent] } = await killedChild('(sleep 60 & echo $!; echo $BASHPID; exec setsid sleep 60) & true', 2)
-        await vi.waitFor(() => expect(readFileSync(`/proc/${parent}/comm`, 'utf8')).toBe('sleep\n'))
+        { zombie: 'agent', mounts: 'proc /srv/proc proc rw,hidepid=2 0 0\nproc /proc proc rw,relatime 0 0\n', result: true },
+        { zombie: 'agent', mounts: 'sysfs /sys sysfs rw 0 0\nproc /proc proc rw,relatime,gid=10,hidepid=2 0 0\n', result: false },
+        { zombie: 'agent', mounts: 'proc /proc proc rw,relatime,hidepid=invisible 0 0\n', result: false },
+        { zombie: 'agent', mounts: null, result: false },
+        { zombie: 'child', mounts: 'proc /proc proc rw,relatime 0 0\n', result: true },
+        { zombie: 'child', mounts: 'proc /proc proc rw,relatime,hidepid=2 0 0\n', result: false }
+    ])('answers $result if only a zombie is left that nobody collects ($zombie), as others may be hidden (mounts: $mounts)', async ({ zombie: kind, mounts, result }) => {
+        const own = kind === 'child' ? 'setsid' : ''
+        const { pid: groupId, left: [zombie, parent] } = await killedChild(`(${own} sleep 60 & echo $!; echo $BASHPID; exec setsid sleep 60) & true`, 2)
+        const pid = kind === 'child' ? zombie! : groupId
+        await vi.waitFor(() => {
+            for (const running of [zombie, parent]) expect(readFileSync(`/proc/${running}/comm`, 'utf8')).toBe('sleep\n')
+        })
         expect(isZombie(zombie!)).toBe(false)
         process.kill(zombie!, 'SIGKILL')
         await vi.waitFor(() => expect(isZombie(zombie!)).toBe(true))
@@ -197,7 +203,8 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(isProcessAlive(agent!)).toBe(true)
     })
 
-    it('leaves a process alone that has the PID of the child by now, which also proves that nothing is left', async () => {
+    it.each([false, true])('leaves a process alone that has the PID of the child by now, which also proves that nothing is left (others may be hidden: %s)', async (isHiding) => {
+        if (isHiding) replacedFiles.set('/proc/self/mounts', () => 'proc /proc proc rw,relatime,hidepid=2 0 0\n')
         const child = spawn('sleep', ['60'], { detached: true, stdio: 'ignore' })
         started.push(child.pid!)
         await expect(stopLeftoverProcesses(child.pid!, seenAlive(), notes())).resolves.toBe(true)
