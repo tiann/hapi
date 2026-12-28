@@ -1563,10 +1563,20 @@ describe('jumping to an outline entry', () => {
         thread.onLoadMessageContext.mockImplementation(() => new Promise((resolve) => { finish.push(resolve) }))
         fireEvent.click(thread.getByRole('button', { name: /prompt m-500/ }))
         await flush()
-        thread.update({ initialTargetMessageId: 'm10' })
+        // The outline context request is in flight while the store is busy.
+        thread.update({ isLoadingMoreMessages: true, initialTargetMessageId: 'm10' })
         await flush()
 
-        await act(async () => { finish[0]!(false) })
+        // The stale outline response arrives late while the search is still blocked.
+        thread.update({ isLoadingMoreMessages: true }, [...rows(-520, -480), ...rows(1, 20)])
+        await act(async () => { finish[0]!(true) })
+        await settle(200)
+
+        expect(thread.onLoadMessageContext.mock.calls.map(([id]) => id)).toEqual(['m-500'])
+        expect(thread.topRow()).not.toBe('m-500')
+
+        thread.update({ isLoadingMoreMessages: false })
+        await flush()
         await act(async () => { finish[1]!(true) })
         await settle(10_000)
         expect(thread.onLoadMessageContext.mock.calls).toEqual([

@@ -2284,6 +2284,11 @@ export function HappyThread(props: {
         }
         autoScrollEnabledRef.current = false
         atBottomRef.current = false
+        // A new search target supersedes an in-flight outline jump even while
+        // the store is busy loading that jump's context.
+        if (outlineJumpRef.current.active) {
+            cancelOutlineJump()
+        }
         if (
             props.isSyncingTail
             || props.isLoadingMoreMessages
