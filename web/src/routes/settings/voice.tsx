@@ -20,6 +20,11 @@ export default function SettingsVoicePage() {
     const [showCredentials, setShowCredentials] = useState(false)
     const selectedLanguage = voice.voiceLanguages.find((language) => language.code === voice.voiceLanguage)
     const selectedVoice = voice.voices.find((option) => option.id === voice.voiceId)
+    const showsDefaultVoice = voice.voiceId === null || voice.backend !== 'elevenlabs'
+    // Blank while the ElevenLabs list is loading and the saved voice is not known yet.
+    const voiceLabel = selectedVoice?.name
+        ?? (voice.savedVoiceMissing ? t('settings.voice.voiceMissing') : undefined)
+        ?? (showsDefaultVoice ? t('settings.voice.voiceDefault') : undefined)
     const hubProviders = voice.providers.filter((provider) => provider.id !== 'browser-local')
     const canManageCredentials = getNamespaceFromToken(token) === 'default'
     const needsDictationOnboard = voice.voiceMode === 'dictation' && hubProviders.length === 0
@@ -134,7 +139,7 @@ export default function SettingsVoicePage() {
                 {voice.voiceMode === 'assistant' ? (
                     <SettingsLinkRow
                         label={t('settings.voice.voice')}
-                        value={selectedVoice?.name ?? t('settings.voice.voiceDefault')}
+                        value={voiceLabel}
                         description={selectedLanguage?.code ? getLanguageDisplayName(selectedLanguage) : t('settings.voice.autoDetect')}
                         onClick={() => navigate({ to: '/settings/voice/voices' })}
                     />

@@ -1321,6 +1321,8 @@ export default {
   'settings.voice.autoDetect': 'Автоопределение',
   'settings.voice.voice': 'Голос',
   'settings.voice.voiceDefault': 'По умолчанию',
+  'settings.voice.voiceMissing': 'Сохранённого голоса нет в списке',
+  'settings.voice.voiceMissing.hint': 'Сохранённого голоса нет в этом списке, и он может быть больше недоступен. Голосовые сессии будут по-прежнему запрашивать его, пока вы не выберете другой голос или вариант «По умолчанию».',
   'settings.voice.advanced.title': 'Расширенные настройки голоса',
   'settings.voice.advanced.hint': 'Идентичность, характер, фикстуры, ползунки. Значения по умолчанию подходят — открывайте только если хотите перенастроить.',
   'settings.voice.advanced.customizedBadge': 'изменено',

@@ -1420,6 +1420,8 @@ export default {
   'settings.voice.autoDetect': '自動検出',
   'settings.voice.voice': '声',
   'settings.voice.voiceDefault': 'デフォルト',
+  'settings.voice.voiceMissing': '保存した声は一覧にありません',
+  'settings.voice.voiceMissing.hint': '保存した声はこの一覧になく、利用できなくなっている可能性があります。別の声またはデフォルトを選ぶまで、音声セッションでは引き続きその声がリクエストされます。',
   'settings.voice.advanced.title': '音声の詳細設定',
   'settings.voice.advanced.hint': 'アイデンティティ、キャラクター、固定ルール、スライダー。デフォルトのままで問題ありません。調整したい場合のみ開いてください。',
   'settings.voice.advanced.customizedBadge': 'カスタマイズ済み',

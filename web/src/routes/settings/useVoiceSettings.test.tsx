@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { TranscriptionProviderInfo } from '@hapi/protocol/voice'
 import { I18nProvider } from '@/lib/i18n-context'
+import { getVoiceStorageKey } from '@/lib/voicePickerPreferences'
 import { useVoiceSettings } from './useVoiceSettings'
 
 const { fetchTranscriptionProviders, fetchVoiceBackend, fetchVoices, pause, play } = vi.hoisted(() => ({
@@ -58,6 +59,45 @@ describe('useVoiceSettings', () => {
         act(() => result.current.setVoice('dynamic-1'))
 
         expect(localStorage.getItem('hapi-voice-elevenlabs')).toBe('dynamic-1')
+    })
+
+    it('reports a saved voice missing only after the voice list has loaded', async () => {
+        localStorage.setItem('hapi-voice-elevenlabs', 'cgSgspJ2msm6clMCkdW9')
+        let finish: (voices: unknown[]) => void = () => {}
+        fetchVoices.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+        const { result } = renderHook(() => useVoiceSettings(), { wrapper: Wrapper })
+
+        await waitFor(() => expect(result.current.voiceId).toBe('cgSgspJ2msm6clMCkdW9'))
+        expect(result.current.savedVoiceMissing).toBe(false)
+        await act(async () => finish([]))
+        await waitFor(() => expect(result.current.savedVoiceMissing).toBe(true))
+        act(() => result.current.setVoice(null))
+        expect(result.current.savedVoiceMissing).toBe(false)
+    })
+
+    it('does not report a saved voice missing when the account lists it', async () => {
+        localStorage.setItem('hapi-voice-elevenlabs', 'dynamic-1')
+        fetchVoices.mockResolvedValue([{ id: 'dynamic-1', name: 'Dynamic Voice', previewUrl: '', category: 'cloned' }])
+        const { result } = renderHook(() => useVoiceSettings(), { wrapper: Wrapper })
+
+        await waitFor(() => expect(result.current.voices[0]?.id).toBe('dynamic-1'))
+        await act(async () => {})
+        expect(result.current.voiceId).toBe('dynamic-1')
+        expect(result.current.savedVoiceMissing).toBe(false)
+    })
+
+    it('does not report an unknown voice missing on backends that replace it', async () => {
+        localStorage.setItem(getVoiceStorageKey('gemini-live'), 'retired')
+        localStorage.setItem('hapi-voice-elevenlabs', 'retired')
+        fetchVoiceBackend.mockResolvedValue({ backend: 'gemini-live', backends: ['gemini-live', 'elevenlabs'] })
+        const { result } = renderHook(() => useVoiceSettings(), { wrapper: Wrapper })
+
+        await waitFor(() => expect(result.current.voiceId).toBe('retired'))
+        expect(result.current.savedVoiceMissing).toBe(false)
+        act(() => result.current.setBackend('elevenlabs'))
+        await waitFor(() => expect(result.current.savedVoiceMissing).toBe(true))
+        act(() => result.current.setBackend('gemini-live'))
+        expect(result.current.savedVoiceMissing).toBe(false)
     })
 
     it('switches configured backends and restores the backend-specific selection', async () => {

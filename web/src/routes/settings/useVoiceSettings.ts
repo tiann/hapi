@@ -22,6 +22,7 @@ export function useVoiceSettings() {
     const [backend, setBackendState] = useState<VoiceBackendType | null>(null)
     const [voiceId, setVoiceIdState] = useState<string | null>(null)
     const [dynamicVoices, setDynamicVoices] = useState<VoiceInfo[] | null>(null)
+    const [dynamicVoicesSettled, setDynamicVoicesSettled] = useState(false)
     const [voiceLanguage, setVoiceLanguageState] = useState<string | null>(() => localStorage.getItem('hapi-voice-lang'))
     const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null)
     const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -57,6 +58,7 @@ export function useVoiceSettings() {
     }, [])
 
     useEffect(() => {
+        setDynamicVoicesSettled(false)
         if (backend !== 'elevenlabs') {
             setDynamicVoices(null)
             return
@@ -66,6 +68,8 @@ export function useVoiceSettings() {
             if (!cancelled) setDynamicVoices(voices.length > 0 ? voices : null)
         }).catch(() => {
             if (!cancelled) setDynamicVoices(null)
+        }).finally(() => {
+            if (!cancelled) setDynamicVoicesSettled(true)
         })
         return () => { cancelled = true }
     }, [api, backend])
@@ -125,6 +129,14 @@ export function useVoiceSettings() {
 
     useEffect(() => stopPreview, [stopPreview])
 
+    // A saved voice can be missing because it was retired or the list could not be
+    // read. ElevenLabs sessions still request it, so the pages must not show it as
+    // Default. The other backends replace an unknown voice with their default.
+    const savedVoiceMissing = backend === 'elevenlabs'
+        && voiceId !== null
+        && dynamicVoicesSettled
+        && !voices.some((voice) => voice.id === voiceId)
+
     return {
         ...input,
         configuredBackends,
@@ -133,6 +145,7 @@ export function useVoiceSettings() {
         voiceId,
         setVoice,
         voices,
+        savedVoiceMissing,
         voiceLanguage,
         setVoiceLanguage,
         voiceLanguages: getElevenLabsSupportedLanguages(),

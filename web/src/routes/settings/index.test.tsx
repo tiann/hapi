@@ -14,8 +14,9 @@ import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 import SettingsUsagePage from './usage'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setSessionHeaderMetadata, setAppBadgeEnabled } = vi.hoisted(() => ({
+const { context, savedVoice, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice, setSessionHeaderMetadata, setAppBadgeEnabled } = vi.hoisted(() => ({
     context: { token: '', baseUrl: '' },
+    savedVoice: { voiceId: null as string | null, savedVoiceMissing: false },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
     setColorTheme: vi.fn(),
@@ -304,7 +305,7 @@ vi.mock('./useVoiceSettings', () => ({
         configuredBackends: ['elevenlabs'],
         backend: 'elevenlabs',
         setBackend: vi.fn(),
-        voiceId: null,
+        ...savedVoice,
         setVoice,
         voices: [
             { id: 'voice-1', name: 'Jessica', description: 'Warm', previewUrl: 'https://example.test/voice.mp3', category: 'premade' },
@@ -340,6 +341,7 @@ describe('responsive settings pages', () => {
         })
         context.token = `x.${btoa(JSON.stringify({ ns: 'default' }))}.x`
         context.baseUrl = 'http://127.0.0.1:3006'
+        Object.assign(savedVoice, { voiceId: null, savedVoiceMissing: false })
     })
 
     it('renders the mobile hub categories with current summaries', () => {
@@ -665,6 +667,30 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsVoiceVoicesPage />)
         fireEvent.click(screen.getByRole('radio', { name: /Jessica/ }))
         expect(setVoice).toHaveBeenCalledWith('voice-1')
+    })
+
+    it('says a saved voice is not listed instead of showing Default', () => {
+        Object.assign(savedVoice, { voiceId: 'retired', savedVoiceMissing: true })
+        const { unmount } = renderPage(<SettingsVoicePage />)
+        expect(screen.getByText('Saved voice not listed')).toBeInTheDocument()
+        expect(screen.queryByText('Default')).not.toBeInTheDocument()
+        unmount()
+
+        renderPage(<SettingsVoiceVoicesPage />)
+        expect(screen.getByRole('status')).toHaveTextContent('Your saved voice is not in this list')
+        fireEvent.click(screen.getByRole('radio', { name: 'Default' }))
+        expect(setVoice).toHaveBeenCalledWith(null)
+    })
+
+    it('shows Default only for no saved voice, not while the list is loading', () => {
+        const { unmount } = renderPage(<SettingsVoicePage />)
+        expect(screen.getByText('Default')).toBeInTheDocument()
+        unmount()
+
+        Object.assign(savedVoice, { voiceId: 'not-loaded-yet', savedVoiceMissing: false })
+        renderPage(<SettingsVoicePage />)
+        expect(screen.queryByText('Default')).not.toBeInTheDocument()
+        expect(screen.queryByText('Saved voice not listed')).not.toBeInTheDocument()
     })
 
     it('keeps persona, tuning, and diagnostics on the advanced route page', () => {
