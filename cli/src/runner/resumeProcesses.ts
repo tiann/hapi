@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { getSystemBootId, isWindows, normalizeBootId, stopLeftoverProcesses, type LeftoverProcess } from '@/utils/process';
+import { getSystemBootId, isWindows, normalizeBootId, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from '@/utils/process';
 import { buildChildExitNotices } from './childExitNotice';
 
 export type PersistedResumeProcess = {
@@ -18,10 +18,13 @@ export type PersistedResumeProcess = {
   // It died by itself, not with the machine.
   killed?: true;
   // When a runner last verified that it was alive.
-  aliveAt?: number;
-  // What it started and what could not be stopped yet (see stopLeftoverProcesses).
-  leftovers?: LeftoverProcess[];
+  lastSeen?: Moment;
 };
+
+/** Unlike the time, nobody can set the uptime. It is in seconds, sometimes rounded up to whole ones. */
+export type Moment = { time: number; uptime: number };
+
+export const currentMoment = (): Moment => ({ time: Date.now(), uptime: os.uptime() });
 
 export const getResumeProcessFile = (): string => `${configuration.runnerStateFile}.resume-processes.json`;
 
@@ -47,8 +50,7 @@ export function readResumeProcesses(): PersistedResumeProcess[] {
         flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
         exited: record.exited === true || undefined,
         killed: record.killed === true || undefined,
-        aliveAt: typeof record.aliveAt === 'number' ? record.aliveAt : undefined,
-        leftovers: Array.isArray(record.leftovers) ? record.leftovers : undefined,
+        lastSeen: typeof record.lastSeen?.time === 'number' && typeof record.lastSeen.uptime === 'number' ? record.lastSeen : undefined,
       }];
     });
   } catch (error) {
@@ -61,11 +63,65 @@ export function isFromEarlierBoot(record: PersistedResumeProcess): boolean {
   const bootId = getSystemBootId();
   // Only Linux has boot IDs.
   if (record.bootId && bootId) return record.bootId !== bootId;
-  return record.aliveAt !== undefined && record.aliveAt < Date.now() - os.uptime() * 1000;
+  if (!record.lastSeen) return false;
+  if (os.uptime() < record.lastSeen.uptime) return true;
+  // It may also be the clock that was set forward.
+  return record.lastSeen.time < Date.now() - os.uptime() * 1000
+    && probeLeftoverProcesses(record.pid) === 'none' && readLeftovers(record).length === 0;
 }
 
-export function describeLeftoverAgent({ pid, leftovers }: PersistedResumeProcess): string {
-  const left = leftovers?.length ? `PID ${leftovers.map(([leftover]) => leftover).join(', ')}`
+/**
+ * What a killed process had started and what could not be stopped yet (see
+ * stopLeftoverProcesses). It has a file of its own because both the runner and
+ * `hapi resume` write it.
+ */
+const getLeftoversFile = ({ pid, processStartMarker }: PersistedResumeProcess): string =>
+  `${configuration.runnerStateFile}.leftovers.${pid}-${processStartMarker.replace(/\W+/g, '-')}.json`;
+
+function readLeftovers(record: PersistedResumeProcess): LeftoverProcess[] {
+  try {
+    return JSON.parse(readFileSync(getLeftoversFile(record), 'utf8'));
+  } catch {
+    return [];
+  }
+}
+
+function writeLeftovers(record: PersistedResumeProcess, leftovers: LeftoverProcess[]): void {
+  const file = getLeftoversFile(record);
+  if (leftovers.length === 0) {
+    rmSync(file, { force: true });
+    return;
+  }
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(leftovers));
+  renameSync(tmp, file);
+}
+
+export function forgetLeftovers(record: PersistedResumeProcess): void {
+  try {
+    writeLeftovers(record, []);
+  } catch (error) {
+    logger.debug('[RUNNER RUN] Failed to delete the list of leftover processes:', error);
+  }
+}
+
+/** Stops what the killed process of a record left running. Resolves to false if something may still be running. */
+export async function stopLeftoversOf(record: PersistedResumeProcess): Promise<boolean> {
+  const { pid, lastSeen } = record;
+  return stopLeftoverProcesses(pid, {
+    // By today's clock, too: if it was set back since, later processes have earlier start times.
+    aliveAt: lastSeen ? Math.min(lastSeen.time, Date.now() - (os.uptime() + 1 - lastSeen.uptime) * 1000) : 0,
+    sessionIds: buildChildExitNotices(record, { intentional: false }).map(({ sid }) => sid),
+  }, {
+    read: () => readLeftovers(record),
+    write: (leftovers) => writeLeftovers(record, leftovers),
+  });
+}
+
+export function describeLeftoverAgent(record: PersistedResumeProcess): string {
+  const { pid } = record;
+  const leftovers = readLeftovers(record);
+  const left = leftovers.length > 0 ? `PID ${leftovers.map(([leftover]) => leftover).join(', ')}`
     : isWindows() ? `what PID ${pid} started` : `process group ${pid}`;
   return `The agent of this session's last process (PID ${pid}) may still be running. End ${left}, then try again.`;
 }
@@ -77,11 +133,8 @@ export function describeLeftoverAgent({ pid, leftovers }: PersistedResumeProcess
  */
 export async function stopLeftoverAgent(sessionId: string): Promise<void> {
   for (const record of readResumeProcesses()) {
-    const sessionIds = buildChildExitNotices(record, { intentional: false }).map(({ sid }) => sid);
-    if (!sessionIds.includes(sessionId) || record.exited || isFromEarlierBoot(record)) continue;
-    let { leftovers } = record;
-    const isGone = await stopLeftoverProcesses(record.pid, { aliveAt: record.aliveAt ?? 0, sessionIds, leftovers },
-      (found) => { leftovers = found; });
-    if (!isGone) throw new Error(describeLeftoverAgent({ ...record, leftovers }));
+    if (record.requestedSessionId !== sessionId && record.confirmedSessionId !== sessionId) continue;
+    if (record.exited || isFromEarlierBoot(record)) continue;
+    if (!await stopLeftoversOf(record)) throw new Error(describeLeftoverAgent(record));
   }
 }

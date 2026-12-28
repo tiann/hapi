@@ -44,6 +44,7 @@ import { ApiClient } from '@/api/api';
 import { buildTestChildEnv, testOwnedMarker } from '@/test/integrationEnv';
 import { trackChildProcess, trackRunnerPid, trackSession, cleanupAllRegisteredProcesses } from '@/test/processRegistry';
 import { findTestOwnedProcesses, reapTestOwnedProcesses } from '@/test/auditTestProcesses';
+import type { Moment } from './resumeProcesses';
 
 // Utility to wait for condition
 async function waitFor(
@@ -210,10 +211,10 @@ describe.skipIf(!await isServerHealthy())('Runner Integration Tests', { timeout:
     bootId?: string;
   };
 
-  /** Without `aliveAt`, which every heartbeat changes. */
+  /** Without `lastSeen`, which every heartbeat changes. */
   function readResumeRecords(): ResumeRecord[] {
-    const records: Array<ResumeRecord & { aliveAt?: number }> = JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
-    return records.map(({ aliveAt: _, ...record }) => record);
+    const records: Array<ResumeRecord & { lastSeen?: Moment }> = JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
+    return records.map(({ lastSeen: _, ...record }) => record);
   }
 
   function expectNoExitTombstone(sessionId: string, pid: number): void {

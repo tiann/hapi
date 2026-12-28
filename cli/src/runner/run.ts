@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -42,7 +42,7 @@ import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyIns
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
-import { describeLeftoverAgent, getResumeProcessFile, isFromEarlierBoot, readResumeProcesses, type PersistedResumeProcess } from './resumeProcesses';
+import { currentMoment, describeLeftoverAgent, forgetLeftovers, getResumeProcessFile, isFromEarlierBoot, readResumeProcesses, stopLeftoversOf, type PersistedResumeProcess } from './resumeProcesses';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
@@ -411,6 +411,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     let reportExitUntilConfirmed: ((notice: ChildExitNotice) => Promise<void>) | null = null;
     const forgetExit = (exit: SessionExit) => {
       sessionExits.delete(exit);
+      forgetLeftovers(exit.record);
       persistResumeProcesses();
     };
     const reportExit = (exit: SessionExit) => {
@@ -425,14 +426,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // The agent of a killed wrapper works on, unseen, and next to the one that a
     // new process of its session would start. Until it is gone, the session is
     // neither reported nor started again.
-    const stopLeftovers = (exit: SessionExit): Promise<boolean> => exit.stopping ??= stopLeftoverProcesses(exit.record.pid, {
-      aliveAt: exit.record.aliveAt ?? 0,
-      sessionIds: exit.notices.map(({ sid }) => sid),
-      leftovers: exit.record.leftovers,
-    }, (leftovers) => {
-      exit.record.leftovers = leftovers;
-      persistResumeProcesses();
-    }).catch((error) => {
+    const stopLeftovers = (exit: SessionExit): Promise<boolean> => exit.stopping ??= stopLeftoversOf(exit.record).catch((error) => {
       logger.debug(`[RUNNER RUN] Failed to stop what PID ${exit.record.pid} left running:`, error);
       return false;
     }).then((isGone) => {
@@ -445,22 +439,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       return isGone;
     });
     for (const record of readResumeProcesses()) {
-      const rebooted = isFromEarlierBoot(record);
       const addExit = (state: Pick<PersistedResumeProcess, 'killed' | 'exited'>) => sessionExits.add({
         record: { ...record, ...state },
         notices: buildChildExitNotices(record, { intentional: false }),
       });
       if (record.exited || record.killed) {
-        addExit({ killed: record.killed, exited: record.exited || rebooted || undefined });
+        addExit({ killed: record.killed, exited: record.exited || isFromEarlierBoot(record) || undefined });
         continue;
       }
       const { pid } = record;
-      const checkedAt = Date.now();
+      const checkedAt = currentMoment();
       const liveness = probeProcessLiveness(pid);
       const generation = liveness === 'alive' ? probeRecoveredProcessGeneration(pid, record, undefined, true)
         : liveness === 'exited' ? 'exited' : 'quarantined';
       if (generation === 'verified') {
-        persistedResumeProcesses.set(pid, { ...record, aliveAt: checkedAt });
+        persistedResumeProcesses.set(pid, { ...record, lastSeen: checkedAt });
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
@@ -469,7 +462,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // PID needs other proof, a different boot or a PID that is now a thread.
         const proven = liveness === 'exited' || process.platform !== 'linux'
           || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
-        if (proven) addExit({ killed: !rebooted || undefined, exited: rebooted || undefined });
+        if (proven) addExit(isFromEarlierBoot(record) ? { exited: true } : { killed: true });
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
@@ -2098,7 +2091,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         ...pidToTrackedSession.keys(),
         ...existingSessionIdByChildPid.keys()
       ]);
-      const checkedAt = Date.now();
+      const checkedAt = currentMoment();
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
       // can block their acknowledgements even after tree shutdown is async.
       const heartbeatTable = isWindows() && pidsToCheck.size
@@ -2114,7 +2107,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (persisted) {
           const currentMarker = heartbeatTable ? heartbeatTable.get(pid)?.marker ?? null : undefined;
           const generation = probeRecoveredProcessGeneration(pid, persisted, currentMarker, !!heartbeatTable);
-          if (generation === 'verified') persisted.aliveAt = checkedAt;
+          if (generation === 'verified') persisted.lastSeen = checkedAt;
           if (generation === 'exited') {
             logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
             discardStaleProcess(pid);
@@ -2261,7 +2254,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         logger.debug('[RUNNER RUN] Somehow a different runner was started without killing us. We should kill ourselves.')
         requestShutdown('exception', 'A different runner was started without killing us. We should kill ourselves.')
       } else if (persistedResumeProcesses.size > 0) {
-        // The next runner needs their aliveAt.
+        // The next runner needs to know when they were last seen.
         persistResumeProcesses();
       }
 

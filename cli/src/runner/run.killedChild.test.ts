@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { ApiMachineClient } from '@/api/apiMachine'
 import type { getProcessStartMarker, LeftoverProcess, probeLeftoverProcesses, stopLeftoverProcesses } from '@/utils/process'
 import type { startRunnerControlServer } from './controlServer'
+import type { Moment } from './resumeProcesses'
 
 const mocks = vi.hoisted(() => ({
     controlServer: vi.fn(),
@@ -86,7 +87,7 @@ describe('a session process that is killed', () => {
     let home: string
     let recordsFile: string
     let nextPid = 6000
-    const records = () => JSON.parse(readFileSync(recordsFile, 'utf8')) as Array<{ pid: number; aliveAt?: number; exited?: true }>
+    const records = () => JSON.parse(readFileSync(recordsFile, 'utf8')) as Array<{ pid: number; lastSeen?: Moment; exited?: true }>
     const recordedPids = () => records().map(({ pid }) => pid)
 
     beforeAll(async () => {
@@ -153,7 +154,7 @@ describe('a session process that is killed', () => {
         mocks.spawnHappyCLI.mockClear()
         const restarted = start('own')
         await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(child.pid, { aliveAt: expect.any(Number), sessionIds: ['own'] }, expect.any(Function))
+        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(child.pid, { aliveAt: expect.any(Number), sessionIds: ['own'] }, expect.anything())
         expect(mocks.spawnHappyCLI).not.toHaveBeenCalled()
         expect(mocks.reportExitUntilConfirmed).not.toHaveBeenCalled()
 
@@ -181,21 +182,23 @@ describe('a session process that is killed', () => {
         })
         await vi.waitFor(() => expect(lookedAt.length).toBeGreaterThan(1))
         child.emit('exit', null, 'SIGKILL')
-        const { aliveAt } = mocks.stopLeftovers.mock.calls[0]![1]
-        expect(aliveAt).toBeLessThanOrEqual(lookedAt.at(-1)!)
-        expect(aliveAt).toBeGreaterThan(lookedAt[0]!)
+        const lastSeen = records().find(({ pid }) => pid === child.pid)!.lastSeen!
+        expect(lastSeen.time).toBeLessThanOrEqual(lookedAt.at(-1)!)
+        expect(lastSeen.time).toBeGreaterThan(lookedAt[0]!)
+        // Uptimes may be rounded up to whole seconds.
+        expect(mocks.stopLeftovers.mock.calls[0]![1].aliveAt).toBeLessThan(lastSeen.time - 900)
     })
 
     it('is noticed by the heartbeat if an earlier runner started it', async () => {
         const testedAt = Date.now()
-        await vi.waitFor(() => expect(records().find(({ pid }) => pid === PID_RECOVERED)!.aliveAt).toBeGreaterThan(testedAt))
+        await vi.waitFor(() => expect(records().find(({ pid }) => pid === PID_RECOVERED)!.lastSeen!.time).toBeGreaterThan(testedAt))
         const killedAt = Date.now()
         dead.add(PID_RECOVERED)
         await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledExactlyOnceWith(killNotice('recovered', PID_RECOVERED)))
         const [pid, { aliveAt }] = mocks.stopLeftovers.mock.calls[0]!
         expect(pid).toBe(PID_RECOVERED)
         expect(aliveAt).toBeLessThanOrEqual(killedAt)
-        expect(aliveAt).toBeGreaterThan(testedAt)
+        expect(aliveAt).toBeGreaterThan(testedAt - 2000)
     })
 
     it('is neither reported nor started again until its agent is known to be gone', async () => {
@@ -221,9 +224,9 @@ describe('a session process that is killed', () => {
     })
 
     it('stays closed until everything that was found is gone', async () => {
-        const leftovers: LeftoverProcess[] = [[123, 1000], [456, 2000]]
-        mocks.stopLeftovers.mockImplementation(async (_pid, _child, remember) => {
-            remember!(leftovers)
+        const found: LeftoverProcess[] = [[123, 1000], [456, 2000]]
+        mocks.stopLeftovers.mockImplementation(async (_pid, _child, leftovers) => {
+            leftovers.write(found)
             return false
         })
         const child = await start('commands left')
@@ -232,11 +235,11 @@ describe('a session process that is killed', () => {
             type: 'error',
             errorMessage: expect.stringContaining('End PID 123, 456, then try again')
         })
-        expect(records()).toContainEqual(expect.objectContaining({ pid: child.pid, killed: true, leftovers }))
+        expect(records()).toContainEqual(expect.objectContaining({ pid: child.pid, killed: true }))
+        expect(mocks.stopLeftovers.mock.lastCall![2].read()).toEqual(found)
 
         mocks.stopLeftovers.mockResolvedValue(true)
         await vi.waitFor(() => expect(mocks.reportExitUntilConfirmed).toHaveBeenCalledOnce())
-        expect(mocks.stopLeftovers.mock.lastCall![1].leftovers).toEqual(leftovers)
     })
 
     it('is handled in the same way if its start marker could not be read', async () => {

@@ -564,5 +564,5 @@ Authorization: Bearer <CLI_API_TOKEN>
 # Operational notes
 
 - Normal shutdown removes `runner.state.json`; its absence does not prove the runner has never run. Use logs for shutdown history.
-- Resume-spawn tracking persists separately in `runner.state.json.resume-processes.json`, with process-generation checks before recovery or termination. `hapi resume` reads it too, so that it doesn't start a second agent next to one whose process was killed. It is not a complete inventory of every terminal-started process.
+- Resume-spawn tracking persists separately in `runner.state.json.resume-processes.json`, with process-generation checks before recovery or termination. `hapi resume` reads it too, so that it doesn't start a second agent next to one whose process was killed. What such a process left running and could not be stopped yet is noted in `runner.state.json.leftovers.<pid>-<start time>.json`, for the runner and `hapi resume` alike. It is not a complete inventory of every terminal-started process.
 - The local control server binds to `127.0.0.1` on a random port. It has no remote authentication layer; do not expose it through a public proxy.
