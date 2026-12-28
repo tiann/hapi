@@ -577,7 +577,7 @@ describe('POST /api/voice/token', () => {
     })
 })
 
-describe('POST /api/voice/token default voice fallback', () => {
+describe('POST /api/voice/token default voice choice', () => {
     const JADE = 'g7LVvkPWALzPxOQbF6OE'
     const accountVoices = [
         { voice_id: 'library_pro', category: 'professional', is_owner: false },
@@ -586,35 +586,31 @@ describe('POST /api/voice/token default voice fallback', () => {
         { voice_id: 'own_generated', category: 'generated', is_owner: true }
     ]
 
-    async function runToken(opts: { status: number; voices?: unknown[]; voiceId?: string; tier?: string }) {
+    // ElevenLabs accepts every voice at creation here, so only the choice made before it matters.
+    async function runToken(opts: { tier?: string; voices?: unknown[] | null; voiceId?: string }) {
         const prevKey = process.env.ELEVENLABS_API_KEY
         const prevAgent = process.env.ELEVENLABS_AGENT_ID
         // The agent cache is keyed by the first and last four characters of the key.
-        process.env.ELEVENLABS_API_KEY = `${Math.random().toString(36).slice(2, 6)}-fallback-${Math.random().toString(36).slice(2, 6)}`
+        process.env.ELEVENLABS_API_KEY = `${Math.random().toString(36).slice(2, 6)}-default-${Math.random().toString(36).slice(2, 6)}`
         delete process.env.ELEVENLABS_AGENT_ID
 
         const createdWith: string[] = []
-        let voiceListCalls = 0
+        const calls: string[] = []
+        const denied = () => Response.json({ detail: { status: 'missing_permissions' } }, { status: 401 })
         const originalFetch = global.fetch
         // @ts-expect-error test override
         global.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = String(input)
+            calls.push(url)
             if (url.endsWith('/convai/agents')) return Response.json({ agents: [] })
-            if (url.endsWith('/user/subscription')) {
-                return opts.tier
-                    ? Response.json({ tier: opts.tier })
-                    : Response.json({ detail: { status: 'missing_permissions' } }, { status: 401 })
-            }
+            if (url.endsWith('/user/subscription')) return opts.tier ? Response.json({ tier: opts.tier }) : denied()
             if (url.endsWith('/voices')) {
-                voiceListCalls += 1
-                return Response.json({ voices: opts.voices ?? accountVoices })
+                return opts.voices === null ? denied() : Response.json({ voices: opts.voices ?? accountVoices })
             }
             if (url.endsWith('/convai/agents/create')) {
                 const id = JSON.parse(String(init?.body)).conversation_config.tts.voice_id as string
                 createdWith.push(id)
-                return opts.status !== 200 && (id === JADE || id === opts.voiceId)
-                    ? Response.json({ detail: { message: 'rejected' } }, { status: opts.status })
-                    : Response.json({ agent_id: `agent_${id}` })
+                return Response.json({ agent_id: `agent_${id}` })
             }
             if (url.includes('/convai/conversation/token?agent_id=')) return Response.json({ token: 'tok' })
             return new Response('not found', { status: 404 })
@@ -626,7 +622,9 @@ describe('POST /api/voice/token default voice fallback', () => {
                 headers: { ...(await authHeaders()), 'content-type': 'application/json' },
                 body: JSON.stringify(opts.voiceId ? { voiceId: opts.voiceId } : {})
             })
-            return { res, createdWith, voiceListCalls }
+            const body = await res.json() as { allowed: boolean; agentId?: string; error?: string }
+            const checkedAccount = calls.some(url => url.endsWith('/user/subscription') || url.endsWith('/voices'))
+            return { status: res.status, body, createdWith, checkedAccount }
         } finally {
             global.fetch = originalFetch
             if (prevKey === undefined) delete process.env.ELEVENLABS_API_KEY
@@ -636,65 +634,50 @@ describe('POST /api/voice/token default voice fallback', () => {
         }
     }
 
-    // These accept every voice at creation, so only the plan can steer the choice.
-    it('never creates the agent with the default voice on a free plan', async () => {
-        const { res, createdWith } = await runToken({ status: 200, tier: 'free' })
-        expect(res.status).toBe(200)
-        expect(await res.json()).toMatchObject({ allowed: true, agentId: 'agent_own_generated' })
-        expect(createdWith).toEqual(['own_generated'])
+    for (const tier of ['free', undefined]) {
+        it(`uses a voice the account owns when the plan is ${tier ?? 'unknown'}`, async () => {
+            const { status, body, createdWith } = await runToken({ tier })
+            expect(status).toBe(200)
+            expect(body).toMatchObject({ allowed: true, agentId: 'agent_own_generated' })
+            expect(createdWith).toEqual(['own_generated'])
+        })
+    }
+
+    it('uses a premade voice when the account has nothing longer lasting', async () => {
+        const { createdWith } = await runToken({ tier: 'free', voices: accountVoices.slice(0, 3) })
+        expect(createdWith).toEqual(['premade_voice'])
     })
 
-    it('creates nothing on a free plan with no usable voice', async () => {
-        const { res, createdWith } = await runToken({ status: 200, tier: 'free', voices: accountVoices.slice(0, 2) })
-        expect(res.status).toBe(500)
+    it('creates nothing on a free plan with only Voice Library copies, and says why', async () => {
+        const { status, body, createdWith } = await runToken({ tier: 'free', voices: accountVoices.slice(0, 2) })
+        expect(status).toBe(500)
+        expect(body.error).toContain('Create a voice in ElevenLabs')
         expect(createdWith).toEqual([])
     })
 
-    for (const tier of ['starter', undefined]) {
-        it(`uses the default voice when the plan is ${tier ?? 'unknown'}`, async () => {
-            const { createdWith, voiceListCalls } = await runToken({ status: 200, tier })
-            expect(createdWith).toEqual([JADE])
-            expect(voiceListCalls).toBe(0)
-        })
-    }
-
-    it('keeps a voice the user chose on a free plan', async () => {
-        const { createdWith } = await runToken({ status: 200, tier: 'free', voiceId: 'chosen_voice' })
-        expect(createdWith).toEqual(['chosen_voice'])
+    it('reports a voice list it could not read as a key problem, not an empty account', async () => {
+        const { status, body, createdWith } = await runToken({ tier: 'free', voices: null })
+        expect(status).toBe(500)
+        expect(body.error).toContain('Check that your API key can read voices')
+        expect(createdWith).toEqual([])
     })
 
-    it('uses a voice the account owns when the default is rejected', async () => {
-        const { res, createdWith } = await runToken({ status: 403 })
-        expect(res.status).toBe(200)
-        expect(await res.json()).toMatchObject({ allowed: true, agentId: 'agent_own_generated' })
-        expect(createdWith).toEqual([JADE, 'own_generated'])
-    })
-
-    it('uses a premade voice when the account has nothing longer lasting', async () => {
-        const { res, createdWith } = await runToken({ status: 402, voices: accountVoices.slice(0, 3) })
-        expect(res.status).toBe(200)
-        expect(createdWith).toEqual([JADE, 'premade_voice'])
-    })
-
-    it('never tries Voice Library copies, and still reports the failure', async () => {
-        const { res, createdWith } = await runToken({ status: 403, voices: accountVoices.slice(0, 2) })
-        expect(res.status).toBe(500)
+    it('keeps the default voice on a paid plan', async () => {
+        const { createdWith } = await runToken({ tier: 'starter' })
         expect(createdWith).toEqual([JADE])
     })
 
-    for (const status of [401, 429, 500]) {
-        it(`does not try another voice after HTTP ${status}`, async () => {
-            const { res, createdWith, voiceListCalls } = await runToken({ status })
-            expect(res.status).toBe(500)
+    for (const voices of [[], null]) {
+        it(`keeps the default voice when the plan is unknown and the voice list is ${voices ? 'empty' : 'unreadable'}`, async () => {
+            const { createdWith } = await runToken({ voices })
             expect(createdWith).toEqual([JADE])
-            expect(voiceListCalls).toBe(0)
         })
     }
 
-    it('tries the default, then an account voice, when a chosen voice is rejected', async () => {
-        const { res, createdWith } = await runToken({ status: 403, voiceId: 'chosen_library_voice' })
-        expect(res.status).toBe(200)
-        expect(createdWith).toEqual(['chosen_library_voice', JADE, 'own_generated'])
+    it('keeps a voice the user chose, without checking the account', async () => {
+        const { createdWith, checkedAccount } = await runToken({ tier: 'free', voiceId: 'chosen_voice' })
+        expect(createdWith).toEqual(['chosen_voice'])
+        expect(checkedAccount).toBe(false)
     })
 })
 

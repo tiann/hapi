@@ -397,11 +397,11 @@ async function findHapiAgent(apiKey: string, agentName: string = VOICE_AGENT_NAM
 // voices come last because they expire on December 31, 2026.
 const FALLBACK_VOICE_CATEGORIES = ['generated', 'cloned', 'premade']
 
-/**
- * True only when ElevenLabs says the account is on the free plan. A key without
- * permission to read the subscription leaves the plan unknown, so this is false.
- */
-async function isFreePlan(apiKey: string): Promise<boolean> {
+/** A setup problem the user can fix. The token route returns the message to them. */
+class VoiceSetupError extends Error {}
+
+/** Unknown when the key may not read the subscription or the request fails. */
+async function getElevenLabsPlan(apiKey: string): Promise<'free' | 'paid' | 'unknown'> {
     try {
         const response = await fetch(`${ELEVENLABS_API_BASE}/user/subscription`, {
             headers: {
@@ -409,19 +409,17 @@ async function isFreePlan(apiKey: string): Promise<boolean> {
                 'Accept': 'application/json'
             }
         })
-        if (!response.ok) return false
+        if (!response.ok) return 'unknown'
         const data = await response.json() as { tier?: string }
-        return data.tier === 'free'
+        if (!data.tier) return 'unknown'
+        return data.tier === 'free' ? 'free' : 'paid'
     } catch {
-        return false
+        return 'unknown'
     }
 }
 
-/**
- * Pick a voice the account already has, for when it cannot use the default.
- * The default is a Voice Library voice, and free plans cannot use those over the API.
- */
-async function findFallbackVoiceId(apiKey: string): Promise<string | null> {
+/** Find a voice the account can use on any plan. `listed` is false if its voices could not be read. */
+async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voiceId?: string }> {
     try {
         const response = await fetch(`${ELEVENLABS_API_BASE}/voices`, {
             headers: {
@@ -429,7 +427,7 @@ async function findFallbackVoiceId(apiKey: string): Promise<string | null> {
                 'Accept': 'application/json'
             }
         })
-        if (!response.ok) return null
+        if (!response.ok) return { listed: false }
 
         const data = await response.json() as {
             voices?: Array<{ voice_id: string; category?: string; is_owner?: boolean | null }>
@@ -438,12 +436,30 @@ async function findFallbackVoiceId(apiKey: string): Promise<string | null> {
             const voice = data.voices?.find(v => v.category === category
                 // A generated or cloned voice owned by someone else is a Voice Library copy.
                 && (category === 'premade' || v.is_owner !== false))
-            if (voice) return voice.voice_id
+            if (voice) return { listed: true, voiceId: voice.voice_id }
         }
-        return null
+        return { listed: true }
     } catch {
-        return null
+        return { listed: false }
     }
+}
+
+/**
+ * Choose the voice for a new default agent; undefined keeps the configured default.
+ * That default is a Voice Library voice, which free plans cannot use over the API.
+ * ElevenLabs may still accept it here and refuse it once a conversation starts, and
+ * the hub would keep reusing that agent, so this decides before creating one.
+ */
+async function chooseDefaultAgentVoice(apiKey: string): Promise<string | undefined> {
+    const plan = await getElevenLabsPlan(apiKey)
+    if (plan === 'paid') return undefined
+
+    const { listed, voiceId } = await findAccountVoice(apiKey)
+    if (voiceId || plan === 'unknown') return voiceId
+
+    throw new VoiceSetupError(listed
+        ? 'The ElevenLabs free plan cannot use the default voice. Create a voice in ElevenLabs, or upgrade your plan.'
+        : 'Could not list your ElevenLabs voices, and the free plan cannot use the default voice. Check that your API key can read voices.')
 }
 
 /**
@@ -477,18 +493,6 @@ async function createNamedHapiAgent(apiKey: string, agentName: string, voiceId?:
                 ? errorData.detail
                 : (errorData.detail as { message?: string })?.message || `API error: ${response.status}`
             console.error('[Voice] Failed to create agent:', errorMessage)
-
-            // The plan may be unknown, so retry once with an account voice, but only when
-            // HAPI chose the voice and this is not a bad key, a rate limit or a server error.
-            const voiceMayBeRejected = response.status >= 400 && response.status < 500
-                && response.status !== 401 && response.status !== 429
-            if (!voiceId && voiceMayBeRejected) {
-                const fallbackVoiceId = await findFallbackVoiceId(apiKey)
-                if (fallbackVoiceId) {
-                    console.warn('[Voice] Retrying agent creation with an account voice', { fallbackVoiceId })
-                    return createNamedHapiAgent(apiKey, agentName, fallbackVoiceId)
-                }
-            }
             return null
         }
 
@@ -542,17 +546,8 @@ async function getOrCreateAgentIdForVoice(apiKey: string, voiceId?: string): Pro
         // Create new agent
         console.log('[Voice] No existing agent found, creating new one...')
         const maxDurationAtCreation = getMaxDurationSeconds()
-        let creationVoiceId = voiceId
-        if (!voiceId && await isFreePlan(apiKey)) {
-            // Do not create the agent with the default here: ElevenLabs may accept it and
-            // refuse the voice later, and the hub would keep reusing that agent.
-            creationVoiceId = await findFallbackVoiceId(apiKey) ?? undefined
-            if (!creationVoiceId) {
-                console.error('[Voice] The ElevenLabs free plan cannot use the default voice, and this account has no voice of its own. Create one in ElevenLabs, or upgrade.')
-                return null
-            }
-        }
-        agentId = await createNamedHapiAgent(apiKey, agentName, creationVoiceId)
+        const agentVoiceId = voiceId ?? await chooseDefaultAgentVoice(apiKey)
+        agentId = await createNamedHapiAgent(apiKey, agentName, agentVoiceId)
         if (agentId) {
             console.log('[Voice] Created new agent:', agentId)
             // Newly-created agents already carry the canonical overrides and the
@@ -776,7 +771,13 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
 
         // Final fallback for setups without configured agent id.
         if (!agentId) {
-            agentId = await getOrCreateAgentIdForVoice(apiKey, undefined) ?? undefined
+            try {
+                agentId = await getOrCreateAgentIdForVoice(apiKey, undefined) ?? undefined
+            } catch (error) {
+                if (!(error instanceof VoiceSetupError)) throw error
+                console.error('[Voice][Token] No usable default voice', { requestId, message: error.message })
+                return c.json({ allowed: false, error: error.message }, 500)
+            }
         }
 
         if (!agentId) {
