@@ -1037,11 +1037,9 @@ export class MessageService {
         }
     }
 
-    /** Resolves once none of the session's prompts is waiting for its translation, so that all of them are stored. */
-    async waitForTranslations(sessionId: string): Promise<void> {
-        while (this.translationSendChains.has(sessionId)) {
-            await this.translationSendChains.get(sessionId)!.catch(() => undefined)
-        }
+    /** Resolves once the prompts that are being translated for the session are stored. Undefined if there are none. */
+    whenTranslated(sessionId: string): Promise<void> | undefined {
+        return this.translationSendChains.get(sessionId)?.then(() => undefined, () => undefined)
     }
 
     private async resolveTranslateInputDefault(): Promise<boolean> {
