@@ -1728,7 +1728,7 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it('does not open a result when the text changes before Enter is released', () => {
+    it.each([false, true])('does not open a result when the text changes before Enter is released (restored: %s)', (restored) => {
         const onSelect = vi.fn()
         renderWithProviders(
             <SessionList
@@ -1744,6 +1744,7 @@ describe('session search keyboard navigation', () => {
         fireEvent.keyDown(input, { key: 'Enter' })
         // fireEvent would also finish pending transitions.
         input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        if (restored) input.dispatchEvent(createEvent.input(input, { target: { value: 'alpha' } }))
         input.dispatchEvent(createEvent.keyUp(input, { key: 'Enter' }))
         expect(onSelect).not.toHaveBeenCalled()
     })

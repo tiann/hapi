@@ -924,8 +924,9 @@ describe('SessionList blocked chrome (#1717)', () => {
         expect(localStorage.getItem(key)).toBe('true')
     })
 
-    it('keeps the search cleared after a jump that follows an edit right away', async () => {
-        Element.prototype.scrollIntoView = vi.fn()
+    it.each(['alpha', 'stuck'])('jumps right after an edit that hides the blocked session, coming from the query %s', async (previous) => {
+        const scrollIntoView = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoView
         vi.useFakeTimers()
         try {
             renderList([blocked('stuck'), makeSession({ id: 'alpha' }), makeSession({ id: 'beta' })])
@@ -933,20 +934,22 @@ describe('SessionList blocked chrome (#1717)', () => {
             const label = searchButton.getAttribute('aria-label')!
             fireEvent.click(searchButton)
             const input = screen.getByRole('searchbox')
-            fireEvent.change(input, { target: { value: 'alpha' } })
-            expect(document.querySelector('[data-session-id="stuck"]')).toBeNull()
+            fireEvent.change(input, { target: { value: previous } })
+            scrollIntoView.mockClear()
 
             // fireEvent would also finish pending transitions.
             input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
             const pill = screen.getByTestId('blocked-jump-pill')
             pill.dispatchEvent(createEvent.click(pill))
             await Promise.resolve()
-            vi.advanceTimersByTime(500)
-            vi.useRealTimers()
-
-            // The jump collapses the search. Its label would contain a query.
-            expect(await screen.findByRole('button', { name: label })).toBeInTheDocument()
             expect(document.querySelector('[data-session-id="stuck"]')).not.toBeNull()
+            expect(scrollIntoView).toHaveBeenCalled()
+            // The jump clears and collapses the search. Its label would contain a query.
+            expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+
+            vi.advanceTimersByTime(500)
+            act(() => {})
+            expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
         } finally {
             vi.useRealTimers()
         }

@@ -1,5 +1,5 @@
 import { canArchiveSession } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useOptimistic, useReducer, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
@@ -243,7 +243,7 @@ type SessionGroup = {
 
 export type SessionSearchMode = 'default' | 'exclude'
 const MIN_CONTENT_SEARCH_QUERY_LENGTH = 2
-// Longer than the usual pause between two keys, because applying the query directly blocks typing.
+// Longer than the usual pause between two keys, because rendering the list without a transition blocks typing.
 const SEARCH_CATCH_UP_LIMIT_MS = 500
 
 const RUNNING_BUCKETS = [
@@ -1573,7 +1573,6 @@ export function SessionListSearch(props: {
     searchRef?: (node: HTMLDivElement | null) => void
     value: string
     onChange: (value: string) => void
-    onCatchUp?: () => void
     customStart?: string
     customEnd?: string
     sessionActivityDates?: ReadonlySet<string>
@@ -1598,27 +1597,6 @@ export function SessionListSearch(props: {
     maxWidthPx?: number
 }) {
     const { t } = useTranslation()
-
-    // The typed text shows at once. The list follows in a transition, so that
-    // rendering hundreds of matches cannot hold up the next key press.
-    const [text, setText] = useOptimistic(props.value)
-    const changeText = (value: string) => {
-        // Message search renders few rows, and must drop those of the old query at once.
-        const applyNow = props.searchMode === 'content'
-        if (applyNow) props.onChange(value)
-        startTransition(() => {
-            setText(value)
-            if (!applyNow) props.onChange(value)
-        })
-    }
-    const catchUp = useEffectEvent(() => props.onCatchUp?.())
-    useEffect(() => {
-        if (text === props.value) return
-        // Updates elsewhere in the app, such as a running chat, also restart an
-        // unfinished transition. Without a limit, that can go on for seconds.
-        const timer = setTimeout(() => catchUp(), SEARCH_CATCH_UP_LIMIT_MS)
-        return () => clearTimeout(timer)
-    }, [text, props.value])
 
     const [searchMatchModeOpen, setSearchMatchModeOpen] = useState(false)
 
@@ -1854,8 +1832,8 @@ export function SessionListSearch(props: {
     ) : null
 
     if (!props.expanded) {
-        const hasTextQuery = text.length > 0
-        const collapsedLabel = hasTextQuery ? searchLabel + ': ' + text : searchLabel
+        const hasTextQuery = props.value.length > 0
+        const collapsedLabel = hasTextQuery ? searchLabel + ': ' + props.value : searchLabel
         // Idle: shrink-0 so the icon does not crush under neighbors (#2039).
         // Active query: maxWidth reserves machine menu + More before the 9rem
         // chip can take ~240px and shove More off a 320px / 130% row (#2040).
@@ -1920,14 +1898,14 @@ export function SessionListSearch(props: {
                                 : <SearchIcon className="h-5 w-5 shrink-0" />}
                         </span>
                         {hasTextQuery ? (
-                            <span className="min-w-0 truncate text-xs font-medium">{text}</span>
+                            <span className="min-w-0 truncate text-xs font-medium">{props.value}</span>
                         ) : null}
                     </button>
                     {hasTextQuery ? (
                         <button
                             type="button"
                             onClick={() => {
-                                changeText('')
+                                props.onChange('')
                                 collapsedButtonRef.current?.focus()
                             }}
                             data-toolbar-chrome=""
@@ -1982,8 +1960,8 @@ export function SessionListSearch(props: {
                 <input
                     ref={inputRef}
                     type="search"
-                    value={text}
-                    onChange={(event) => changeText(event.target.value)}
+                    value={props.value}
+                    onChange={(event) => props.onChange(event.target.value)}
                     onKeyDown={props.onSearchKeyDown}
                     onKeyUp={props.onSearchKeyUp}
                     placeholder={searchMode === 'content'
@@ -1996,11 +1974,11 @@ export function SessionListSearch(props: {
 
                 {showDateFilter ? renderDateButton('embedded') : null}
 
-                {text ? (
+                {props.value ? (
                     <button
                         type="button"
                         onClick={() => {
-                            changeText('')
+                            props.onChange('')
                             inputRef.current?.focus()
                         }}
                         className="session-list-search-clear-endcap flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center border-l border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset"
@@ -2015,6 +1993,40 @@ export function SessionListSearch(props: {
             {showDateFilter ? datePicker : null}
 
         </div>
+    )
+}
+
+/**
+ * Shows the typed text at once. The list follows in a transition, so that
+ * rendering hundreds of matches cannot hold up the next key press.
+ */
+function SessionSearchField({ latestValue, onCatchUp, ...props }: ComponentProps<typeof SessionListSearch> & {
+    /** The newest text, while `value` is the one that the list shows. */
+    latestValue: RefObject<string>
+    onCatchUp: () => void
+}) {
+    const [, showTypedText] = useReducer((revision: number) => revision + 1, 0)
+    const text = latestValue.current
+
+    useEffect(() => {
+        if (text === props.value) return
+        // Updates elsewhere in the app, such as a running chat, also restart an
+        // unfinished transition. Without a limit, that can go on for seconds.
+        const timer = setTimeout(onCatchUp, SEARCH_CATCH_UP_LIMIT_MS)
+        return () => clearTimeout(timer)
+    }, [text, props.value, onCatchUp])
+
+    return (
+        <SessionListSearch
+            {...props}
+            value={text}
+            onChange={(value) => {
+                // Message search renders few rows, and must drop those of the old query at once.
+                if (props.searchMode === 'content') props.onChange(value)
+                else startTransition(() => props.onChange(value))
+                showTypedText()
+            }}
+        />
     )
 }
 
@@ -3143,9 +3155,14 @@ export function SessionList(props: {
     const [, renderSearchQuery] = useReducer((revision: number) => revision + 1, 0)
     const setSearchQuery = useCallback((query: string) => {
         latestSearchQuery.current = query
+        // An edit cancels an Enter that is still held down.
+        enterResult.current = null
         renderSearchQuery()
     }, [])
     const searchQuery = latestSearchQuery.current
+    const applyTypedText = () => {
+        if (latestSearchQuery.current !== searchQuery) flushSync(renderSearchQuery)
+    }
     const [searchMode, setSearchMode] = useState<'metadata' | 'content'>('metadata')
     const [searchMatchMode, setSearchMatchMode] = useState<SessionSearchMode>('default')
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
@@ -5021,8 +5038,7 @@ export function SessionList(props: {
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
         if (searchResultsUnavailable) return
-        // Right after typing, the rows are still those of the previous query.
-        if (latestSearchQuery.current !== searchQuery) flushSync(renderSearchQuery)
+        applyTypedText()
 
         // Use the same visible order and click behavior as the regular sidebar.
         const rows = getSearchRows(Boolean(focusedRow))
@@ -5060,7 +5076,7 @@ export function SessionList(props: {
         enterResult.current = null
         if (!result || (!result.fromFocusedRow && searchResultKey.current === null) || event.defaultPrevented || event.nativeEvent.isComposing
             || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-        if (searchResultsUnavailable || latestSearchQuery.current !== searchQuery) return
+        if (searchResultsUnavailable) return
 
         // Move focus only when Enter is released, after key repeats have stopped.
         event.preventDefault()
@@ -5602,6 +5618,9 @@ export function SessionList(props: {
                     // still mounted, so focus never falls to the document body.
                     tabIndex={-1}
                     className={cn('@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
+                    // The jump to a blocked session depends on which rows are hidden.
+                    // In the capture phase, so that its own handler sees the new list.
+                    onClickCapture={applyTypedText}
                     // Collapse on departure from the ROW, not from the search
                     // container (#1717). The blocked controls are siblings of
                     // that container, so once it stops collapsing on focus
@@ -5621,9 +5640,10 @@ export function SessionList(props: {
                     }}
                 >
                     {showSearch ? (
-                        <SessionListSearch
+                        <SessionSearchField
                             searchRef={setSearchNode}
                             value={searchQuery}
+                            latestValue={latestSearchQuery}
                             onChange={setSearchQuery}
                             onCatchUp={renderSearchQuery}
                             expanded={searchExpanded}
