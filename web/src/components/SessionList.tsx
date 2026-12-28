@@ -527,6 +527,8 @@ function BlockedJumpPill(props: {
     direction: BlockedJumpDirection
     /** Briefly true after a NEW blocker arrives — see `useBlockedArrivalAlert`. */
     alerting: boolean
+    /** Runs in the capture phase, so that `onJump` already belongs to the list it renders. */
+    onBeforeJump: () => void
     onJump: (viaKeyboard: boolean) => void
 }) {
     const { t } = useTranslation()
@@ -536,6 +538,7 @@ function BlockedJumpPill(props: {
     return (
         <button
             type="button"
+            onClickCapture={props.onBeforeJump}
             onClick={(event) => props.onJump(event.detail === 0)}
             data-testid="blocked-jump-pill"
             title={label}
@@ -5618,9 +5621,6 @@ export function SessionList(props: {
                     // still mounted, so focus never falls to the document body.
                     tabIndex={-1}
                     className={cn('@container flex min-w-0 w-full flex-nowrap items-center gap-1 px-2 py-1 outline-none', searchDialogOpen && 'pr-12')}
-                    // The jump to a blocked session depends on which rows are hidden.
-                    // In the capture phase, so that its own handler sees the new list.
-                    onClickCapture={applyTypedText}
                     // Collapse on departure from the ROW, not from the search
                     // container (#1717). The blocked controls are siblings of
                     // that container, so once it stops collapsing on focus
@@ -5690,6 +5690,7 @@ export function SessionList(props: {
                                     count={blockedCount}
                                     direction={blockedDirection}
                                     alerting={blockedAlerting}
+                                    onBeforeJump={applyTypedText}
                                     onJump={jumpToNextBlocked}
                                 />
                             ) : null}
@@ -5867,6 +5868,7 @@ export function SessionList(props: {
                                                     count={blockedCount}
                                                     direction={blockedDirection}
                                                     alerting={blockedAlerting}
+                                                    onBeforeJump={applyTypedText}
                                                     onJump={jumpToNextBlocked}
                                                 />
                                             </div>

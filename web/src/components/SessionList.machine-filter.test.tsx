@@ -1703,6 +1703,35 @@ describe('session search keyboard navigation', () => {
         expect(onSelect).toHaveBeenCalledExactlyOnceWith('only', undefined, undefined)
     })
 
+    it.each(['shortcut', 'button'])('does not render the pending results before the %s changes the search scope', async (control) => {
+        renderWithProviders(
+            <SessionList
+                sessions={['alpha', 'beta'].map(id => makeSession({
+                    id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
+                }))}
+                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                onSelect={vi.fn()} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
+            />
+        )
+        const dialog = screen.getByRole('dialog')
+        const input = within(dialog).getByRole('searchbox')
+        fireEvent.change(input, { target: { value: 'alpha' } })
+        const added: Node[] = []
+        const observer = new MutationObserver(records => added.push(...records.flatMap(record => Array.from(record.addedNodes))))
+        observer.observe(dialog, { childList: true, subtree: true })
+
+        // fireEvent would also finish pending transitions.
+        input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        const scope = within(dialog).getByTestId('session-list-search-scope')
+        if (control === 'button') scope.dispatchEvent(createEvent.click(scope))
+        else input.dispatchEvent(createEvent.keyDown(input, { key: 'k', ctrlKey: true }))
+        await Promise.resolve()
+        await Promise.resolve()
+        observer.disconnect()
+        expect(scope).toHaveAttribute('data-search-scope', 'content')
+        expect(added.filter(node => node.textContent?.includes('Project beta'))).toEqual([])
+    })
+
     it('does not open a focused result that the typed query no longer matches', () => {
         const onSelect = vi.fn()
         renderWithProviders(
