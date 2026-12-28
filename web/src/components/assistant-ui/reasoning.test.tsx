@@ -213,6 +213,22 @@ describe('ReasoningGroup', () => {
         expect(scroll.scrollTop).toBe(700)
     })
 
+    it('keeps following when more text arrived before the scroll event', () => {
+        setStreaming()
+        const view = renderGroup()
+        const scroll = view.container.querySelector('[data-hapi-nested-scroll]') as HTMLDivElement
+        let scrollHeight = 500
+        Object.defineProperties(scroll, {
+            scrollHeight: { configurable: true, get: () => scrollHeight },
+            clientHeight: { configurable: true, value: 100 },
+        })
+        scroll.scrollTop = 400
+        scrollHeight = 700
+        fireEvent.scroll(scroll)
+        expect(onNestedScrollFollowChange).toHaveBeenLastCalledWith(true)
+        expect(scroll.scrollTop).toBe(700)
+    })
+
     it('stops following new output after the user scrolls away from the bottom', () => {
         setStreaming()
         const { container, rerender } = renderGroup()
@@ -222,6 +238,8 @@ describe('ReasoningGroup', () => {
             scrollHeight: { configurable: true, get: () => scrollHeight },
             clientHeight: { configurable: true, get: () => 100 },
         })
+        scroll.scrollTop = 400
+        fireEvent.scroll(scroll)
         scroll.scrollTop = 100
         fireEvent.scroll(scroll)
 
@@ -242,6 +260,8 @@ describe('ReasoningGroup', () => {
             scrollHeight: { configurable: true, value: 500 },
             clientHeight: { configurable: true, value: 100 },
         })
+        scroll.scrollTop = 400
+        fireEvent.scroll(scroll)
         scroll.scrollTop = 100
         fireEvent.scroll(scroll)
         expect(onNestedScrollFollowChange).toHaveBeenLastCalledWith(false)
