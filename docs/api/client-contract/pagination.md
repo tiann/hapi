@@ -94,8 +94,9 @@ Rows strictly newer than the cursor, bounded by an **inclusive snapshot head** =
 
 Client contract:
 
-- **`after` request** — always send your cached `epoch`. On mismatch the server answers with the latest page and `reset: true`; **discard the entire local window** and replace it with that page.
-- **`before` request** — the response's `page.epoch` may differ from your cached one. If your cached epoch lies in `rewriteEpoch…epoch`, only out-of-order inserts happened since: your cursors still hold, so merge the page, and keep the cached epoch, because the next `after` request needs it to find a late row you never received. Otherwise your cursors are meaningless: drop cursor state, flag the window for a latest reset, and run a fresh tail sync (web: `fetchOlderMessages` → `epoch-reset` outcome).
+- **Tail sync (`after` with `epoch`)** — always send your cached `epoch`. On mismatch the server answers with the latest page and `reset: true`; **discard the entire local window** and replace it with that page.
+- **`before` request** — the response's `page.epoch` may differ from your cached one. If your cached epoch lies in `rewriteEpoch…epoch`, only out-of-order inserts happened since: your cursors still hold, so merge the page, and keep the cached epoch, because the next tail sync needs it to find a late row you never received. Otherwise your cursors are meaningless: drop cursor state, flag the window for a latest reset, and run a fresh tail sync (web: `fetchOlderMessages` → `epoch-reset` outcome).
+- **Paging forward from a search result (`after` without `epoch`)** — leave `epoch` out and compare the response's epochs with your cached one as for a `before` request. If you send it, a single late row brings the latest page and the reader loses their place (web: `fetchNewerMessages`).
 - A structural change is also announced live via the `messages-invalidated` SSE event — on the open session, clear the window and tail-sync from scratch.
 
 ---
