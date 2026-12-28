@@ -27,7 +27,7 @@ const MAX_IN_A_ROW = 3
 const MAX_AGE_MS = 24 * 60 * 60_000
 const MAX_ATTEMPTS = 5
 const RETRY_BASE_MS = 15_000
-/** Above this, a session whose process was killed waits: starting it could get the next one killed. */
+/** From here on, a session whose process was killed waits: starting it could get the next one killed. */
 const MAX_MEMORY_PERCENT = 90
 
 type PendingTurn = Interruption & {
