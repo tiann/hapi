@@ -2883,6 +2883,8 @@ type PullToRefreshState = 'idle' | 'pulling' | 'ready'
 
 const PULL_REFRESH_FEEDBACK_PX = 16
 const PULL_REFRESH_TRIGGER_PX = 64
+const CONTENT_SEARCH_DEBOUNCE_MS = 180
+const CONTENT_SEARCH_REFRESH_MS = 10_000
 
 export function getPullToRefreshState(distancePx: number): PullToRefreshState {
     if (distancePx >= PULL_REFRESH_TRIGGER_PX) {
@@ -3117,6 +3119,7 @@ export function SessionList(props: {
     const [contentSearchResponse, setContentSearchResponse] = useState<SessionContentSearchResponse | null>(null)
     const [contentSearchLoading, setContentSearchLoading] = useState(false)
     const [contentSearchError, setContentSearchError] = useState(false)
+    const [lastContentSearch, setLastContentSearch] = useState({ signature: '', finishedAt: 0 })
     const [sidebarSearchExpanded, setSearchExpanded] = useState(false)
     const searchExpanded = searchDialogOpen || sidebarSearchExpanded
     const searchDialogRef = useRef<HTMLDivElement>(null)
@@ -3563,8 +3566,10 @@ export function SessionList(props: {
     const contentSearchSessionIds = useMemo(() => {
         const next = contentSearchCandidateSessions.map(session => session.id)
         const previous = contentSearchSessionIdsRef.current
+        // A refetched list can return the same sessions in a different order.
+        const previousIds = new Set(previous)
         const unchanged = next.length === previous.length
-            && next.every((id, index) => id === previous[index])
+            && next.every(id => previousIds.has(id))
         if (unchanged) return previous
         contentSearchSessionIdsRef.current = next
         return next
@@ -3581,12 +3586,38 @@ export function SessionList(props: {
     // (#1717 cold-review round 37). A rewind that deletes an indexed
     // message has no equivalent signal on the summary today and is
     // tracked separately (tiann/hapi#2708) rather than folded in here. A
-    // plain string of these two per candidate compares by VALUE in the
-    // effect's dependency array below, so it only forces a refetch when
-    // one of them actually changed.
+    // plain string of these two per candidate compares by VALUE, so the
+    // results are only refreshed when one of them actually changed.
     const contentSearchRevisionSignature = contentSearchCandidateSessions
         .map(session => `${session.id}:${session.contentRevision ?? 0}:${session.lastUserMessageAt ?? 0}`)
         .join(',')
+
+    const searchContent = useEffectEvent((signal: AbortSignal, isRefresh: boolean) => {
+        const signature = contentSearchRevisionSignature
+        const limit = Math.min(100, Math.max(50, contentSearchSessionIds.length))
+        void api?.searchSessionContent(
+            normalizedQuery,
+            limit,
+            signal,
+            contentSearchSessionIds
+        )
+            .then((response) => {
+                if (signal.aborted) return
+                setContentSearchResponse(response)
+                setContentSearchError(false)
+            })
+            .catch(() => {
+                // A failed refresh leaves the results it was meant to update.
+                if (signal.aborted || isRefresh) return
+                setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
+                setContentSearchError(true)
+            })
+            .finally(() => {
+                if (signal.aborted) return
+                setContentSearchLoading(false)
+                setLastContentSearch({ signature, finishedAt: Date.now() })
+            })
+    })
 
     useEffect(() => {
         if (!contentSearchReady || !api) {
@@ -3608,34 +3639,32 @@ export function SessionList(props: {
 
         const controller = new AbortController()
         setContentSearchLoading(true)
-        const timer = window.setTimeout(() => {
-            const limit = Math.min(100, Math.max(50, contentSearchSessionIds.length))
-            void api.searchSessionContent(
-                normalizedQuery,
-                limit,
-                controller.signal,
-                contentSearchSessionIds
-            )
-                .then((response) => {
-                    if (controller.signal.aborted) return
-                    setContentSearchResponse(response)
-                })
-                .catch(() => {
-                    if (controller.signal.aborted) return
-                    setContentSearchResponse({ results: [], hasPotentiallyIncompleteResults: false })
-                    setContentSearchError(true)
-                })
-                .finally(() => {
-                    if (!controller.signal.aborted) setContentSearchLoading(false)
-                })
-        }, 180)
+        const timer = window.setTimeout(() => searchContent(controller.signal, false), CONTENT_SEARCH_DEBOUNCE_MS)
 
         return () => {
             window.clearTimeout(timer)
             controller.abort()
         }
-    }, [api, contentSearchReady, contentSearchSessionIds, contentSearchRevisionSignature, normalizedQuery])
+    }, [api, contentSearchReady, contentSearchSessionIds, normalizedQuery])
 
+    // New messages refresh the shown results in the background. Restarting the
+    // search for each one would hide the results again and again while sessions
+    // are running, and keep the hub busy with full-text searches.
+    const contentSearchOutdated = contentSearchResponse !== null
+        && contentSearchSessionIds.length > 0
+        && lastContentSearch.signature !== contentSearchRevisionSignature
+    useEffect(() => {
+        if (!contentSearchOutdated) return
+        const controller = new AbortController()
+        const timer = window.setTimeout(
+            () => searchContent(controller.signal, true),
+            Math.max(CONTENT_SEARCH_DEBOUNCE_MS, lastContentSearch.finishedAt + CONTENT_SEARCH_REFRESH_MS - Date.now())
+        )
+        return () => {
+            window.clearTimeout(timer)
+            controller.abort()
+        }
+    }, [api, contentSearchOutdated, contentSearchSessionIds, lastContentSearch, normalizedQuery])
 
     // Apply the session lens after search/time and before machine scope — so
     // machineFilters (from allSessions) stay stable. Filtering into allSessions
