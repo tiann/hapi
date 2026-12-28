@@ -528,7 +528,7 @@ describe('createSpawnDeduplicator', () => {
         dedupe.recoverChild('fresh-hapi-session', {
             type: 'error',
             errorMessage: 'Session fresh-hapi-session is still starting'
-        })
+        }, 123)
 
         await expect(dedupe({ directory: '/tmp', existingSessionId: 'fresh-hapi-session' })).resolves.toEqual({
             type: 'error', errorMessage: 'Session fresh-hapi-session is still starting'
@@ -578,7 +578,7 @@ describe('createSpawnDeduplicator', () => {
         let dedupe!: ReturnType<typeof createSpawnDeduplicator>
         dedupe = createSpawnDeduplicator(async (options) => {
             calls += 1
-            dedupe.markChildAlive(options.existingSessionId!)
+            dedupe.markChildAlive(options.existingSessionId!, 123)
             return { type: 'error' as const, errorMessage: 'Session webhook timeout' }
         })
 
@@ -587,7 +587,7 @@ describe('createSpawnDeduplicator', () => {
         await expect(dedupe(options)).resolves.toEqual({ type: 'error', errorMessage: 'Session webhook timeout' })
         expect(calls).toBe(1)
 
-        dedupe.onChildExited('fresh-hapi-session')
+        dedupe.onChildExited('fresh-hapi-session', 123)
         await expect(dedupe(options)).resolves.toEqual({ type: 'error', errorMessage: 'Session webhook timeout' })
         expect(calls).toBe(2)
     })
@@ -597,7 +597,7 @@ describe('createSpawnDeduplicator', () => {
         let dedupe!: ReturnType<typeof createSpawnDeduplicator>
         dedupe = createSpawnDeduplicator(async (options) => {
             calls += 1
-            dedupe.markChildAlive(options.existingSessionId!)
+            dedupe.markChildAlive(options.existingSessionId!, 123)
             return { type: 'success' as const, sessionId: 'fresh-hapi-session' }
         })
 
@@ -609,27 +609,25 @@ describe('createSpawnDeduplicator', () => {
         await expect(dedupe(options)).resolves.toEqual({ type: 'success', sessionId: 'fresh-hapi-session' })
         expect(calls).toBe(1)
 
-        dedupe.onChildExited('fresh-hapi-session')
+        dedupe.onChildExited('fresh-hapi-session', 123)
         await expect(dedupe(options)).resolves.toEqual({ type: 'success', sessionId: 'fresh-hapi-session' })
         expect(calls).toBe(2)
     })
 })
 
 describe('spawn dedupe identity', () => {
-    it('does not release a newer cached spawn with the same session id', async () => {
+    it('does not drop a newer cached spawn when the old wrapper exits late', async () => {
         let calls = 0
         const dedupe = createSpawnDeduplicator(async (options) => {
             calls += 1
             return { type: 'success' as const, sessionId: options.existingSessionId ?? 'fresh-hapi-session' }
         })
-        dedupe.recoverChild('same-row', { type: 'success', sessionId: 'old-child' })
-        const stale = dedupe.captureChild('same-row')
+        dedupe.recoverChild('same-row', { type: 'success', sessionId: 'old-child' }, 100)
 
-        // The old process is confirmed gone, so a different spawn may register
-        // the same HAPI row before the stop path reaches its release.
-        dedupe.onChildExited('same-row')
-        dedupe.recoverChild('same-row', { type: 'success', sessionId: 'new-child' })
-        dedupe.releaseChild('same-row', stale)
+        // The old wrapper exits after a newer child was registered for the same row.
+        dedupe.onChildExited('same-row', 100)
+        dedupe.recoverChild('same-row', { type: 'success', sessionId: 'new-child' }, 200)
+        dedupe.onChildExited('same-row', 100)
 
         await expect(dedupe({ directory: '/tmp', existingSessionId: 'same-row' })).resolves.toEqual({
             type: 'success',
@@ -689,7 +687,7 @@ describe('releaseRecoveredSpawnDedupe', () => {
             calls += 1
             return { type: 'success' as const, sessionId: 'fresh-hapi-session' }
         })
-        dedupe.recoverChild('fresh-hapi-session', { type: 'success', sessionId: 'fresh-hapi-session' })
+        dedupe.recoverChild('fresh-hapi-session', { type: 'success', sessionId: 'fresh-hapi-session' }, 123)
         const recovered = new Map([[123, 'fresh-hapi-session']])
 
         releaseRecoveredSpawnDedupe(123, recovered, dedupe)

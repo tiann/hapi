@@ -61,20 +61,19 @@ import { copyCodexConfigFile, resolveCodexHome } from '@/codex/utils/codexHome';
  * child exits must be allowed to start a new child for the same HAPI row.
  */
 export type SpawnDeduplicator = ((options: SpawnSessionOptions) => Promise<SpawnSessionResult>) & {
-  /** Identifies the current spawn. A refreshed result for the same child keeps it. */
-  captureChild: (existingSessionId: string) => symbol | null
-  releaseChild: (existingSessionId: string, expected: symbol | null) => void
-  recoverChild: (existingSessionId: string, result: SpawnSessionResult) => void
-  markChildAlive: (existingSessionId: string) => void
+  recoverChild: (existingSessionId: string, result: SpawnSessionResult, pid: number) => void
+  markChildAlive: (existingSessionId: string, pid: number) => void
   markChildStopping: (existingSessionId: string) => void
-  onChildExited: (existingSessionId: string) => void
+  onChildExited: (existingSessionId: string, pid: number) => void
 }
 
 export function createSpawnDeduplicator(
-  spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>
+  spawnOnce: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>,
+  // A shared wrapper can outlive one of its sessions, so no exit clears the result.
+  hasLeftChild: (sessionId: string, pid: number) => Promise<boolean> = async () => false
 ): SpawnDeduplicator {
-  const completedOrInFlight = new Map<string, { result: Promise<SpawnSessionResult>; spawn: symbol }>();
-  const childState = new Map<string, 'alive' | 'stopping'>();
+  const completedOrInFlight = new Map<string, Promise<SpawnSessionResult>>();
+  const childState = new Map<string, { state: 'alive' | 'stopping'; pid: number }>();
 
   const dedupe = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
     const key = options.existingSessionId ?? options.reservedSessionId;
@@ -83,47 +82,47 @@ export function createSpawnDeduplicator(
     }
     const existing = completedOrInFlight.get(key);
     if (existing) {
-      return await existing.result;
+      const child = childState.get(key);
+      const result = await existing;
+      if (!child || !await hasLeftChild(key, child.pid)) return result;
+      // Another caller may have replaced the entry meanwhile; join its spawn.
+      if (completedOrInFlight.get(key) === existing) {
+        childState.delete(key);
+        completedOrInFlight.delete(key);
+      }
+      return await dedupe(options);
     }
 
     const task = spawnOnce(options);
-    completedOrInFlight.set(key, { result: task, spawn: Symbol(key) });
+    completedOrInFlight.set(key, task);
     task.then((result) => {
       // A failure before a PID exists can retry immediately. Once startRunner
       // has registered a child PID, keep its result until exit/stale detection
       // confirms that the child is gone.
-      if (result.type !== 'success' && !childState.has(key) && completedOrInFlight.get(key)?.result === task) {
+      if (result.type !== 'success' && !childState.has(key) && completedOrInFlight.get(key) === task) {
         completedOrInFlight.delete(key);
       }
     }, () => {
-      if (!childState.has(key) && completedOrInFlight.get(key)?.result === task) {
+      if (!childState.has(key) && completedOrInFlight.get(key) === task) {
         completedOrInFlight.delete(key);
       }
     });
     return await task;
   };
-  dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult) => {
-    childState.set(existingSessionId, 'alive');
-    completedOrInFlight.set(existingSessionId, {
-      result: Promise.resolve(result),
-      spawn: completedOrInFlight.get(existingSessionId)?.spawn ?? Symbol(existingSessionId)
-    });
+  dedupe.recoverChild = (existingSessionId: string, result: SpawnSessionResult, pid: number) => {
+    childState.set(existingSessionId, { state: 'alive', pid });
+    completedOrInFlight.set(existingSessionId, Promise.resolve(result));
   };
-  dedupe.captureChild = (existingSessionId: string) => completedOrInFlight.get(existingSessionId)?.spawn ?? null;
-  dedupe.releaseChild = (existingSessionId: string, expected: symbol | null) => {
-    if (!expected || completedOrInFlight.get(existingSessionId)?.spawn !== expected) return;
-    childState.delete(existingSessionId);
-    completedOrInFlight.delete(existingSessionId);
-  };
-  dedupe.markChildAlive = (existingSessionId: string) => {
-    childState.set(existingSessionId, 'alive');
+  dedupe.markChildAlive = (existingSessionId: string, pid: number) => {
+    childState.set(existingSessionId, { state: 'alive', pid });
   };
   dedupe.markChildStopping = (existingSessionId: string) => {
-    if (childState.has(existingSessionId)) {
-      childState.set(existingSessionId, 'stopping');
-    }
+    const child = childState.get(existingSessionId);
+    if (child) child.state = 'stopping';
   };
-  dedupe.onChildExited = (existingSessionId: string) => {
+  dedupe.onChildExited = (existingSessionId: string, pid: number) => {
+    // The late exit of an old wrapper must not clear a newer spawn.
+    if (childState.get(existingSessionId)?.pid !== pid) return;
     childState.delete(existingSessionId);
     completedOrInFlight.delete(existingSessionId);
   };
@@ -171,7 +170,7 @@ export function releaseRecoveredSpawnDedupe(
 ): void {
   const existingSessionId = existingSessionIdByChildPid.get(pid);
   if (!existingSessionId) return;
-  spawnSession.onChildExited(existingSessionId);
+  spawnSession.onChildExited(existingSessionId, pid);
   existingSessionIdByChildPid.delete(pid);
 }
 
@@ -400,9 +399,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       bootId?: string;
       // Agent flavor, so a recovered process can skip OpenCode-only stop preparation.
       flavor?: string;
-      // The root named by this record was archived while its wrapper lived on,
-      // so a restart must not revive the record's spawn result for resumes.
-      released?: boolean;
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const persistedResumeProcesses = (() => {
@@ -424,7 +420,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             processStartMarker: record.processStartMarker,
             bootId: normalizeBootId(record.bootId) ?? undefined,
             flavor: typeof record.flavor === 'string' ? record.flavor : undefined,
-            released: record?.released === true || undefined,
           }]];
         }));
       } catch (error) {
@@ -517,19 +512,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // Check if we already have this PID (runner-spawned)
       const existingSession = pidToTrackedSession.get(pid);
 
-      // Also for an untracked PID after a runner restart: adopting an archived
-      // root would replace its record and drop the released flag, and a later
-      // resume would get the root's stale spawn result.
-      if (sessionMetadata.capabilities?.concurrentClients && sessionMetadata.lifecycleState === 'archived') {
-        if (existingSession) {
-          existingSession.sharedSessions ??= {};
-          delete existingSession.sharedSessions[sessionId];
-        }
-        return;
-      }
-
       if (existingSession && sessionMetadata.capabilities?.concurrentClients) {
         existingSession.sharedSessions ??= {};
+        if (sessionMetadata.lifecycleState === 'archived') {
+          delete existingSession.sharedSessions[sessionId];
+          return;
+        }
         existingSession.sharedSessions[sessionId] = sessionMetadata;
         invalidateVerifiedExit(sessionId);
         // Native /new or /fork cannot replace the primary spawn confirmation.
@@ -546,10 +534,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         pidToConfirmedSessionId.set(pid, sessionId);
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
-          // The wrapper serving this row again invalidates a prior release mark.
-          if (persisted.requestedSessionId === sessionId || persisted.confirmedSessionId === sessionId) {
-            delete persisted.released;
-          }
           persisted.confirmedSessionId = sessionId;
           persisted.flavor = sessionMetadata.flavor ?? persisted.flavor;
           persistResumeProcesses();
@@ -967,7 +951,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         const trackHubId = options.existingSessionId ?? options.reservedSessionId;
         if (trackHubId) {
           existingSessionIdByChildPid.set(pid, trackHubId);
-          spawnSession.markChildAlive(trackHubId);
+          spawnSession.markChildAlive(trackHubId, pid);
         }
         invalidateVerifiedExit(`PID-${pid}`);
         logger.debug(`[RUNNER RUN] Spawned process with PID ${pid}`);
@@ -1083,7 +1067,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           timeoutMessage: `Codex startup is still unconfirmed for PID ${pid}; the process remains tracked. Wait for the existing session instead of creating another, or stop it explicitly.`,
           sessionId: session => session.happySessionId!,
           onLateReady: session => {
-            if (trackHubId) spawnSession.recoverChild(trackHubId, { type: 'success', sessionId: session.happySessionId! });
+            if (trackHubId) spawnSession.recoverChild(trackHubId, { type: 'success', sessionId: session.happySessionId! }, pid);
             reportSpawnOutcomeToHub?.({ type: 'success' });
             logger.debug(`[RUNNER RUN] Late startup confirmed for PID ${pid}`);
           },
@@ -1229,17 +1213,28 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
-    spawnSession = createSpawnDeduplicator(spawnSessionOnce);
+    // Live shared Codex wrappers that no longer serve this session. Only an explicit
+    // inactive binding counts; the wrapper saves it before it confirms an archive, so
+    // this also covers archives the runner was never told about.
+    const findWrappersLeftBy = async (sessionId: string) =>
+      (await readRuntimes()).filter(runtime => runtime.hub === configuration.apiUrl
+        && runtime.authHash === runtimeAuthHash()
+        && runtime.sessions[sessionId]?.active === false
+        && runtimeMayBeAlive(runtime));
+
+    spawnSession = createSpawnDeduplicator(
+      spawnSessionOnce,
+      async (sessionId, pid) => (await findWrappersLeftBy(sessionId)).some(wrapper => wrapper.pid === pid)
+    );
     for (const [pid, record] of persistedResumeProcesses) {
-      // Released while the wrapper lived on: no cached spawn result to recover.
-      if (record.released) continue;
       const verified = pidToRequestedSessionId.get(pid) === record.requestedSessionId;
       existingSessionIdByChildPid.set(pid, record.requestedSessionId);
       spawnSession.recoverChild(
         record.requestedSessionId,
         verified && record.confirmedSessionId
           ? { type: 'success', sessionId: record.confirmedSessionId }
-          : { type: 'error', errorMessage: `Session ${record.requestedSessionId} process verification is pending` }
+          : { type: 'error', errorMessage: `Session ${record.requestedSessionId} process verification is pending` },
+        pid
       );
     }
 
@@ -1273,30 +1268,6 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (Number.isInteger(pid) && pid > 0) mark(pid);
       }
       return { marked, withExitListener };
-    };
-
-    // A shared wrapper outlives its stopped roots, so no process exit clears their
-    // spawn results. Only what existed when the stop began goes, never a newer spawn.
-    const releaseStoppedSpawn = (
-      sessionId: string,
-      cachedSpawn: symbol | null,
-      childPids: ReadonlySet<number>,
-      recordsAtStopStart: ReadonlyMap<number, PersistedResumeProcess>
-    ) => {
-      spawnSession.releaseChild(sessionId, cachedSpawn);
-      for (const pid of childPids) {
-        if (existingSessionIdByChildPid.get(pid) === sessionId) existingSessionIdByChildPid.delete(pid);
-      }
-      let markedReleased = false;
-      for (const [pid, record] of persistedResumeProcesses) {
-        // A record created by a spawn racing this stop is not the old result.
-        if (recordsAtStopStart.get(pid) !== record) continue;
-        if (!record.released && (record.requestedSessionId === sessionId || record.confirmedSessionId === sessionId)) {
-          record.released = true;
-          markedReleased = true;
-        }
-      }
-      if (markedReleased) persistResumeProcesses();
     };
 
     // Stop a session by sessionId or PID fallback. `terminated` collects the
@@ -1554,9 +1525,17 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         return decision;
       };
 
+      // These wrappers already let go of the session and stay up for others. A newer
+      // process may serve it now, so they must not end the search for one.
+      const keptForSiblings = new Set((await findWrappersLeftBy(sessionId))
+        .filter(wrapper => wrapperHasActiveSiblingRoots([wrapper], sessionId, wrapper.pid))
+        .map(wrapper => wrapper.pid));
+
       for (const [pid, session] of pidToTrackedSession.entries()) {
         if (!session.sharedSessions?.[sessionId]) continue;
-        if (detachSharedRootFromWrapper(session, sessionId).kind === 'keep_wrapper') {
+        const detached = detachSharedRootFromWrapper(session, sessionId);
+        if (keptForSiblings.has(pid)) continue;
+        if (detached.kind === 'keep_wrapper') {
           return await finishKeepWrapperDetach(pid);
         }
         // In-memory map had only this root (typical after restart adoption of a
@@ -1572,8 +1551,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       for (const [pid, session] of pidToTrackedSession.entries()) {
         if (session.happySessionId === sessionId ||
           session.requestedHappySessionId === sessionId) {
-          // Released by an earlier archive; a newer wrapper may serve this root.
-          if (persistedResumeProcesses.get(pid)?.released) continue;
+          if (keptForSiblings.has(pid)) continue;
 
           // Primary match, but live shared siblings still use this wrapper
           // (KillSession may already have cleared this id from sharedSessions).
@@ -1692,11 +1670,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       ]);
       for (const pid of fallbackPids) {
         const persisted = persistedResumeProcesses.get(pid);
-        // Released by an earlier archive; a newer wrapper may serve this root.
-        if (persisted?.released) continue;
         const requestedSessionId = pidToRequestedSessionId.get(pid) ?? persisted?.requestedSessionId;
         const confirmedSessionId = pidToConfirmedSessionId.get(pid) ?? persisted?.confirmedSessionId;
         if (requestedSessionId !== sessionId && confirmedSessionId !== sessionId) continue;
+        if (keptForSiblings.has(pid)) continue;
         if (isProcessAlive(pid)) {
           if (!persisted) return 'still_alive';
           const generation = probeRecoveredProcessGeneration(pid, persisted);
@@ -1819,26 +1796,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       sessionId: string,
       opts?: { processStartMarker?: string }
     ): Promise<'stopped' | 'already_gone' | 'still_alive' | 'unknown'> => {
-      const cachedSpawn = spawnSession.captureChild(sessionId);
-      const stoppedChildPids = new Set<number>();
-      for (const [pid, trackedSessionId] of existingSessionIdByChildPid) {
-        if (trackedSessionId === sessionId) stoppedChildPids.add(pid);
-      }
-      const persistedAtStopStart = new Map(persistedResumeProcesses);
       const intentional = markIntentionalStop(sessionId);
       const terminated = new Set<number>();
-      let result: 'stopped' | 'already_gone' | 'still_alive' | 'unknown';
       try {
-        result = await attemptStopSession(sessionId, opts, terminated);
+        return await attemptStopSession(sessionId, opts, terminated);
       } finally {
         for (const pid of intentional.marked) {
           if (!(intentional.withExitListener.has(pid) && terminated.has(pid))) intentionallyStoppedPids.delete(pid);
         }
       }
-      if (result === 'stopped' || result === 'already_gone') {
-        releaseStoppedSpawn(sessionId, cachedSpawn, stoppedChildPids, persistedAtStopStart);
-      }
-      return result;
     });
 
     // A reused PID invalidates a binding, not every runtime for that session.
@@ -1866,7 +1832,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
       const existingSessionId = existingSessionIdByChildPid.get(pid);
       if (existingSessionId) {
-        spawnSession.onChildExited(existingSessionId);
+        spawnSession.onChildExited(existingSessionId, pid);
         existingSessionIdByChildPid.delete(pid);
       }
       // Tell the hub this generation died, unless we killed it on purpose.
@@ -2092,9 +2058,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // Prune stale sessions
       const pidsToCheck = new Set([
         ...pidToTrackedSession.keys(),
-        ...existingSessionIdByChildPid.keys(),
-        // A released record has no spawn result but still goes with its process.
-        ...persistedResumeProcesses.keys()
+        ...existingSessionIdByChildPid.keys()
       ]);
       // The heartbeat runs during stop RPCs. Synchronous per-PID WMI probes
       // can block their acknowledgements even after tree shutdown is async.
@@ -2117,12 +2081,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
             pidToRequestedSessionId.set(pid, persisted.requestedSessionId);
             if (persisted.confirmedSessionId) pidToConfirmedSessionId.set(pid, persisted.confirmedSessionId);
-            if (persisted.released) continue;
             spawnSession.recoverChild(
               persisted.requestedSessionId,
               persisted.confirmedSessionId
                 ? { type: 'success', sessionId: persisted.confirmedSessionId }
-                : { type: 'error', errorMessage: `Session ${persisted.requestedSessionId} is still starting` }
+                : { type: 'error', errorMessage: `Session ${persisted.requestedSessionId} is still starting` },
+              pid
             );
           }
         }

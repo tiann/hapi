@@ -185,6 +185,9 @@ describe('runner stop confirmation after shared Codex tracking loss', () => {
         expect(mocks.runtimeControl).toHaveBeenCalledTimes(active ? 1 : 0)
         expect(mocks.kill).not.toHaveBeenCalled()
 
+        // KillSession marks the binding inactive before replying.
+        record.sessions[row].active = false
+
         await open(101)
     })
 })
