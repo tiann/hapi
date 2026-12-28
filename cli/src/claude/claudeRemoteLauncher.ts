@@ -19,6 +19,7 @@ import type { PermissionModeOf, Flavors } from "@hapi/protocol/types";
 import { RPC_METHODS } from "@hapi/protocol/rpcMethods";
 import { getClaudeNativeSlashCommand, parseSpecialCommand } from "@/parsers/specialCommands";
 import { deriveSpawnArgs, isSessionMaterialized } from './conversationHistory';
+import { ClaudePluginStatus } from './pluginStatus';
 import { ClaudeToolResultImages } from './utils/toolResultImages';
 import { applySessionTitleFallback, readNativeSessionTitle, stripAttachmentReferences } from './utils/sessionTitleFallback';
 import {
@@ -320,6 +321,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
             if (closed) session.client.sendClaudeSessionMessage(closed);
         };
         const handledNoticeUuids = new Set<string>();
+        const pluginStatus = new ClaudePluginStatus(session.client);
 
         const liveText = session.client.liveText;
         const claudeLiveText = new ClaudeLiveText(liveText);
@@ -336,6 +338,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
         };
 
         function onMessage(message: SDKMessage) {
+            if (pluginStatus.onMessage(message)) return;
             claudeLiveText.observe(message);
             if (message.type === 'result') storeInterruptedText();
             formatClaudeMessageForInk(message, messageBuffer);
@@ -1120,6 +1123,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                     }
                 } finally {
                     session.handleRemoteClearHook = null;
+                    pluginStatus.onProcessEnd();
                     logger.debug('[remote]: launch finally');
 
                     for (let [toolCallId, { parentToolCallId }] of ongoingToolCalls) {
@@ -1159,6 +1163,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                 pending = null;
             }
         } finally {
+            pluginStatus.clear();
             if (this.permissionHandler) {
                 this.permissionHandler.reset();
             }
