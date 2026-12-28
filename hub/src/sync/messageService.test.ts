@@ -118,8 +118,7 @@ describe('MessageService goal status filtering', () => {
     it('counts a prompt as sent once it was retried', async () => {
         const store = makeStore()
         const { id } = makeSession(store, 'retried')
-        store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'held')
-        store.messages.markMessagesHandedOver(id, ['held'], false)
+        store.addMessageForCurrentSession(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'held')
         store.messages.markMessagesIndeterminate(id, ['held'])
         const service = new MessageService(store, makeIo((ack) => ack(null, [{ removed: true, accepted: true }])), makePublisher() as any)
         expect(await service.retryIndeterminateMessage(id, 'held')).toEqual({ status: 'retried', localId: 'held' })

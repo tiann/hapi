@@ -1266,7 +1266,7 @@ export class MessageService {
 
     private noteHandedOver(sessionId: string, messages: StoredMessageForDelivery[]): void {
         const localIds = messages.flatMap((msg) => msg.agentDelivered === 0 && msg.localId ? [msg.localId] : [])
-        this.store.messages.markMessagesHandedOver(sessionId, localIds, true)
+        this.store.messages.markMessagesHandedOver(sessionId, localIds)
     }
 
     /** Replay durable immediate prompts whenever their CLI session attaches. */

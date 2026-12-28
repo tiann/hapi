@@ -327,8 +327,8 @@ export class MessageStore {
         return markMessagesInvoked(this.db, sessionId, localIds, invokedAt, options)
     }
 
-    markMessagesHandedOver(sessionId: string, localIds: string[], handedOver: boolean): number {
-        return markMessagesHandedOver(this.db, sessionId, localIds, handedOver)
+    markMessagesHandedOver(sessionId: string, localIds: string[]): number {
+        return markMessagesHandedOver(this.db, sessionId, localIds)
     }
 
     markDispatchingMessagesIndeterminate(sessionId: string): string[] {
