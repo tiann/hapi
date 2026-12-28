@@ -587,7 +587,7 @@ describe('POST /api/voice/token default voice choice', () => {
     ]
 
     // ElevenLabs accepts every voice at creation here, so only the choice made before it matters.
-    async function runToken(opts: { tier?: string; voices?: unknown[] | null; voiceId?: string }) {
+    async function runToken(opts: { tier?: string; voices?: readonly unknown[] | null; voiceId?: string }) {
         const prevKey = process.env.ELEVENLABS_API_KEY
         const prevAgent = process.env.ELEVENLABS_AGENT_ID
         // The agent cache is keyed by the first and last four characters of the key.
@@ -643,13 +643,17 @@ describe('POST /api/voice/token default voice choice', () => {
         })
     }
 
-    it('uses a premade voice when the account has nothing longer lasting', async () => {
-        const { createdWith } = await runToken({ tier: 'free', voices: accountVoices.slice(0, 3) })
-        expect(createdWith).toEqual(['premade_voice'])
+    it('uses a voice the account cloned', async () => {
+        const { createdWith } = await runToken({
+            tier: 'free',
+            voices: [...accountVoices.slice(0, 3), { voice_id: 'own_cloned', category: 'cloned', is_owner: true }]
+        })
+        expect(createdWith).toEqual(['own_cloned'])
     })
 
-    it('creates nothing on a free plan with only Voice Library copies, and says why', async () => {
-        const { status, body, createdWith } = await runToken({ tier: 'free', voices: accountVoices.slice(0, 2) })
+    // The agent outlives the request, so an expiring premade voice would be kept past its end date.
+    it('creates nothing on a free plan with only premade voices and Voice Library copies, and says why', async () => {
+        const { status, body, createdWith } = await runToken({ tier: 'free', voices: accountVoices.slice(0, 3) })
         expect(status).toBe(500)
         expect(body.error).toContain('Create a voice in ElevenLabs')
         expect(createdWith).toEqual([])
@@ -667,8 +671,12 @@ describe('POST /api/voice/token default voice choice', () => {
         expect(createdWith).toEqual([JADE])
     })
 
-    for (const voices of [[], null]) {
-        it(`keeps the default voice when the plan is unknown and the voice list is ${voices ? 'empty' : 'unreadable'}`, async () => {
+    for (const [label, voices] of [
+        ['is empty', []],
+        ['is unreadable', null],
+        ['has no lasting voice', accountVoices.slice(0, 3)]
+    ] as const) {
+        it(`keeps the default voice when the plan is unknown and the voice list ${label}`, async () => {
             const { createdWith } = await runToken({ voices })
             expect(createdWith).toEqual([JADE])
         })

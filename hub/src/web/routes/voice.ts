@@ -393,9 +393,9 @@ async function findHapiAgent(apiKey: string, agentName: string = VOICE_AGENT_NAM
     }
 }
 
-// Kinds of account voice that do not need a paid plan over the API. Premade
-// voices come last because they expire on December 31, 2026.
-const FALLBACK_VOICE_CATEGORIES = ['generated', 'cloned', 'premade']
+// Kinds of account voice that do not need a paid plan over the API. Premade voices
+// do not either, but they expire on December 31, 2026 and the agent would keep one.
+const FALLBACK_VOICE_CATEGORIES = ['generated', 'cloned']
 
 /** A setup problem the user can fix. The token route returns the message to them. */
 class VoiceSetupError extends Error {}
@@ -418,7 +418,7 @@ async function getElevenLabsPlan(apiKey: string): Promise<'free' | 'paid' | 'unk
     }
 }
 
-/** Find a voice the account can use on any plan. `listed` is false if its voices could not be read. */
+/** Find a lasting voice the account can use on any plan. `listed` is false if its voices could not be read. */
 async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voiceId?: string }> {
     try {
         const response = await fetch(`${ELEVENLABS_API_BASE}/voices`, {
@@ -434,8 +434,8 @@ async function findAccountVoice(apiKey: string): Promise<{ listed: boolean; voic
         }
         for (const category of FALLBACK_VOICE_CATEGORIES) {
             const voice = data.voices?.find(v => v.category === category
-                // A generated or cloned voice owned by someone else is a Voice Library copy.
-                && (category === 'premade' || v.is_owner !== false))
+                // One owned by someone else is a Voice Library copy.
+                && v.is_owner !== false)
             if (voice) return { listed: true, voiceId: voice.voice_id }
         }
         return { listed: true }
