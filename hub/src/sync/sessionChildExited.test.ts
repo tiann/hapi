@@ -493,7 +493,7 @@ describe('handleSessionChildExited owner guard', () => {
 })
 
 describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
-    async function restartMachine(options: { thinking: boolean; promptWhileDown?: boolean; hubToo?: boolean; duplicate?: boolean }) {
+    async function restartMachine(options: { thinking: boolean; promptWhileDown?: boolean; hubToo?: boolean; duplicate?: boolean; openedInTerminal?: boolean }) {
         let { engine, store } = createEngine(new Map())
         const resumed: string[] = []
         try {
@@ -526,6 +526,7 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
                 })
             }
             await new Promise((resolve) => setTimeout(resolve, 20))
+            if (options.openedInTerminal) await engine.prepareLocalResume(id, NAMESPACE)
             engine['expireInactive']()
             await new Promise((resolve) => setTimeout(resolve, 20))
             return {
@@ -605,6 +606,11 @@ describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
         } finally {
             engine.stop()
         }
+    })
+
+    it('leaves a session to the terminal that is opening it', async () => {
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
+        expect(await restartMachine({ thinking: true, openedInTerminal: true })).toEqual({ resumed: 0, prompts: [] })
     })
 
     it('sends a prompt that came due in the meantime before it tells the agent to continue', async () => {
