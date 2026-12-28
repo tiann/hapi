@@ -1,10 +1,11 @@
 import { isDisplayableHttpHref } from '@hapi/protocol'
 import { useOpenExternalLinksInNewTab } from '@/hooks/useOpenExternalLinksInNewTab'
+import { punctuationBoundary } from '@/lib/remark-strip-cjk-autolink'
 
 type Link = { label: string; href: string }
 
-// `[label](address)`, or a bare address up to the punctuation that ends it.
-const LINK = /\[([^[\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"、。，；：！？（）「」『』《》【】]+/gi
+// `[label](address)`, or a bare address with the text that follows it without a space.
+const LINK = /\[([^[\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|https?:\/\/[^\s<>"]+/i
 
 const OPENING: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
 
@@ -17,18 +18,19 @@ function trimAddress(address: string): string {
     return isOutside ? trimAddress(address.slice(0, -1)) : address
 }
 
+function bareAddress(source: string): string {
+    const boundary = punctuationBoundary(source)
+    return trimAddress(boundary < 0 ? source : source.slice(0, boundary))
+}
+
 function splitLinks(text: string): Array<string | Link> {
-    const parts: Array<string | Link> = []
-    let end = 0
-    for (const match of text.matchAll(LINK)) {
-        const [source, label, target] = match
-        const href = target ?? trimAddress(source)
-        if (!isDisplayableHttpHref(href)) continue
-        parts.push(text.slice(end, match.index), { label: label ?? href, href })
-        end = match.index + (target ? source.length : href.length)
-    }
-    parts.push(text.slice(end))
-    return parts
+    const match = LINK.exec(text)
+    if (!match) return [text]
+    const [source, label, target] = match
+    const href = target ?? bareAddress(source)
+    const end = match.index + (target ? source.length : href.length)
+    const link = isDisplayableHttpHref(href) ? { label: label ?? href, href } : text.slice(match.index, end)
+    return [text.slice(0, match.index), link, ...splitLinks(text.slice(end))]
 }
 
 /** Status lines of Claude Code plugins, named as in the terminal, with their links clickable. */

@@ -2558,7 +2558,7 @@ export function HappyComposer(props: {
     ])
 
     const piExtensionUi = agentFlavor === 'pi' && active !== false ? agentState?.piExtensionUi : null
-    const claudePluginStatus = agentFlavor === 'claude' && active !== false ? agentState?.claudePluginStatus : null
+    const claudePluginStatus = agentFlavor === 'claude' && active !== false && !controlledByUser ? agentState?.claudePluginStatus : null
     const shellClassName = isExpanded
         ? `z-[60] flex min-h-0 flex-col bg-[var(--app-bg)] px-3 ${bottomPaddingClass} max-sm:fixed max-sm:inset-x-0 max-sm:top-0 max-sm:h-[var(--tg-viewport-stable-height,var(--app-viewport-height,100dvh))] max-sm:pt-[calc(0.5rem+env(safe-area-inset-top))] sm:absolute sm:inset-0 sm:pt-2`
         : `bg-[var(--app-bg)] px-3 ${bottomPaddingClass} pt-2`

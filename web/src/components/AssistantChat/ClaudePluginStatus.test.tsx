@@ -36,11 +36,19 @@ describe('ClaudePluginStatus', () => {
         ['(see https://example.com/a_(b))', 'https://example.com/a_(b)'],
         ['[https://example.com/x].', 'https://example.com/x'],
         ['http://[::1]', 'http://[::1]'],
-        ['[http://[::1]:3000/]', 'http://[::1]:3000/']
-    ])('ends the bare address in "%s" before brackets that open outside it', (text, href) => {
+        ['[http://[::1]:3000/]', 'http://[::1]:3000/'],
+        ['见 https://example.com/x，然后继续', 'https://example.com/x'],
+        ['https://example.com/报告（最终）.pdf。', 'https://example.com/报告（最终）.pdf'],
+        ['https://example.com/?q=你好，世界&lang=zh', 'https://example.com/?q=你好，世界&lang=zh']
+    ])('finds the end of the bare address in "%s"', (text, href) => {
         render(<ClaudePluginStatus status={{ p: text }} />)
         expect(screen.getByTestId('claude-plugin-status').textContent).toBe(`p: ${text}`)
         expect(links()).toEqual([[href, href]])
+    })
+
+    it('finds addresses that follow each other without a space', () => {
+        render(<ClaudePluginStatus status={{ p: 'https://example.com/a、https://example.com/b，[c](https://example.com/c)' }} />)
+        expect(links().map(([, href]) => href)).toEqual(['https://example.com/a', 'https://example.com/b', 'https://example.com/c'])
     })
 
     it('leaves other schemes and Markdown as text', () => {

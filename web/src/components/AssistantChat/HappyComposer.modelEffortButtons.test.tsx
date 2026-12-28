@@ -693,12 +693,14 @@ it('lets the user stop an OpenCode session that is waiting on an autonomous ques
 describe('HappyComposer Claude plugin status', () => {
     afterEach(cleanup)
 
-    it('shows it while the session is active', () => {
+    it('shows it while the session is active and no terminal controls it', () => {
         const agentState = { claudePluginStatus: { ci: 'build 1' } }
         renderComposer('claude', { active: true, agentState })
         expect(screen.getByTestId('claude-plugin-status').textContent).toBe('ci: build 1')
-        cleanup()
-        renderComposer('claude', { active: false, agentState })
-        expect(screen.queryByTestId('claude-plugin-status')).toBeNull()
+        for (const props of [{ active: false }, { active: true, controlledByUser: true }]) {
+            cleanup()
+            renderComposer('claude', { ...props, agentState })
+            expect(screen.queryByTestId('claude-plugin-status')).toBeNull()
+        }
     })
 })
