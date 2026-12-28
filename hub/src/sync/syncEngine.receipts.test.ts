@@ -85,6 +85,7 @@ function harness() {
     internals.sessionReadyIds = new Set<string>()
     internals.piResumeQuarantinedIds = new Set<string>()
     internals.piUnexpectedTempOriginalIds = new Set<string>()
+    internals.reachableUntil = new Map<string, number>()
     internals.messageService = { replayImmediateQueuedMessages: () => 0 }
     // Not under test here, and it leaves a timer behind that outlives the harness.
     internals.requeuePendingJobTerminalWakes = () => undefined
@@ -380,6 +381,7 @@ function realCacheHarness() {
     internals.sessionReadyIds = new Set<string>()
     internals.piResumeQuarantinedIds = new Set<string>()
     internals.piUnexpectedTempOriginalIds = new Set<string>()
+    internals.reachableUntil = new Map<string, number>()
     internals.messageService = { replayImmediateQueuedMessages: () => 0 }
     internals.requeuePendingJobTerminalWakes = () => undefined
     internals.io = {}
