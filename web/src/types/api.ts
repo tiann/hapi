@@ -170,6 +170,10 @@ export type DecryptedMessage = ProtocolDecryptedMessage & {
      * later messages-consumed SSE can mark it sent in the thread.
      */
     queueDismissed?: boolean
+    /** Client-only, on a call that started a subagent and on its result: the
+     *  position of the subagent's first loaded row, where its card is shown
+     *  while the call itself is older than the loaded messages. */
+    shownAt?: { at: number; seq: number }
 }
 
 export type FileSearchItem = {

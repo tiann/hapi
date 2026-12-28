@@ -47,6 +47,7 @@ Session errors: `404` not found, `403` foreign namespace (see [errors](./errors.
 ```ts
 type MessagesResponse = {
   messages: DecryptedMessage[]          // ascending display order
+  subagentCalls?: DecryptedMessage[]    // latest pages only, see below
   page: {
     direction: 'latest' | 'before' | 'after'
     limit: number
@@ -67,6 +68,8 @@ type MessagesResponse = {
 ### `latest` (no cursor)
 
 Newest `limit` rows by position, **plus** — out of band — every uninvoked local user message (queued rows, including future-scheduled ones), so a fresh client still sees the queued bar even when those rows fall outside the page. The out-of-band rows are pinned to every latest response and do **not** affect the cursor: `nextBefore*` anchors to the oldest row of the position-ordered page proper. `hasMore` = at least one row exists before that. If a page contains only server-side-filtered rows (see [messages](./messages.md)), the hub auto-advances to older pages until it can return something or history is exhausted.
+
+**`subagentCalls`**: rows of a Claude subagent (`isSidechain` with `parentToolUseId`, see [messages](./messages.md)) render only inside the card of the `Agent`/`Task` call that started it. That call can be thousands of rows older than the page, so the hub sends the missing calls along, including the outer calls of nested subagents. A call launched in the background has its result right behind it, long before the subagent is done. That row comes along too, or the card would look as if the call was still running. The field is absent when nothing is missing, and `before`/`after` pages never carry it. Like queued rows, these rows do **not** affect the cursor. Show each one at the position of its subagent's first loaded row. At its own position the card would sit above everything that is loaded, and every older page would slide in between it and the messages below. Paging back can later deliver the same row as an ordinary one (same `id`).
 
 ### `before`
 

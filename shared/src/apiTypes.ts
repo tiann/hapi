@@ -207,6 +207,10 @@ export function getPermissionDecisionAcknowledgement(response: unknown, requestI
 export type SessionResponse = { session: Session }
 export type MessagesResponse = {
     messages: DecryptedMessage[]
+    /** Latest pages only: the calls that started the subagents with rows in
+     *  `messages`, and their results, when they are older than the page. Not
+     *  part of the page. */
+    subagentCalls?: DecryptedMessage[]
     page: {
         /** Readable revision covered by this tail snapshot; absent on history pages. */
         readThroughRevision?: number

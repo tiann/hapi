@@ -364,6 +364,9 @@ type SessionLiveTail = {
 
 const liveTailByDb = new WeakMap<Database, Map<string, SessionLiveTail>>()
 const claudeToolUseScansByDb = new WeakMap<Database, Map<string, { seq: number; notFound: Set<string> }>>()
+/** Ids of the rows with a tool call and its result, and the seq up to which they were searched. */
+type ClaudeToolRows = { call?: string; result?: string; searchedTo: number }
+const claudeToolRowsByDb = new WeakMap<Database, Map<string, Map<string, ClaudeToolRows>>>()
 
 function getCurrentTailHead(db: Database, sessionId: string): { id: string | null; seq: number } {
     const row = prepareCached(db,
@@ -378,6 +381,7 @@ function invalidateLiveTail(db: Database, sessionId: string): void {
 
 export function invalidateClaudeToolUseScans(db: Database, sessionId: string): void {
     claudeToolUseScansByDb.get(db)?.delete(sessionId)
+    claudeToolRowsByDb.get(db)?.delete(sessionId)
 }
 
 function classifyTailRow(id: string, seq: number, decoded: unknown): TailRowMeta {
@@ -643,6 +647,88 @@ export function findStoredClaudeToolUseIds(
     for (const id of found) notFound.delete(id)
     sessions.set(sessionId, { seq: maxScanned, notFound })
     return found
+}
+
+function claudeToolUseIds(data: Record<string, unknown> | null): string[] {
+    if (data?.type !== 'assistant') return []
+    return (claudeMessageBlocks(data) ?? []).flatMap((block) => (
+        isRecord(block) && block.type === 'tool_use' && typeof block.id === 'string' ? [block.id] : []
+    ))
+}
+
+/** Rows with the given tool calls and their results. A long-running subagent's
+ *  call can be tens of thousands of rows back, so what a scan found is kept per
+ *  session. */
+function findClaudeToolRows(db: Database, sessionId: string, toolUseIds: ReadonlySet<string>): StoredMessage[] {
+    if (toolUseIds.size === 0) return []
+    const sessions = claudeToolRowsByDb.get(db) ?? new Map<string, Map<string, ClaudeToolRows>>()
+    claudeToolRowsByDb.set(db, sessions)
+    const tools = sessions.get(sessionId) ?? new Map<string, ClaudeToolRows>()
+    sessions.set(sessionId, tools)
+    for (const id of toolUseIds) {
+        if (!tools.has(id)) tools.set(id, { searchedTo: 0 })
+    }
+
+    const wanted = [...tools].filter(([id]) => toolUseIds.has(id))
+    const incomplete = wanted.filter(([, rows]) => !rows.call || !rows.result)
+    if (incomplete.length > 0) {
+        const open = new Map(incomplete)
+        let headSeq = 0
+        const statement = db.prepare(`
+            SELECT id, seq, content FROM messages
+            WHERE session_id = ? AND seq > ?
+            ORDER BY seq DESC
+        `)
+        try {
+            const from = Math.min(...incomplete.map(([, rows]) => rows.searchedTo))
+            for (const row of statement.iterate(sessionId, from) as Iterable<Pick<DbMessageRow, 'id' | 'seq' | 'content'>>) {
+                if (row.seq > headSeq) headSeq = row.seq
+                for (const [id, rows] of open) {
+                    if (row.seq <= rows.searchedTo) open.delete(id)
+                }
+                const data = claudeOutputData(decodeMessageContent(row.content))
+                const resultIds = new Set<string>()
+                if (data) collectClaudeToolResultIds(data, resultIds)
+                for (const id of resultIds) {
+                    const rows = open.get(id)
+                    if (rows) rows.result ??= row.id
+                }
+                for (const id of claudeToolUseIds(data)) {
+                    const rows = open.get(id)
+                    if (rows) rows.call = row.id
+                    // Results are newer than their call, so nothing older is left to find.
+                    open.delete(id)
+                }
+                if (open.size === 0) break
+            }
+        } finally {
+            statement.finalize()
+        }
+        for (const [, rows] of incomplete) rows.searchedTo = Math.max(rows.searchedTo, headSeq)
+    }
+    const rowIds = new Set(wanted.flatMap(([, { call, result }]) => call ? [call, ...(result ? [result] : [])] : []))
+    return [...rowIds].flatMap((id) => getMessageById(db, sessionId, id) ?? [])
+}
+
+/** The calls that started the subagents with rows in `rows`, and the results of
+ *  these calls, unless they are in `rows` themselves. Clients show a subagent's
+ *  rows only in the card of its call, so without the call they are invisible.
+ *  Without the result, a card looks as if its subagent was still running. */
+export function getMissingSubagentCalls(db: Database, sessionId: string, rows: StoredMessage[]): StoredMessage[] {
+    const missing: StoredMessage[] = []
+    const seenRowIds = new Set(rows.map((row) => row.id))
+    // A nested subagent's call is itself a row of the subagent that made it.
+    for (let batch = rows; batch.length > 0;) {
+        const callIds = new Set<string>()
+        for (const row of batch) {
+            const data = claudeOutputData(row.content)
+            if (data?.isSidechain === true && typeof data.parentToolUseId === 'string') callIds.add(data.parentToolUseId)
+        }
+        batch = findClaudeToolRows(db, sessionId, callIds).filter((row) => !seenRowIds.has(row.id))
+        for (const row of batch) seenRowIds.add(row.id)
+        missing.push(...batch)
+    }
+    return missing.sort((a, b) => a.seq - b.seq)
 }
 
 /** Whether a Claude assistant passthrough row holds a `tool_use` block whose
@@ -1379,8 +1465,12 @@ export function getMessageEpoch(db: Database, sessionId: string): number {
 }
 
 export function bumpMessageEpoch(db: Database, sessionId: string): number {
-    invalidateLiveTail(db, sessionId)
     invalidateClaudeToolUseScans(db, sessionId)
+    return incrementMessageEpoch(db, sessionId)
+}
+
+function incrementMessageEpoch(db: Database, sessionId: string): number {
+    invalidateLiveTail(db, sessionId)
     prepareCached(db, `
         INSERT INTO message_epochs (session_id, epoch)
         VALUES (?, 1)
@@ -1392,8 +1482,9 @@ export function bumpMessageEpoch(db: Database, sessionId: string): number {
 // The display epoch must change for a backdated append, but usage indexing
 // walks by seq. Retain valid persisted cursors and identify consecutive
 // append epochs so in-flight scans can finish their original sequence range.
+// Tool scans walk by seq too, so they also stay valid.
 function bumpAppendEpoch(db: Database, sessionId: string): void {
-    const current = bumpMessageEpoch(db, sessionId)
+    const current = incrementMessageEpoch(db, sessionId)
     const previous = current - 1
     prepareCached(db, `
         INSERT INTO usage_append_epochs (session_id, first_epoch, last_epoch)

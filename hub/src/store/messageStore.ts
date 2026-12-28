@@ -9,6 +9,7 @@ import {
     addMessage,
     upsertToolCallMessage,
     getLiveToolWork,
+    getMissingSubagentCalls,
     syncNativeQueuedMessage,
     addImportedMessage,
     cancelQueuedMessage,
@@ -108,6 +109,10 @@ export class MessageStore {
      *  getLiveToolWork in messages.ts for the liveness contract). */
     getLiveToolWork(sessionId: string): boolean {
         return getLiveToolWork(this.db, sessionId)
+    }
+
+    getMissingSubagentCalls(sessionId: string, rows: StoredMessage[]): StoredMessage[] {
+        return getMissingSubagentCalls(this.db, sessionId, rows)
     }
 
     syncNativeQueuedMessage(sessionId: string, localId: string, text: string): StoredMessage {
