@@ -621,7 +621,7 @@ export class SyncEngine {
     }
 
     // ---- Turns a machine restart cut off -------------------------------------
-    private readonly interruptedTurns = process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART === '1'
+    private readonly interruptedTurns = process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS === '1'
         ? new InterruptedTurnContinuer({
             getSession: (sessionId) => this.sessionCache.getSession(sessionId),
             isMachineOnline: (machineId) => this.machineCache.getMachine(machineId)?.active === true,

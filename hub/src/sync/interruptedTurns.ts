@@ -27,7 +27,7 @@ type PendingTurn = {
  * Continues turns that a machine restart cut off: reopens their sessions and
  * tells each agent to carry on. Each machine starts them one after another, to
  * spread the load; the turns themselves run side by side, as they did before.
- * Opt-in through HAPI_CONTINUE_AFTER_MACHINE_RESTART.
+ * Opt-in through HAPI_CONTINUE_INTERRUPTED_SESSIONS.
  */
 export class InterruptedTurnContinuer {
     private readonly pending = new Set<PendingTurn>()

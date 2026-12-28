@@ -421,7 +421,7 @@ describe('handleSessionChildExited owner guard', () => {
     })
 })
 
-describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
+describe('HAPI_CONTINUE_INTERRUPTED_SESSIONS', () => {
     async function restartMachine(options: { thinking: boolean; promptWhileDown?: boolean; hubToo?: boolean; duplicate?: boolean }) {
         let { engine, store } = createEngine(new Map())
         const resumed: string[] = []
@@ -467,11 +467,11 @@ describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
     }
 
     afterEach(() => {
-        delete process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART
+        delete process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS
     })
 
     it('reopens a session that was cut off mid-turn and tells the agent to continue', async () => {
-        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: true })).toMatchObject({
             resumed: 1,
             prompts: [{ role: 'user', content: { text: CONTINUE_PROMPT }, meta: { sentFrom: 'hapi-system' } }]
@@ -479,7 +479,7 @@ describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
     })
 
     it('does so after the hub restarted too, however long ago the session was stored as active', async () => {
-        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: true, hubToo: true })).toMatchObject({
             resumed: 1,
             prompts: [{ content: { text: CONTINUE_PROMPT } }]
@@ -487,7 +487,7 @@ describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
     })
 
     it('does so in the duplicate that the session is merged into when it expires', async () => {
-        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: true, duplicate: true })).toMatchObject({
             resumed: 1,
             prompts: [{ content: { text: CONTINUE_PROMPT } }]
@@ -495,12 +495,12 @@ describe('HAPI_CONTINUE_AFTER_MACHINE_RESTART', () => {
     })
 
     it('leaves an idle session closed', async () => {
-        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: false })).toEqual({ resumed: 0, prompts: [] })
     })
 
     it('leaves an idle session closed that was sent a prompt while the machine was down', async () => {
-        process.env.HAPI_CONTINUE_AFTER_MACHINE_RESTART = '1'
+        process.env.HAPI_CONTINUE_INTERRUPTED_SESSIONS = '1'
         expect(await restartMachine({ thinking: false, promptWhileDown: true })).toMatchObject({
             resumed: 0,
             prompts: [{ content: { text: 'hello' } }]
