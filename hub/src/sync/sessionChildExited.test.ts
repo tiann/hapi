@@ -18,17 +18,20 @@ function collectEvents(): { events: SyncEvent[]; sink: { broadcast(event: SyncEv
     }
 }
 
-function createEngine(rooms?: Map<string, Set<string>>, store = new Store(':memory:')): {
+function createEngine(rooms?: Map<string, Set<string>>, store = new Store(':memory:'), sentPrompts: unknown[] = []): {
     store: Store
     engine: SyncEngine
     events: SyncEvent[]
 } {
     const { events, sink } = collectEvents()
+    const emit = (_event: string, update: { body?: { t?: string } }) => {
+        if (update.body?.t === 'new-message') sentPrompts.push(update)
+    }
     const io = rooms
         ? {
             of: (_name: string) => ({
                 adapter: { rooms },
-                to: () => ({ emit: () => {} })
+                to: () => ({ emit })
             })
         }
         : {}
@@ -121,11 +124,15 @@ describe('handleSessionChildExited owner guard', () => {
         { before: 'nothing', after: 'nothing', status: 'indeterminate' },
         { before: 'a disconnect', after: 'nothing', status: 'queued' },
         { before: 'a disconnect', after: 'a hub restart', status: 'queued' },
-        { before: 'a disconnect', after: 'a reconnect', status: 'indeterminate' },
-        { before: '10 s of silence', after: 'nothing', status: 'queued' }
+        { before: 'a disconnect', after: 'a catch-up request', status: 'indeterminate' },
+        { before: 'a disconnect', after: 'a reconnect and the same request again', status: 'indeterminate' },
+        { before: '10 s of silence', after: 'nothing', status: 'queued' },
+        { before: '10 s of silence', after: 'a keepalive', status: 'indeterminate' },
+        { before: 'the start of a clear', after: 'nothing', status: 'queued' }
     ])('finds an OpenCode prompt $status after a machine restart if $before came before it and $after after it', async ({ before, after, status }) => {
         const rooms = new Map<string, Set<string>>()
-        let { engine, store } = createEngine(rooms)
+        const sentPrompts: unknown[] = []
+        let { engine, store } = createEngine(rooms, undefined, sentPrompts)
         try {
             registerMachine(engine)
             const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
@@ -133,17 +140,29 @@ describe('handleSessionChildExited owner guard', () => {
             markActive(engine, id)
             if (before === 'a disconnect') rooms.clear()
             if (before === '10 s of silence') setSystemTime(Date.now() + 10_000)
-            await engine.sendMessage(id, { text: 'hello', localId: 'prompt' })
-            if (after === 'a reconnect') markActive(engine, id)
+            if (before === 'the start of a clear') expect(engine.reserveOpenCodeClearSession(id, NAMESPACE).type).toBe('success')
+            const isRepeated = after === 'a reconnect and the same request again'
+            const request = { text: 'hello', localId: isRepeated ? 'prompt' : undefined }
+            await engine.sendMessage(id, request)
+            if (isRepeated) {
+                rooms.set(`session:${id}`, new Set(['socket']))
+                await engine.sendMessage(id, request)
+            }
+            if (after === 'a keepalive') markActive(engine, id)
+            if (after === 'a catch-up request') {
+                sentPrompts.push(...engine.getDeliverableMessagesAfter(id, { afterSeq: 0, limit: 10, now: Date.now() }))
+            }
             if (after === 'a hub restart') {
                 engine.stop()
-                engine = createEngine(rooms, store).engine
+                engine = createEngine(rooms, store, sentPrompts).engine
             }
+            expect(sentPrompts).toHaveLength(status === 'queued' ? 0 : 1)
             engine.handleSessionChildExited({
                 machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
                 processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
             })
-            expect(store.messages.lookupQueuedMessage(id, 'prompt').status).toBe(status)
+            const [prompt] = store.messages.getMessages(id, 10)
+            expect(store.messages.lookupQueuedMessage(id, prompt!.id).status).toBe(status)
         } finally {
             setSystemTime()
             engine.stop()

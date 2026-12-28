@@ -530,7 +530,8 @@ export class SyncEngine {
                 if (!dataDir) return false
                 const settings = await readSettingsOrThrowCached(getSettingsFile(dataDir))
                 return settings.translateInputByDefault === true
-            }
+            },
+            (sessionId) => this.canReceivePrompt(sessionId)
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
         this.automaticTitleSuggestionService = new AutomaticTitleSuggestionService(
@@ -3314,9 +3315,6 @@ export class SyncEngine {
             ...payload,
             deliveryMode: steer || payload.deliveryMode === 'default' ? 'queue' : payload.deliveryMode
         })
-        if (inserted && payload.localId && !this.isReachable(actualSessionId)) {
-            this.store.messages.markMessagesHandedOver(actualSessionId, [payload.localId], false)
-        }
         // A replayed localId reuses its row, which an earlier steer may already have delivered.
         if (steer && inserted) this.steerFollowUp(actualSessionId, payload.localId!)
         const current = this.store.sessions.getSession(actualSessionId)
@@ -3342,11 +3340,16 @@ export class SyncEngine {
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
     }
 
-    /** Whether the session's process may get what is sent to it now. A connection outlives a machine that lost power. */
-    private isReachable(sessionId: string): boolean {
-        const lastAliveAt = this.sessionCache.getSession(sessionId)?.activeAt ?? 0
-        return Date.now() - lastAliveAt < SESSION_SILENT_AFTER_MS
-            && this.io.of('/cli').adapter.rooms.has(`session:${sessionId}`)
+    /**
+     * An OpenCode prompt that a process may have received is not sent again once
+     * that process is gone, so it only goes to one that is there. A connection
+     * outlives a machine that lost power, hence the check for keepalives.
+     */
+    private canReceivePrompt(sessionId: string): boolean {
+        const session = this.sessionCache.getSession(sessionId)
+        return session?.metadata?.flavor !== 'opencode'
+            || (Date.now() - session.activeAt < SESSION_SILENT_AFTER_MS
+                && this.io.of('/cli').adapter.rooms.has(`session:${sessionId}`))
     }
 
     /**
