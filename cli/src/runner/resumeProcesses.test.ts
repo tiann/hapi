@@ -4,8 +4,9 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import os, { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runtimeDirectory, type CodexRuntimeRecord } from '@/codex/shared/registry'
 import { configuration } from '@/configuration'
-import { isProcessAlive } from '@/utils/process'
+import { getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import { forgetLeftovers, getResumeProcessFile, readResumeProcesses, stopLeftoverAgent, stopLeftoversOf, type PersistedResumeProcess } from './resumeProcesses'
 
 describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
@@ -13,11 +14,12 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
     const started: number[] = []
     const { now } = Date
     const { uptime } = os
-    /** Long enough after a process that started just now (see START_TIME_PRECISION_MS). */
+    /** Long enough after a process that started just now (see startedBefore). */
     const later = (seconds = 5) => ({ time: now() + seconds * 1000, uptime: uptime() + seconds })
 
     beforeEach(() => {
         home = mkdtempSync(join(tmpdir(), 'hapi-resume-processes-'))
+        vi.spyOn(configuration, 'happyHomeDir', 'get').mockReturnValue(home)
         vi.spyOn(configuration, 'runnerStateFile', 'get').mockReturnValue(join(home, 'runner.json'))
         vi.spyOn(Date, 'now').mockImplementation(() => later(10).time)
         vi.spyOn(os, 'uptime').mockImplementation(() => later(10).uptime)
@@ -58,7 +60,9 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
         return { pid: child.pid!, agent, command: commandPid }
     }
 
+    /** Linux does not use it. */
     function replacePs(script: string): void {
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
         writeFileSync(join(home, 'ps'), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
         vi.stubEnv('PATH', `${home}:${process.env.PATH}`)
     }
@@ -106,13 +110,38 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverAgent', () => {
         }
     })
 
-    it.each([
-        { clock: 'ahead when the process was last seen, so that a later group looks older', lastSeen: () => ({ time: later(3600).time, uptime: later(-5).uptime }) },
-        { clock: 'set forward since, which looks like a reboot', lastSeen: () => ({ time: 1234, uptime: later().uptime }) }
-    ])('is not misled by a clock that was $clock', async ({ lastSeen }) => {
-        const { pid, agent } = await startSession({ lastSeen: lastSeen() })
+    it.each(['linux', 'darwin'] as const)('is not misled on %s by a clock that was ahead when the process was last seen, so that a later group looks older', async (platform) => {
+        vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+        const { pid, agent } = await startSession({ lastSeen: { time: later(3600).time, uptime: later(-5).uptime } })
         await expect(stopLeftoverAgent('confirmed')).rejects.toThrow(`End process group ${pid}, then try again`)
         expect(isProcessAlive(agent)).toBe(true)
+    })
+
+    it.each([
+        { platform: 'linux', isStopped: true },
+        { platform: 'darwin', isStopped: false }
+    ] as const)('does not mistake a clock that was set forward for a reboot on $platform', async ({ platform, isStopped }) => {
+        vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+        const { agent } = await startSession({ lastSeen: { time: 1234, uptime: later().uptime } })
+        const refused = await stopLeftoverAgent('confirmed').then(() => false, () => true)
+        expect([refused, isProcessAlive(agent)]).toEqual([!isStopped, !isStopped])
+    })
+
+    it.each([
+        { server: 'that its runtime has recorded', isStopped: true },
+        { server: 'whose PID was reused', runtime: { serverMarker: 'another generation' }, isStopped: false },
+        { server: 'of an earlier runtime with the same PID', runtime: { marker: 'another generation' }, isStopped: false },
+        { server: 'of another runtime that started at the same time', runtime: { pid: 2 }, isStopped: false }
+    ])('stops the app-server $server if a Codex process was killed before a runner had checked on it: $isStopped', async ({ runtime, isStopped }) => {
+        const { pid, agent } = await startSession({ lastSeen: undefined })
+        const record: CodexRuntimeRecord = {
+            id: 'runtime', pid, marker: 'generation', serverPid: agent, serverMarker: getProcessStartMarker(agent)!,
+            endpoint: '', command: 'codex', args: [], codexHome: home, hub: '', authHash: '', sessions: {}, ...runtime
+        }
+        mkdirSync(runtimeDirectory())
+        writeFileSync(join(runtimeDirectory(), 'runtime.json'), JSON.stringify(record))
+        const refused = await stopLeftoverAgent('confirmed').then(() => false, () => true)
+        expect([refused, isProcessAlive(agent)]).toEqual([!isStopped, !isStopped])
     })
 
     it.each([

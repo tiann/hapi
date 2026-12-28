@@ -1,8 +1,12 @@
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import { readRuntimes } from '@/codex/shared/registry';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import { getSystemBootId, isWindows, normalizeBootId, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from '@/utils/process';
+import {
+  getProcessStartMarker, getSystemBootId, isWindows, normalizeBootId, probeLeftoverProcesses, stopLeftoverProcesses,
+  type LeftoverProcess, type Moment
+} from '@/utils/process';
 import { buildChildExitNotices } from './childExitNotice';
 
 export type PersistedResumeProcess = {
@@ -20,11 +24,6 @@ export type PersistedResumeProcess = {
   // When a runner last verified that it was alive.
   lastSeen?: Moment;
 };
-
-/** Unlike the time, nobody can set the uptime. It is in seconds, sometimes rounded up to whole ones. */
-export type Moment = { time: number; uptime: number };
-
-export const currentMoment = (): Moment => ({ time: Date.now(), uptime: os.uptime() });
 
 export const getResumeProcessFile = (): string => `${configuration.runnerStateFile}.resume-processes.json`;
 
@@ -105,13 +104,19 @@ export function forgetLeftovers(record: PersistedResumeProcess): void {
   }
 }
 
+/** Codex's app-server serves several sessions, so it does not carry the ID of one. Its runtime keeps a record of it. */
+async function findCodexServer({ pid, processStartMarker }: PersistedResumeProcess): Promise<number | undefined> {
+  const runtime = (await readRuntimes()).find((candidate) => candidate.pid === pid && candidate.marker === processStartMarker);
+  const { serverPid, serverMarker } = runtime ?? {};
+  return serverPid && getProcessStartMarker(serverPid) === serverMarker ? serverPid : undefined;
+}
+
 /** Stops what the killed process of a record left running. Resolves to false if something may still be running. */
 export async function stopLeftoversOf(record: PersistedResumeProcess): Promise<boolean> {
-  const { pid, lastSeen } = record;
-  return stopLeftoverProcesses(pid, {
-    // By today's clock, too: if it was set back since, later processes have earlier start times.
-    aliveAt: lastSeen ? Math.min(lastSeen.time, Date.now() - (os.uptime() + 1 - lastSeen.uptime) * 1000) : 0,
+  return stopLeftoverProcesses(record.pid, {
+    lastSeen: record.lastSeen,
     sessionIds: buildChildExitNotices(record, { intentional: false }).map(({ sid }) => sid),
+    serverPid: await findCodexServer(record),
   }, {
     read: () => readLeftovers(record),
     write: (leftovers) => writeLeftovers(record, leftovers),

@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import spawn from 'cross-spawn';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import { HAPI_SESSION_ID_ENV } from '@/agent/cursorOriginEnv';
 import { monotonicTimeMs } from '@/utils/time';
 import { stopWindowsProcessTree, type WindowsStopReport } from './windowsProcessStop';
@@ -524,30 +525,77 @@ async function killProcessTree(pid: number, force: boolean, deadlineMs?: number,
   return pids.every((candidate) => !isProcessAlive(candidate));
 }
 
-type RunningProcess = { pid: number; parentPid: number; groupId: number; startedAt: number };
+/** Unlike the time, nobody can set the uptime. It is in seconds, sometimes rounded up to whole ones. */
+export type Moment = { time: number; uptime: number };
 
-/** Null if they cannot be listed. */
-function listRunningProcesses(): RunningProcess[] | null {
+export const currentMoment = (): Moment => ({ time: Date.now(), uptime: os.uptime() });
+
+type RunningProcess = {
+  pid: number;
+  parentPid: number;
+  groupId: number;
+  state: string;
+  /** In seconds: on Linux since the boot, elsewhere since 1970. */
+  startedAt: number;
+};
+
+/** On Linux, the start times that `ps` shows change whenever the clock is set. */
+function listLinuxProcesses(): RunningProcess[] {
+  return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).flatMap((pid) => {
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    } catch {
+      // It has ended in the meantime.
+      return [];
+    }
+    // The name of the command, in parentheses, can contain anything.
+    const [state, parentPid, groupId, ...fields] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return [{
+      pid: Number(pid),
+      parentPid: Number(parentPid),
+      groupId: Number(groupId),
+      state,
+      startedAt: Number(fields[16]) / 100,
+    }];
+  });
+}
+
+function listProcessesWithPs(): RunningProcess[] {
   const result = spawn.sync('ps', ['axo', 'pid=,ppid=,pgid=,stat=,lstart='], {
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
     maxBuffer: 64 * 1024 * 1024,
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   });
-  if (result.error || result.status !== 0) return null;
-  const processes = result.stdout.split('\n').flatMap((line) => {
+  if (result.error || result.status !== 0) return [];
+  return result.stdout.split('\n').filter(Boolean).map((line) => {
     const [pid, parentPid, groupId, state, ...startedAt] = line.trim().split(/\s+/);
-    // In a container, nobody may ever collect a zombie.
-    if (!state || state.startsWith('Z')) return [];
-    return [{
+    return {
       pid: Number(pid),
       parentPid: Number(parentPid),
       groupId: Number(groupId),
-      startedAt: Date.parse(`${startedAt.join(' ')} UTC`),
-    }];
+      state,
+      startedAt: Date.parse(`${startedAt.join(' ')} UTC`) / 1000,
+    };
   });
+}
+
+/** Null if they cannot be listed. */
+function listRunningProcesses(): RunningProcess[] | null {
+  const processes = process.platform === 'linux' ? listLinuxProcesses() : listProcessesWithPs();
   // Without this process, the listing is not complete.
-  return processes.some((running) => running.pid === process.pid) ? processes : null;
+  if (!processes.some((running) => running.pid === process.pid)) return null;
+  // In a container, nobody may ever collect a zombie.
+  return processes.filter(({ state }) => !state.startsWith('Z'));
+}
+
+/** Whether it is certain, although start times are cut off: on Linux to hundredths of a second, by `ps` to seconds. */
+function startedBefore({ startedAt }: RunningProcess, moment: Moment): boolean {
+  if (process.platform === 'linux') return startedAt < moment.uptime - 1;
+  const secondsSince = os.uptime() + 1 - moment.uptime;
+  // By today's clock, too: if it was set back since, later processes have earlier start times.
+  return startedAt + 1 <= Math.min(moment.time, Date.now() - secondsSince * 1000) / 1000;
 }
 
 function canSignal(pid: number): boolean {
@@ -571,37 +619,32 @@ function readSessionId(pid: number): string | undefined {
 
 export type LeftoverProcess = [pid: number, startedAt: number];
 
-/** `ps` cuts off fractions of a second: of start times, and on Linux of the boot time that they count from. */
-const START_TIME_PRECISION_MS = 2000;
-
 /**
  * Stops what a detached child left running when it was killed. Resolves to
  * false if something of it is, or may be, still running.
  *
  * A PID is not reused while its process group has members. So the group is the
- * child's if one of them started before the child was last known to be alive, or
- * in its session, and it has ended if there is a new leader. Any other group is
- * left alone, and so is everything on Windows.
+ * child's if one of them started before the child was last seen alive, or in its
+ * session, or is its server, and it has ended if there is a new leader. Any other
+ * group is left alone, and so is everything on Windows.
  *
  * Commands run in groups of their own. Once their parent is gone, only the
  * `leftovers` that an earlier attempt noted down lead to them.
  */
 export async function stopLeftoverProcesses(
   pid: number,
-  child: { aliveAt: number; sessionIds: string[] },
+  child: { lastSeen?: Moment; sessionIds: string[]; serverPid?: number },
   leftovers: { read: () => LeftoverProcess[]; write: (found: LeftoverProcess[]) => void }
 ): Promise<boolean> {
   if (probeLeftoverProcesses(pid) === 'none' && leftovers.read().length === 0) return true;
   if (isWindows()) return false;
 
   let known = new Map<number, number>();
-  const isInSession = (running: RunningProcess) => child.sessionIds.includes(readSessionId(running.pid) ?? '');
-  // On Linux, setting the clock changes the start times of running processes.
-  const isKnown = (running: RunningProcess) => known.get(running.pid) === running.startedAt
-    || (known.has(running.pid) && isInSession(running));
+  const isKnown = (running: RunningProcess) => known.get(running.pid) === running.startedAt;
   const isOurs = (running: RunningProcess) => isKnown(running)
-    || running.startedAt + START_TIME_PRECISION_MS <= child.aliveAt
-    || isInSession(running);
+    || running.pid === child.serverPid
+    || (child.lastSeen !== undefined && startedBefore(running, child.lastSeen))
+    || child.sessionIds.includes(readSessionId(running.pid) ?? '');
 
   for (const signal of ['SIGTERM', 'SIGKILL', 'SIGKILL', null] as const) {
     // Listed anew before every signal: by now, a PID may be somebody else's.

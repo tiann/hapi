@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
+import { currentMoment, getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -42,7 +42,7 @@ import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyIns
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, removeWorktree, type WorktreeInfo } from './worktree';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
-import { currentMoment, describeLeftoverAgent, forgetLeftovers, getResumeProcessFile, isFromEarlierBoot, readResumeProcesses, stopLeftoversOf, type PersistedResumeProcess } from './resumeProcesses';
+import { describeLeftoverAgent, forgetLeftovers, getResumeProcessFile, isFromEarlierBoot, readResumeProcesses, stopLeftoversOf, type PersistedResumeProcess } from './resumeProcesses';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
 import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
@@ -151,6 +151,15 @@ export function probeRecoveredProcessGeneration(
   };
   if (classifyRecoveredProcessGeneration(true, null, record.processStartMarker, evidence) === 'exited') return 'exited';
   return classifyRecoveredProcessGeneration(true, currentMarker !== undefined ? currentMarker : getProcessStartMarker(pid), record.processStartMarker, evidence);
+}
+
+/**
+ * Linux derives start times from the current wall clock: once the clock is
+ * set, a live process no longer matches its own marker. There a live PID needs
+ * other proof, a different boot or a PID that is now a thread.
+ */
+function isReusedPid(pid: number, record: { processStartMarker: string; bootId?: string }): boolean {
+  return process.platform !== 'linux' || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
 }
 
 export function releaseRecoveredSpawnDedupe(
@@ -457,12 +466,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
-        // Linux derives start times from the current wall clock: once the clock
-        // is set, a live process no longer matches its own marker. There a live
-        // PID needs other proof, a different boot or a PID that is now a thread.
-        const proven = liveness === 'exited' || process.platform !== 'linux'
-          || probeRecoveredProcessGeneration(pid, record, null, true) === 'exited';
-        if (proven) addExit(isFromEarlierBoot(record) ? { exited: true } : { killed: true });
+        if (liveness === 'exited' || isReusedPid(pid, record)) {
+          addExit(isFromEarlierBoot(record) ? { exited: true } : { killed: true });
+        }
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
@@ -1821,6 +1827,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
     };
 
+    /** Its session is only reported and started again once nothing of it is left. */
+    const holdKilledSession = (record: PersistedResumeProcess, notices: ChildExitNotice[]) => {
+      const exit: SessionExit = { record: { ...record, killed: true }, notices, noticedAt: Date.now() };
+      sessionExits.add(exit);
+      persistResumeProcesses();
+      void stopLeftovers(exit);
+    };
+
     // Handle child process exit. `killed`: or it went away without a word.
     const onChildExited = (pid: number, killed = false) => {
       pidToErrorAwaiter.get(pid)?.(`Session process PID ${pid} exited before startup was confirmed`);
@@ -1854,25 +1868,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if ((record || session?.startedBy === 'runner') && notices.length > 0 && !webhookTimeoutOrphanPids.has(pid)
         // Windows reports a kill as an exit code.
         && (killed || (isWindows() && probeLeftoverProcesses(pid) !== 'none'))) {
-        const exit: SessionExit = {
-          record: {
-            // It has no record if its start marker could not be read.
-            ...(record ?? {
-              requestedSessionId: notices[0].sid,
-              confirmedSessionId,
-              pid,
-              processStartMarker: notices[0].processStartMarker ?? '',
-              bootId: getSystemBootId() ?? undefined,
-            }),
-            killed: true,
-          },
-          notices,
-          noticedAt: Date.now(),
-        };
-        persistedResumeProcesses.delete(pid);
-        sessionExits.add(exit);
-        persistResumeProcesses();
-        void stopLeftovers(exit);
+        // It has no record if its start marker could not be read.
+        holdKilledSession(record ?? {
+          requestedSessionId: notices[0].sid,
+          confirmedSessionId,
+          pid,
+          processStartMarker: notices[0].processStartMarker ?? '',
+          bootId: getSystemBootId() ?? undefined,
+        }, notices);
       } else {
         for (const notice of notices) reportChildExitToHub?.(notice);
       }
@@ -2110,6 +2113,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (generation === 'verified') persisted.lastSeen = checkedAt;
           if (generation === 'exited') {
             logger.debug(`[RUNNER RUN] Removing stale session with reused PID ${pid}`);
+            if (isReusedPid(pid, persisted)) {
+              const tracked = pidToTrackedSession.get(pid);
+              holdKilledSession(persisted, buildChildExitNotices({ ...persisted, tracked }, { intentional: false }));
+            }
             discardStaleProcess(pid);
           } else if (generation === 'verified' && pidToRequestedSessionId.get(pid) !== persisted.requestedSessionId) {
             pidToRequestedSessionId.set(pid, persisted.requestedSessionId);

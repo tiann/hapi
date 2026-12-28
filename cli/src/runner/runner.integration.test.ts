@@ -44,7 +44,7 @@ import { ApiClient } from '@/api/api';
 import { buildTestChildEnv, testOwnedMarker } from '@/test/integrationEnv';
 import { trackChildProcess, trackRunnerPid, trackSession, cleanupAllRegisteredProcesses } from '@/test/processRegistry';
 import { findTestOwnedProcesses, reapTestOwnedProcesses } from '@/test/auditTestProcesses';
-import type { Moment } from './resumeProcesses';
+import type { Moment } from '@/utils/process';
 
 // Utility to wait for condition
 async function waitFor(

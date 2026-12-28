@@ -430,7 +430,8 @@ describe('resumeCommand', () => {
     it.each([
         { flavor: 'claude', active: false },
         { flavor: 'claude', active: true },
-        { flavor: 'codex', active: false }
+        { flavor: 'codex', active: false },
+        { flavor: 'codex', active: true }
     ])('does not launch $flavor next to an agent that a killed process left running (active: $active)', async ({ flavor, active }) => {
         const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {

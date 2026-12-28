@@ -3,7 +3,7 @@ import os, { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { startRunnerControlServer } from './controlServer'
-import type { Moment } from './resumeProcesses'
+import type { Moment } from '@/utils/process'
 
 const mocks = vi.hoisted(() => ({
     controlServer: vi.fn(),
@@ -35,6 +35,7 @@ vi.mock('@/runner/orphanReap', () => ({
     reapRunnerSpawnedOrphans: async () => null,
     findStopSessionOrphanTargets: vi.fn(),
 }))
+vi.mock('@/codex/shared/registry', () => ({ readRuntimes: async () => [], findRuntime: async () => undefined }))
 vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => process.platform === 'win32',
@@ -124,21 +125,21 @@ describe('sessions that died while no runner was watching', () => {
         expect(verifiedExits()).toEqual(['reserved', 'gone'])
 
         processes.set(PID_GONE, 'another process')
-        const confirm: Array<() => void> = []
-        mocks.reportExit.mockImplementation(() => new Promise<void>((resolve) => confirm.push(resolve)))
+        const confirm = new Map<string, () => void>()
+        mocks.reportExit.mockImplementation(({ sid }) => new Promise<void>((resolve) => confirm.set(sid, resolve)))
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
         const running = startRunner()
         await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(3))
-        expect(mocks.reportExit.mock.calls).toEqual([
-            [{ sid: 'reserved', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true, killed: true }],
-            [{ sid: 'gone', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true, killed: true }],
-            [{ sid: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation', whileRunnerDown: true }],
-        ])
+        expect(mocks.reportExit.mock.calls.map(([notice]) => notice)).toEqual(expect.arrayContaining([
+            { sid: 'reserved', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true, killed: true },
+            { sid: 'gone', pid: PID_GONE, processStartMarker: 'generation', whileRunnerDown: true, killed: true },
+            { sid: 'pid reused', pid: PID_ALIVE, processStartMarker: 'older generation', whileRunnerDown: true },
+        ]))
 
-        confirm[0]!()
-        confirm[2]!()
+        confirm.get('reserved')!()
+        confirm.get('pid reused')!()
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['gone', 'alive', 'unclear']))
-        confirm[1]!()
+        confirm.get('gone')!()
         await vi.waitFor(() => expect(persistedSessions()).toEqual(['alive', 'unclear']))
         expect(verifiedExits()).toEqual(['reserved', 'gone'])
 
@@ -162,10 +163,10 @@ describe('sessions that died while no runner was watching', () => {
         expect(mocks.reportExit.mock.calls.map(([notice]) => notice.sid)).toEqual(['earlier boot', 'pid reused'])
         expect(persistedSessions()).toEqual(['same boot', 'boot unknown', 'earlier boot', 'pid reused'])
         expect(verifiedExits()).toEqual(['same boot', 'boot unknown', 'earlier boot'])
-        expect(mocks.stopLeftovers.mock.calls).toEqual([
-            [PID_GONE, { aliveAt: 1234, sessionIds: ['same boot'] }, expect.anything()],
-            [PID_GONE, { aliveAt: 0, sessionIds: ['boot unknown'] }, expect.anything()]
-        ])
+        await vi.waitFor(() => expect(mocks.stopLeftovers.mock.calls).toEqual([
+            [PID_GONE, { lastSeen: { time: 1234, uptime: 0 }, sessionIds: ['same boot'] }, expect.anything()],
+            [PID_GONE, { sessionIds: ['boot unknown'] }, expect.anything()]
+        ]))
 
         requestShutdown()
         await expect(running).rejects.toBe(exited)
@@ -190,7 +191,7 @@ describe('sessions that died while no runner was watching', () => {
         const running = startRunner()
         await vi.waitFor(() => expect(mocks.reportExit).toHaveBeenCalledTimes(2))
         expect(mocks.reportExit.mock.calls.map(([{ sid, killed }]) => [sid, killed])).toEqual([['reserved', true], ['gone', true]])
-        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(PID_ALIVE, { aliveAt: 0, sessionIds: ['alive'] }, expect.anything())
+        expect(mocks.stopLeftovers).toHaveBeenCalledExactlyOnceWith(PID_ALIVE, { sessionIds: ['alive'] }, expect.anything())
         expect(found).toEqual([[123, 1000]])
         expect(persistedSessions()).toEqual(['alive', 'gone', 'unclear'])
 

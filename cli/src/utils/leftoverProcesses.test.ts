@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os, { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isProcessAlive, probeLeftoverProcesses, stopLeftoverProcesses, type LeftoverProcess } from './process'
@@ -8,8 +8,11 @@ import { isProcessAlive, probeLeftoverProcesses, stopLeftoverProcesses, type Lef
 describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     const started: number[] = []
     const directories: string[] = []
-    /** Late enough for a process that started just now (see START_TIME_PRECISION_MS). */
-    const seenAlive = () => ({ aliveAt: Date.now() + 2000, sessionIds: [] })
+    /** Late enough for a process that started just now (see startedBefore). */
+    const seenAlive = (seconds = 3) => ({
+        lastSeen: { time: Date.now() + seconds * 1000, uptime: os.uptime() + seconds },
+        sessionIds: []
+    })
     const notes = (found: LeftoverProcess[] = []) => ({
         read: () => found,
         write: (next: LeftoverProcess[]) => { found = next }
@@ -37,7 +40,12 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         return { pid: child.pid!, left }
     }
 
+    /** In seconds since the boot. */
+    const readLinuxStart = (pid: number) => Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ')[21]) / 100
+
+    /** Linux does not use it. */
     function replacePs(script: string): void {
+        vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
         const directory = mkdtempSync(join(tmpdir(), 'hapi-fake-ps-'))
         directories.push(directory)
         writeFileSync(join(directory, 'ps'), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
@@ -72,25 +80,69 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
 
     it.runIf(process.platform === 'linux')('recognizes the group by its session if the child was never seen alive', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
-        await expect(stopLeftoverProcesses(pid, { aliveAt: 0, sessionIds: ['reserved', 'own'] }, notes())).resolves.toBe(true)
+        await expect(stopLeftoverProcesses(pid, { sessionIds: ['reserved', 'own'] }, notes())).resolves.toBe(true)
         expect(left.some(isProcessAlive)).toBe(false)
     })
 
     it('leaves a group alone that may belong to a later process with the same PID', async () => {
         const { pid, left } = await killedChild('sleep 60 & echo $!', 1)
-        await expect(stopLeftoverProcesses(pid, { aliveAt: Date.now() - 60_000, sessionIds: ['another'] }, notes())).resolves.toBe(false)
+        const child = { ...seenAlive(-60), sessionIds: ['another'], serverPid: process.pid }
+        await expect(stopLeftoverProcesses(pid, child, notes())).resolves.toBe(false)
         expect(left.every(isProcessAlive)).toBe(true)
     })
 
+    it('recognizes the group by its server', async () => {
+        const { pid, left } = await killedChild('sleep 60 & echo $!; sleep 60 & echo $!', 2)
+        await expect(stopLeftoverProcesses(pid, { sessionIds: [], serverPid: left[1] }, notes())).resolves.toBe(true)
+        expect(left.some(isProcessAlive)).toBe(false)
+    })
+
     it.each([
-        { milliseconds: 1999, isStopped: false },
-        { milliseconds: 2000, isStopped: true }
-    ])('needs a start that was $milliseconds ms before the child was last known to be alive, because start times are cut off ($isStopped)', async ({ milliseconds, isStopped }) => {
+        { milliseconds: 999, isStopped: false },
+        { milliseconds: 1000, isStopped: true }
+    ])('needs a start that was $milliseconds ms before the child was last seen, because `ps` cuts it off ($isStopped)', async ({ milliseconds, isStopped }) => {
         const { pid, left: [agent] } = await killedChild('sleep 60 & echo $!', 1)
         replacePs(`${listThisProcess}; if kill -0 ${agent}; then echo ' ${agent} 1 ${pid} S Mon Dec 28 12:00:00 2020'; fi`)
-        const aliveAt = Date.UTC(2020, 11, 28, 12) + milliseconds
-        await expect(stopLeftoverProcesses(pid, { aliveAt, sessionIds: [] }, notes())).resolves.toBe(isStopped)
+        const lastSeen = { time: Date.UTC(2020, 11, 28, 12) + milliseconds, uptime: os.uptime() }
+        await expect(stopLeftoverProcesses(pid, { lastSeen, sessionIds: [] }, notes())).resolves.toBe(isStopped)
         expect(isProcessAlive(agent!)).toBe(!isStopped)
+    })
+
+    it.each([
+        { seconds: 1, isStopped: false },
+        { seconds: 2, isStopped: true }
+    ])('needs a start that was $seconds s before that by the uptime, too, because uptimes may be rounded up ($isStopped)', async ({ seconds, isStopped }) => {
+        const { pid, left: [agent] } = await killedChild('sleep 60 & echo $!', 1)
+        replacePs(`${listThisProcess}; if kill -0 ${agent}; then echo ' ${agent} 1 ${pid} S Mon Dec 28 12:00:00 2020'; fi`)
+        vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2020, 11, 28, 12, 1))
+        vi.spyOn(os, 'uptime').mockReturnValue(1000)
+        const lastSeen = { time: Infinity, uptime: 940 + seconds }
+        await expect(stopLeftoverProcesses(pid, { lastSeen, sessionIds: [] }, notes())).resolves.toBe(isStopped)
+        expect(isProcessAlive(agent!)).toBe(!isStopped)
+    })
+
+    it.runIf(process.platform === 'linux').each([
+        { seconds: 0.99, isStopped: false },
+        { seconds: 1.02, isStopped: true }
+    ])('needs a start that was $seconds s before the child was last seen, because uptimes may be rounded up ($isStopped)', async ({ seconds, isStopped }) => {
+        const { pid, left: [agent] } = await killedChild('sleep 60 & echo $!', 1)
+        const lastSeen = { time: 0, uptime: readLinuxStart(agent!) + seconds }
+        await expect(stopLeftoverProcesses(pid, { lastSeen, sessionIds: [] }, notes())).resolves.toBe(isStopped)
+        expect(isProcessAlive(agent!)).toBe(!isStopped)
+    })
+
+    it.runIf(process.platform === 'linux')('notes down start times that do not change when the clock is set', async () => {
+        const { pid, left: [agent] } = await killedChild('sleep 60 & echo $!', 1)
+        const startedAt = readLinuxStart(agent!)
+        const write = vi.fn()
+        await stopLeftoverProcesses(pid, seenAlive(), { read: () => [], write })
+        expect(write.mock.calls[0]).toEqual([[[agent, startedAt]]])
+    })
+
+    it.runIf(process.platform === 'linux')('is not misled by the name of a process', async () => {
+        const { pid, left } = await killedChild(`(printf 'a) Z 1 (b' > /proc/$BASHPID/comm; echo $BASHPID; while :; do sleep 0.1; done) & true`, 1)
+        await expect(stopLeftoverProcesses(pid, seenAlive(), notes())).resolves.toBe(true)
+        expect(left.some(isProcessAlive)).toBe(false)
     })
 
     it('leaves a process alone that has the PID of the child by now, which also proves that nothing is left', async () => {
@@ -148,7 +200,7 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
     it('does not overlook a command if somebody else stops its agent just before the processes are listed', async () => {
         const { pid, left: [command, agent] } = await killedChild(agentWithCommand('exec sleep 60'), 2)
         const startTime = execFileSync('ps', ['-o', 'lstart=', '-p', String(command)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } })
-        const noted: LeftoverProcess = [command!, Date.parse(`${startTime.trim()} UTC`)]
+        const noted: LeftoverProcess = [command!, Date.parse(`${startTime.trim()} UTC`) / 1000]
         replacePs(`kill -9 ${agent}; while kill -0 ${agent}; do sleep 0.01; done 2>/dev/null; PATH='${process.env.PATH}' exec ps "$@"`)
         await expect(stopLeftoverProcesses(pid, seenAlive(), {
             read: () => isProcessAlive(agent!) ? [] : [noted],
@@ -164,15 +216,12 @@ describe.skipIf(process.platform === 'win32')('stopLeftoverProcesses', () => {
         expect(left.every(isProcessAlive)).toBe(true)
     })
 
-    it.runIf(process.platform === 'linux').each([
-        { session: 'own', isStopped: true },
-        { session: 'another', isStopped: false }
-    ])('stops a known PID whose start time has changed only if it is in its session ($session: $isStopped)', async ({ session, isStopped }) => {
+    it('leaves a process alone that has the PID of a noted one by now, even if it is in the same session', async () => {
         const { pid, left: [command, agent] } = await killedChild(agentWithCommand('exec sleep 60'), 2)
         process.kill(agent!, 'SIGKILL')
         await vi.waitFor(() => expect(probeLeftoverProcesses(pid)).toBe('none'))
-        await expect(stopLeftoverProcesses(pid, { aliveAt: 0, sessionIds: [session] }, notes([[command!, 1000]]))).resolves.toBe(true)
-        expect(isProcessAlive(command!)).toBe(!isStopped)
+        await expect(stopLeftoverProcesses(pid, { ...seenAlive(), sessionIds: ['own'] }, notes([[command!, 1]]))).resolves.toBe(true)
+        expect(isProcessAlive(command!)).toBe(true)
     })
 
     it('does not wait for a command that another user runs', async () => {

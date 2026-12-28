@@ -10,7 +10,7 @@ vi.mock('cross-spawn', () => ({
     }
 }))
 
-import { getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from './process'
+import { currentMoment, getHapiRunnerProcessIdentity, isProcessAlive, killProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness, stopLeftoverProcesses } from './process'
 import { monotonicTimeMs } from './time'
 import { windowsSystemTool } from './windowsSystemTools'
 
@@ -725,7 +725,7 @@ describe('probeLeftoverProcesses', () => {
         spawnSyncMock.mockReturnValue(rows ? completed(JSON.stringify([{ ProcessId: process.pid }, ...rows])) : completed('', 1))
         expect(probeLeftoverProcesses(4242)).toBe(left)
         const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
-        await expect(stopLeftoverProcesses(4242, { aliveAt: Date.now(), sessionIds: [] }, { read: () => [], write: () => {} })).resolves.toBe(left === 'none')
+        await expect(stopLeftoverProcesses(4242, { lastSeen: currentMoment(), sessionIds: [] }, { read: () => [], write: () => {} })).resolves.toBe(left === 'none')
         expect(kill).not.toHaveBeenCalled()
     })
 
