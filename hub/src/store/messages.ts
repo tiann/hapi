@@ -1521,12 +1521,13 @@ export function getImmediateQueuedLocalMessages(
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }
 
-/** localIds of the session's newest prompts from any sender, in the order the transcript shows them, newest first. */
+/** localIds of the newest prompts, from any sender, that reached the agent, newest first. */
 export function getNewestPromptLocalIds(db: Database, sessionId: string, limit: number): string[] {
     const localIds: string[] = []
     const rows = db.prepare(`
         SELECT local_id, content FROM messages
         WHERE session_id = ? AND local_id IS NOT NULL
+          AND invoked_at IS NOT NULL AND agent_delivered IS NOT 0
         ORDER BY COALESCE(invoked_at, created_at) DESC, seq DESC
     `).iterate(sessionId) as Iterable<{ local_id: string; content: string | Uint8Array }>
     for (const row of rows) {

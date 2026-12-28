@@ -36,7 +36,7 @@ export class InterruptedTurnContinuer {
     constructor(private readonly deps: {
         getSession: (sessionId: string) => Session | undefined
         isMachineOnline: (machineId: string) => boolean
-        /** localIds of the newest prompts in the session, newest first. */
+        /** localIds of the newest prompts that reached the agent, newest first. */
         getNewestPromptIds: (sessionId: string, limit: number) => string[]
         /** Starts the session if needed; the id it runs under, or null when that failed. */
         wake: (sessionId: string) => Promise<string | null>

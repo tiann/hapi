@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -432,20 +432,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
     for (const record of recordedProcesses) {
       const { pid } = record;
-      const alive = isProcessAlive(pid);
-      const generation = probeRecoveredProcessGeneration(pid, record);
+      const liveness = probeProcessLiveness(pid);
+      const generation = liveness === 'alive' ? probeRecoveredProcessGeneration(pid, record, undefined, true)
+        : liveness === 'exited' ? 'exited' : 'quarantined';
       if (generation === 'verified') {
         persistedResumeProcesses.set(pid, record);
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
       } else if (generation === 'exited') {
         exitedWhileDown.add(record);
-        if (!alive) {
+        if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
         }
       } else {
-        // PID is live but generation probing failed: keep the durable record and
+        // Probing the PID or its generation failed: keep the durable record and
         // fail closed instead of manufacturing verified-exit evidence.
         persistedResumeProcesses.set(pid, record);
         logger.debug(`[RUNNER RUN] Could not verify process generation for PID ${pid}; keeping persisted resume quarantine`);

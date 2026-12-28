@@ -450,17 +450,19 @@ describe('position pagination and structural epochs', () => {
 })
 
 describe('getNewestPromptLocalIds', () => {
-    it('goes by when the agent got a prompt, not by when it was stored', () => {
+    it('goes by when the agent got a prompt and leaves out what it did not get', () => {
         const store = makeStore()
         const session = makeSession(store, 'newest-prompts')
         const now = Date.now()
         const add = (localId: string, scheduledAt?: number) =>
             store.messages.addMessage(session.id, { role: 'user', content: { type: 'text', text: localId } }, localId, scheduledAt)
-        add('scheduled', now + 60_000)
         for (const [index, localId] of ['first', 'second', 'third'].entries()) {
             add(localId)
             store.messages.markMessagesInvoked(session.id, [localId], now + index)
+            if (localId === 'first') add('scheduled', now + 60_000)
         }
+        add('command')
+        store.messages.markMessagesInvoked(session.id, ['command'], now + 3, { agentDelivered: false })
         store.messages.addMessage(session.id, { role: 'agent', content: 'done' })
         expect(store.messages.getNewestPromptLocalIds(session.id, 3)).toEqual(['third', 'second', 'first'])
 

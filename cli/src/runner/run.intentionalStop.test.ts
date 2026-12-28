@@ -59,6 +59,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/process')>(),
     isWindows: () => false,
     isProcessAlive: mocks.isProcessAlive,
+    probeProcessLiveness: (pid: number) => mocks.isProcessAlive(pid) ? 'alive' : 'exited',
     getProcessStartMarker: () => 'generation',
     // The probe reads /proc/<pid>/status on Linux: a busy shared host can have
     // an unrelated non-leader task owning PID_GONE's TID, which would classify
