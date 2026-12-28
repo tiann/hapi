@@ -164,7 +164,7 @@ describe('sessions that died while no runner was watching', () => {
     })
 
     it('stay dead for the next runner if they were killed, even if their PID is in use again', async () => {
-        const leftovers = ['123 1000']
+        const leftovers = [[123, 1000]]
         writeFileSync(recordsFile, JSON.stringify([
             { ...alive, killed: true, bootId: BOOT, leftovers },
             { ...gone, killed: true, bootId: EARLIER_BOOT, leftovers },

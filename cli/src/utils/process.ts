@@ -534,7 +534,7 @@ function listRunningProcesses(): RunningProcess[] | null {
     timeout: SPAWN_SYNC_TIMEOUT_MS,
   });
   if (result.error || result.status !== 0) return null;
-  return result.stdout.split('\n').flatMap((line) => {
+  const processes = result.stdout.split('\n').flatMap((line) => {
     const [pid, parentPid, groupId, state, ...startedAt] = line.trim().split(/\s+/);
     // In a container, nobody may ever collect a zombie.
     if (!state || state.startsWith('Z')) return [];
@@ -545,6 +545,8 @@ function listRunningProcesses(): RunningProcess[] | null {
       startedAt: Date.parse(`${startedAt.join(' ')} UTC`),
     }];
   });
+  // Without this process, the listing is not complete.
+  return processes.some((running) => running.pid === process.pid) ? processes : null;
 }
 
 function canSignal(pid: number): boolean {
@@ -566,6 +568,8 @@ function readSessionId(pid: number): string | undefined {
   }
 }
 
+export type LeftoverProcess = [pid: number, startedAt: number];
+
 /**
  * Stops what a detached child left running when it was killed. Resolves to
  * false if something of it is, or may be, still running.
@@ -580,17 +584,20 @@ function readSessionId(pid: number): string | undefined {
  */
 export async function stopLeftoverProcesses(
   pid: number,
-  child: { aliveAt: number; sessionIds: string[]; leftovers?: string[] },
-  remember?: (leftovers: string[]) => void
+  child: { aliveAt: number; sessionIds: string[]; leftovers?: LeftoverProcess[] },
+  remember?: (leftovers: LeftoverProcess[]) => void
 ): Promise<boolean> {
-  let known = new Set(child.leftovers);
+  let known = new Map(child.leftovers);
   if (known.size === 0 && !hasLeftoverProcesses(pid)) return true;
   if (isWindows()) return false;
 
-  const identify = (running: RunningProcess) => `${running.pid} ${running.startedAt}`;
-  const isOurs = (running: RunningProcess) => known.has(identify(running))
+  const isInSession = (running: RunningProcess) => child.sessionIds.includes(readSessionId(running.pid) ?? '');
+  // On Linux, setting the clock changes the start times of running processes.
+  const isKnown = (running: RunningProcess) => known.get(running.pid) === running.startedAt
+    || (known.has(running.pid) && isInSession(running));
+  const isOurs = (running: RunningProcess) => isKnown(running)
     || running.startedAt <= child.aliveAt
-    || child.sessionIds.includes(readSessionId(running.pid) ?? '');
+    || isInSession(running);
 
   for (const signal of ['SIGTERM', 'SIGKILL', 'SIGKILL', null] as const) {
     // Listed anew before every signal: by now, a PID may be somebody else's.
@@ -601,15 +608,16 @@ export async function stopLeftoverProcesses(
     const isGroupOurs = !hasNewLeader && group.some(isOurs);
     if (group.length > 0 && !hasNewLeader && !isGroupOurs) return false;
 
-    const left = new Set(processes.filter((running) => known.has(identify(running)) || (isGroupOurs && running.groupId === pid)));
+    const left = new Set(processes.filter((running) => isKnown(running) || (isGroupOurs && running.groupId === pid)));
     for (const { pid: parent } of left) {
       for (const running of processes) if (running.parentPid === parent) left.add(running);
     }
     for (const running of left) {
-      // Another user's, as with sudo: not the agent, and nothing that can be stopped from here.
-      if (!canSignal(running.pid)) left.delete(running);
+      // With sudo, a command runs as another user and can't be stopped from
+      // here. In the child's own group, such a process may be the agent.
+      if (running.groupId !== pid && !canSignal(running.pid)) left.delete(running);
     }
-    known = new Set([...left].map(identify));
+    known = new Map([...left].map((running) => [running.pid, running.startedAt]));
     remember?.([...known]);
     if (left.size === 0) return true;
     if (!signal) break;
@@ -617,7 +625,7 @@ export async function stopLeftoverProcesses(
       try {
         process.kill(running.pid, signal);
       } catch {
-        // Gone.
+        // Gone, or another user's.
       }
     }
     const deadline = Date.now() + 2000;

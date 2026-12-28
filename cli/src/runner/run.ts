@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness, stopLeftoverProcesses, type LeftoverProcess } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -395,7 +395,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // When a runner last saw it alive.
       aliveAt?: number;
       // What it started and what could not be stopped yet (see stopLeftoverProcesses).
-      leftovers?: string[];
+      leftovers?: LeftoverProcess[];
     };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const recordedProcesses = ((): PersistedResumeProcess[] => {
@@ -747,7 +747,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (exit.record.exited || !exit.notices.some(({ sid }) => sid === options.existingSessionId)) continue;
         if (await stopLeftovers(exit)) continue;
         const { pid, leftovers } = exit.record;
-        const left = leftovers?.length ? `PID ${leftovers.map((leftover) => leftover.split(' ')[0]).join(', ')}`
+        const left = leftovers?.length ? `PID ${leftovers.map(([leftover]) => leftover).join(', ')}`
           : isWindows() ? 'what it started' : `process group ${pid}`;
         return {
           type: 'error',

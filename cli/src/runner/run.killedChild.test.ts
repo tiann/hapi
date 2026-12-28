@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiMachineClient } from '@/api/apiMachine'
-import type { stopLeftoverProcesses } from '@/utils/process'
+import type { LeftoverProcess, stopLeftoverProcesses } from '@/utils/process'
 import type { startRunnerControlServer } from './controlServer'
 
 const mocks = vi.hoisted(() => ({
@@ -199,7 +199,7 @@ describe('a session process that is killed', () => {
     })
 
     it('stays closed until everything that was found is gone', async () => {
-        const leftovers = ['123 1000', '456 2000']
+        const leftovers: LeftoverProcess[] = [[123, 1000], [456, 2000]]
         mocks.stopLeftovers.mockImplementation(async (_pid, _child, remember) => {
             remember!(leftovers)
             return false
