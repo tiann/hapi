@@ -25,6 +25,12 @@ class MockImage {
     }
 }
 
+class BrokenImage extends MockImage {
+    set src(_value: string) {
+        queueMicrotask(() => this.onerror?.())
+    }
+}
+
 beforeEach(() => {
     MockImage.instances = []
     MockImage.autoLoad = true
@@ -33,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
 })
 
 function renderCard(options: {
@@ -203,13 +210,7 @@ describe('GeneratedImageCard media fetch', () => {
         ['cannot be decoded', { isBroken: true }]
     ] as Array<[string, { getGeneratedImageBlob?: ReturnType<typeof vi.fn>; isBroken?: boolean }]>)('keeps the error of a picture that %s when its card is mounted again', async (_name, props) => {
         const imageId = crypto.randomUUID()
-        if (props.isBroken) {
-            vi.stubGlobal('Image', class extends MockImage {
-                set src(_value: string) {
-                    queueMicrotask(() => this.onerror?.())
-                }
-            })
-        }
+        if (props.isBroken) vi.stubGlobal('Image', BrokenImage)
         renderCard({ mimeType: 'image/png', imageId, getGeneratedImageBlob: props.getGeneratedImageBlob })
         await screen.findByRole('button', { name: 'Retry' })
         cleanup()
@@ -219,6 +220,29 @@ describe('GeneratedImageCard media fetch', () => {
         expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
         expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+
+    it('releases a picture that cannot be decoded while its card shows the error', async () => {
+        vi.stubGlobal('Image', BrokenImage)
+        const create = vi.spyOn(URL, 'createObjectURL')
+        const revoke = vi.spyOn(URL, 'revokeObjectURL')
+        renderCard({ mimeType: 'image/png', imageId: crypto.randomUUID() })
+
+        await screen.findByRole('button', { name: 'Retry' })
+
+        expect(revoke.mock.calls).toEqual([[create.mock.results[0]?.value]])
+    })
+
+    it('releases a picture once its card is gone', async () => {
+        const create = vi.spyOn(URL, 'createObjectURL')
+        const revoke = vi.spyOn(URL, 'revokeObjectURL')
+        renderCard({ mimeType: 'image/png', imageId: crypto.randomUUID() })
+        await screen.findByRole('img', { name: 'clip.mp4' })
+        expect(revoke).not.toHaveBeenCalled()
+
+        cleanup()
+
+        expect(revoke.mock.calls).toEqual([[create.mock.results[0]?.value]])
     })
 
     it('keeps the size of a picture that another session cannot load', async () => {

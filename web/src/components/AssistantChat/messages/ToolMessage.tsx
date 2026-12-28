@@ -209,14 +209,12 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         if (!isFollowingTail) chatScroll?.onReflow()
     }, [chatScroll])
 
-    useEffect(() => {
-        return () => {
-            if (objectUrlRef.current) {
-                URL.revokeObjectURL(objectUrlRef.current)
-                objectUrlRef.current = null
-            }
-        }
+    const releaseObjectUrl = useCallback(() => {
+        if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
+        objectUrlRef.current = null
     }, [])
+
+    useEffect(() => releaseObjectUrl, [releaseObjectUrl])
 
     useEffect(() => {
         if (!shouldFetch) {
@@ -225,10 +223,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
 
         let disposed = false
 
-        if (objectUrlRef.current) {
-            URL.revokeObjectURL(objectUrlRef.current)
-            objectUrlRef.current = null
-        }
+        releaseObjectUrl()
         setObjectUrl(null)
         setFileSize(undefined)
         setImageStyle(undefined)
@@ -244,10 +239,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         void ctx.api.getGeneratedImageBlob(ctx.sessionId, props.block.imageId)
             .then(async (blob) => {
                 if (disposed) return
+                releaseObjectUrl()
                 const nextObjectUrl = URL.createObjectURL(blob)
-                if (objectUrlRef.current) {
-                    URL.revokeObjectURL(objectUrlRef.current)
-                }
                 objectUrlRef.current = nextObjectUrl
                 // Replacing the placeholder with a picture that has no size yet would
                 // shrink the card for a moment. At the end of the chat that moves the
@@ -276,6 +269,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             })
             .catch(() => {
                 if (disposed) return
+                releaseObjectUrl()
                 if (isImage) fetchedPictures.set(pictureKey, null)
                 resizeCard(() => setHasError(true))
             })
@@ -287,7 +281,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         return () => {
             disposed = true
         }
-    }, [ctx.api, ctx.sessionId, props.block.imageId, pictureKey, isImage, shouldFetch, loadRetryCount, resizeCard])
+    }, [ctx.api, ctx.sessionId, props.block.imageId, pictureKey, isImage, shouldFetch, loadRetryCount, resizeCard, releaseObjectUrl])
 
     useEffect(() => {
         if (!objectUrl || !restoreFocusRef.current) return
