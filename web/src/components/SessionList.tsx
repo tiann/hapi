@@ -1,5 +1,5 @@
 import { canArchiveSession } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
+import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
@@ -3179,7 +3179,7 @@ export function SessionList(props: {
     }
     // A new query unfolds everything again, so the list has to catch up before a
     // fold. In the capture phase, so that the fold's own handler sees the new list.
-    const applyTypedTextBeforeFold = (event: SyntheticEvent) => {
+    const applyTypedTextBeforeFold = (event: MouseEvent) => {
         const control = (event.target as Element).closest('button, [role="button"]')
         if (control?.hasAttribute('aria-expanded')) applyTypedText()
     }
@@ -5949,8 +5949,9 @@ export function SessionList(props: {
                 ref={scrollContainerRef}
                 className="app-scroll-y session-list-scrollbar-left scrollbar-auto-hide min-h-0 flex-1"
                 onClickCapture={applyTypedTextBeforeFold}
+                // A click opens the session it points at, but the focus can still be on one that the typed text hides.
                 onKeyDownCapture={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') applyTypedTextBeforeFold(event)
+                    if (event.key === 'Enter' || event.key === ' ') applyTypedText()
                 }}
             >
             <QuickUnpinFocusContext.Provider value={quickUnpinFocusRef}>

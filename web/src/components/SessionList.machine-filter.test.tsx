@@ -1791,28 +1791,36 @@ describe('session search keyboard navigation', () => {
         expect(added.filter(node => node.textContent?.includes('Project beta'))).toEqual([])
     })
 
-    it('does not open a focused result that the typed query no longer matches', () => {
+    it.each([
+        ['search dialog', 'Enter'], ['search dialog', ' '],
+        ['sidebar', 'Enter'], ['sidebar', ' '],
+    ])('does not open a focused session in the %s with "%s" if the typed query no longer matches it', async (surface, key) => {
         const onSelect = vi.fn()
         renderWithProviders(
             <SessionList
                 sessions={['alpha', 'beta'].map(id => makeSession({
                     id, active: true, metadata: { path: '/work/a', name: 'Project ' + id },
                 }))}
-                searchDialog={{ shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
+                searchDialog={surface === 'sidebar' ? undefined : { shortcut: 'mod+k', onClose: vi.fn(), onCloseAutoFocus: vi.fn() }}
                 onSelect={onSelect} onNewSession={vi.fn()} onRefresh={vi.fn()} isLoading={false} api={null}
             />
         )
-        const dialog = within(screen.getByRole('dialog'))
-        const input = dialog.getByRole('searchbox')
+        if (surface === 'sidebar') fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }))
+        const input = screen.getByRole('searchbox')
         fireEvent.change(input, { target: { value: 'alpha' } })
-        const row = dialog.getByRole('button', { name: /^Project alpha/ })
+        const row = screen.getByRole('button', { name: /^Project alpha/ })
 
-        // fireEvent would also finish pending transitions.
+        // fireEvent would also finish pending transitions. A browser only applies
+        // the updates of the previous event before the next one.
         input.dispatchEvent(createEvent.input(input, { target: { value: 'beta' } }))
+        await Promise.resolve()
         row.focus()
-        row.dispatchEvent(createEvent.keyDown(row, { key: 'Enter' }))
-        row.dispatchEvent(createEvent.keyUp(row, { key: 'Enter' }))
+        await Promise.resolve()
+        expect(row).toHaveFocus()
+        row.dispatchEvent(createEvent.keyDown(row, { key }))
+        // Without the row, the browser has nothing left to press.
         expect(row).not.toBeInTheDocument()
+        row.dispatchEvent(createEvent.keyUp(row, { key }))
         expect(onSelect).not.toHaveBeenCalled()
     })
 
