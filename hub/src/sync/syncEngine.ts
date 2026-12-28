@@ -128,6 +128,9 @@ const NOTIFY_BACKFILL_CHUNKED_SCAN_RETRIES = 2
  *  does not merely delay the signal — the replacement write clears it. */
 const NOTIFY_REWIND_MESSAGE_SCAN = 60
 
+/** How often a running session reports itself, `SESSION_KEEP_ALIVE_INTERVAL_MS` in the CLI. */
+const KEEP_ALIVE_INTERVAL_MS = 10_000
+
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
 type PtyResumeAttempt = NonNullable<NonNullable<Session['metadata']>['ptyResumeAttempt']>
 
@@ -2310,10 +2313,16 @@ export class SyncEngine {
             const ownerRegisteredAt = session.metadata?.lifecycleStateSince
             if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
         }
+        const isRemoteOpenCode = session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId
+            && session.agentState?.controlledByUser !== true
         if (payload.whileRunnerDown) {
             // The machine went away, the session did not end: let it expire as
             // its silence would have, only without waiting for the timeout.
-            // Prompts queued meanwhile stay queued and are replayed.
+            // Prompts queued meanwhile stay queued and are replayed. Earlier
+            // ones may have reached OpenCode, so those are held.
+            if (isRemoteOpenCode) {
+                this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true, session.activeAt + KEEP_ALIVE_INTERVAL_MS)
+            }
             this.expireSessions(session.id)
             const interruptedAt = this.sessionCache.getInterruptedAt(session.id)
             if (interruptedAt !== null) {
@@ -2322,9 +2331,7 @@ export class SyncEngine {
             return true
         }
         // The CLI may have lost session-end while disconnected from the Hub.
-        if (session.metadata.flavor === 'opencode' && session.metadata.opencodeSessionId && session.agentState?.controlledByUser !== true) {
-            this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
-        }
+        if (isRemoteOpenCode) this.sweepImmediateQueuedOnSessionEnd(session.id, payload.time, true)
         if (!session.active && !session.thinking) return false
         this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
         return true
@@ -3504,10 +3511,10 @@ export class SyncEngine {
         return { status: 'failed', error: failure, localId }
     }
 
-    sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number, holdUndelivered?: boolean): void {
+    sweepImmediateQueuedOnSessionEnd(sessionId: string, invokedAt: number, holdUndelivered?: boolean, queuedUntil?: number): void {
         // Restore prompts routed to the replacement before holding the source queue.
         if (holdUndelivered) this.abortReservedClear(this.sessionCache.getSession(sessionId))
-        this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered)
+        this.messageService.sweepImmediateQueuedOnSessionEnd(sessionId, invokedAt, holdUndelivered, queuedUntil)
     }
 
     async approvePermission(

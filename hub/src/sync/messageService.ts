@@ -1195,10 +1195,12 @@ export class MessageService {
     sweepImmediateQueuedOnSessionEnd(
         sessionId: string,
         invokedAt: number,
-        holdUndelivered = false
+        holdUndelivered = false,
+        queuedUntil = Infinity
     ): { localIds: string[]; invokedAt: number } | null {
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
         const localIds = queued
+            .filter((m) => m.createdAt <= queuedUntil)
             .map((m) => m.localId)
             .filter((id): id is string =>
                 typeof id === 'string'

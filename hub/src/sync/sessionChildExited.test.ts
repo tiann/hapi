@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import type { SyncEvent } from '@hapi/protocol/types'
@@ -117,20 +117,24 @@ describe('handleSessionChildExited owner guard', () => {
         }
     })
 
-    it('keeps OpenCode input queued that arrived while the machine was down', () => {
+    it('holds only the OpenCode input from before the machine went down', () => {
         const { engine, store } = createEngine(new Map())
         try {
             registerMachine(engine)
             const { id } = createOwnedSession(engine, 'offline-exit', { flavor: 'opencode', opencodeSessionId: 'native' })
             markActive(engine, id)
-            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'pending')
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'before')
+            setSystemTime(Date.now() + 60_000)
+            store.messages.addMessage(id, { role: 'user', content: { type: 'text', text: 'hello' } }, 'after')
             engine.handleSessionChildExited({
                 machineId: MACHINE, namespace: NAMESPACE, sid: id, pid: PID,
                 processStartMarker: START_MARKER, time: Date.now(), whileRunnerDown: true
             })
-            expect(store.messages.lookupQueuedMessage(id, 'pending').status).toBe('queued')
+            expect(store.messages.lookupQueuedMessage(id, 'before').status).toBe('indeterminate')
+            expect(store.messages.lookupQueuedMessage(id, 'after').status).toBe('queued')
             expect(store.messages.getImmediateQueuedLocalMessages(id)).toHaveLength(1)
         } finally {
+            setSystemTime()
             engine.stop()
         }
     })
