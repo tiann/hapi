@@ -11,8 +11,8 @@ const mocks = vi.hoisted(() => ({
 }))
 /** PID -> start marker */
 const processes = vi.hoisted(() => new Map<number, string>())
-/** PIDs of exited wrappers whose agent is still running */
-const leftovers = vi.hoisted(() => new Set<number>())
+/** PIDs of exited wrappers whose agent is still running, or may be */
+const leftovers = vi.hoisted(() => new Map<number, 'left' | 'unknown'>())
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
 vi.mock('./controlClient', () => ({
@@ -42,7 +42,7 @@ vi.mock('@/utils/process', async importOriginal => ({
     probeProcessLiveness: (pid: number) => pid === PID_UNCLEAR ? 'unknown' : processes.has(pid) ? 'alive' : 'exited',
     getProcessStartMarker: (pid: number) => processes.get(pid) ?? null,
     getProcessThreadGroupId: () => null,
-    hasLeftoverProcesses: (pid: number) => leftovers.has(pid),
+    probeLeftoverProcesses: (pid: number) => leftovers.get(pid) ?? 'none',
 }))
 vi.mock('@/api/api', () => ({
     ApiClient: {
@@ -143,7 +143,7 @@ describe('sessions that died while no runner was watching', () => {
     })
 
     it('are not reported while their agent works on, unless that was before a reboot', async () => {
-        leftovers.add(PID_GONE).add(PID_ALIVE)
+        leftovers.set(PID_GONE, 'left').set(PID_ALIVE, 'left')
         const killed = (id: string, bootId?: string) => ({ ...gone, requestedSessionId: id, confirmedSessionId: id, bootId })
         writeFileSync(recordsFile, JSON.stringify([
             killed('same boot', BOOT),
@@ -163,12 +163,32 @@ describe('sessions that died while no runner was watching', () => {
         await expect(running).rejects.toBe(exited)
     })
 
+    it('stay recorded without a report if nobody can tell whether their agent works on', async () => {
+        leftovers.set(PID_GONE, 'unknown')
+        writeFileSync(recordsFile, JSON.stringify([{ ...gone, requestedSessionId: 'gone' }, pidReused]))
+        mocks.reportExit.mockResolvedValue(undefined)
+        mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })
+        const reports = () => mocks.reportExit.mock.calls.map(([notice]) => notice.sid)
+        const first = startRunner()
+        await vi.waitFor(() => expect(persistedSessions()).toEqual(['gone']))
+        expect(reports()).toEqual(['pid reused'])
+        requestShutdown()
+        await expect(first).rejects.toBe(exited)
+
+        leftovers.clear()
+        const second = startRunner()
+        await vi.waitFor(() => expect(persistedSessions()).toEqual([]))
+        expect(reports()).toEqual(['pid reused', 'gone'])
+        requestShutdown()
+        await expect(second).rejects.toBe(exited)
+    })
+
     it.each([
         { platform: 'darwin', reported: ['pid reused', 'gone'] },
         { platform: 'win32', reported: ['gone'] },
     ])('can have left an agent although their PID has a new owner, but only on Windows ($platform)', async ({ platform, reported }) => {
         vi.spyOn(process, 'platform', 'get').mockReturnValue(platform as NodeJS.Platform)
-        leftovers.add(PID_ALIVE)
+        leftovers.set(PID_ALIVE, 'left')
         writeFileSync(recordsFile, JSON.stringify([{ ...pidReused, bootId: undefined }, { ...gone, requestedSessionId: 'gone' }]))
         mocks.reportExit.mockResolvedValue(undefined)
         mocks.getOrCreateMachine.mockResolvedValue({ id: 'machine-1' })

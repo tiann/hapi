@@ -17,7 +17,7 @@ import { isBunCompiled } from '@/projectPath';
 import { describeChildFatalContext } from './childFatalDiagnostics';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
-import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, hasLeftoverProcesses, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeProcessLiveness } from '@/utils/process';
+import { getProcessStartMarker, getSystemBootId, getProcessThreadGroupId, normalizeBootId, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid, probeLeftoverProcesses, probeProcessLiveness } from '@/utils/process';
 import { findStopSessionOrphanTargets, listWindowsProcessesWithCommandLine, reapRunnerSpawnedOrphans } from '@/runner/orphanReap';
 import { decideUntrackedRunnerWebhook } from '@/runner/lateRunnerWebhook';
 import { cleanupFailedStartupAfterExit, sessionStartupTimeout, waitForRecoverableStartup } from './sessionStartup';
@@ -457,8 +457,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         // session would put a second agent on the same conversation. On Windows,
         // the PID can have a new owner by then.
         const rebooted = !!record.bootId && !!bootId && record.bootId !== bootId;
-        const agentLeft = (liveness === 'exited' || isWindows()) && !rebooted && hasLeftoverProcesses(pid);
-        if (proven && !agentLeft) exitedWhileDown.add({ ...record, exited: true });
+        const agent = (liveness === 'exited' || isWindows()) && !rebooted ? probeLeftoverProcesses(pid) : 'none';
+        // If nobody can tell, the next start looks again.
+        if (proven && agent !== 'left') exitedWhileDown.add({ ...record, exited: agent === 'none' || undefined });
         if (liveness === 'exited') {
           rememberVerifiedExit(record.requestedSessionId);
           if (record.confirmedSessionId) rememberVerifiedExit(record.confirmedSessionId);
@@ -1966,6 +1967,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // The availability RPC only reads this result, so have it before the first one.
     await identifyGrokAliases();
     for (const record of exitedWhileDown) {
+      if (!record.exited) continue;
       const notices = buildChildExitNotices(record, { intentional: false });
       void Promise.all(notices.map((notice) => apiMachine.reportExitWhileRunnerDown(notice))).then(() => {
         exitedWhileDown.delete(record);
