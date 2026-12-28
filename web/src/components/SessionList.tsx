@@ -1,5 +1,6 @@
 import { canArchiveSession } from '@hapi/protocol/sessionLifecycle'
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, startTransition, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import * as Popover from '@radix-ui/react-popover'
 import { SessionListScrollAnchor } from './SessionListScrollAnchor'
 import type { SessionContentSearchResponse, SessionSummary } from '@/types/api'
@@ -242,6 +243,8 @@ type SessionGroup = {
 
 export type SessionSearchMode = 'default' | 'exclude'
 const MIN_CONTENT_SEARCH_QUERY_LENGTH = 2
+// Longer than the usual pause between two keys, because applying the query directly blocks typing.
+const SEARCH_CATCH_UP_LIMIT_MS = 500
 
 const RUNNING_BUCKETS = [
     { key: 'jobs', labelKey: 'session.item.attachedJob', colorClass: 'text-[var(--app-badge-success-text)]', pulse: true },
@@ -1595,6 +1598,22 @@ export function SessionListSearch(props: {
 }) {
     const { t } = useTranslation()
 
+    // The typed text shows at once. The list follows in a transition, so that
+    // rendering hundreds of matches cannot hold up the next key press.
+    const [text, setText] = useOptimistic(props.value)
+    const changeText = (value: string) => startTransition(() => {
+        setText(value)
+        props.onChange(value)
+    })
+    const applyText = useEffectEvent(() => props.onChange(text))
+    useEffect(() => {
+        if (text === props.value) return
+        // Every live session update restarts an unfinished transition. Without
+        // a limit, that can postpone the results for seconds on a slow device.
+        const timer = setTimeout(() => applyText(), SEARCH_CATCH_UP_LIMIT_MS)
+        return () => clearTimeout(timer)
+    }, [text, props.value])
+
     const [searchMatchModeOpen, setSearchMatchModeOpen] = useState(false)
 
     const inputRef = useRef<HTMLInputElement>(null)
@@ -1829,8 +1848,8 @@ export function SessionListSearch(props: {
     ) : null
 
     if (!props.expanded) {
-        const hasTextQuery = props.value.length > 0
-        const collapsedLabel = hasTextQuery ? searchLabel + ': ' + props.value : searchLabel
+        const hasTextQuery = text.length > 0
+        const collapsedLabel = hasTextQuery ? searchLabel + ': ' + text : searchLabel
         // Idle: shrink-0 so the icon does not crush under neighbors (#2039).
         // Active query: maxWidth reserves machine menu + More before the 9rem
         // chip can take ~240px and shove More off a 320px / 130% row (#2040).
@@ -1895,14 +1914,14 @@ export function SessionListSearch(props: {
                                 : <SearchIcon className="h-5 w-5 shrink-0" />}
                         </span>
                         {hasTextQuery ? (
-                            <span className="min-w-0 truncate text-xs font-medium">{props.value}</span>
+                            <span className="min-w-0 truncate text-xs font-medium">{text}</span>
                         ) : null}
                     </button>
                     {hasTextQuery ? (
                         <button
                             type="button"
                             onClick={() => {
-                                props.onChange('')
+                                changeText('')
                                 collapsedButtonRef.current?.focus()
                             }}
                             data-toolbar-chrome=""
@@ -1957,8 +1976,8 @@ export function SessionListSearch(props: {
                 <input
                     ref={inputRef}
                     type="search"
-                    value={props.value}
-                    onChange={(event) => props.onChange(event.target.value)}
+                    value={text}
+                    onChange={(event) => changeText(event.target.value)}
                     onKeyDown={props.onSearchKeyDown}
                     onKeyUp={props.onSearchKeyUp}
                     placeholder={searchMode === 'content'
@@ -1971,11 +1990,11 @@ export function SessionListSearch(props: {
 
                 {showDateFilter ? renderDateButton('embedded') : null}
 
-                {props.value ? (
+                {text ? (
                     <button
                         type="button"
                         onClick={() => {
-                            props.onChange('')
+                            changeText('')
                             inputRef.current?.focus()
                         }}
                         className="session-list-search-clear-endcap flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center border-l border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-[var(--app-hint)] transition-colors hover:bg-[var(--app-secondary-bg)] hover:text-[var(--app-fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-link)] focus-visible:ring-inset"
@@ -4935,17 +4954,23 @@ export function SessionList(props: {
         const matches = machineFilteredSessions.filter(session => !queryMatchIds || queryMatchIds.has(session.id))
         return new Set(matches.map(session => session.id))
     }, [searchDialogOpen, normalizedQuery, visibleSessions, machineFilteredSessions])
+    // A ref, because a key press can bring the list up to date and then needs its new rows.
+    const keyboardMatchIdsRef = useRef(keyboardMatchIds)
+    useLayoutEffect(() => {
+        keyboardMatchIdsRef.current = keyboardMatchIds
+    }, [keyboardMatchIds])
     const getSearchRows = useCallback((includeContext = false) => {
         const container = scrollContainerRef.current
         if (!container) return []
+        const matchIds = keyboardMatchIdsRef.current
         return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-session-row-id] > button.session-list-item'))
             .filter(row => {
-                if (row.disabled || (!includeContext && keyboardMatchIds && !keyboardMatchIds.has(row.dataset.sessionId ?? ''))) return false
+                if (row.disabled || (!includeContext && matchIds && !matchIds.has(row.dataset.sessionId ?? ''))) return false
                 const hiddenAncestor = row.closest('.collapsible-panel:not([data-open]), [hidden], [inert], [aria-hidden="true"]')
                 // A nested dialog temporarily hides the search dialog from assistive technology.
                 return !hiddenAncestor || !container.contains(hiddenAncestor)
             })
-    }, [keyboardMatchIds])
+    }, [])
 
     const showSearchResult = useCallback((rows: HTMLButtonElement[], index: number) => {
         const row = rows[index] ?? null
@@ -4981,6 +5006,9 @@ export function SessionList(props: {
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter') return
         if (searchResultsUnavailable) return
+        const typed = event.target instanceof HTMLInputElement ? event.target.value : searchQuery
+        // Right after typing, the rows are still those of the previous query.
+        if (typed !== searchQuery) flushSync(() => setSearchQuery(typed))
 
         // Use the same visible order and click behavior as the regular sidebar.
         const rows = getSearchRows(Boolean(focusedRow))
