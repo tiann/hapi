@@ -132,21 +132,36 @@ export function computeTinyImageScale(width: number, height: number): number {
     return Math.min(MIN_INLINE_IMAGE_DIMENSION / maxDim, 16)
 }
 
-/** Resolves once the browser knows the size of a picture, or can't read it. An
- *  <img> with the same source then takes up its full size from the start. */
+/** Resolves once the browser knows the size of a picture. An <img> with the
+ *  same source then takes up its full size from the start. */
 function loadPicture(src: string): Promise<HTMLImageElement> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         const picture = new Image()
         picture.onload = () => resolve(picture)
-        picture.onerror = () => resolve(picture)
+        picture.onerror = () => reject(new Error('The browser cannot decode this picture'))
         picture.src = src
     })
 }
 
-/** What the cards of the pictures fetched so far show, by image id: the size of
- *  the picture, or null for the error. When an older page joins the reply that
- *  holds a picture, its card is mounted again and has to keep its height. */
+/** What the cards of the pictures fetched so far show, by session and image id:
+ *  the size of the picture, or null for the error. When an older page joins the
+ *  reply that holds a picture, its card is mounted again and has to keep its
+ *  height. A fork has the image ids of its parent, but not always the files. */
 const fetchedPictures = new Map<string, { width: number; height: number } | null>()
+
+/** Keeps the size of the "Load video" button until the video has its own. */
+function InlineVideo(props: { src: string; resizeCard: (change: () => void) => void }) {
+    const [hasSize, setHasSize] = useState(false)
+    return (
+        <video
+            src={props.src}
+            controls
+            playsInline
+            onLoadedMetadata={() => props.resizeCard(() => setHasSize(true))}
+            className={hasSize ? 'max-h-[min(28rem,60vh)] max-w-full rounded-xl' : 'h-48 w-72 max-w-full rounded-xl'}
+        />
+    )
+}
 
 /** Exported for generated-media fetch and renderer tests. */
 export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
@@ -155,7 +170,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const { t } = useTranslation()
     const [objectUrl, setObjectUrl] = useState<string | null>(null)
     const [fileSize, setFileSize] = useState<number | undefined>(undefined)
-    const knownPicture = fetchedPictures.get(props.block.imageId)
+    const pictureKey = `${ctx.sessionId}:${props.block.imageId}`
+    const knownPicture = fetchedPictures.get(pictureKey)
     const [hasError, setHasError] = useState(knownPicture === null)
     const [imageStyle, setImageStyle] = useState<CSSProperties | undefined>(undefined)
     const [loadMedia, setLoadMedia] = useState(false)
@@ -184,11 +200,13 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             change()
             return
         }
+        const isFollowingTail = chatScroll?.isFollowingTail()
         const previousTop = viewport.scrollTop
         const before = card.getBoundingClientRect()
-        const isPassed = !chatScroll?.isFollowingTail() && before.top < viewport.getBoundingClientRect().top
+        const isPassed = !isFollowingTail && before.top < viewport.getBoundingClientRect().top
         flushSync(change)
         restoreCodeWrapScroll(viewport, previousTop, isPassed ? card.getBoundingClientRect().bottom - before.bottom : 0)
+        if (!isFollowingTail) chatScroll?.onReflow()
     }, [chatScroll])
 
     useEffect(() => {
@@ -240,7 +258,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 const size = picture?.naturalWidth
                     ? { width: picture.naturalWidth * scale, height: picture.naturalHeight * scale }
                     : undefined
-                if (size) fetchedPictures.set(props.block.imageId, size)
+                if (size) fetchedPictures.set(pictureKey, size)
                 // Revalidate while the Retry button is still mounted: focus may have
                 // moved to another control, or been blurred, while the request ran.
                 // Both land on document.body once the error branch is replaced, so
@@ -258,7 +276,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             })
             .catch(() => {
                 if (disposed) return
-                if (isImage) fetchedPictures.set(props.block.imageId, null)
+                if (isImage) fetchedPictures.set(pictureKey, null)
                 resizeCard(() => setHasError(true))
             })
             .finally(() => {
@@ -269,7 +287,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
         return () => {
             disposed = true
         }
-    }, [ctx.api, ctx.sessionId, props.block.imageId, isImage, shouldFetch, loadRetryCount, resizeCard])
+    }, [ctx.api, ctx.sessionId, props.block.imageId, pictureKey, isImage, shouldFetch, loadRetryCount, resizeCard])
 
     useEffect(() => {
         if (!objectUrl || !restoreFocusRef.current) return
@@ -302,12 +320,7 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
             {objectUrl ? (
                 isVideo ? (
                     <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
-                        <video
-                            src={objectUrl}
-                            controls
-                            playsInline
-                            className="max-h-[min(28rem,60vh)] max-w-full rounded-xl"
-                        />
+                        <InlineVideo src={objectUrl} resizeCard={resizeCard} />
                     </div>
                 ) : isAudio ? (
                     <audio

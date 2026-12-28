@@ -39,9 +39,11 @@ function renderCard(options: {
     mimeType: string | null
     locale?: 'en' | 'zh-CN' | 'ru'
     getGeneratedImageBlob?: ReturnType<typeof vi.fn>
+    sessionId?: string
     imageId?: string
     container?: HTMLElement
     isFollowingTail?: boolean
+    onReflow?: () => void
 }) {
     if (options.locale) {
         localStorage.setItem('hapi-lang', options.locale)
@@ -53,7 +55,7 @@ function renderCard(options: {
     const api = { getGeneratedImageBlob } as unknown as ApiClient
     const value: HappyChatContextValue = {
         api,
-        sessionId: 'session-1',
+        sessionId: options.sessionId ?? 'session-1',
         metadata: null,
         terminalToolDisplayMode: 'compact',
         showSessionSummaryInChat: false,
@@ -69,7 +71,10 @@ function renderCard(options: {
         <I18nProvider>
             <HappyChatProvider
                 value={value}
-                codeWrapScroll={{ isFollowingTail: () => options.isFollowingTail ?? false, onReflow: () => {} }}
+                codeWrapScroll={{
+                    isFollowingTail: () => options.isFollowingTail ?? false,
+                    onReflow: options.onReflow ?? (() => {})
+                }}
             >
                 <GeneratedImageCard
                     block={{
@@ -159,7 +164,7 @@ describe('GeneratedImageCard media fetch', () => {
         expect(image).not.toHaveStyle({ transform: 'scale(2)' })
     })
 
-    it.each(['onload', 'onerror'] as const)('keeps the placeholder until the picture reports %s', async (event) => {
+    it('keeps the placeholder until the picture has its size', async () => {
         MockImage.autoLoad = false
         renderCard({ mimeType: 'image/png' })
 
@@ -167,7 +172,7 @@ describe('GeneratedImageCard media fetch', () => {
         expect(screen.queryByRole('img')).not.toBeInTheDocument()
         expect(document.querySelector('.animate-pulse')).toBeInTheDocument()
 
-        MockImage.instances[0]![event]?.()
+        MockImage.instances[0]!.onload?.()
         expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
         expect(document.querySelector('.animate-pulse')).not.toBeInTheDocument()
     })
@@ -193,19 +198,45 @@ describe('GeneratedImageCard media fetch', () => {
         expect(placeholder).not.toBeInTheDocument()
     })
 
-    it('shows the error of a failed picture until it loads when its card is mounted again', async () => {
+    it.each([
+        ['is gone', { getGeneratedImageBlob: vi.fn().mockRejectedValue(new Error('HTTP 404')) }],
+        ['cannot be decoded', { isBroken: true }]
+    ] as Array<[string, { getGeneratedImageBlob?: ReturnType<typeof vi.fn>; isBroken?: boolean }]>)('keeps the error of a picture that %s when its card is mounted again', async (_name, props) => {
         const imageId = crypto.randomUUID()
+        if (props.isBroken) {
+            vi.stubGlobal('Image', class extends MockImage {
+                set src(_value: string) {
+                    queueMicrotask(() => this.onerror?.())
+                }
+            })
+        }
+        renderCard({ mimeType: 'image/png', imageId, getGeneratedImageBlob: props.getGeneratedImageBlob })
+        await screen.findByRole('button', { name: 'Retry' })
+        cleanup()
+        vi.stubGlobal('Image', MockImage)
+
+        renderCard({ mimeType: 'image/png', imageId })
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+        expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    })
+
+    it('keeps the size of a picture that another session cannot load', async () => {
+        const imageId = crypto.randomUUID()
+        renderCard({ mimeType: 'image/png', imageId })
+        await screen.findByRole('img', { name: 'clip.mp4' })
+        cleanup()
         renderCard({
             mimeType: 'image/png',
             imageId,
+            sessionId: 'fork',
             getGeneratedImageBlob: vi.fn().mockRejectedValue(new Error('HTTP 404'))
         })
         await screen.findByRole('button', { name: 'Retry' })
         cleanup()
 
         renderCard({ mimeType: 'image/png', imageId })
-        expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
-        expect(await screen.findByRole('img', { name: 'clip.mp4' })).toBeInTheDocument()
+        expect(document.querySelector('canvas')).toHaveAttribute('width', '800')
         expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
     })
 
@@ -476,7 +507,7 @@ describe('GeneratedImageCard in a scrolled chat', () => {
         document.body.appendChild(viewport)
 
         const cardHeight = () => {
-            if (messages.querySelector('img')) return PICTURE_HEIGHT
+            if (messages.querySelector('img, video:not(.h-48)')) return PICTURE_HEIGHT
             return messages.querySelector('[data-hapi-share-action]') ? ERROR_HEIGHT : PLACEHOLDER_HEIGHT
         }
         let top = scrollTop
@@ -509,15 +540,29 @@ describe('GeneratedImageCard in a scrolled chat', () => {
     ] as Array<[string, { from: number; to: number; fails?: boolean; isFollowingTail?: boolean }]>)('%s', async (_name, props) => {
         const { from, to, fails, isFollowingTail } = props
         const { viewport, messages } = createChat(from)
+        const onReflow = vi.fn()
         renderCard({
             mimeType: 'image/png',
             container: messages,
             isFollowingTail,
+            onReflow,
             getGeneratedImageBlob: fails ? vi.fn().mockRejectedValue(new Error('HTTP 404')) : undefined
         })
 
         await waitFor(() => expect(messages.querySelector(fails ? '[data-hapi-share-action]' : 'img')).not.toBeNull())
         expect(viewport.scrollTop).toBe(to)
         expect(consumeCodeWrapScroll(viewport)).toBe(from !== to)
+        expect(onReflow).toHaveBeenCalledTimes(isFollowingTail ? 0 : 1)
+    })
+
+    it('keeps the text below in place when a video above it gets its size', async () => {
+        const { viewport, messages } = createChat(1_100)
+        renderCard({ mimeType: 'video/mp4', container: messages })
+        fireEvent.click(screen.getByRole('button', { name: 'Load video' }))
+        await waitFor(() => expect(messages.querySelector('video')).not.toBeNull())
+        expect(viewport.scrollTop).toBe(1_100)
+
+        fireEvent.loadedMetadata(messages.querySelector('video')!)
+        expect(viewport.scrollTop).toBe(1_360)
     })
 })
