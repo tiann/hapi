@@ -126,6 +126,14 @@ describe('MessageService goal status filtering', () => {
         service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), 'sent')
         expect(store.messages.lookupQueuedMessage(id, 'held').status).toBe('indeterminate')
     })
+    it('counts a prompt as not sent if the hub ends right after storing it', async () => {
+        const store = makeStore()
+        const { id } = makeSession(store, 'stored')
+        const service = new MessageService(store, makeIo(() => {}), makePublisher() as any, () => { throw new Error('the hub ends') })
+        await expect(service.sendMessage(id, { text: 'hello', localId: 'stored' })).rejects.toThrow('the hub ends')
+        service.sweepImmediateQueuedOnSessionEnd(id, Date.now(), 'sent')
+        expect(store.messages.lookupQueuedMessage(id, 'stored').status).toBe('queued')
+    })
     it('does not discard a shared native queue when the worker is disconnected from the hub', async () => {
         const store = makeStore()
         const session = store.sessions.getOrCreateSession('shared-offline', { capabilities: { concurrentClients: true } }, null, 'default')

@@ -312,7 +312,7 @@ export class Store {
                 : false
             return {
                 sessionId: targetSessionId,
-                message: addMessage(this.db, targetSessionId, content, localId, scheduledAt, undefined, undefined, sentAt),
+                message: addMessage(this.db, targetSessionId, content, localId, scheduledAt, undefined, undefined, { sentAt }),
                 inserted: !alreadyExists
             }
         })()

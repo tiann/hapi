@@ -157,8 +157,8 @@ export function addMessage(
     scheduledAt?: number | null,
     createdAt?: number,
     receivedAt?: number,
-    /** When the user sent it, if it had to be translated before it was stored. */
-    sentAt?: number
+    /** For a prompt that is not handed over yet. `sentAt`: when it was sent, if it had to be translated first. */
+    prompt?: { sentAt?: number }
 ): StoredMessage {
     const now = Date.now()
     // Client-provided origin timestamp (e.g. a Claude transcript entry's own
@@ -207,9 +207,9 @@ export function addMessage(
         const previousHead = getNewestMessagePosition(db, sessionId)
         prepareCached(db, `
             INSERT INTO messages (
-                id, session_id, content, created_at, received_at, seq, local_id, invoked_at, scheduled_at
+                id, session_id, content, created_at, received_at, seq, local_id, invoked_at, scheduled_at, agent_delivered
             ) VALUES (
-                @id, @session_id, @content, @created_at, @received_at, @seq, @local_id, @invoked_at, @scheduled_at
+                @id, @session_id, @content, @created_at, @received_at, @seq, @local_id, @invoked_at, @scheduled_at, @agent_delivered
             )
         `).run({
             id,
@@ -224,7 +224,8 @@ export function addMessage(
             seq: msgSeq,
             local_id: localId ?? null,
             invoked_at: invokedAt,
-            scheduled_at: scheduledAt ?? null
+            scheduled_at: scheduledAt ?? null,
+            agent_delivered: prompt ? 0 : null
         })
         indexMessageContent(db, {
             id,
@@ -244,7 +245,7 @@ export function addMessage(
                 prepareCached(db, 'UPDATE messages SET content_revision = (SELECT content_revision FROM sessions WHERE id = ?) WHERE id = ?').run(sessionId, id)
             }
         }
-        recordUserMessage(db, sessionId, content, sentAt ?? stampedAt)
+        recordUserMessage(db, sessionId, content, prompt?.sentAt ?? stampedAt)
         const positionAt = invokedAt ?? stampedAt
         if (previousHead && positionAt < previousHead.at) bumpAppendEpoch(db, sessionId)
         const row = prepareCached(db, 'SELECT * FROM messages WHERE id = ?').get(id) as DbMessageRow | undefined

@@ -186,6 +186,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
             ? await bootstrapExistingSession({
                 ...shared,
                 sessionId: existingSessionId,
+                // Found by the native ID of its thread.
+                announce: existingSessionId !== options.existingSessionId,
                 // The legacy marker must be readable before bind checks it (#2086).
                 requireMetadataFlush: metadata => Boolean(metadata?.capabilities?.conversationHistory) || isPreSharedCodexRow(metadata)
             })

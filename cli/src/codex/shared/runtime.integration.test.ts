@@ -11,6 +11,7 @@ import { initializeSharedClient } from './launch';
 import { record } from './gateway';
 import { isProcessAlive } from '@/utils/process';
 import { notifyRunnerSessionStarted } from '@/runner/controlClient';
+import { bootstrapExistingSession, bootstrapSession } from '@/agent/sessionFactory';
 import { asyncQuestionsForItem } from './asyncQuestions';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
@@ -282,6 +283,56 @@ describe.skipIf(process.env.HAPI_RUN_SHARED_CODEX_TESTS !== '1')('installed Code
                 expect.objectContaining({ codexSessionId: runtime.sessions[sessionId].threadId, hostStartMarker: BOOTSTRAP_START_MARKER }));
         } finally { abort.abort(); await running.catch(() => {}); await rm(home, { recursive: true, force: true, maxRetries: 3 }); }
     }, 30_000);
+    it('announces a stored session to the hub if only the native ID of its thread was given', async () => {
+        const home = await mkdtemp('/tmp/hapi-shared-stored-'); state.home = home;
+        const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
+        const http = createServer((request, response) => {
+            request.resume().on('end', () => {
+                if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
+                const id = randomUUID();
+                const events = [{ type: 'response.created', response: { id } },
+                    { type: 'response.output_item.done', item: { type: 'message', role: 'assistant', id: `msg_${id}`, content: [{ type: 'output_text', text: 'MOCK ANSWER' }] } },
+                    { type: 'response.completed', response: { id, usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } } }];
+                response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                response.end(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+            });
+        });
+        await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+        const port = (http.address() as { port: number }).port;
+        await writeFile(join(ch, 'config.toml'), `model = "mock-model"\nmodel_provider = "mock_provider"\napproval_policy = "never"\nsandbox_mode = "read-only"\ncheck_for_update_on_startup = false\n[model_providers.mock_provider]\nname = "Isolated mock"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\nrequest_max_retries = 0\nstream_max_retries = 0\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects."${cwd}"]\ntrust_level = "trusted"\n`);
+        vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
+        vi.mocked(bootstrapExistingSession).mockImplementation(async options => {
+            const result = await bootstrapSession(options);
+            Object.assign(result.session, { sessionId: options.sessionId });
+            return result;
+        });
+        const { runSharedRuntime } = await import('./runtime');
+        const open = async (options: Parameters<typeof runSharedRuntime>[0], use?: (threadId: string, web: MockSession) => Promise<void>) => {
+            let ready!: (value: import('./runtime').RuntimeReady) => void;
+            const readiness = new Promise<import('./runtime').RuntimeReady>(resolve => { ready = resolve; });
+            const abort = new AbortController();
+            const running = runSharedRuntime({ workingDirectory: cwd, ...options }, ready, abort.signal);
+            try {
+                const { runtime, sessionId } = await Promise.race([readiness, running.then(() => { throw new Error('Runtime stopped before ready'); })]);
+                const { threadId } = runtime.sessions[sessionId];
+                await use?.(threadId, state.sessions.get(sessionId)!);
+                return { sessionId, threadId };
+            } finally { abort.abort(); await running.catch(() => {}); }
+        };
+        try {
+            const { sessionId, threadId } = await open({}, async (_threadId, web) => {
+                web.user?.({ content: { text: 'HELLO' } }, 'web-1');
+                await vi.waitFor(() => expect(web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'MOCK ANSWER' })), { timeout: 15_000 });
+            });
+            expect(await open({ resumeSessionId: threadId })).toEqual({ sessionId, threadId });
+            expect(bootstrapExistingSession).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId, announce: true }));
+            expect(await open({ resumeSessionId: threadId, existingSessionId: sessionId })).toEqual({ sessionId, threadId });
+            expect(bootstrapExistingSession).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId, announce: false }));
+        } finally {
+            await new Promise<void>(resolve => http.close(() => resolve()));
+            await rm(home, { recursive: true, force: true, maxRetries: 3 });
+        }
+    }, 60_000);
     it('binds empty roots, exchanges messages, isolates /new, and archives only the selected root', async () => {
         const home = await mkdtemp('/tmp/hapi-shared-test-'); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
