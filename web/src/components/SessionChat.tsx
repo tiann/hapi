@@ -2067,8 +2067,14 @@ function SessionChatInner(props: SessionChatProps) {
         } catch (e) {
             haptic.notification('error')
             console.error('Failed to set Muse.ai mode:', e)
+            addToast?.({
+                title: t('dialog.error.default'),
+                body: apiErrorMessage(e, t('dialog.error.default')),
+                sessionId: props.session.id,
+                url: `/sessions/${props.session.id}`
+            })
         }
-    }, [setMuseaiMode, props.onRefresh, haptic])
+    }, [setMuseaiMode, props.onRefresh, haptic, addToast, t, props.session.id])
 
     // Model mode change handler
     const handleModelChange = useCallback(async (model: SessionModelSelection) => {
