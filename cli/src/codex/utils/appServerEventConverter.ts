@@ -299,16 +299,17 @@ function normalizeCodexAgentToolName(value: unknown): string | null {
     return null;
 }
 
-/** Search titles are page content: keep them on one line and out of the link syntax. */
+/** Search titles are page content: keep them on one line and out of the link syntax.
+ *  URLs must survive Markdown too, which decodes `&copy;` and backslash escapes. */
 function formatWebSearchResult(value: unknown): string | null {
     const result = asRecord(value);
     const rawUrl = asString(result?.url);
     const url = rawUrl && /^https?:\/\//i.test(rawUrl) && URL.canParse(rawUrl)
-        ? new URL(rawUrl).href.replace(/\(/g, '%28').replace(/\)/g, '%29')
+        ? new URL(rawUrl).href.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\\/g, '%5C').replace(/&(?=#?\w+;)/g, '&amp;')
         : null;
     const title = (asString(result?.title) ?? '').replace(/\s+/g, ' ').trim() || url;
     if (!title) return null;
-    const label = title.replace(/[\\`*_[\]<>]/g, '\\$&');
+    const label = title.replace(/[\\`*_[\]<>&]/g, '\\$&');
     return url ? `- [${label}](${url})` : `- ${label}`;
 }
 

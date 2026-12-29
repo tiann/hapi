@@ -61,6 +61,10 @@ export class SharedCodexProjection {
     private readonly historyPoints = new Set<string>();
     /** Turns an earlier run already stored in this session. */
     private readonly recordedTurns = new Set<string>();
+    /** When the last of those turns ended: child turns started by then were stored too. */
+    recordedUntil?: number;
+    /** Searches this run sent itself. Survives reset, so replay can repair them. */
+    private readonly liveSearches = new Set<string>();
     private historyUpdateQueued = false;
     private readonly turnModels = new Map<string, string>();
     // Unlike transcript emission, title side effects survive reset/replay.
@@ -281,9 +285,12 @@ export class SharedCodexProjection {
         if (this.parentThreadId && (method === 'turn/started' || method === 'turn/completed')) {
             this.projectChildLifecycle(method, record(p.turn), turnId, fromHistory);
         }
-        // Older versions stored no web searches. The hub appends new rows, so
-        // replaying a stored turn would put its searches after later messages.
-        if (fromHistory && item.type === 'webSearch' && turnId && this.recordedTurns.has(turnId)) return;
+        if (item.type === 'webSearch' && turnId && itemId) {
+            // Older versions stored no web searches. The hub appends new rows, so
+            // replaying a stored turn would put its searches after later messages.
+            if (!fromHistory) this.liveSearches.add(itemId);
+            else if (this.recordedTurns.has(turnId) && !this.liveSearches.has(itemId)) return;
+        }
         const events = this.converter.handleNotification(method, params);
         // Only a live root-turn feed reaches the generation ledger: history
         // replays re-project old items, and child threads summarize nowhere.
@@ -439,15 +446,29 @@ export class SharedCodexProjection {
         this.generation.noteTokenUsage(0);
     }
 
-    async history(thread: unknown, replayChildLifecycle = true): Promise<void> {
+    async history(thread: unknown, replayChildLifecycle = true, rootRecordedUntil?: number): Promise<void> {
         if (record(thread).id === this.threadId) this.setSummaryThread(thread);
         const turns = record(thread).turns;
         if (!Array.isArray(turns)) return;
+        this.noteRecordedTurns(turns.map(record), rootRecordedUntil);
         const legacy = this.session.getMetadata()?.codexLegacyTurns;
         // Until bind captures the legacy turns, any replay (e.g. a hub reconnect) would re-insert them (#2086).
         if (legacy && !legacy[this.parentThreadId ?? this.threadId]) return;
         try { await this.projectHistory(turns, legacy?.[this.threadId], replayChildLifecycle); }
         finally { this.publishHistoryMetadata(); }
+    }
+
+    /** Only root turns are recorded by id, so child turns are matched by time. Without timing, assume stored. */
+    private noteRecordedTurns(turns: Record<string, unknown>[], rootRecordedUntil?: number): void {
+        if (!this.parentThreadId) {
+            const ends = turns.filter(turn => this.recordedTurns.has(string(turn.id) ?? '')).map(turn => turnTimestamp(turn.completedAt) ?? Infinity);
+            this.recordedUntil = ends.length ? Math.max(...ends) : undefined;
+        } else if (rootRecordedUntil !== undefined) {
+            for (const turn of turns) {
+                const id = string(turn.id);
+                if (id && (turnTimestamp(turn.startedAt) ?? -Infinity) <= rootRecordedUntil) this.recordedTurns.add(id);
+            }
+        }
     }
 
     private async projectHistory(turns: unknown[], stored: string[] | undefined, replayChildLifecycle: boolean): Promise<void> {

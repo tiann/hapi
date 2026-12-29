@@ -1341,6 +1341,7 @@ describe('AppServerEventConverter', () => {
                     { type: 'text_result', title: 'No link' },
                     { type: 'text_result', title: 'Bad link', url: 'javascript:alert(1)' },
                     { type: 'text_result', url: 'https://example.com/untitled' },
+                    { type: 'text_result', title: 'A &copy; B', url: 'https://example.com/?a=1&b=2&copy;=x\\_y' },
                     { type: 'text_result' }
                 ],
                 startedAtMs: 1_000,
@@ -1365,7 +1366,9 @@ describe('AppServerEventConverter', () => {
                 '- [Timers \\[guide\\] | Vitest](https://example.com/a_%28b%29)',
                 '- No link',
                 '- Bad link',
-                '- [https://example.com/untitled](https://example.com/untitled)'
+                '- [https://example.com/untitled](https://example.com/untitled)',
+                // Markdown would decode "&copy;" and drop the backslash.
+                '- [A \\&copy; B](https://example.com/?a=1&b=2&amp;copy;=x%5C_y)'
             ].join('\n'),
             is_error: false
         }]);

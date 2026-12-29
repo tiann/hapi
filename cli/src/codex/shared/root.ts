@@ -248,7 +248,7 @@ export class SharedCodexRoot {
     private async projectHistory(projection: SharedCodexProjection, thread: unknown, replayChildLifecycle = true): Promise<void> {
         await this.host.validateHistory?.(projection.threadId, thread);
         this.asyncQuestions.history(projection.threadId, thread);
-        await projection.history(thread, replayChildLifecycle);
+        await projection.history(thread, replayChildLifecycle, this.projection.recordedUntil);
     }
     private async receiveRequest(request: { id: string | number; method: string; params: unknown }): Promise<void> {
         await this.bound;

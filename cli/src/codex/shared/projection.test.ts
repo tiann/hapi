@@ -312,6 +312,21 @@ describe('shared history projection', () => {
         expect(send.mock.calls[0][0]).toMatchObject({ type: 'message', message: 'Stored answer' });
         expect(send.mock.calls.slice(1)).toEqual(live);
     });
+    it.each(['reset', 'resetAfterHubReconnect'] as const)('%s replays a search seen live in a turn an earlier run stored', async reset => {
+        const send = vi.fn();
+        const session = {
+            getMetadata: () => ({ conversationHistoryTurns: { prompt: 'stored' } }), sendAgentMessage: send, updateMetadata: vi.fn()
+        } as unknown as ApiSessionClient;
+        const search = (id: string) => ({ id, type: 'webSearch', query: id, action: { type: 'search', query: id, queries: null }, results: [] });
+        const projection = new SharedCodexProjection(session, 'thread', async () => {});
+        await projection.notification('item/completed', { threadId: 'thread', turnId: 'stored', item: search('live') });
+        const live = send.mock.calls.slice();
+        expect(live.map(([body]) => body.type)).toEqual(['tool-call', 'tool-call-result']);
+        // The hub may have stored only the call before the connection dropped.
+        projection[reset](); send.mockClear();
+        await projection.history({ id: 'thread', turns: [{ id: 'stored', status: 'completed', items: [search('old'), search('live')] }] });
+        expect(send.mock.calls).toEqual(live);
+    });
     it.each([undefined, 'root'])('projects command outcomes for live output and replay (parent: %s)', async parentThreadId => {
         const send = vi.fn();
         const session = { getMetadata: () => ({}), sendAgentMessage: send } as unknown as ApiSessionClient;
