@@ -1480,6 +1480,9 @@ function enterTailMode(previous: InternalState): InternalState {
         oldestPositionSeq: oldest?.seq ?? null,
         newestPositionAt: forceLatest ? null : previous.newestPositionAt,
         newestPositionSeq: forceLatest ? null : previous.newestPositionSeq,
+        // The reset covers the recovery. Left pending, it would let the reset
+        // join a recovery that has already read its latest page.
+        pendingGapRecovery: !forceLatest && previous.pendingGapRecovery,
         // The context window is being left behind; its forward cursor must not
         // outlive it, or a later hit that is already inside the latest window
         // would page from the old historical position and splice disconnected
