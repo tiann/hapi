@@ -1072,6 +1072,9 @@ async function fetchInitialContextPage(
     }
 }
 
+/** Before the first message. Where a sync of an empty chat ends. */
+const HISTORY_START: MessagePosition = { at: 0, seq: 1 }
+
 async function runTailSync(sessionId: string, controller: TailSyncController): Promise<void> {
     const { api } = controller
     const generation = beginTailSync(sessionId)
@@ -1128,7 +1131,7 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                 ? await fetchInitialContextPage(api, sessionId, response)
                 : null
             if (!isCurrentTailSync(sessionId, generation)) return
-            syncedThrough = newestPositionOf(response)
+            syncedThrough = newestPositionOf(response) ?? HISTORY_START
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
                 const next = applyLatestResponse(previous, response, {
@@ -1174,7 +1177,7 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
             if (!isCurrentTailSync(sessionId, generation)) return
 
             if (response.page.reset || response.page.direction === 'latest') {
-                syncedThrough = newestPositionOf(response)
+                syncedThrough = newestPositionOf(response) ?? HISTORY_START
                 updateState(sessionId, (previous) => {
                     if (previous.syncGeneration !== generation) return previous
                     return applyLatestResponse(previous, response, {

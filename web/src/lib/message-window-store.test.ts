@@ -3879,8 +3879,8 @@ describe('a session stream that connects while a sync is running', () => {
     }
 
     /** Reads its rows when it is asked, and can hold the answers back until released. */
-    function startHub() {
-        const rows = [row(1)]
+    function startHub(stored = 1) {
+        const rows = Array.from({ length: stored }, (_, index) => row(index + 1))
         const asked: string[] = []
         const held: Array<() => void> = []
         let holding = false
@@ -3890,7 +3890,7 @@ describe('a session stream that connects while a sync is running', () => {
             asked.push(query.afterSeq != null ? `after ${query.afterSeq}` : query.beforeSeq != null ? `before ${query.beforeSeq}` : 'latest')
             if (offline) throw new Error('offline')
             const limit = query.limit ?? 200
-            const after = query.epoch === epoch ? query.afterSeq ?? null : null
+            const after = query.epoch === epoch && query.afterAt != null ? query.afterAt / 100 : null
             const until = query.untilSeq ?? rows.length
             const head = { epoch, snapshotHeadAt: until * 100, snapshotHeadSeq: until }
             let answer: MessagesResponse
@@ -3900,13 +3900,13 @@ describe('a session stream that connects while a sync is running', () => {
                 answer = afterResponse(page, { ...head, nextAfterAt: end * 100, nextAfterSeq: end, hasMore: end < until })
             } else {
                 const page = rows.slice(0, (query.beforeSeq ?? rows.length + 1) - 1).slice(-limit)
-                const oldest = page[0]?.seq ?? 1
+                const oldest = page[0]?.seq ?? null
                 answer = latestResponse(page, {
-                    ...head,
+                    ...(rows.length > 0 ? head : { epoch, snapshotHeadAt: null, snapshotHeadSeq: null }),
                     reset: query.afterSeq != null,
-                    nextBeforeAt: oldest * 100,
+                    nextBeforeAt: oldest && oldest * 100,
                     nextBeforeSeq: oldest,
-                    hasMore: oldest > 1
+                    hasMore: oldest !== null && oldest > 1
                 })
             }
             if (holding) await new Promise<void>((resolve) => held.push(resolve))
@@ -3931,7 +3931,11 @@ describe('a session stream that connects while a sync is running', () => {
                 held.splice(0).forEach((resolve) => resolve())
             },
             setOffline: (value: boolean) => { offline = value },
-            startNewEpoch: () => { epoch += 1 }
+            startNewEpoch: () => { epoch += 1 },
+            deleteAll: () => {
+                rows.length = 0
+                epoch += 1
+            }
         }
     }
 
@@ -3998,6 +4002,36 @@ describe('a session stream that connects while a sync is running', () => {
         await connected
 
         expect(shownSeqs(id)).toEqual(seqs(1, 252))
+    })
+
+    it('finds the first message of a chat behind more than a page of newer ones', async () => {
+        const id = sessionId('connect-before-the-first-message')
+        const hub = startHub(0)
+        hub.hold()
+        void syncTailMessages(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 250)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
+    })
+
+    it('finds the first message after everything was deleted', async () => {
+        const { id, hub } = await openChat('connect-after-everything-was-deleted')
+        hub.deleteAll()
+        hub.hold()
+        void recoverWindowAfterGapResume(hub.api, id)
+
+        hub.store()
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 250)
+        hub.release()
+        await connected
+
+        expect(shownSeqs(id)).toEqual(seqs(1, 251))
     })
 
     it('reads again when the first page has only tool calls and an older page completes it', async () => {
