@@ -116,6 +116,8 @@ Run after connect, after an SSE `resume: 'gap'` handshake, on session open, and 
 
 New live rows keep arriving via the SSE `message-received` event; ingest them and advance the newest cursor to `max(current, incoming position)`. Only run one tail sync at a time per session; if events force another (e.g. a reset was flagged mid-loop), queue a trailing run.
 
+The session connection can report `resume: 'gap'` while a tail sync is running, for example one that the global connection's handshake started. The hub pushes nothing it stored before the session connection was registered, so only a latest page requested after its handshake is sure to include it. If the running sync has already requested its latest page, run the gap recovery again after it; a cursor sync alone can start behind the missing row, because live rows advance the cursor. Reference: `recoverWindowAfterSessionSseConnect`.
+
 ---
 
 ## Client windowing (normative recommendation)

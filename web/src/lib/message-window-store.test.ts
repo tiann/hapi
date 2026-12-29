@@ -31,6 +31,7 @@ import {
     subscribeMessageWindow,
     syncTailMessages,
     recoverWindowAfterGapResume,
+    recoverWindowAfterSessionSseConnect,
     updateMessageStatus,
 } from '@/lib/message-window-store'
 
@@ -3787,5 +3788,174 @@ describe('gap recovery', () => {
             parseSpy.mockRestore()
             vi.useRealTimers()
         }
+    })
+})
+
+describe('a session stream that connects while a sync is running', () => {
+    function row(seq: number): DecryptedMessage {
+        return makeUserMessage({ id: `r${seq}`, seq, invokedAt: seq * 100, createdAt: seq * 100 })
+    }
+
+    /** Reads its rows when it is asked, and can hold the answer back until released. */
+    function startHub() {
+        const rows = [row(1)]
+        const asked: string[] = []
+        const held: Array<() => void> = []
+        let holding = false
+        let epoch = 1
+        const api = createApi(async (_sessionId, query) => {
+            const after = query.afterSeq ?? null
+            const head = rows.at(-1)?.seq ?? 0
+            const answer = after !== null && query.epoch === epoch
+                ? afterResponse(rows.filter((message) => (message.seq ?? 0) > after), {
+                    epoch,
+                    nextAfterAt: head * 100,
+                    nextAfterSeq: head,
+                    snapshotHeadAt: head * 100,
+                    snapshotHeadSeq: head
+                })
+                : latestResponse([...rows], { epoch, reset: after !== null })
+            asked.push(after !== null ? `after ${after}` : 'latest')
+            if (holding) await new Promise<void>((resolve) => held.push(resolve))
+            return answer
+        })
+        return {
+            api,
+            asked,
+            hold: () => { holding = true },
+            answerNext: () => held.shift()?.(),
+            release: () => {
+                holding = false
+                held.splice(0).forEach((resolve) => resolve())
+            },
+            startNewEpoch: () => { epoch += 1 },
+            store: (seq: number) => rows.push(row(seq)),
+            push: (id: string, seq: number) => {
+                rows.push(row(seq))
+                ingestIncomingMessages(id, [row(seq)])
+            }
+        }
+    }
+
+    function shownIds(id: string): string[] {
+        return getMessageWindowState(id).messages.map((message) => message.id)
+    }
+
+    it('reads again when the running recovery asked for its latest page before', async () => {
+        const id = sessionId('connect-during-latest-page')
+        const hub = startHub()
+        await syncTailMessages(hub.api, id)
+        hub.hold()
+
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.answerNext()
+        await vi.waitFor(() => expect(hub.asked).toEqual(['latest', 'after 1', 'latest']))
+        // Too late for the page, too early for the stream.
+        hub.store(2)
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 3)
+        hub.release()
+        await Promise.all([recovery, connected])
+
+        expect(shownIds(id)).toEqual(['r1', 'r2', 'r3'])
+    })
+
+    it('reads again when the first page was asked for before', async () => {
+        const id = sessionId('connect-during-first-page')
+        const hub = startHub()
+        hub.hold()
+
+        const opened = syncTailMessages(hub.api, id)
+        hub.store(2)
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        // The queued-state check syncs once more, but from the row pushed below.
+        const queuedState = syncTailMessages(hub.api, id, { ensureAfterCurrent: true })
+        hub.push(id, 3)
+        hub.release()
+        await Promise.all([opened, connected, queuedState])
+
+        expect(shownIds(id)).toEqual(['r1', 'r2', 'r3'])
+        expect(hub.asked).toEqual(['latest', 'after 3', 'latest'])
+    })
+
+    it('reads again when the catch-up it joined ends with a reset', async () => {
+        const id = sessionId('connect-during-reset')
+        const hub = startHub()
+        await syncTailMessages(hub.api, id)
+        hub.startNewEpoch()
+        hub.hold()
+
+        const recovery = recoverWindowAfterGapResume(hub.api, id)
+        hub.store(2)
+        const connected = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.push(id, 3)
+        hub.release()
+        await Promise.all([recovery, connected])
+
+        expect(shownIds(id)).toEqual(['r1', 'r2', 'r3'])
+    })
+
+    it('shares one recovery with the global stream when both connect together', async () => {
+        const id = sessionId('connect-together')
+        const hub = startHub()
+        await syncTailMessages(hub.api, id)
+
+        await Promise.all([
+            recoverWindowAfterGapResume(hub.api, id),
+            recoverWindowAfterSessionSseConnect(hub.api, id)
+        ])
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+    })
+
+    it('does not read again for the global stream, which adds no messages', async () => {
+        const id = sessionId('global-stream-connects-later')
+        const hub = startHub()
+        await syncTailMessages(hub.api, id)
+        hub.hold()
+
+        const recovery = recoverWindowAfterSessionSseConnect(hub.api, id)
+        hub.answerNext()
+        await vi.waitFor(() => expect(hub.asked).toHaveLength(3))
+        const globalConnected = recoverWindowAfterGapResume(hub.api, id)
+        hub.release()
+        await Promise.all([recovery, globalConnected])
+
+        expect(hub.asked).toEqual(['latest', 'after 1', 'latest'])
+    })
+
+    it('tries once more when the sync it joined failed', async () => {
+        const id = sessionId('connect-during-failure')
+        const getMessages = vi.fn<ApiClient['getMessages']>()
+            .mockResolvedValueOnce(latestResponse([row(1)]))
+            .mockRejectedValue(new Error('offline'))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+
+        await Promise.all([
+            recoverWindowAfterGapResume(api, id),
+            recoverWindowAfterSessionSseConnect(api, id)
+        ])
+
+        expect(getMessages).toHaveBeenCalledTimes(3)
+    })
+
+    it('leaves a history window alone when the recovery it joined did not fit', async () => {
+        const id = sessionId('connect-during-overflow')
+        const hub = startHub()
+        await syncTailMessages(hub.api, id)
+        setMessageViewMode(id, 'history')
+        for (let seq = 2; seq <= HISTORY_WINDOW_SIZE; seq += 1) hub.push(id, seq)
+        const shown = shownIds(id)
+        hub.store(HISTORY_WINDOW_SIZE + 1)
+
+        await Promise.all([
+            recoverWindowAfterGapResume(hub.api, id),
+            recoverWindowAfterSessionSseConnect(hub.api, id)
+        ])
+
+        expect(getMessageWindowState(id).requiresLatestReset).toBe(true)
+        expect(shownIds(id)).toEqual(shown)
+        expect(hub.asked).toEqual(['latest', `after ${HISTORY_WINDOW_SIZE}`])
     })
 })

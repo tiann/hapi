@@ -133,6 +133,7 @@ type TailSyncController = {
     trailingRequested: boolean
     runningPrefersLatest: boolean
     runningPendingRecovery: boolean
+    latestPageDue: boolean
 }
 
 const states = new Map<string, InternalState>()
@@ -1238,6 +1239,10 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 // original cursor and the flag survive, and the next sync
                 // retries the whole recovery.
                 const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
+                const controller = tailSyncControllers.get(sessionId)
+                if (controller) {
+                    controller.latestPageDue = false
+                }
                 const response = await api.getMessages(sessionId, { limit: PAGE_SIZE })
                 if (!isCurrentTailSync(sessionId, generation)) return
                 updateState(sessionId, (previous) => {
@@ -1343,6 +1348,7 @@ function startTailSync(sessionId: string, controller: TailSyncController): Promi
     controller.running = running
     controller.runningPrefersLatest = runningPrefersLatest
     controller.runningPendingRecovery = runningPendingRecovery
+    controller.latestPageDue = false
     const finish = () => {
         if (tailSyncControllers.get(sessionId) !== controller || controller.running !== running) {
             return
@@ -1350,6 +1356,13 @@ function startTailSync(sessionId: string, controller: TailSyncController): Promi
         controller.running = null
         controller.runningPrefersLatest = false
         controller.runningPendingRecovery = false
+        // A window marked for a reset waits for the next sync: replacing it now
+        // could take away the history somebody is reading.
+        if (controller.latestPageDue && !getState(sessionId).requiresLatestReset) {
+            controller.trailingRequested = false
+            void recoverWindowAfterGapResume(controller.api, sessionId)
+            return
+        }
         if (!controller.trailingRequested) {
             return
         }
@@ -1466,7 +1479,8 @@ export function syncTailMessages(
             running: null,
             trailingRequested: false,
             runningPrefersLatest: false,
-            runningPendingRecovery: false
+            runningPendingRecovery: false,
+            latestPageDue: false
         }
         tailSyncControllers.set(sessionId, controller)
     }
@@ -1538,6 +1552,26 @@ export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): 
     }
     updateState(sessionId, (current) => buildState(current, { pendingGapRecovery: true }))
     return syncTailMessages(api, sessionId)
+}
+
+/**
+ * Gap recovery for the session's own stream, the one that feeds this window.
+ *
+ * The hub pushes nothing it stored before that stream was registered, so only a
+ * latest page requested after the connect is sure to have it. A sync that was
+ * already running may have requested its page before; then the recovery runs
+ * once more. A cursor sync would not do, because rows pushed since the connect
+ * have moved the cursor past the missing one.
+ */
+export function recoverWindowAfterSessionSseConnect(api: ApiClient, sessionId: string): Promise<void> {
+    const controller = tailSyncControllers.get(sessionId)
+    const running = controller?.running
+    const recovery = recoverWindowAfterGapResume(api, sessionId)
+    if (!controller || !running || controller.running !== running) {
+        return recovery
+    }
+    controller.latestPageDue = true
+    return waitForTailSyncDrain(sessionId, controller, running)
 }
 
 /**
