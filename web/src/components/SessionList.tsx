@@ -2114,7 +2114,6 @@ type SessionItemProps = {
     titleSuggestionAvailable?: boolean
     selected?: boolean
     showDetailedStatus?: boolean
-    inRunningSection?: boolean
     projectLabel?: string
     machineLabel?: string
     contentSnippet?: string
@@ -2232,7 +2231,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
         titleSuggestionAvailable = false,
         selected = false,
         showDetailedStatus = false,
-        inRunningSection = false,
         projectLabel,
         machineLabel,
         contentSnippet,
@@ -2650,7 +2648,6 @@ const SessionItem = memo(function SessionItem(props: SessionItemProps) {
                         showPrChip={!(githubPrAwarenessEnabled && primaryPrRef)}
                         prChipDisplay={prChipDisplay}
                         prNowMs={prNowMs}
-                        inRunningSection={inRunningSection}
                         projectLabel={projectLabel}
                         machineLabel={machineLabel}
                         contentSnippet={contentSnippet}
@@ -4222,7 +4219,6 @@ export function SessionList(props: {
                                             titleSuggestionAvailable={titleSuggestionAvailable}
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
-                                            inRunningSection
                                             projectLabel={getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
                                             machineLabel={showMachineFilterBar && activeMachineFilter === null
                                                 ? resolveMachineLabel(s.metadata?.machineId ?? null)
@@ -5980,7 +5976,6 @@ export function SessionList(props: {
                                             titleSuggestionAvailable={titleSuggestionAvailable}
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
-                                            inRunningSection
                                             projectLabel={getSessionProjectLabel(getSessionProjectPath(s.metadata) ?? 'Other')}
                                             machineLabel={showMachineFilterBar && activeMachineFilter === null
                                                 ? resolveMachineLabel(s.metadata?.machineId ?? null)
@@ -6057,7 +6052,6 @@ export function SessionList(props: {
                                             titleSuggestionAvailable={titleSuggestionAvailable}
                                             selected={s.id === selectedSessionId}
                                             showDetailedStatus={showDetailedStatus}
-                                            inRunningSection
                                             projectLabel={getSessionProjectLabel(s.metadata?.worktree?.basePath ?? s.metadata?.path ?? 'Other')}
                                             machineLabel={resolveMachineLabel(s.metadata?.machineId ?? null)}
                                             lastSeenVersion={lastSeenVersion}

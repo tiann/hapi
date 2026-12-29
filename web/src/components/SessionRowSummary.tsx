@@ -152,8 +152,6 @@ export function SessionRowSummary(props: {
     prChipDisplay?: PrChipDisplayProfile
     /** Shared minute clock from the session list (avoids per-row timers). */
     prNowMs?: number
-    /** Rows inside the pinned "in progress" section skip the pending text label. */
-    inRunningSection?: boolean
     /** Short project name shown under the title (pinned "in progress" rows). */
     projectLabel?: string
     /** Machine label shown next to the project name (pinned "in progress" rows). */
@@ -182,7 +180,6 @@ export function SessionRowSummary(props: {
         showPrChip = true,
         prChipDisplay,
         prNowMs,
-        inRunningSection = false,
         projectLabel,
         machineLabel,
         contentSnippet,
@@ -479,16 +476,11 @@ export function SessionRowSummary(props: {
                                     keyboardReveal={!combineKeyboardTooltips}
                                 />
                             ) : requestKind ? (
-                                <span className="inline-flex shrink-0 items-center gap-1 text-[var(--app-badge-warning-text)]">
-                                    <SessionRequestIcon
-                                        kind={requestKind}
-                                        label={attentionLabel ?? t('session.item.pending')}
-                                        requestId={pendingRequestId}
-                                    />
-                                    {!urgentAttention && !inRunningSection ? (
-                                        <span className="text-[11px] font-medium leading-none">{t('session.item.pending')}</span>
-                                    ) : null}
-                                </span>
+                                <SessionRequestIcon
+                                    kind={requestKind}
+                                    label={attentionLabel ?? t('session.item.pending')}
+                                    requestId={pendingRequestId}
+                                />
                             ) : null}
                             {hasScheduleTooltip && nestedTooltips && scheduleId ? (
                                 <HoverTooltip

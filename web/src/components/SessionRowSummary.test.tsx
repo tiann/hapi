@@ -978,3 +978,23 @@ describe('SessionRowSummary model-error + attention', () => {
         expect(screen.queryByLabelText(/Model error/i)).toBeNull()
     })
 })
+
+describe('SessionRowSummary pending label', () => {
+    it('names a non-blocking pending question once, with its count', () => {
+        const { container } = renderWithI18n(
+            <SessionRowSummary
+                session={makeSummary({
+                    backgroundTaskCount: 0,
+                    pendingRequestsCount: 1,
+                    pendingRequestKinds: ['input'],
+                    pendingRequests: [{ id: 'q1', kind: 'input', tool: 'request_user_input', since: 1, nonBlocking: true }],
+                    pendingRequestRefs: [{ id: 'q1', kind: 'input', since: 1, nonBlocking: true }],
+                })}
+                showDetailedStatus={false}
+            />
+        )
+        expect(container.querySelector('[data-session-pending-request-id="q1"]')).not.toBeNull()
+        expect(screen.getAllByText(/pending/)).toHaveLength(1)
+        expect(screen.getByText('pending 1')).toBeInTheDocument()
+    })
+})
