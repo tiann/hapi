@@ -36,3 +36,17 @@ describe('warnIfTokenSentCleartext', () => {
         expect(lines).toHaveLength(0)
     })
 })
+
+describe('warnIfTokenSentCleartext destinations', () => {
+    it('announces each destination once per process', () => {
+        const lines: string[] = []
+        const seen = new Set<string>()
+        const log = (m: string) => lines.push(m)
+        expect(warnIfTokenSentCleartext('http://a.invalid:3006', log, seen)).toBe(true)
+        expect(warnIfTokenSentCleartext('http://a.invalid:3006', log, seen)).toBe(false)
+        expect(warnIfTokenSentCleartext('http://b.invalid:3006', log, seen)).toBe(true)
+        expect(lines).toHaveLength(2)
+        expect(lines[0]).toContain('a.invalid:3006')
+        expect(lines[1]).toContain('b.invalid:3006')
+    })
+})

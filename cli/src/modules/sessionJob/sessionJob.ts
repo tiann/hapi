@@ -8,6 +8,7 @@ import type { AttachedJob, AttachedJobPatch, AttachedJobUpsert } from '@hapi/pro
 import { configuration } from '@/configuration'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import { warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 
 export type SessionJobErrorCode =
     | 'bad_args'
@@ -119,6 +120,8 @@ async function exchangeJwt(
     http: AxiosInstance
 ): Promise<string> {
     try {
+        // The CLI token travels in this body, so the header builder never sees it.
+        warnIfTokenSentCleartext(apiUrl)
         const response = await http.post(
             `${apiUrl}/api/auth`,
             { accessToken },

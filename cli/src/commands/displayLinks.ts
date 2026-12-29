@@ -15,7 +15,7 @@ import {
 import { resolveDisplayLinksOwningSessionId } from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
-import { initializeApiUrl } from '@/ui/apiUrlInit'
+import { initializeApiUrl, warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import { initializeExtraHeaders } from '@/ui/extraHeadersInit'
 import { initializeToken } from '@/ui/tokenInit'
 import type { CommandDefinition } from './types'
@@ -510,6 +510,8 @@ export async function resolveDisplayLinksHubContext(interactive: boolean): Promi
         throw new Error('CLI_API_TOKEN missing')
     }
     const hubBase = assertValidDisplayLinksHubUrl(configuration.apiUrl, 'configuration.apiUrl')
+    // The token travels in this request's body, so the header builder never sees it.
+    warnIfTokenSentCleartext(hubBase)
     const authRes = await displayLinksHubFetch(`${hubBase}/api/auth`, {
         method: 'POST',
         headers: displayLinksAuthRequestHeaders(),

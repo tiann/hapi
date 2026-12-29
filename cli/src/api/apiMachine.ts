@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { logger } from '@/ui/logger'
 import { ForkArchivedCodexRequestSchema } from '@hapi/protocol/apiTypes'
 import { configuration } from '@/configuration'
+import { warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import type { ClientToServerEvents, ServerToClientEvents, Update, UpdateMachineBody } from '@hapi/protocol'
 import {
     ArchiveCodexSessionRpcRequestSchema,
@@ -844,6 +845,9 @@ export class ApiMachineClient {
      * for every entry because they all flow through this single path.
      */
     private createSocket(): void {
+        // The token rides the handshake, and rotation can move it to a fallback
+        // entry, so the warning belongs on the entry actually being dialled.
+        warnIfTokenSentCleartext(this.hubEntries[this.activeEntryIndex])
         this.socket = io(`${this.hubEntries[this.activeEntryIndex]}/cli`, {
             transports: ['websocket'],
             auth: {

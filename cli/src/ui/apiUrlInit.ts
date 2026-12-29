@@ -57,14 +57,21 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     return !(LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost'))
 }
 
+const warnedDestinations = new Set<string>()
+
 /**
  * One-line warning before the token leaves this machine over plain http.
  * A warning rather than a refusal: a self-hosted hub on a trusted LAN is a
  * real setup, it just should not be a silent one.
+ *
+ * Callers sit on request and reconnect paths, so a destination is announced
+ * once per process: a hub that fails over to a second http entry still gets
+ * its own line, and the connection that keeps retrying does not.
  */
 export function warnIfTokenSentCleartext(
     rawUrl: string,
-    log: (message: string) => void = console.warn
+    log: (message: string) => void = console.warn,
+    seen: Set<string> = warnedDestinations
 ): boolean {
     if (!sendsTokenCleartext(rawUrl)) return false
     let host = rawUrl
@@ -73,6 +80,8 @@ export function warnIfTokenSentCleartext(
     } catch {
         // fall back to the raw value
     }
+    if (seen.has(host)) return false
+    seen.add(host)
     log(
         'hapi warning: the CLI token is sent over plain http to ' + host
         + '. Anyone on the network path can read it. Use https, or reach a remote hub through a tunnel.'

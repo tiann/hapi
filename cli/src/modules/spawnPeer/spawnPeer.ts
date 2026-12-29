@@ -38,6 +38,7 @@ import { configuration } from '@/configuration'
 import { isPeerToolsDisabled } from '@/modules/common/peerTools'
 import { getAuthToken } from '@/api/auth'
 import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
+import { warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import { readSettings } from '@/persistence'
 import { terminalText } from '@/modules/sessionJob/formatJobLine'
 import {
@@ -203,6 +204,8 @@ async function exchangeJwt(
     http: AxiosInstance
 ): Promise<string> {
     try {
+        // The CLI token travels in this body, so the header builder never sees it.
+        warnIfTokenSentCleartext(apiUrl)
         const response = await http.post(
             `${apiUrl}/api/auth`,
             { accessToken },
