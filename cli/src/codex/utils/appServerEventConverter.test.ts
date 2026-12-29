@@ -1338,9 +1338,9 @@ describe('AppServerEventConverter', () => {
                 action: { type: 'search', query: null, queries: ['vitest fake timers', 'vitest mock date'] },
                 results: [
                     { type: 'text_result', title: 'Timers [guide]\n| Vitest', url: 'https://example.com/a_(b)', snippet: 'not shown' },
-                    { type: 'text_result', title: 'No link' },
+                    { type: 'text_result', title: '1. ~~No~~ link' },
                     { type: 'text_result', title: 'Bad link', url: 'javascript:alert(1)' },
-                    { type: 'text_result', url: 'https://example.com/untitled' },
+                    { type: 'text_result', url: 'https://example.com/untitled_(1)' },
                     { type: 'text_result', title: 'A &copy; B', url: 'https://example.com/?a=1&b=2&copy;=x\\_y' },
                     { type: 'text_result' }
                 ],
@@ -1363,12 +1363,12 @@ describe('AppServerEventConverter', () => {
             name: 'WebSearch',
             completed_at_ms: 3_000,
             output: [
-                '- [Timers \\[guide\\] | Vitest](https://example.com/a_\\(b\\))',
-                '- No link',
+                // Markdown decodes these references back to the exact text and URL.
+                '- [Timers &#91;guide&#93; | Vitest](https://example.com/a_&#40;b&#41;)',
+                '- 1&#46; &#126;&#126;No&#126;&#126; link',
                 '- Bad link',
-                '- [https://example.com/untitled](https://example.com/untitled)',
-                // Markdown would otherwise decode "&copy;" and drop the backslash.
-                '- [A \\&copy; B](https://example.com/?a=1&b=2\\&copy;=x\\\\_y)'
+                '- [https&#58;//example.com/untitled&#95;(1)](https://example.com/untitled_&#40;1&#41;)',
+                '- [A &#38;copy; B](https://example.com/?a=1&b=2&#38;copy;=x&#92;_y)'
             ].join('\n'),
             is_error: false
         }]);

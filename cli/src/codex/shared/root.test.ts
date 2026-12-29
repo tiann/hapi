@@ -529,12 +529,13 @@ describe('web searches in replayed child history', () => {
     const turn = (id: string, startedAt: number | null, completedAt: number | null, items: unknown[] = [search(id)]) =>
         ({ id, status: 'completed', startedAt, completedAt, items });
     it.each([
-        ['skips the ones from child turns stored earlier', { prompt: 'root-old' }, 200, ['child-new']],
-        ['skips all of them when the stored turn has no end time', { prompt: 'root-old' }, null, []],
-        ['shows all of them for a newly imported thread', undefined, 200, ['child-old', 'child-untimed', 'child-new']]
-    ])('%s', async (_name, conversationHistoryTurns, rootEnd, shown) => {
-        const root = [turn('root-old', 100, rootEnd, []), turn('root-new', 300, 400, [])];
-        const child = [turn('child-old', 150, 160), turn('child-untimed', null, null), turn('child-new', 350, 360)];
+        ['skips the ones from child turns stored earlier', { prompt: 'root-old' }, 200, true, ['child-new']],
+        ['ends a stored turn without an end time where the next one starts', { prompt: 'root-old' }, null, true, ['child-new']],
+        ['skips all of them when nothing shows where the stored turn ended', { prompt: 'root-old' }, null, false, []],
+        ['shows all of them for a newly imported thread', undefined, 200, true, ['child-old', 'child-untimed', 'child-new']]
+    ])('%s', async (_name, conversationHistoryTurns, rootEnd, laterTurn, shown) => {
+        const root = [turn('root-old', 100, rootEnd, []), ...(laterTurn ? [turn('root-new', 300, 400, [])] : [])];
+        const child = [turn('child-old', 150, 160), turn('child-untimed', null, null), turn('child-new', 300, 360)];
         const request = vi.spyOn(CodexAppServerClient.prototype, 'request').mockImplementation(async (method, params) => {
             const id = (params as Record<string, unknown> | undefined)?.threadId;
             if (method === 'thread/list') return { data: [{ id: 'child', parentThreadId: 'thread' }] };

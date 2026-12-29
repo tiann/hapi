@@ -61,7 +61,7 @@ export class SharedCodexProjection {
     private readonly historyPoints = new Set<string>();
     /** Turns an earlier run already stored in this session. */
     private readonly recordedTurns = new Set<string>();
-    /** When the last of those turns ended: child turns started by then were stored too. */
+    /** Child turns started by this time belong to those turns. */
     recordedUntil?: number;
     /** Searches this run sent itself. Survives reset, so replay can repair them. */
     private readonly liveSearches = new Set<string>();
@@ -461,8 +461,11 @@ export class SharedCodexProjection {
     /** Only root turns are recorded by id, so child turns are matched by time. Without timing, assume stored. */
     private noteRecordedTurns(turns: Record<string, unknown>[], rootRecordedUntil?: number): void {
         if (!this.parentThreadId) {
-            const ends = turns.filter(turn => this.recordedTurns.has(string(turn.id) ?? '')).map(turn => turnTimestamp(turn.completedAt) ?? Infinity);
-            this.recordedUntil = ends.length ? Math.max(...ends) : undefined;
+            const last = turns.map(turn => this.recordedTurns.has(string(turn.id) ?? '')).lastIndexOf(true);
+            // A turn without an end time lasted at most until the next one started.
+            const nextStart = turns.slice(last + 1).map(turn => turnTimestamp(turn.startedAt)).find(start => start !== undefined);
+            this.recordedUntil = last < 0 ? undefined
+                : turnTimestamp(turns[last]!.completedAt) ?? (nextStart !== undefined ? nextStart - 1 : Infinity);
         } else if (rootRecordedUntil !== undefined) {
             for (const turn of turns) {
                 const id = string(turn.id);

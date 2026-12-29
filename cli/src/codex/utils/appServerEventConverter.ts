@@ -299,18 +299,23 @@ function normalizeCodexAgentToolName(value: unknown): string | null {
     return null;
 }
 
-/** Search titles are page content: keep them on one line and out of the link syntax.
- *  URLs are escaped, not re-encoded, so the link still opens the exact address. */
+/** Character references stay literal everywhere. A backslash escape such as `\[` would start math in the web client. */
+function escapeMarkdown(text: string, special: RegExp): string {
+    return text.replace(special, char => `&#${char.charCodeAt(0)};`);
+}
+
+/** Titles and URLs are page content: show and open them exactly as given. */
 function formatWebSearchResult(value: unknown): string | null {
     const result = asRecord(value);
     const rawUrl = asString(result?.url);
     const url = rawUrl && /^https?:\/\//i.test(rawUrl) && URL.canParse(rawUrl)
-        ? new URL(rawUrl).href.replace(/[\\()]|&(?=#?\w+;)/g, '\\$&')
+        ? new URL(rawUrl).href
         : null;
     const title = (asString(result?.title) ?? '').replace(/\s+/g, ' ').trim() || url;
     if (!title) return null;
-    const label = title.replace(/[\\`*_[\]<>&]/g, '\\$&');
-    return url ? `- [${label}](${url})` : `- ${label}`;
+    // After the first set: a title without a link must not become a link, heading or list.
+    const label = escapeMarkdown(title, /[\\`*_[\]<>&~$]|:(?=\/\/)|^[#+-]|(?<=^\d+)[.)]/g);
+    return url ? `- [${label}](${escapeMarkdown(url, /[\\()]|&(?=#?\w+;)/g)})` : `- ${label}`;
 }
 
 /** Show a native webSearch item with the clients' existing web tool cards. */
