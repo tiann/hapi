@@ -9,6 +9,11 @@ vi.mock('node:child_process', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:child_process')>()
     return { ...actual, spawn: spawnMock }
 })
+const queryMock = vi.hoisted(() => vi.fn())
+vi.mock('@/claude/sdk', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/claude/sdk')>()
+    return { ...actual, query: queryMock }
+})
 
 import type { SDKMessage } from '@/claude/sdk'
 import * as agentAvailability from './agentAvailability'
@@ -19,7 +24,9 @@ const HOUR_MS = 60 * MINUTE_MS
 
 describe('Claude usage reads', () => {
     /** Sessions run in processes of their own, so they share only files with the runner. */
-    let session: typeof import('./agentQuotas') & typeof import('@/claude/utils/sdkToLogConverter')
+    let session: typeof import('./agentQuotas')
+        & typeof import('@/claude/claudeRemote')
+        & typeof import('@/claude/utils/sdkToLogConverter')
     let env: NodeJS.ProcessEnv
     let home: string
     /** What the endpoint answers, null when it refuses. */
@@ -33,7 +40,11 @@ describe('Claude usage reads', () => {
 
     beforeAll(async () => {
         vi.resetModules()
-        session = { ...await import('./agentQuotas'), ...await import('@/claude/utils/sdkToLogConverter') }
+        session = {
+            ...await import('./agentQuotas'),
+            ...await import('@/claude/claudeRemote'),
+            ...await import('@/claude/utils/sdkToLogConverter')
+        }
     })
 
     beforeEach(() => {
@@ -42,6 +53,10 @@ describe('Claude usage reads', () => {
         startSession()
         home = mkdtempSync(join(tmpdir(), 'hapi-claude-usage-'))
         env = { HOME: home, HAPI_HOME: home, HAPI_CLAUDE_PATH: '/fake/claude' }
+        for (const name of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']) {
+            vi.stubEnv(name, '')
+        }
+        for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value)
         writeFileSync(join(home, '.claude.json'), '{}')
         signIn('org-1')
         fiveHourReset = Date.now() + 4 * HOUR_MS
@@ -125,12 +140,26 @@ describe('Claude usage reads', () => {
         session._resetAgentQuotasCacheForTests()
     }
 
-    /** A running session starts a turn. */
+    /** The session sends a prompt. */
+    async function sendPrompt() {
+        queryMock.mockReturnValueOnce((async function* () {})())
+        const prompts = [{ message: 'Hello', mode: { permissionMode: 'default' as const } }]
+        await session.claudeRemote({
+            sessionId: null,
+            path: home,
+            allowedTools: [],
+            hookSettingsPath: join(home, 'settings.json'),
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            nextMessage: async () => prompts.shift() ?? null,
+            isAborted: () => false,
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {}
+        })
+    }
+
+    /** Claude reports the start of a turn. */
     function startTurn() {
-        vi.stubEnv('HOME', home)
-        for (const name of ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY']) {
-            vi.stubEnv(name, '')
-        }
         const converter = new session.SDKToLogConverter({ sessionId: 'session', cwd: home })
         converter.convert({ type: 'system', subtype: 'init', session_id: 'session' } as SDKMessage)
     }
@@ -152,6 +181,25 @@ describe('Claude usage reads', () => {
             },
             ...topLevel
         }, env)
+    }
+
+    /** Start a poll, but hold its answer back until the returned function is called. */
+    async function startPoll(refresh = false) {
+        let finish!: () => void
+        const held = new Promise<void>((resolve) => { finish = resolve })
+        let result!: ReturnType<typeof poll>
+        await new Promise<void>((resolve) => {
+            beforeAnswer = () => {
+                beforeAnswer = null
+                resolve()
+                return held
+            }
+            result = poll(refresh)
+        })
+        return async () => {
+            finish()
+            return (await result).used
+        }
     }
 
     async function poll(refresh = false) {
@@ -229,26 +277,12 @@ describe('Claude usage reads', () => {
     })
 
     it('keeps the later of two overlapping reads', async () => {
-        const overtake = async (nextUsage: typeof usage) => {
-            let finish!: () => void
-            const held = new Promise<void>((resolve) => { finish = resolve })
-            const started = new Promise<void>((resolve) => {
-                beforeAnswer = () => {
-                    beforeAnswer = null
-                    resolve()
-                    return held
-                }
-            })
-            const slowPoll = poll()
-            await started
-            pass(1000)
-            usage = nextUsage
-            const refresh = await poll(true)
-            finish()
-            return [refresh.used, (await slowPoll).used]
-        }
+        let finishPoll = await startPoll()
+        pass(1000)
+        usage = { five_hour: answer(25, fiveHourReset), seven_day: answer(42, weekReset) }
         const later = { five_hour: 25, seven_day: 42 }
-        expect(await overtake({ five_hour: answer(25, fiveHourReset), seven_day: answer(42, weekReset) })).toEqual([later, later])
+        expect((await poll(true)).used).toEqual(later)
+        expect(await finishPoll()).toEqual(later)
         expect(await poll()).toEqual({ asked: false, used: later })
         restartRunner()
         expect(await poll()).toEqual({ asked: false, used: later })
@@ -256,7 +290,11 @@ describe('Claude usage reads', () => {
         // A refresh that fails doesn't void the answer of the poll.
         pass(HOUR_MS)
         usage = { five_hour: answer(30, fiveHourReset), seven_day: answer(43, weekReset) }
-        expect(await overtake(null)).toEqual([later, { five_hour: 30, seven_day: 43 }])
+        finishPoll = await startPoll()
+        pass(1000)
+        usage = null
+        expect((await poll(true)).used).toEqual(later)
+        expect(await finishPoll()).toEqual({ five_hour: 30, seven_day: 43 })
     })
 
     it('keeps newer values that sessions report during a read', async () => {
@@ -282,6 +320,8 @@ describe('Claude usage reads', () => {
 
     it('tells how old the values are when a read brings no newer ones', async () => {
         await poll()
+        pass(15 * MINUTE_MS)
+        expect((await probeClaudeQuota(env)).note).toBeNull()
         usage = null
         pass(14 * MINUTE_MS)
         expect((await probeClaudeQuota(env)).note).toBeNull()
@@ -326,6 +366,19 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
     })
 
+    it('ignores stored values that an overlapping read has replaced', async () => {
+        await poll()
+        signIn('org-2')
+        pass(2 * MINUTE_MS)
+        usage = { five_hour: answer(50, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        const finishPoll = await startPoll()
+        pass(1000)
+        usage = null
+        const finishRefresh = await startPoll(true)
+        expect(await finishPoll()).toEqual({ five_hour: 50, seven_day: 60 })
+        expect(await finishRefresh()).toEqual({ five_hour: 50, seven_day: 60 })
+    })
+
     it('counts an answer as new when Claude did not store it', async () => {
         await poll()
         pass(10 * MINUTE_MS)
@@ -350,6 +403,8 @@ describe('Claude usage reads', () => {
         pass(MINUTE_MS)
         usage = { five_hour: null, seven_day: answer(40, weekReset) }
         expect(await poll(true)).toEqual({ asked: true, used: { seven_day: 40 } })
+        restartRunner()
+        expect(await poll()).toEqual({ asked: false, used: { seven_day: 40 } })
 
         pass(20 * MINUTE_MS)
         // The warning is from an account that has the window, used earlier in the session.
@@ -382,6 +437,15 @@ describe('Claude usage reads', () => {
         signIn('org-1')
         usage = firstUsage
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
+    })
+
+    it('ignores the response to a prompt from before a login change', async () => {
+        usage = null
+        await sendPrompt()
+        signIn('org-2')
+        startTurn()
+        report({ five_hour: 82, seven_day: 41 })
+        expect((await poll()).used).toEqual({})
     })
 
     it('ignores a first response that can be from before a login change', async () => {
