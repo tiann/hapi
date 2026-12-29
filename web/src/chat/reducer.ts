@@ -194,11 +194,14 @@ export function reduceChatBlocks(
         })
     }
 
-    // Calculate latest usage from messages (find the most recent message with usage data)
+    // Calculate latest usage from messages (find the most recent message with usage data).
+    // It need not be the last one: a subagent's card can be shown below newer messages.
     let latestUsage: LatestUsage | null = null
-    for (let i = normalized.length - 1; i >= 0; i--) {
-        const msg = normalized[i]
-        if (msg.usage && isUsageVisibleInParentContext(msg)) {
+    let latestUsageAt = 0
+    for (const msg of normalized) {
+        const at = msg.invokedAt ?? msg.createdAt
+        if (msg.usage && at >= latestUsageAt && isUsageVisibleInParentContext(msg)) {
+            latestUsageAt = at
             latestUsage = {
                 inputTokens: msg.usage.input_tokens,
                 outputTokens: msg.usage.output_tokens,
@@ -209,7 +212,6 @@ export function reduceChatBlocks(
                 model: msg.model ?? null,
                 timestamp: msg.createdAt
             }
-            break
         }
     }
 

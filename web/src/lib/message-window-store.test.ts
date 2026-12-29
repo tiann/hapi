@@ -2040,6 +2040,9 @@ describe('subagents whose call is older than the loaded messages', () => {
     const lastPage = (messages: DecryptedMessage[] = []) => (
         beforeResponse(messages, { nextBeforeAt: null, nextBeforeSeq: null })
     )
+    const conversation = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => (
+        makeClaudeMessage({ id: `answer-${from + index}`, seq: from + index })
+    ))
     const shownIds = (id: string) => getMessageWindowState(id).messages.map((message) => message.id)
     const shownBlocks = (id: string) => reduceChatBlocks(
         getMessageWindowState(id).messages.flatMap((message) => normalizeDecryptedMessage(message) ?? []),
@@ -2122,9 +2125,6 @@ describe('subagents whose call is older than the loaded messages', () => {
         ['leaves the window when reading back also trims its call', 800, 'answer-1000', []]
     ])('the card %s', async (_name, olderCount, newest, expected) => {
         const id = sessionId(`subagent-call-place-trimmed-${olderCount}`)
-        const conversation = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => (
-            makeClaudeMessage({ id: `answer-${from + index}`, seq: from + index })
-        ))
         const placed = [
             makeClaudeMessage({ id: 'late-call', seq: 1_150, startsToolUseId: 'toolu_late' }),
             makeClaudeMessage({ id: 'late-result', seq: 1_151, resultOfToolUseId: 'toolu_late' })
@@ -2151,6 +2151,52 @@ describe('subagents whose call is older than the loaded messages', () => {
         const beforeCall = shown.indexOf('answer-1149')
         expect(shown.filter((shownId) => !shownId.startsWith('answer-'))).toEqual(expected)
         expect(shown.slice(beforeCall + 1, beforeCall + 1 + expected.length)).toEqual(expected)
+    })
+
+    it('shows the card at the result of the call when the page has that', async () => {
+        const id = sessionId('subagent-result-loaded')
+        const said = makeClaudeMessage({ id: 'said', seq: 497 })
+        const launch = makeClaudeMessage({ id: 'launch', seq: 498, startsToolUseId: 'toolu_agent' })
+        const result = makeClaudeMessage({ id: 'launch-result', seq: 499, resultOfToolUseId: 'toolu_agent' })
+        const card = { tool: { state: 'completed' }, children: [{ text: 'step-501' }, { text: 'step-502' }] }
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([result, answer, ...steps], [launch]))
+            .mockResolvedValueOnce(lastPage([said, launch])))
+
+        await syncTailMessages(api, id)
+        expect(shownBlocks(id)).toMatchObject([card, { text: 'answer' }])
+
+        setMessageViewMode(id, 'history')
+        await fetchOlderMessages(api, id)
+        expect(shownBlocks(id)).toMatchObject([{ text: 'said' }, card, { text: 'answer' }])
+    })
+
+    it('reads forward from the last loaded message when the card lost its rows', async () => {
+        const id = sessionId('subagent-call-at-the-cut')
+        const lateSteps = [1_801, 1_802].map((seq) => (
+            makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_agent' })
+        ))
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestPage([...conversation(1_602, 1_800), ...lateSteps], [call]))
+            .mockResolvedValueOnce(lastPage(conversation(1_002, 1_601)))
+            .mockResolvedValueOnce(afterResponse(lateSteps, {
+                nextAfterAt: 1_802_000,
+                nextAfterSeq: 1_802,
+                snapshotHeadAt: 1_802_000,
+                snapshotHeadSeq: 1_802
+            }))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+        setMessageWindowTargetLock(id, true)
+
+        await fetchOlderMessages(api, id)
+        expect(shownIds(id).slice(-2)).toEqual(['answer-1800', 'task-call'])
+
+        await fetchNewerMessages(api, id)
+        expect(getMessages.mock.lastCall?.[1]).toMatchObject({ afterAt: 1_800_000, afterSeq: 1_800 })
+        expect(shownBlocks(id).at(-1)).toMatchObject({ children: [{ text: 'step-1801' }, { text: 'step-1802' }] })
+        setMessageWindowTargetLock(id, false)
     })
 
     it('does not move a card whose call is loaded', async () => {

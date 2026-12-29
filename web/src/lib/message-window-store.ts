@@ -599,7 +599,8 @@ function derivePosition(
 ): MessagePosition | null {
     let selected: MessagePosition | null = null
     for (const message of messages) {
-        const candidate = messagePosition(message)
+        // A placed subagent call can outlast the row at its place.
+        const candidate = message.shownAt ? null : messagePosition(message)
         if (!candidate) continue
         if (!selected) {
             selected = candidate
