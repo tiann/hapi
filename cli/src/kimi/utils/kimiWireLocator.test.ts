@@ -221,6 +221,8 @@ describe('kimiWireLocator', () => {
         const childPid = process.pid;
         const foreignPid = childPid + 99_999;
 
+        // The child also owns another session, which a resume must not attach to.
+        await writePresence(await seedSession('session_other_owned'), childPid, startedAt);
         const resumedDir = await seedSession('session_owned_lock');
         const locatedResumed: LocatedKimiWire[] = [];
         const resumeLocator = createKimiWireLocator({
