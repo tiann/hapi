@@ -47,6 +47,13 @@ describe('Codex queued follow-up questions', () => {
         expect(f.submit).toHaveBeenCalledOnce();
     });
 
+    it.each(['call', 'call_', 'call_a'])('keeps the questions of a batch in order for clients that sort by ID (item %s)', itemId => {
+        const batch = asyncQuestionsForItem('thread', { ...item, id: itemId, questions: Array.from({ length: 10 }, (_, index) => ({ title: `${index}` })) });
+        const ids = batch.map(({ id }) => id);
+        expect([...ids].sort((a, b) => a.localeCompare(b))).toEqual(ids);
+        expect([...ids].sort()).toEqual(ids);
+    });
+
     it.each([['Web'], ['None of the above', 'user_note: Mobile']])('submits %j as native user input and waits for consumption', async (...values) => {
         const f = fixture(); f.manager.observeItem('thread', item);
         const q = questions[0];

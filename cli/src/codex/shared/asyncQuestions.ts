@@ -23,10 +23,11 @@ type AsyncQuestion = {
 
 /**
  * Clients put this ID into a URL path. Proxies such as Envoy Gateway decode an escaped `\` or `/`
- * there, and the hub then answers 404, so the ID contains neither.
+ * there, and the hub then answers 404, so the ID contains neither. Clients also sort requests with
+ * the same time by ID. Hex keeps the questions of a batch in order there, base64url wouldn't.
  */
 function requestId(threadId: string, questionItemId: string): string {
-    return `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}${Buffer.from(JSON.stringify([threadId, questionItemId])).toString('base64url')}`;
+    return `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}${Buffer.from(JSON.stringify([threadId, questionItemId])).toString('hex')}`;
 }
 
 /** Stored transcript rows carry this ID; another format would project their questions a second time. */
@@ -112,7 +113,8 @@ export class SharedCodexAsyncQuestions {
             if (resolution) { this.resolve(question, resolution); continue; }
             if (this.pending.has(question.id)) continue;
             // Shutdown also cancels controls. Only an explicit user decision survives replay.
-            if (completedByRequestId(this.completedAtBootstrap, question)[question.id]?.decision === 'denied') continue;
+            const saved = this.completedAtBootstrap?.[question.id] ?? this.completedAtBootstrap?.[question.callId];
+            if (saved?.decision === 'denied') continue;
             const instanceId = randomUUID();
             this.pending.set(question.id, { question, instanceId, submitted: false });
             this.session.updateAgentState(state => {
