@@ -183,7 +183,7 @@ describe('archived original batch boundaries', () => {
             await writer.enqueue('first-original', [{ type: 'text', text: 'first input' }], false, 'compatible')
             await writer.enqueue('second-original', [{ type: 'text', text: 'second input' }], false, 'compatible')
             await writer.committed(batch!.clientUserMessageId, batch!.input)
-            await writer.flush()
+            await writer.close()
             f.source.turns[1].items = [{ type: 'userMessage', clientId: batch!.clientUserMessageId, content: batch!.input }] as never
             f.request.boundary!.localId = kind === 'interior' ? 'second-original' : 'first-original'
             f.journal.request.boundary = structuredClone(f.request.boundary)

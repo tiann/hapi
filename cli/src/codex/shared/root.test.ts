@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ApiSessionClient } from '@/api/apiSession';
@@ -9,6 +9,7 @@ import { registerSkillsHandlers } from '@/modules/common/handlers/skills';
 import * as skills from '@/modules/common/skills';
 import { SharedCodexRoot, latestCompletedForkCutoff, type RootHost } from './root';
 import { createRootArchive } from './archive';
+import type { SharedCodexQueue } from './queue';
 import { codexPlanProposalId } from './plan';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { asyncQuestionsForItem } from './asyncQuestions';
@@ -1275,6 +1276,36 @@ describe('shared steering availability', () => {
         const closed = await f.ledger();
         await new Promise(resolve => setTimeout(resolve, 200));
         expect(await f.ledger()).toEqual(closed);
+    });
+
+    it('does not overwrite the ledger of a replacement when a reconnect replay finishes late', async () => {
+        const f = await fixture();
+        await f.root.activate();
+        const turn = { id: 'turn', status: 'completed', items: [
+            { id: 'user', type: 'userMessage', clientId: 'late', content: [{ type: 'text', text: 'late' }] }
+        ] };
+        f.native.thread.turns = [turn];
+        const queue = (f.root as unknown as { queue: SharedCodexQueue }).queue;
+        const commit = queue.committed.bind(queue);
+        const replay = Promise.withResolvers<void>();
+        const late: Array<Promise<unknown>> = [];
+        const committed = vi.spyOn(queue, 'committed').mockImplementation(((id: string, content: unknown, prompt?: string) => {
+            const work = replay.promise.then(() => commit(id, content, prompt));
+            late.push(work);
+            return work;
+        }) as typeof queue.committed);
+        f.reconnect();
+        await vi.waitFor(() => expect(committed).toHaveBeenCalled());
+        await f.root.close(true);
+
+        const file = join(f.metadata().path, 'sid.queue.json');
+        const replacement = { version: 2, entries: { fresh: { input: [], state: 'queued' } }, batches: {} };
+        await writeFile(file, JSON.stringify(replacement));
+        replay.resolve();
+        await Promise.all(late);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(queue.state('late')).toBe('consumed');
+        expect(await f.ledger()).toEqual(replacement);
     });
 
     it('only confirms an archive notification for the bound root', async () => {

@@ -1521,14 +1521,18 @@ if (isReconnect) {
         this.holdUndelivered = true
     }
 
-    sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean }): void {
+    /** `onlyAsOwner`: the hub ignores this end once another process has taken over the session. */
+    sendSessionDeath(reason?: SessionEndReason, options?: { preserveUploads?: boolean; onlyAsOwner?: boolean }): void {
         if (this.state === 'active') {
             if (this.holdUndelivered || options?.preserveUploads) preserveUploadDirOnExit(this.sessionId)
             else void cleanupUploadDir(this.sessionId)
         }
         this.sessionEnded = true
         this.emitOrQueue(() => {
-            this.socket.emit('session-end', { sid: this.sessionId, time: Date.now(), reason, holdUndelivered: this.holdUndelivered || undefined })
+            this.socket.emit('session-end', {
+                sid: this.sessionId, time: Date.now(), reason, holdUndelivered: this.holdUndelivered || undefined,
+                ...(options?.onlyAsOwner ? { hostPid: process.pid } : {})
+            })
         })
     }
 

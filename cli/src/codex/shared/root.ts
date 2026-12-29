@@ -1030,10 +1030,10 @@ export class SharedCodexRoot {
             // Work that already started can still write to the queue ledger.
             await this.work.catch(() => {});
             if (this.host.attached) await Promise.allSettled([...this.controls]);
-            await this.notifications; await this.queue?.flush(); this.bridge?.server.stop();
+            await this.notifications; await this.queue?.close(); this.bridge?.server.stop();
             if (archived) this.session.updateMetadata(metadata => ({ ...metadata, lifecycleState: 'archived', lifecycleStateSince: Date.now() }));
             // Inactive is resumable; uploads referenced by pending input must survive.
-            this.session.sendSessionDeath(undefined, { preserveUploads: !archived });
+            this.session.sendSessionDeath(undefined, { preserveUploads: !archived, onlyAsOwner: true });
             await this.session.flush(); this.session.close();
         })();
     }
