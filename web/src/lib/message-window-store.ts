@@ -833,7 +833,7 @@ function trimPreservingQueued(
     incoming: DecryptedMessage[],
     regularLimit: number,
     mode: 'append' | 'prepend',
-    options: { extraIds?: ReadonlySet<string>; keepSubagentRows?: boolean } = {}
+    options: { extraIds?: ReadonlySet<string>; onlyExtra?: boolean; keepSubagentRows?: boolean } = {}
 ): { kept: DecryptedMessage[]; dropped: DecryptedMessage[]; oldest: MessagePosition | null } {
     const messages = dropSupersededReasoningSnapshots(incoming)
     const queued = messages.filter(isQueuedForInvocation)
@@ -848,7 +848,8 @@ function trimPreservingQueued(
         : dropExcessSubagentRows(regularRows, limit, extraIds)
     // Extra rows that are left belong together with others, so they don't count.
     const extra = regular.filter((message) => extraIds.has(message.id)).length
-    const regularTrim = sliceForTrim(regular, Math.min(limit, regular.length - extra) + extra, mode)
+    const others = regular.length - extra
+    const regularTrim = sliceForTrim(regular, extra + (options.onlyExtra ? others : Math.min(limit, others)), mode)
     const agentRunTrim = sliceForTrim(agentRuns, AGENT_RUN_WINDOW_SIZE, mode)
     const kept = mergeMessages([...regularTrim.kept, ...agentRunTrim.kept], queued)
     const parents = findDroppedSubagentParents(regularTrim.kept, regularTrim.dropped)
@@ -914,6 +915,9 @@ function mergeIntoWindow(
     const merged = mergeMessages(previous.messages, retainedIncoming)
     const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode, {
         extraIds: options.extraIds,
+        // Extra rows of earlier loads can take the window over its limit. That
+        // is no reason to cut off others when none came in.
+        onlyExtra: retainedIncoming.every((message) => options.extraIds?.has(message.id)),
         // Once newer rows were cut off, later ones would leave a gap. So they
         // are cut off as well, and get no room from subagent rows.
         keepSubagentRows: mode === 'prepend' && previous.requiresLatestReset && options.advanceTailRevision
@@ -1776,10 +1780,7 @@ export async function fetchOlderMessages(
             }
             const merged = mergeIntoWindow(previous, loaded, {
                 mode: 'prepend',
-                // Subagent rows alone never push out what is already there.
-                regularLimit: response.messages.length > 0
-                    ? OLDER_LOAD_WINDOW_SIZE
-                    : Math.max(OLDER_LOAD_WINDOW_SIZE, previous.messages.length),
+                regularLimit: OLDER_LOAD_WINDOW_SIZE,
                 extraIds: new Set(subagentRows.map((message) => message.id))
             })
             historyVersion = nextHistoryVersion

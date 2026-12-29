@@ -2241,10 +2241,42 @@ describe('history view and older pagination', () => {
             expect(shownSeqs(id)).toEqual(loaded)
             expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
 
-            getMessages.mockResolvedValueOnce(pageOf(makeRows(1, 600)))
+            getMessages
+                .mockResolvedValueOnce(pageOf(makeRows(200, 401, 'toolu_outer')))
+                .mockResolvedValueOnce(pageOf(makeRows(1, 400)))
             await fetchOlderMessages(api, id)
 
-            expect(shownSeqs(id)).toEqual([600, ...loaded.slice(0, 799)])
+            expect(shownSeqs(id)).toEqual([400, ...loaded.slice(0, 799)])
+        })
+
+        it('does not grow with the results that are loaded before their calls', async () => {
+            const id = sessionId('subagent-read-on-again')
+            const getMessages = vi.fn()
+            const api = await openAt(id, getMessages, 10_001)
+            setMessageViewMode(id, 'history')
+            ingestIncomingMessages(id, makeRows(HISTORY_WINDOW_SIZE - 1, 10_002))
+            getMessages.mockResolvedValueOnce(pageOf(makeRows(200, 9_801)))
+            await fetchOlderMessages(api, id)
+            const full = shownSeqs(id)
+            // Every other load starts with the results of two calls that only the next one brings.
+            getMessages.mockImplementation(async (_sessionId, query) => pageOf(Array.from({ length: 200 }, (_, index) => {
+                const seq = query.beforeSeq - 200 + index
+                const isCall = [799, 800].includes(seq % 2_000)
+                const isResult = [801, 802].includes(seq % 2_000)
+                return makeClaudeMessage({
+                    id: `r-${seq}`,
+                    seq,
+                    parentToolUseId: 'toolu_agent',
+                    startsToolUseId: isCall ? `toolu_${seq}` : undefined,
+                    resultOfToolUseId: isResult ? `toolu_${seq - 2}` : undefined
+                })
+            })))
+
+            for (const results of [[8_801, 8_802], [], [6_801, 6_802], []]) {
+                await fetchOlderMessages(api, id)
+                expect(shownSeqs(id)).toEqual([...results, ...full])
+            }
+            expect(full).toHaveLength(800)
         })
 
         describe('after the newest rows were cut off', () => {
