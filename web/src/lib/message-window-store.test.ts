@@ -2153,6 +2153,36 @@ describe('subagents whose call is older than the loaded messages', () => {
         expect(shown.slice(beforeCall + 1, beforeCall + 1 + expected.length)).toEqual(expected)
     })
 
+    it.each([
+        ['the older page', 700],
+        ['a live message', 900]
+    ])('the card goes back to a call at the very start of the loaded rows when %s trims its place', async (trimmedBy, start) => {
+        const id = sessionId(`subagent-call-at-the-start-${start}`)
+        const placed = [
+            makeClaudeMessage({ id: 'late-call', seq: start, startsToolUseId: 'toolu_late' }),
+            makeClaudeMessage({ id: 'late-result', seq: start + 1, resultOfToolUseId: 'toolu_late' })
+        ]
+        const lateSteps = [1_599, 1_600].map((seq) => (
+            makeClaudeMessage({ id: `step-${seq}`, seq, parentToolUseId: 'toolu_late' })
+        ))
+        const api = createApi(vi.fn()
+            .mockResolvedValueOnce(latestPage([...conversation(1_301, 1_598), ...lateSteps], placed))
+            .mockResolvedValueOnce(beforeResponse(
+                [...placed, ...conversation(start + 2, 1_300)],
+                { nextBeforeAt: start * 1_000, nextBeforeSeq: start, hasMore: true }
+            )))
+        await syncTailMessages(api, id)
+        setMessageViewMode(id, 'history')
+
+        await fetchOlderMessages(api, id)
+        if (trimmedBy === 'a live message') {
+            expect(shownIds(id).slice(-4)).toEqual(['late-call', 'late-result', 'step-1599', 'step-1600'])
+            ingestIncomingMessages(id, conversation(1_601, 1_601))
+        }
+
+        expect(shownIds(id).slice(0, 3)).toEqual(['late-call', 'late-result', `answer-${start + 2}`])
+    })
+
     it('shows the card at the result of the call when the page has that', async () => {
         const id = sessionId('subagent-result-loaded')
         const said = makeClaudeMessage({ id: 'said', seq: 497 })
