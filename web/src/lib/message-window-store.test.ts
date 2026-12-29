@@ -3814,16 +3814,17 @@ describe('gap recovery', () => {
             expect(shownIds(id)).toEqual(idsOf(rows(751, 950)))
         })
 
-        it('keeps the oldest rows when the latest page adds one that was stored late', async () => {
+        it('keeps the oldest rows of a full window when the latest page adds one that was stored late', async () => {
             const id = sessionId('gap-reader-oldest-rows')
-            const hub = createHub(rows(1, 600))
-            await readBack(hub.api, id, 2)
-            expect(shownIds(id)).toEqual(idsOf(rows(181, 600)))
+            const hub = createHub(rows(1, OLDER_LOAD_WINDOW_SIZE))
+            await readBack(hub.api, id, 4)
+            expect(shownIds(id)).toEqual(idsOf(rows(1, 800)))
+            expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
 
-            hub.messages.push(row(601, 5_955))
+            hub.messages.push(row(801, 7_955))
             hub.epoch = 2
             await reconnect(hub.api, id)
-            expect(shownIds(id)).toEqual(idsOf([...rows(181, 595), row(601), ...rows(596, 600)]))
+            expect(shownIds(id)).toEqual(idsOf([...rows(1, 795), row(801), ...rows(796, 800)]))
         })
 
         it.each([
@@ -3981,6 +3982,112 @@ describe('gap recovery', () => {
             expect(shownIds(id)).toEqual(idsOf(rows(1_501, 1_700)))
         })
 
+        it('shows the tail to a reader who returns to it during a catch-up, even if they scroll up again', async () => {
+            const id = sessionId('gap-reader-returns-and-leaves')
+            const hub = createHub(rows(1, 1_400))
+            await readBack(hub.api, id, 3)
+            hub.messages.push(...rows(1_401, 1_450))
+            const answer = await hub.getMessages(id, { afterAt: 14_000, afterSeq: 1_400, epoch: 1, limit: 200 })
+            const catchUp = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => catchUp.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            ingestIncomingMessages(id, [row(1_450)])
+            const returning = returnToTail(hub.api, id)
+            setMessageViewMode(id, 'history')
+            catchUp.resolve(answer)
+            await Promise.all([recovering, returning])
+
+            expect(shownIds(id)).toEqual(idsOf(rows(1_251, 1_450)))
+            expect(getMessageWindowState(id)).toMatchObject({ requiresLatestReset: false, isSyncingTail: false })
+        })
+
+        const prompt = makeUserMessage({
+            id: 'prompt', seq: 1_001, localId: 'sent-prompt', createdAt: 10_010, invokedAt: null
+        })
+        const nextPrompt = makeUserMessage({
+            id: 'next-prompt', seq: 1_002, localId: 'sent-next-prompt', createdAt: 10_020, invokedAt: null
+        })
+
+        async function readBackWithPrompts(hub: ReturnType<typeof createHub>, id: string): Promise<void> {
+            await readBack(hub.api, id, 3)
+            hub.messages.push(row(1_003))
+            ingestIncomingMessages(id, [row(1_003)])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'prompt', 'next-prompt'])
+        }
+
+        it.each([
+            { name: 'live', learn: (_api: ApiClient, id: string) => markMessagesConsumed(id, ['sent-prompt'], 10_040) },
+            { name: 'after the gap', learn: reconnect }
+        ])('leaves a consumed prompt to the tail when a trimmed window learns of it $name', async ({ name, learn }) => {
+            const id = sessionId(`gap-reader-consumed-prompt-${name}`)
+            const hub = createHub([...rows(1, 1_000), prompt, nextPrompt])
+            await readBackWithPrompts(hub, id)
+
+            const consumed = { ...prompt, invokedAt: 10_040 }
+            hub.messages = [...rows(1, 1_000), nextPrompt, row(1_003), consumed, row(1_005)]
+            await learn(hub.api, id)
+            // The prompt left a free place for an answer or the edit of a trimmed row.
+            ingestIncomingMessages(id, [row(990)])
+            ingestIncomingMessages(id, [row(1_005)])
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
+
+            await returnToTail(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf([
+                ...rows(805, 1_000), nextPrompt, row(1_003), consumed, row(1_005)
+            ]))
+        })
+
+        it('leaves a consumed prompt to the tail that the hub has not returned yet', async () => {
+            const id = sessionId('gap-reader-own-prompt')
+            const hub = createHub(rows(1, 1_000))
+            await readBackUntilNewMessageTrims(hub, id)
+            appendOptimisticMessage(id, makeUserMessage({
+                id: 'own', localId: 'own', createdAt: 10_020, invokedAt: null, status: 'queued'
+            }))
+            expect(shownIds(id)).toEqual([...idsOf(rows(381, 979)), 'own'])
+            markMessagesConsumed(id, ['own'], 10_030)
+            expect(shownIds(id)).toEqual(idsOf(rows(381, 979)))
+        })
+
+        it('does not queue a consumed prompt again when the check was answered before', async () => {
+            const id = sessionId('gap-reader-stale-prompt')
+            const hub = createHub([...rows(1, 1_000), prompt, nextPrompt])
+            await readBackWithPrompts(hub, id)
+            const beforeConsumption = await hub.getMessages(id, { limit: 200 })
+            const check = deferred<MessagesResponse>()
+            hub.getMessages.mockImplementationOnce(() => check.promise)
+            const recovering = recoverWindowAfterGapResume(hub.api, id)
+            markMessagesConsumed(id, ['sent-prompt'], 10_040)
+            check.resolve(beforeConsumption)
+            await recovering
+
+            expect(shownIds(id)).toEqual([...idsOf(rows(383, 980)), 'next-prompt'])
+        })
+
+        it('does not bring back rows that a trimmed window dropped as superseded', async () => {
+            const id = sessionId('gap-reader-superseded')
+            const hub = createHub(rows(1, 1_000))
+            for (const seq of [900, 901, 902]) {
+                hub.messages[seq - 1] = makeReasoningMessage(`r${seq}`, 'thought', seq, seq * 10, seq < 902)
+            }
+            await readBack(hub.api, id, 3)
+            hub.messages.push(row(1_001))
+            ingestIncomingMessages(id, [row(1_001)])
+            const held = shownIds(id)
+            expect(held).toEqual(idsOf([...rows(381, 899), ...rows(902, 982)]))
+
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(held)
+        })
+
+        it('still shows live messages below a search result', async () => {
+            const id = sessionId('gap-reader-search-result')
+            const hub = createHub(rows(1, 600))
+            expect(await loadMessageContext(hub.api, id, 'r600')).toBe(true)
+            ingestIncomingMessages(id, [row(601)])
+            expect(shownIds(id)).toEqual(['r600', 'r601'])
+        })
+
         it('refreshes tool calls and prompts of a window that lost its newest rows', async () => {
             const id = sessionId('gap-reader-refresh')
             const hub = createHub(rows(1, 1_000))
@@ -3989,7 +4096,7 @@ describe('gap recovery', () => {
 
             setCalls(hub, 'completed')
             hub.messages.push(makeUserMessage({
-                id: 'prompt', seq: 1_002, localId: 'prompt', createdAt: 10_020, invokedAt: null
+                id: 'prompt', seq: 1_002, localId: 'sent-prompt', createdAt: 10_020, invokedAt: null
             }))
             await reconnect(hub.api, id)
 

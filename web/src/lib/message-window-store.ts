@@ -821,7 +821,7 @@ function mergeIntoWindow(
     const mode = options.mode ?? (previous.viewMode === 'history' ? 'prepend' : 'append')
     const regularLimit = options.regularLimit
         ?? (previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE)
-    const merged = mergeMessages(previous.messages, retainedIncoming)
+    const merged = withoutLiveRowsBehindGap(previous, mergeMessages(previous.messages, retainedIncoming))
     const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(merged, regularLimit, mode)
     let next = buildState(previous, {
         messages: kept,
@@ -901,19 +901,38 @@ function isTrimmedHistory(state: InternalState): boolean {
     return state.viewMode === 'history' && state.epoch !== null && state.requiresLatestReset
 }
 
-/** Rows newer than a trimmed window would hide the gap before them, so it only takes prompts and rows it holds. */
+/** Rows newer than a trimmed window would hide the gap before them. That includes a held prompt once it is consumed. */
+function withoutRowsBehindGap(state: InternalState, messages: DecryptedMessage[]): DecryptedMessage[] {
+    const end = derivePosition(state.messages.filter((message) => !isQueuedForInvocation(message)), 'newest')
+    if (!end) return messages
+    return messages.filter((message) => {
+        // A prompt sent from here has no seq until the hub returns it.
+        const position = messagePosition(message)
+            ?? (message.invokedAt ? { at: message.invokedAt, seq: Infinity } : null)
+        return !position || isQueuedForInvocation(message) || comparePosition(position, end) <= 0
+    })
+}
+
+/** A search result pages forward to its live rows, any other trimmed window waits for the return to the tail. */
+function withoutLiveRowsBehindGap(state: InternalState, messages: DecryptedMessage[]): DecryptedMessage[] {
+    return isTrimmedHistory(state) && state.contextNewestAt === null
+        ? withoutRowsBehindGap(state, messages)
+        : messages
+}
+
+/** Takes only prompts and rows the window holds, unless they changed during the request. */
 function refreshTrimmedHistory(
     previous: InternalState,
     incoming: DecryptedMessage[],
     requestBaseline: Map<string, DecryptedMessage>
 ): InternalState {
     const held = new Map(previous.messages.map((message) => [message.id, message]))
-    const refreshed = incoming.filter((message) => {
-        const current = held.get(message.id)
-        return current ? requestBaseline.get(message.id) === current : isQueuedForInvocation(message)
-    })
+    const refreshed = incoming.filter((message) => (
+        (held.has(message.id) || isQueuedForInvocation(message))
+        && held.get(message.id) === requestBaseline.get(message.id)
+    ))
     return buildState(previous, {
-        messages: mergeMessages(previous.messages, refreshed),
+        messages: withoutRowsBehindGap(previous, mergeMessages(previous.messages, refreshed)),
         warning: null
     })
 }
@@ -1188,6 +1207,12 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
             })
             if (!isCurrentTailSync(sessionId, generation)) return
 
+            if (getState(sessionId).epoch === null) {
+                // The reader returned to the tail of a trimmed window. Only the
+                // latest page may end its reset, even if they scroll up again.
+                return await runTailSync(api, sessionId)
+            }
+
             if (response.page.epoch !== epoch && keepsReadRows(getState(sessionId), response.page)) {
                 // The hub resets for rows that were only stored late as well.
                 // The cursor still holds, and the latest page has those rows.
@@ -1292,9 +1317,9 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
                 }
                 updateState(sessionId, (previous) => {
                     if (previous.syncGeneration !== generation) return previous
-                    const keepsRows = keepsReadRows(previous, response.page)
+                    const keepsRows = !response.page.reset && keepsReadRows(previous, response.page)
                     const trimLimit = keepsRows
-                        ? OLDER_LOAD_WINDOW_SIZE
+                        ? previous.messages.length + response.messages.length
                         : Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
                     const next = keepsRows && previous.requiresLatestReset
                         ? refreshTrimmedHistory(previous, response.messages, requestBaseline)
@@ -2366,7 +2391,7 @@ export function markMessagesConsumed(
         })
         if (!changed) return previous
         return buildState(previous, {
-            messages: mergeMessages([], updated),
+            messages: withoutLiveRowsBehindGap(previous, mergeMessages([], updated)),
             tailRevision: previous.tailRevision + 1
         })
     })
