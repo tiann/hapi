@@ -1072,6 +1072,30 @@ async function fetchInitialContextPage(
     }
 }
 
+/** The latest page, extended back to where the catch-up ended: more than a page
+ *  of rows can have arrived since. */
+async function fetchLatestBackTo(
+    api: ApiClient,
+    sessionId: string,
+    end: MessagePosition,
+    generation: number
+): Promise<MessagesResponse> {
+    let { messages, page } = await api.getMessages(sessionId, { limit: PAGE_SIZE })
+    let before = pagePosition(page.nextBeforeAt, page.nextBeforeSeq)
+    while (before && comparePosition(before, end) > 0 && isCurrentTailSync(sessionId, generation)) {
+        const older = await api.getMessages(sessionId, { beforeAt: before.at, beforeSeq: before.seq, limit: PAGE_SIZE })
+        const { hasMore, nextBeforeAt, nextBeforeSeq } = older.page
+        const next = pagePosition(nextBeforeAt, nextBeforeSeq)
+        if (next && comparePosition(next, before) >= 0) {
+            throw new Error('Message tail cursor did not advance')
+        }
+        messages = [...older.messages, ...messages]
+        page = { ...page, hasMore, nextBeforeAt, nextBeforeSeq }
+        before = next
+    }
+    return { messages, page }
+}
+
 /** Before the first message. Where a sync of an empty chat ends. */
 const HISTORY_START: MessagePosition = { at: 0, seq: 1 }
 
@@ -1198,7 +1222,10 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
 
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
-                const merged = mergeIntoWindow(previous, response.messages, {
+                const held = new Map(previous.messages.map((message) => [message.id, message]))
+                // Rows that a live update changed since the request are newer.
+                const rows = response.messages.filter(({ id }) => held.get(id) === requestBaseline.get(id))
+                const merged = mergeIntoWindow(previous, rows, {
                     advanceTailRevision: true
                 })
                 if (merged.requiresLatestReset) {
@@ -1267,14 +1294,8 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                 // retries the whole recovery.
                 controller.recoverAgain = false
                 const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
-                const response = await api.getMessages(sessionId, { limit: PAGE_SIZE })
+                const response = await fetchLatestBackTo(api, sessionId, syncedThrough, generation)
                 if (!isCurrentTailSync(sessionId, generation)) return
-                const pageOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
-                if (pageOldest && syncedThrough && comparePosition(pageOldest, syncedThrough) > 0) {
-                    // More than a page of rows since the catch-up: the ones in
-                    // between are in neither.
-                    controller.recoverAgain = true
-                }
                 updateState(sessionId, (previous) => {
                     if (previous.syncGeneration !== generation) return previous
                     const windowSize = previous.viewMode === 'history' ? HISTORY_WINDOW_SIZE : VISIBLE_WINDOW_SIZE
@@ -1301,6 +1322,7 @@ async function runTailSync(sessionId: string, controller: TailSyncController): P
                 // through the existing message-context endpoint: bounded,
                 // newest first, best-effort, and skipped for rows the catch-up
                 // already delivered fresh (at or after the recovery cursor).
+                const pageOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
                 if (pageOldest) {
                     const refreshCandidates = getState(sessionId).messages
                         .filter((message) => {
