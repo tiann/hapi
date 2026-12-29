@@ -2537,6 +2537,57 @@ describe('paging evicted newer rows back into ordinary history', () => {
         return { api, getMessages, server }
     }
 
+    it.each([
+        { window: 'full', pages: 3, retry: 'succeeds' },
+        { window: 'full', pages: 3, retry: 'fails' },
+        { window: 'full', pages: 3, retry: 'fails and another row follows' },
+        { window: 'trimmed', pages: 7, retry: 'succeeds' },
+        { window: 'trimmed', pages: 7, retry: 'fails' },
+        { window: 'trimmed', pages: 7, retry: 'fails and another row follows' }
+    ])('finds a live row that a $window window drops during a reset when the second request $retry', async ({ window, pages, retry }) => {
+        const id = sessionId(`reset-live-row-${window}-${retry}`)
+        const { api, getMessages, server } = await openAndLoadOlder(id, pages)
+        setMessageViewMode(id, 'history')
+        const page = { hasMore: true, nextBeforeAt: 1_401_000, nextBeforeSeq: 1_401 }
+        getMessages.mockResolvedValueOnce(beforeResponse([], { ...page, epoch: 1 }))
+        getMessages.mockImplementationOnce(async () => {
+            // The hub answered before the row existed, so this page cannot carry it.
+            server.head = TOTAL + 1
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            return latestResponse(range(1_401, TOTAL), page)
+        })
+        if (retry !== 'succeeds') getMessages.mockRejectedValueOnce(new Error('offline'))
+
+        expect(await fetchOlderMessages(api, id)).toEqual({ kind: 'stopped', reason: 'epoch-reset' })
+        if (retry === 'fails and another row follows') {
+            server.head = TOTAL + 2
+            ingestIncomingMessages(id, [row(TOTAL + 2)])
+        }
+        if (retry !== 'succeeds') await syncTailMessages(api, id)
+
+        expect(seqs(id).slice(-3)).toEqual(range(server.head - 2, server.head).map((message) => message.seq))
+    })
+
+    it.each(['a cursor sync', 'a gap recovery'])('finds a live row that a full window drops when %s is answered with a reset', async (kind) => {
+        const id = sessionId(`reset-live-row-${kind}`)
+        const { api, getMessages, server } = await openAndLoadOlder(id, 3)
+        setMessageViewMode(id, 'history')
+        if (kind === 'a gap recovery') getMessages.mockResolvedValueOnce(afterResponse([], {
+            hasMore: false, nextAfterAt: TOTAL * 1_000, nextAfterSeq: TOTAL, snapshotHeadAt: TOTAL * 1_000, snapshotHeadSeq: TOTAL
+        }))
+        getMessages.mockImplementationOnce(async () => {
+            server.head = TOTAL + 1
+            ingestIncomingMessages(id, [row(TOTAL + 1)])
+            const response = latestResponse(range(1_401, TOTAL), { hasMore: true, nextBeforeAt: 1_401_000, nextBeforeSeq: 1_401 })
+            return { ...response, page: { ...response.page, reset: true } }
+        })
+
+        await (kind === 'a gap recovery' ? recoverWindowAfterGapResume(api, id) : syncTailMessages(api, id))
+        await vi.waitFor(() => expect(getMessageWindowState(id).isSyncingTail).toBe(false))
+
+        await vi.waitFor(() => expect(seqs(id).slice(-2)).toEqual([TOTAL, TOTAL + 1]))
+    })
+
     it('marks the evicted newer rows reachable and keeps loading older pages', async () => {
         const id = sessionId('evicted-newer-flag')
         await openAndLoadOlder(id, 5)

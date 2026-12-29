@@ -1174,13 +1174,15 @@ function applyLatestResponse(
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
     const newestKept = derivePosition(kept, 'newest')
-    const previousNewest = (epochChanged || response.page.reset)
-        ? null
-        : readPosition(previous.newestPositionAt, previous.newestPositionSeq)
-    const newest = [snapshotHead, newestKept, previousNewest].reduce<MessagePosition | null>(
-        (best, candidate) => newerPosition(best, candidate),
-        null
-    )
+    const knownHead = readPosition(previous.newestPositionAt, previous.newestPositionSeq)
+    const windowHead = newerPosition(snapshotHead, newestKept)
+    // A live row can arrive after the hub answered and be left out of the window
+    // this response replaces. Never move the cursor past it, and keep asking for
+    // the latest page until one carries it.
+    const missesLiveRow = options.replaceServerRows
+        && knownHead !== null
+        && (windowHead === null || comparePosition(knownHead, windowHead) > 0)
+    const newest = options.replaceServerRows ? windowHead : newerPosition(windowHead, knownHead)
     const responseOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
     const previousOldest = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     const oldest = oldestKept
@@ -1204,7 +1206,7 @@ function applyLatestResponse(
         newestPositionAt: newest?.at ?? null,
         newestPositionSeq: newest?.seq ?? null,
         tailRevision: previous.tailRevision + 1,
-        requiresLatestReset: false,
+        requiresLatestReset: missesLiveRow,
         // An authoritative latest window replaces the context entirely.
         ...(options.replaceServerRows
             ? { contextNewestAt: null, contextNewestSeq: null, hasMoreNewer: false }
@@ -1397,13 +1399,17 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             const beforeFirst = getState(sessionId)
             if (!await fetchLatest()) return
             const afterFirst = getState(sessionId)
-            if (beforeFirst.hasMoreNewer && (afterFirst.newerRowsMissed !== beforeFirst.newerRowsMissed || headAdvancedInFlight(beforeFirst, afterFirst))) {
+            if (afterFirst.requiresLatestReset || (beforeFirst.hasMoreNewer && afterFirst.newerRowsMissed !== beforeFirst.newerRowsMissed)) {
                 if (!await fetchLatest()) return
             }
             finishTailSync(sessionId, generation, null)
             return
         }
 
+        const readAgainIfRowMissed = () => {
+            const controller = tailSyncControllers.get(sessionId)
+            if (controller && getState(sessionId).requiresLatestReset) controller.trailingRequested = true
+        }
         let after = initialCursor
         let until: MessagePosition | null = null
         let catchUpReset = false
@@ -1428,6 +1434,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     })
                 })
                 catchUpReset = true
+                readAgainIfRowMissed()
                 break
             }
 
@@ -1521,6 +1528,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                     // enriched cached call stale with no retry path.
                     return buildState(next, { preferLatestOnActivation: false })
                 })
+                readAgainIfRowMissed()
 
                 // A tool-call row the client cached before the gap can be
                 // enriched in place afterwards; when more than a latest page of
