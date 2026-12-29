@@ -785,6 +785,27 @@ function shouldRetainWindowMessage(message: DecryptedMessage): boolean {
     return isQueuedForInvocation(message) || normalizeDecryptedMessage(message) !== null
 }
 
+/**
+ * A lost connection can leave a gap between live rows and a page that replaces
+ * the window or is its first. Older paging starts at such a page, so it loads
+ * the dropped rows again, together with the missing ones.
+ */
+function dropRowsBeforePage(
+    state: InternalState,
+    page: MessagesResponse['page'],
+    replacesWindow: boolean
+): InternalState {
+    const isFirstPage = state.epoch === null && state.oldestPositionAt === null
+    const pageStart = pagePosition(page.nextBeforeAt, page.nextBeforeSeq)
+    if (!page.hasMore || !pageStart || !(replacesWindow || isFirstPage)) return state
+    return buildState(state, {
+        messages: state.messages.filter((message) => {
+            const position = messagePosition(message)
+            return !position || isQueuedForInvocation(message) || comparePosition(position, pageStart) >= 0
+        })
+    })
+}
+
 function countNewRenderableMessages(
     previous: InternalState,
     incoming: DecryptedMessage[]
@@ -892,7 +913,7 @@ function isRewritten(epoch: number | null, page: MessagesResponse['page']): bool
 }
 
 function applyLatestResponse(
-    previous: InternalState,
+    state: InternalState,
     response: MessagesResponse,
     options: {
         replaceServerRows: boolean
@@ -900,6 +921,7 @@ function applyLatestResponse(
         trimLimit?: number
     }
 ): InternalState {
+    const previous = dropRowsBeforePage(state, response.page, options.replaceServerRows)
     const dismissedIds = new Set(
         previous.messages
             .filter((message) => message.queueDismissed)

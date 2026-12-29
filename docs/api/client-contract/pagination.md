@@ -116,6 +116,8 @@ Run after connect, after an SSE `resume: 'gap'` handshake, on session open, and 
    - Otherwise merge the rows, advance `after = nextAfter*`, update the newest cursor to `max(current, nextAfter)`; stop when `hasMore` is false.
    - Guard: if `nextAfter` did not advance past the previous cursor, abort with an error (protocol violation, do not spin).
 
+When a latest page replaces the window or is its first page, and `hasMore` is true, drop live rows older than its `nextBefore*`, except queued rows. A lost connection can leave a gap between them and the page, and paging older from `nextBefore*` loads them again, together with the missing rows.
+
 New live rows keep arriving via the SSE `message-received` event; ingest them and advance the newest cursor to `max(current, incoming position)`. Only run one tail sync at a time per session; if events force another (e.g. a reset was flagged mid-loop), queue a trailing run.
 
 ---

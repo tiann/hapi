@@ -1481,6 +1481,139 @@ it('fetches one older context page before first paint when the cold page is tool
     })
 })
 
+describe('live rows older than the latest page', () => {
+    function rows(from: number, to: number): DecryptedMessage[] {
+        return Array.from({ length: to - from + 1 }, (_, index) => (
+            makeAgentMessage({ id: `row-${from + index}`, seq: from + index, at: from + index })
+        ))
+    }
+
+    function rowIds(from: number, to: number): string[] {
+        return rows(from, to).map((message) => message.id)
+    }
+
+    function latestRows(from: number, to: number): MessagesResponse {
+        return latestResponse(rows(from, to), { hasMore: true, nextBeforeAt: from, nextBeforeSeq: from })
+    }
+
+    function loadedIds(id: string): string[] {
+        return getMessageWindowState(id).messages.map((message) => message.id)
+    }
+
+    /** Rows 101 to 700 fill the window, so the next live row is trimmed and marks it for a reset. */
+    function readFarBack(id: string): void {
+        sessionStorage.setItem(`hapi:message-window:v2:${id}`, JSON.stringify({
+            messages: rows(101, 700),
+            hasMore: true,
+            oldestPositionAt: 101,
+            oldestPositionSeq: 101,
+            newestPositionAt: 700,
+            newestPositionSeq: 700,
+            epoch: 0,
+            requiresLatestReset: false
+        }))
+        setMessageViewMode(id, 'history')
+    }
+
+    it('leaves them out on the return to the end, so older paging also loads the rows missing after them', async () => {
+        const id = sessionId('live-rows-before-reset-page')
+        const resetPage = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockImplementationOnce(async () => await resetPage.promise)
+            .mockResolvedValueOnce(beforeResponse(rows(541, 740), { nextBeforeAt: 541, nextBeforeSeq: 541 }))
+        const api = createApi(getMessages)
+        readFarBack(id)
+        ingestIncomingMessages(id, rows(701, 701))
+
+        setMessageViewMode(id, 'tail')
+        const syncing = syncTailMessages(api, id)
+        ingestIncomingMessages(id, rows(702, 706))
+        // The connection breaks here, so rows 707 to 740 never arrive live.
+        resetPage.resolve(latestRows(741, 940))
+        await syncing
+        expect(loadedIds(id)).toEqual(rowIds(741, 940))
+
+        // Enough live rows to trim some of rows 702 to 706, had they stayed.
+        ingestIncomingMessages(id, rows(941, 1_138))
+        await fetchOlderMessages(api, id)
+
+        expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeAt: 741, beforeSeq: 741 })
+        expect(loadedIds(id)).toEqual(rowIds(541, 1_138))
+    })
+
+    it('leaves them out when the first page only arrives after a reconnect, but keeps unsent and queued prompts', async () => {
+        const id = sessionId('live-rows-before-first-page')
+        const queued = makeUserMessage({ id: 'queued', seq: 3, localId: 'local-3', createdAt: 3, invokedAt: null })
+        const unsent = makeUserMessage({ id: 'unsent', localId: 'unsent', createdAt: 4, invokedAt: null, status: 'failed' })
+        const getMessages = vi.fn()
+            .mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce(latestRows(81, 100))
+        const api = createApi(getMessages)
+
+        const opening = syncTailMessages(api, id)
+        ingestIncomingMessages(id, [...rows(1, 2), queued])
+        appendOptimisticMessage(id, unsent)
+        await opening
+        await recoverWindowAfterGapResume(api, id)
+
+        expect(loadedIds(id)).toEqual(['queued', 'unsent', ...rowIds(81, 100)])
+    })
+
+    it('keeps them when the page has nothing older, because older paging would never load them', async () => {
+        const id = sessionId('live-row-before-the-only-page')
+        const page = deferred<MessagesResponse>()
+        const opening = syncTailMessages(createApi(async () => await page.promise), id)
+        ingestIncomingMessages(id, rows(1, 1))
+        page.resolve(latestResponse(rows(2, 3), { nextBeforeAt: 2, nextBeforeSeq: 2 }))
+        await opening
+
+        expect(loadedIds(id)).toEqual(rowIds(1, 3))
+    })
+
+    it('keeps all rows of a chat that was opened while it was empty', async () => {
+        const id = sessionId('live-rows-since-the-start')
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse([]))
+            .mockResolvedValueOnce(afterResponse([], {
+                nextAfterAt: 250,
+                nextAfterSeq: 250,
+                snapshotHeadAt: 250,
+                snapshotHeadSeq: 250
+            }))
+            .mockResolvedValueOnce(latestRows(51, 250))
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        ingestIncomingMessages(id, rows(1, 250))
+
+        await recoverWindowAfterGapResume(api, id)
+
+        expect(loadedIds(id)).toEqual(rowIds(1, 250))
+    })
+
+    it('keeps loaded rows when the reader returns to the end during a gap recovery', async () => {
+        const id = sessionId('loaded-rows-before-recovery-page')
+        const recoveryPage = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(afterResponse([], {
+                nextAfterAt: 700,
+                nextAfterSeq: 700,
+                snapshotHeadAt: 700,
+                snapshotHeadSeq: 700
+            }))
+            .mockImplementationOnce(async () => await recoveryPage.promise)
+        readFarBack(id)
+        const recovery = recoverWindowAfterGapResume(createApi(getMessages), id)
+        await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(2))
+
+        ingestIncomingMessages(id, rows(701, 701))
+        setMessageViewMode(id, 'tail')
+        recoveryPage.resolve(latestRows(502, 701))
+        await recovery
+
+        expect(loadedIds(id)).toEqual(rowIds(702 - VISIBLE_WINDOW_SIZE, 701))
+    })
+})
+
 describe('history view and older pagination', () => {
     it('appends while reading history, then compacts at the tail', () => {
         const id = sessionId('history-unseen')
