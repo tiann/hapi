@@ -7,7 +7,10 @@ import type { PermissionReply } from './permissions';
 import { record, string } from './gateway';
 
 type AsyncQuestion = {
+    /** Key of the pending request. */
     id: string;
+    /** Identifies the question's card in the transcript. */
+    callId: string;
     threadId: string;
     questionItemId: string;
     title: string;
@@ -18,7 +21,16 @@ type AsyncQuestion = {
     };
 };
 
+/**
+ * Clients put this ID into a URL path. Proxies such as Envoy Gateway decode an escaped `\` or `/`
+ * there, and the hub then answers 404, so the ID contains neither.
+ */
 function requestId(threadId: string, questionItemId: string): string {
+    return `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}${Buffer.from(JSON.stringify([threadId, questionItemId])).toString('base64url')}`;
+}
+
+/** Stored transcript rows carry this ID; another format would project their questions a second time. */
+function transcriptCallId(threadId: string, questionItemId: string): string {
     return `${CODEX_ASYNC_QUESTION_REQUEST_PREFIX}${JSON.stringify([threadId, questionItemId])}`;
 }
 
@@ -49,12 +61,19 @@ export function asyncQuestionsForItem(threadId: string, value: unknown): AsyncQu
         const options = Array.isArray(question.options) ? question.options.filter((option): option is string => typeof option === 'string') : [];
         // This is the native TUI's identity, including the index within a batch.
         const questionItemId = JSON.stringify(['request_user_input_async', itemId, index]);
-        return [{ id: requestId(threadId, questionItemId), threadId, questionItemId, title, options, input: {
+        return [{ id: requestId(threadId, questionItemId), callId: transcriptCallId(threadId, questionItemId),
+            threadId, questionItemId, title, options, input: {
             isBlocking: false as const,
             questions: [{ id: questionItemId, question: title, isOther: true as const,
                 options: options.map(label => ({ label, description: '' })) }]
         } }];
     });
+}
+
+/** Older HAPI versions saved a question under its call ID. */
+function completedByRequestId(completed: AgentState['completedRequests'], question: AsyncQuestion): NonNullable<AgentState['completedRequests']> {
+    const { [question.callId]: older, ...current } = completed ?? {};
+    return older ? { [question.id]: older, ...current } : current;
 }
 
 type Pending = { question: AsyncQuestion; instanceId: string; submitted: boolean };
@@ -93,14 +112,14 @@ export class SharedCodexAsyncQuestions {
             if (resolution) { this.resolve(question, resolution); continue; }
             if (this.pending.has(question.id)) continue;
             // Shutdown also cancels controls. Only an explicit user decision survives replay.
-            if (this.completedAtBootstrap?.[question.id]?.decision === 'denied') continue;
+            if (completedByRequestId(this.completedAtBootstrap, question)[question.id]?.decision === 'denied') continue;
             const instanceId = randomUUID();
             this.pending.set(question.id, { question, instanceId, submitted: false });
             this.session.updateAgentState(state => {
-                const completedRequests = { ...state.completedRequests };
+                const completedRequests = completedByRequestId(state.completedRequests, question);
                 delete completedRequests[question.id];
                 return { ...state, completedRequests, requests: { ...state.requests, [question.id]: {
-                    tool: 'request_user_input', toolCallId: question.id, instanceId, arguments: question.input,
+                    tool: 'request_user_input', toolCallId: question.callId, instanceId, arguments: question.input,
                     createdAt: typeof item.completedAtMs === 'number' ? item.completedAtMs : Date.now()
                 } } };
             });
@@ -166,8 +185,8 @@ export class SharedCodexAsyncQuestions {
         const answers = resolution.status === 'resolved' ? {
             [question.questionItemId]: { answers: [question.options.includes(resolution.answer) ? resolution.answer : `user_note: ${resolution.answer}`] }
         } : undefined;
-        const id = `codex:${question.threadId}:${question.id}:${resolution.status}`;
-        const message = { type: 'tool-call-result', callId: question.id, output: { status: resolution.status, ...(answers ? { answers } : {}) }, id };
+        const id = `codex:${question.threadId}:${question.callId}:${resolution.status}`;
+        const message = { type: 'tool-call-result', callId: question.callId, output: { status: resolution.status, ...(answers ? { answers } : {}) }, id };
         const rootThreadId = this.session.getMetadata()?.codexSessionId;
         if (emitResult) this.session.sendAgentMessage(rootThreadId && rootThreadId !== question.threadId ? {
             type: 'agent-run-trace', agentId: question.threadId, cardId: `codex-agent:${question.threadId}`, message, id,
@@ -175,11 +194,12 @@ export class SharedCodexAsyncQuestions {
         } : message, id);
         this.session.updateAgentState(state => {
             const requests = { ...state.requests };
-            const prior = requests[question.id] ?? state.completedRequests?.[question.id];
+            const completedRequests = completedByRequestId(state.completedRequests, question);
+            const prior = requests[question.id] ?? completedRequests[question.id];
             delete requests[question.id];
-            return { ...state, requests, completedRequests: { ...state.completedRequests, [question.id]: {
-                tool: 'request_user_input', toolCallId: question.id, arguments: question.input,
-                createdAt: prior?.createdAt, completedAt: state.completedRequests?.[question.id]?.completedAt ?? Date.now(),
+            return { ...state, requests, completedRequests: { ...completedRequests, [question.id]: {
+                tool: 'request_user_input', toolCallId: question.callId, arguments: question.input,
+                createdAt: prior?.createdAt, completedAt: completedRequests[question.id]?.completedAt ?? Date.now(),
                 status: resolution.status, ...(answers ? { answers } : {}), decision: resolution.status === 'canceled' ? resolution.decision : undefined
             } } };
         });

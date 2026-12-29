@@ -28,11 +28,23 @@ describe('Codex queued follow-up questions', () => {
         const f = fixture(); f.manager.observeItem('thread', item); f.manager.observeItem('thread', item);
         expect(Object.values(f.state().requests!)).toHaveLength(2);
         expect(questions[0].questionItemId).toBe('["request_user_input_async","call_async",0]');
+        expect(questions[0].callId).toBe('codex-async-question:["thread","[\\"request_user_input_async\\",\\"call_async\\",0]"]');
         expect(f.state().requests![questions[0].id]).toMatchObject({ tool: 'request_user_input', arguments: {
             isBlocking: false, questions: [{ id: questions[0].questionItemId, question: 'Which client?', isOther: true,
                 options: [{ label: 'Web', description: '' }, { label: 'Terminal', description: '' }] }]
         } });
         expect(f.state().requests![questions[1].id].arguments).toMatchObject({ questions: [{ options: [] }] });
+    });
+
+    it.each(['call_async', 'call/async\\1???'])('keys the request for %s by an ID without escaped slashes in a URL path', async itemId => {
+        const f = fixture(); f.manager.observeItem('thread', { ...item, id: itemId });
+        const [[id, request]] = Object.entries(f.state().requests!);
+        // Envoy Gateway answers a path containing %5C or %2F with a redirect to the decoded one.
+        expect(encodeURIComponent(id)).not.toMatch(/%(5C|2F)/i);
+        const [question] = asyncQuestionsForItem('thread', { ...item, id: itemId });
+        expect(request.toolCallId).toBe(question.callId);
+        await f.manager.answer({ id, approved: true, answers: { [question.questionItemId]: ['Web'] } });
+        expect(f.submit).toHaveBeenCalledOnce();
     });
 
     it.each([['Web'], ['None of the above', 'user_note: Mobile']])('submits %j as native user input and waits for consumption', async (...values) => {
@@ -48,7 +60,7 @@ describe('Codex queued follow-up questions', () => {
         await expect(f.manager.answer(reply)).rejects.toThrow('already submitted');
         f.manager.observeItem('thread', nativeReply(q.questionItemId, answer));
         expect(f.state().requests![q.id]).toBeUndefined();
-        expect(f.state().completedRequests![q.id]).toMatchObject({ status: 'resolved', answers: {
+        expect(f.state().completedRequests![q.id]).toMatchObject({ status: 'resolved', toolCallId: q.callId, answers: {
             [q.questionItemId]: { answers: [values.at(-1)] }
         } });
         expect(f.state().requests![questions[1].id]).toBeDefined();
@@ -88,7 +100,7 @@ describe('Codex queued follow-up questions', () => {
         expect(f.submit).not.toHaveBeenCalled();
         f.manager.observeItem('thread', item);
         expect(Object.keys(f.state().requests!)).toEqual([questions[1].id]);
-        expect(f.send.mock.lastCall![0]).toMatchObject({ type: 'tool-call-result', callId: q.id, output: {
+        expect(f.send.mock.lastCall![0]).toMatchObject({ type: 'tool-call-result', callId: q.callId, output: {
             answers: { [q.questionItemId]: { answers: ['Terminal'] } }
         } });
     });
@@ -102,7 +114,7 @@ describe('Codex queued follow-up questions', () => {
         expect(f.submit.mock.lastCall![0]).toBe('child');
         f.manager.observeItem('child', nativeReply(q.questionItemId, 'Terminal'));
         expect(f.send.mock.lastCall![0]).toMatchObject({ type: 'agent-run-trace', agentId: 'child',
-            message: { type: 'tool-call-result', callId: q.id }, scope: { parentThreadId: 'thread' } });
+            message: { type: 'tool-call-result', callId: q.callId }, scope: { parentThreadId: 'thread' } });
     });
 
     it.each([false, true])('retries only definitively rejected submissions (indeterminate: %s)', async indeterminate => {
@@ -143,6 +155,22 @@ describe('Codex queued follow-up questions', () => {
 
         restored.manager.observeItem('thread', nativeReply(dismissed.questionItemId, 'Terminal'));
         expect(restored.state().completedRequests?.[dismissed.id]?.status).toBe('resolved');
+    });
+
+    it('takes over what HAPI 0.37.5 saved under the call IDs', () => {
+        const batch = { ...item, questions: [...item.questions, { title: 'Anything else?', options: null }] };
+        const [answered, dismissed, open] = asyncQuestionsForItem('thread', batch);
+        const saved = (question: typeof open, outcome: object) => [question.callId, { tool: 'request_user_input',
+            toolCallId: question.callId, arguments: question.input, createdAt: 1_000, completedAt: 2_000, ...outcome }];
+        const f = fixture(AgentStateSchema.parse({ completedRequests: Object.fromEntries([saved(answered, { status: 'resolved' }),
+            saved(dismissed, { status: 'canceled', decision: 'denied' }), saved(open, { status: 'canceled' })]) }));
+        f.manager.history('thread', { turns: [{ items: [batch, nativeReply(answered.questionItemId, 'Web')] }] });
+        f.manager.observeItem('thread', batch);
+        expect(Object.keys(f.state().requests!)).toEqual([open.id]);
+        expect(f.state().completedRequests).toEqual({
+            [answered.id]: expect.objectContaining({ status: 'resolved', createdAt: 1_000, completedAt: 2_000 }),
+            [dismissed.callId]: expect.objectContaining({ decision: 'denied' })
+        });
     });
 
     it('publishes one instance per issuance, including replay of the same historical question', () => {
