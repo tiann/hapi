@@ -65,7 +65,9 @@ function createApp(session: Session, opts?: {
     listSlashCommands?: SyncEngine['listSlashCommands']
     getSessionExport?: (sessionId: string, session: Session, options?: { force?: boolean }) => unknown
     sessionExists?: boolean
-    archiveSession?: (sessionId: string) => Promise<void>
+    archiveSession?: (sessionId: string, options?: { cascadeChildren?: boolean }) => Promise<{ archivedChildIds: string[] } | void>
+    getArchivableChildSessionIds?: (parentSessionId: string) => string[]
+    archiveChildSessions?: (parentSessionId: string) => Promise<{ archivedChildIds: string[] }>
     acknowledgeModelError?: (sessionId: string, eventId: string) => Promise<void>
     getCursorChatStoreStatus?: SyncEngine['getCursorChatStoreStatus']
     setSessionExternalRefs?: SyncEngine['setSessionExternalRefs']
@@ -152,7 +154,10 @@ function createApp(session: Session, opts?: {
         resumed: true
     }))
     const sessionExists = opts?.sessionExists !== false
-    const archiveSessionMock = opts?.archiveSession ?? (async () => {})
+    const archiveSessionMock = async (sessionId: string, options?: { cascadeChildren?: boolean }) => {
+        const res = await opts?.archiveSession?.(sessionId, options)
+        return res ?? { archivedChildIds: [] }
+    }
     const acknowledgeModelErrorMock = opts?.acknowledgeModelError ?? (async () => {})
     const engine = {
         resolveSessionAccess: () => sessionExists
@@ -185,6 +190,8 @@ function createApp(session: Session, opts?: {
             status: { onDisk: true, store: 'acp' as const }
         })),
         archiveSession: archiveSessionMock,
+        ...(opts?.getArchivableChildSessionIds ? { getArchivableChildSessionIds: opts.getArchivableChildSessionIds } : {}),
+        ...(opts?.archiveChildSessions ? { archiveChildSessions: opts.archiveChildSessions } : {}),
         setSessionExternalRefs: opts?.setSessionExternalRefs ?? (async () => {}),
         mutateSessionExternalRefs: opts?.mutateSessionExternalRefs ?? (async (_sessionId, mutate) => mutate([])),
         setSessionPinned: opts?.setSessionPinned ?? (() => {}),
@@ -2328,6 +2335,79 @@ describe('sessions routes', () => {
             expect(response.status).toBe(200)
             expect(await response.json()).toEqual({ ok: true })
             expect(calls).toEqual(['session-1'])
+        })
+
+        it('passes cascadeChildren=true and returns archivedChildIds when requested', async () => {
+            const received: Array<{ sessionId: string; options?: { cascadeChildren?: boolean } }> = []
+            const session = createSession({ active: true })
+            const { app } = createApp(session, {
+                archiveSession: async (sessionId, options) => {
+                    received.push({ sessionId, options })
+                    return { archivedChildIds: ['child-1', 'child-2'] }
+                }
+            })
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cascadeChildren: true })
+            })
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toEqual({ ok: true, archivedChildIds: ['child-1', 'child-2'] })
+            expect(received).toEqual([{ sessionId: 'session-1', options: { cascadeChildren: true } }])
+        })
+
+        it('rejects invalid archive request body with 400', async () => {
+            const session = createSession({ active: true })
+            const { app } = createApp(session)
+
+            const response = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cascadeChildren: 'yes' })
+            })
+
+            expect(response.status).toBe(400)
+            expect(await response.json()).toEqual({ error: 'Invalid body' })
+        })
+
+        it('cascades remaining live children when cascadeChildren=true even if the parent is already archived', async () => {
+            let parentArchiveCalled = false
+            const childArchiveCalls: string[] = []
+            const session = createSession({
+                active: false,
+                metadata: {
+                    path: '/tmp/project',
+                    host: 'localhost',
+                    flavor: 'codex',
+                    lifecycleState: 'archived',
+                    archivedBy: 'cli'
+                }
+            })
+            const { app } = createApp(session, {
+                archiveSession: async () => { parentArchiveCalled = true },
+                getArchivableChildSessionIds: () => ['child-1'],
+                archiveChildSessions: async (parentId: string) => {
+                    childArchiveCalls.push(parentId)
+                    return { archivedChildIds: ['child-1'] }
+                }
+            })
+
+            const defaultResponse = await app.request('/api/sessions/session-1/archive', { method: 'POST' })
+            expect(defaultResponse.status).toBe(200)
+            expect(await defaultResponse.json()).toEqual({ ok: true, alreadyArchived: true })
+            expect(childArchiveCalls).toEqual([])
+
+            const cascadeResponse = await app.request('/api/sessions/session-1/archive', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cascadeChildren: true })
+            })
+            expect(cascadeResponse.status).toBe(200)
+            expect(await cascadeResponse.json()).toEqual({ ok: true, alreadyArchived: true, archivedChildIds: ['child-1'] })
+            expect(parentArchiveCalled).toBe(false)
+            expect(childArchiveCalls).toEqual(['session-1'])
         })
     })
 

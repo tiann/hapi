@@ -2,6 +2,7 @@ import { compareSessionSummaries } from '@hapi/protocol'
 import {
     ATTACHED_JOB_STALE_MS,
     AcknowledgeModelErrorRequestSchema,
+    ArchiveSessionRequestSchema,
     AttachedJobPatchSchema,
     AttachedJobSchema,
     isAttachedJobStale,
@@ -1230,12 +1231,40 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
+        const body = await readOptionalJsonBody(c)
+        if (body instanceof Response) return body
+        const parsed = ArchiveSessionRequestSchema.safeParse(body.value ?? {})
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+        const cascadeChildren = parsed.data.cascadeChildren === true
+
         const lifecycleState = sessionResult.session.metadata?.lifecycleState
         const runnerOwned = sessionResult.session.metadata?.startedBy === 'runner'
             || sessionResult.session.metadata?.startedFromRunner === true
         if (!runnerOwned && !sessionResult.session.active && lifecycleState === 'archived'
             && !sessionResult.session.metadata?.codexResumePending) {
-            return c.json({ ok: true, alreadyArchived: true })
+            if (!cascadeChildren) {
+                return c.json({ ok: true, alreadyArchived: true })
+            }
+            const liveChildren = engine.getArchivableChildSessionIds?.(sessionResult.sessionId) ?? []
+            if (liveChildren.length === 0) {
+                return c.json({ ok: true, alreadyArchived: true })
+            }
+            try {
+                const childResult = await engine.archiveChildSessions(sessionResult.sessionId)
+                const archivedChildIds = childResult?.archivedChildIds ?? []
+                return c.json({
+                    ok: true,
+                    alreadyArchived: true,
+                    ...(archivedChildIds.length > 0 ? { archivedChildIds } : {})
+                })
+            } catch (error) {
+                if (error instanceof ArchiveCleanupError) {
+                    return c.json({ error: error.message, code: error.code }, error.status)
+                }
+                throw error
+            }
         }
 
         // tiann/hapi#1820: `idle` is a live lifecycle too — a session the hub
@@ -1247,14 +1276,17 @@ export function createSessionsRoutes(
         }
 
         try {
-            await engine.archiveSession(sessionResult.sessionId)
+            const result = cascadeChildren
+                ? await engine.archiveSession(sessionResult.sessionId, { cascadeChildren: true })
+                : await engine.archiveSession(sessionResult.sessionId)
+            const archivedChildIds = result?.archivedChildIds ?? []
+            return c.json(archivedChildIds.length > 0 ? { ok: true, archivedChildIds } : { ok: true })
         } catch (error) {
             if (error instanceof ArchiveCleanupError) {
                 return c.json({ error: error.message, code: error.code }, error.status)
             }
             throw error
         }
-        return c.json({ ok: true })
     })
 
     app.post('/sessions/:id/model-error/acknowledge', async (c) => {

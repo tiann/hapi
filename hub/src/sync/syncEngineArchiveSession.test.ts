@@ -639,4 +639,205 @@ describe('SyncEngine.archiveSession runner reaping (#1910)', () => {
         await expect(engine.archiveSession(sessionId)).rejects.toThrow()
         expect(cache().getSession(sessionId)?.active).toBe(true)
     })
+
+    describe('parent-child cascading archive', () => {
+        function insertChildSession(
+            tag: string,
+            groupLeaderId: string,
+            opts?: {
+                machineId?: string
+                active?: boolean
+                lifecycleState?: 'running' | 'idle' | 'archived'
+                namespace?: string
+                startedBy?: 'runner' | 'terminal'
+                flavor?: 'claude' | 'opencode'
+            }
+        ): string {
+            const startedBy = opts?.startedBy ?? 'runner'
+            const created = cache().getOrCreateSession(
+                tag,
+                {
+                    path: '/tmp/proj',
+                    host: 'localhost',
+                    flavor: opts?.flavor ?? 'claude',
+                    startedBy,
+                    ...(startedBy === 'runner' ? { startedFromRunner: true } : {}),
+                    ...(opts?.machineId ? { machineId: opts.machineId } : {}),
+                    ...(opts?.lifecycleState ? { lifecycleState: opts.lifecycleState } : {}),
+                    groupLeaderId,
+                },
+                null,
+                opts?.namespace ?? NAMESPACE
+            )
+            if (opts?.active !== false) {
+                cache().markSessionActive(created.id)
+            }
+            return created.id
+        }
+
+        it('archives live child sessions before archiving the parent and skips already-archived or foreign-namespace children', async () => {
+            const parentId = insertActiveSession('parent-cascade', 'machine-x')
+            const activeChildId = insertChildSession('child-active', parentId, { machineId: 'machine-x', active: true })
+            const staleIdleChildId = insertChildSession('child-idle', parentId, {
+                machineId: 'machine-x',
+                active: false,
+                lifecycleState: 'idle',
+            })
+            const alreadyArchivedChildId = insertChildSession('child-archived', parentId, {
+                machineId: 'machine-x',
+                active: false,
+                lifecycleState: 'archived',
+            })
+            const foreignNsChildId = insertChildSession('child-other-ns', parentId, {
+                machineId: 'machine-x',
+                active: true,
+                namespace: 'other-namespace',
+            })
+            const unrelatedId = insertActiveSession('unrelated-session', 'machine-x')
+
+            const stopOrder: string[] = []
+            setKillSessionOk()
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async (_machineId: string, sid: string) => {
+                    stopOrder.push(sid)
+                    return 'stopped'
+                }
+
+            const result = await engine.archiveSession(parentId, { cascadeChildren: true })
+
+            expect(result.archivedChildIds.sort()).toEqual([activeChildId, staleIdleChildId].sort())
+            expect(stopOrder.at(-1)).toBe(parentId)
+            expect(stopOrder.slice(0, 2).sort()).toEqual([activeChildId, staleIdleChildId].sort())
+            expect(stopOrder).not.toContain(alreadyArchivedChildId)
+            expect(stopOrder).not.toContain(foreignNsChildId)
+            expect(stopOrder).not.toContain(unrelatedId)
+
+            expect(cache().getSession(parentId)?.active).toBe(false)
+            expect(cache().getSession(parentId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(activeChildId)?.active).toBe(false)
+            expect(cache().getSession(activeChildId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(staleIdleChildId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(foreignNsChildId)?.active).toBe(true)
+            expect(cache().getSession(unrelatedId)?.active).toBe(true)
+        })
+
+        it('archives preallocated starting child stubs along with the parent', async () => {
+            const parentId = insertActiveSession('parent-with-stub', 'machine-x')
+            const stubId = crypto.randomUUID()
+            cache().getOrCreateSession(
+                `machine-spawn:${stubId}`,
+                {
+                    path: '/tmp/proj',
+                    host: 'localhost',
+                    flavor: 'claude',
+                    startedBy: 'runner',
+                    startedFromRunner: true,
+                    machineId: 'machine-x',
+                    groupLeaderId: parentId,
+                },
+                null,
+                NAMESPACE,
+                undefined,
+                undefined,
+                undefined,
+                stubId
+            )
+
+            const stopped: string[] = []
+            setKillSessionMissingTarget()
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async (_machineId: string, sid: string) => {
+                    stopped.push(sid)
+                    return sid === stubId ? 'unknown' : 'already_gone'
+                }
+
+            const result = await engine.archiveSession(parentId, { cascadeChildren: true })
+
+            expect(result.archivedChildIds).toEqual([stubId])
+            expect(stopped).toEqual([stubId, parentId])
+            expect(cache().getSession(stubId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(parentId)?.metadata?.lifecycleState).toBe('archived')
+        })
+
+        it('keeps the parent active if a child fails cleanup, then succeeds on retry', async () => {
+            const parentId = insertActiveSession('parent-retry', 'machine-x')
+            const childOkId = insertChildSession('child-ok', parentId, { machineId: 'machine-x' })
+            const childFailId = insertChildSession('child-fail', parentId, { machineId: 'machine-x' })
+
+            let allowFailChild = false
+            const stopped: string[] = []
+            setKillSessionOk()
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async (_machineId: string, sid: string) => {
+                    stopped.push(sid)
+                    if (sid === childFailId && !allowFailChild) {
+                        return 'still_alive'
+                    }
+                    return 'stopped'
+                }
+
+            const firstError = await engine.archiveSession(parentId, { cascadeChildren: true }).catch((err) => err)
+            expect(firstError).toBeInstanceOf(ArchiveCleanupError)
+            expect(firstError.status).toBe(409)
+            expect(cache().getSession(childOkId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(childFailId)?.active).toBe(true)
+            expect(cache().getSession(parentId)?.active).toBe(true)
+            expect(stopped).not.toContain(parentId)
+
+            allowFailChild = true
+            const retryResult = await engine.archiveSession(parentId, { cascadeChildren: true })
+            expect(retryResult.archivedChildIds).toEqual([childFailId])
+            expect(cache().getSession(childFailId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(parentId)?.metadata?.lifecycleState).toBe('archived')
+        })
+
+        it('aborts before touching children when the parent has a pending OpenCode rewind', async () => {
+            const parentId = insertActiveSession('parent-rewind', 'machine-x', 123, { flavor: 'opencode' })
+            const childId = insertChildSession('child-untouched', parentId, { machineId: 'machine-x' })
+            setRewindPhase(parentId, 'prepared')
+
+            const calls: string[] = []
+            ;(engine as unknown as { rpcGateway: { killSession: unknown } }).rpcGateway.killSession = async (sid: string) => {
+                calls.push(sid)
+                return {}
+            }
+
+            await expect(engine.archiveSession(parentId, { cascadeChildren: true })).rejects.toThrow('reconciliation')
+            expect(calls).toEqual([])
+            expect(cache().getSession(childId)?.active).toBe(true)
+            expect(cache().getSession(parentId)?.active).toBe(true)
+        })
+
+        it('archives a child spawned during the parent shutdown window', async () => {
+            const parentId = insertActiveSession('parent-late-child', 'machine-x')
+            let lateChildId = ''
+            setKillSessionOk()
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async (_machineId: string, sid: string) => {
+                    if (sid === parentId && !lateChildId) {
+                        lateChildId = insertChildSession('child-late', parentId, { machineId: 'machine-x' })
+                    }
+                    return 'stopped'
+                }
+
+            const result = await engine.archiveSession(parentId, { cascadeChildren: true })
+            expect(lateChildId).not.toBe('')
+            expect(result.archivedChildIds).toEqual([lateChildId])
+            expect(cache().getSession(parentId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(lateChildId)?.metadata?.lifecycleState).toBe('archived')
+        })
+
+        it('does not archive children by default when cascadeChildren is omitted', async () => {
+            const parentId = insertActiveSession('parent-no-cascade', 'machine-x')
+            const childId = insertChildSession('child-kept', parentId, { machineId: 'machine-x' })
+            setKillSessionOk()
+            ;(engine as unknown as { rpcGateway: { stopRunnerSession: unknown } }).rpcGateway.stopRunnerSession =
+                async () => 'stopped'
+
+            const result = await engine.archiveSession(parentId)
+            expect(result.archivedChildIds).toEqual([])
+            expect(cache().getSession(parentId)?.metadata?.lifecycleState).toBe('archived')
+            expect(cache().getSession(childId)?.active).toBe(true)
+        })
+    })
 })
