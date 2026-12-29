@@ -1776,7 +1776,10 @@ export async function fetchOlderMessages(
             }
             const merged = mergeIntoWindow(previous, loaded, {
                 mode: 'prepend',
-                regularLimit: OLDER_LOAD_WINDOW_SIZE,
+                // Subagent rows alone never push out what is already there.
+                regularLimit: response.messages.length > 0
+                    ? OLDER_LOAD_WINDOW_SIZE
+                    : Math.max(OLDER_LOAD_WINDOW_SIZE, previous.messages.length),
                 extraIds: new Set(subagentRows.map((message) => message.id))
             })
             historyVersion = nextHistoryVersion

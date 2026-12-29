@@ -2229,8 +2229,22 @@ describe('history view and older pagination', () => {
 
             await fetchOlderMessages(api, id)
 
-            expect(shownSeqs(id)).toEqual([...makeRows(201, 1_601).map((message) => message.seq), ...shown])
+            const loaded = [...makeRows(201, 1_601).map((message) => message.seq), ...shown]
+            expect(shownSeqs(id)).toEqual(loaded)
             expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+
+            getMessages.mockImplementation(async (_sessionId, query) => (
+                pageOf(makeRows(200, query.beforeSeq - 200, 'toolu_outer'))
+            ))
+            await fetchOlderMessages(api, id)
+
+            expect(shownSeqs(id)).toEqual(loaded)
+            expect(getMessageWindowState(id).requiresLatestReset).toBe(false)
+
+            getMessages.mockResolvedValueOnce(pageOf(makeRows(1, 600)))
+            await fetchOlderMessages(api, id)
+
+            expect(shownSeqs(id)).toEqual([600, ...loaded.slice(0, 799)])
         })
 
         describe('after the newest rows were cut off', () => {
