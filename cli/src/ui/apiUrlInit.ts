@@ -38,3 +38,44 @@ export async function initializeApiUrl(): Promise<ApiUrlSource> {
     // 3. Default value already set in configuration constructor
     return 'default'
 }
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
+
+/**
+ * True when the hub URL is plain http on a host that is not this machine, so
+ * the CLI token would cross the network in the clear.
+ */
+export function sendsTokenCleartext(rawUrl: string): boolean {
+    let url: URL
+    try {
+        url = new URL(rawUrl)
+    } catch {
+        return false
+    }
+    if (url.protocol !== 'http:') return false
+    const host = url.hostname.replace(/^\[|\]$/g, '')
+    return !(LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost'))
+}
+
+/**
+ * One-line warning before the token leaves this machine over plain http.
+ * A warning rather than a refusal: a self-hosted hub on a trusted LAN is a
+ * real setup, it just should not be a silent one.
+ */
+export function warnIfTokenSentCleartext(
+    rawUrl: string,
+    log: (message: string) => void = console.warn
+): boolean {
+    if (!sendsTokenCleartext(rawUrl)) return false
+    let host = rawUrl
+    try {
+        host = new URL(rawUrl).host
+    } catch {
+        // fall back to the raw value
+    }
+    log(
+        'hapi warning: the CLI token is sent over plain http to ' + host
+        + '. Anyone on the network path can read it. Use https, or reach a remote hub through a tunnel.'
+    )
+    return true
+}

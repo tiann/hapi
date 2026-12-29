@@ -13,7 +13,7 @@ import chalk from 'chalk'
 import { exportHapiHubAuthEnv } from '@/agent/hapiSessionEnv'
 import { configuration } from '@/configuration'
 import { readSettings, updateSettings } from '@/persistence'
-import { initializeApiUrl } from '@/ui/apiUrlInit'
+import { initializeApiUrl, warnIfTokenSentCleartext } from '@/ui/apiUrlInit'
 import { initializeExtraHeaders } from '@/ui/extraHeadersInit'
 
 /**
@@ -28,6 +28,7 @@ export async function initializeToken(): Promise<void> {
 
     // 1. Environment variable has highest priority (allows temporary override)
     if (configuration.cliApiToken) {
+        warnIfTokenSentCleartext(configuration.apiUrl)
         exportHapiHubAuthEnv({ exportApiUrl })
         return
     }
@@ -36,6 +37,7 @@ export async function initializeToken(): Promise<void> {
     const settings = await readSettings()
     if (settings.cliApiToken) {
         configuration._setCliApiToken(settings.cliApiToken)
+        warnIfTokenSentCleartext(configuration.apiUrl)
         exportHapiHubAuthEnv({ exportApiUrl })
         return
     }
@@ -54,6 +56,7 @@ export async function initializeToken(): Promise<void> {
         cliApiToken: token
     }))
     configuration._setCliApiToken(token)
+    warnIfTokenSentCleartext(configuration.apiUrl)
     exportHapiHubAuthEnv({ exportApiUrl })
 }
 
