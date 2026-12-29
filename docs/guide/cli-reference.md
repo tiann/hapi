@@ -262,6 +262,8 @@ hapi job list <session>
 ```
 
 `run` supervises the command, sends heartbeats and reports its exit status.
+`--why <reason>` is required with `--progress unknown` and rejected with any
+other mode; it is one line on why the total cannot be known up front.
 `--wake-on-terminal` resumes the owning session when the job completes or
 fails. See [Session-attached jobs](./session-jobs.md) for when to attach a job,
 which session id to use, and every flag.
