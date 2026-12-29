@@ -1562,6 +1562,96 @@ export async function setPeerPermissionMode(options: SetPeerPermissionModeOption
     }
 }
 
+// ── archive_peer (stop and archive another session) ────────────────────────
+
+export type ArchivePeerOptions = {
+    sessionIdPrefix: string
+    /** Refuse archiving this session id (used by MCP so a session does not archive itself). */
+    excludeSessionId?: string
+    apiUrl?: string
+    accessToken?: string
+    http?: AxiosInstance
+}
+
+export type ArchivePeerResult = {
+    sessionId: string
+    name: string
+    alreadyArchived: boolean
+}
+
+const ARCHIVE_PEER_TIMEOUT_MS = 150_000
+
+/**
+ * Resolve a peer session by id/prefix and archive it via POST /api/sessions/:id/archive.
+ */
+export async function archivePeer(options: ArchivePeerOptions): Promise<ArchivePeerResult> {
+    assertPeerToolsEnabled()
+    const prefix = normalizeSessionIdPrefix(options.sessionIdPrefix ?? '')
+    if (!prefix) {
+        throw new PingPeerError('bad_args', 'session id prefix is required')
+    }
+
+    const apiUrl = resolveApiUrl(options.apiUrl)
+    const accessToken = resolveAccessToken(options.accessToken)
+    const http = options.http ?? axios
+
+    const jwt = await exchangeJwt(apiUrl, accessToken, http)
+    const sessions = await listSessions(apiUrl, jwt, http)
+    const matched = resolveSessionByPrefix(sessions, prefix)
+
+    const excludeId = options.excludeSessionId?.trim() ?? ''
+    if (excludeId && matched.id === excludeId) {
+        throw new PingPeerError(
+            'bad_args',
+            'cannot archive the current session from itself; archive it from the HAPI web UI or another session'
+        )
+    }
+
+    let response
+    try {
+        response = await http.post(
+            `${apiUrl}/api/sessions/${encodeURIComponent(matched.id)}/archive`,
+            {},
+            {
+                headers: authHeaders(jwt),
+                timeout: ARCHIVE_PEER_TIMEOUT_MS,
+                validateStatus: () => true
+            }
+        )
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const isTimeout = /timeout|ETIMEDOUT|ECONNABORTED/i.test(message)
+        throw new PingPeerError(
+            isTimeout ? 'timeout' : 'apply_failed',
+            `archive failed for ${matched.id}: ${message}`
+        )
+    }
+
+    if (response.status < 200 || response.status >= 300 || response.data?.ok !== true) {
+        const detail = typeof response.data?.error === 'string'
+            ? response.data.error
+            : `HTTP ${response.status}`
+        const code: PingPeerErrorCode = response.status === 404
+            ? 'not_found'
+            : response.status === 503
+                ? 'timeout'
+                : 'apply_failed'
+        throw new PingPeerError(code, `archive failed for ${matched.id}: ${detail}`)
+    }
+
+    return {
+        sessionId: matched.id,
+        name: resolvePeerSessionLabel(matched),
+        alreadyArchived: response.data?.alreadyArchived === true
+    }
+}
+
+export function formatArchivePeerResult(result: ArchivePeerResult): string {
+    return result.alreadyArchived
+        ? `Already archived ${result.sessionId} (${result.name})`
+        : `Archived ${result.sessionId} (${result.name})`
+}
+
 // ── Peer reply forwarding ───────────────────────────────────────────
 
 const REPLY_POLL_MS = 10_000

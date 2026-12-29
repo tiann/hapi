@@ -75,6 +75,7 @@ describe('getAgySystemPromptAppend & server-side AGY HAPI MCP bridge boundary', 
         const toolsArgIdx = bridge.mcpServers.hapi.args.indexOf('--tools');
         expect(toolsArgIdx).toBeGreaterThanOrEqual(0);
         expect(bridge.mcpServers.hapi.args[toolsArgIdx + 1]?.split(',').sort()).toEqual([
+            'archive_peer',
             'change_title',
             'inspect_peer',
             'list_peers',
