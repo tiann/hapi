@@ -2279,6 +2279,28 @@ describe('history view and older pagination', () => {
             expect(full).toHaveLength(800)
         })
 
+        it('keeps a hundred results at most while their calls do not come', async () => {
+            const id = sessionId('subagent-read-on-without-calls')
+            const getMessages = vi.fn()
+            const api = await openAt(id, getMessages, 10_001)
+            setMessageViewMode(id, 'history')
+            ingestIncomingMessages(id, makeRows(HISTORY_WINDOW_SIZE - 1, 10_002))
+            getMessages.mockResolvedValueOnce(pageOf(makeRows(200, 9_801)))
+            await fetchOlderMessages(api, id)
+            const full = shownSeqs(id)
+            getMessages.mockImplementation(async (_sessionId, query) => pageOf(Array.from({ length: 200 }, (_, index) => {
+                const seq = query.beforeSeq - 200 + index
+                const resultOfToolUseId = index < 15 ? `toolu_${seq}` : undefined
+                return makeClaudeMessage({ id: `r-${seq}`, seq, parentToolUseId: 'toolu_agent', resultOfToolUseId })
+            })))
+
+            for (const results of [75, 100, 100]) {
+                await fetchOlderMessages(api, id)
+                expect(shownSeqs(id)).toHaveLength(results + 800)
+                expect(shownSeqs(id).slice(results)).toEqual(full)
+            }
+        })
+
         describe('after the newest rows were cut off', () => {
             const openCut = async (id: string) => {
                 const getMessages = vi.fn()

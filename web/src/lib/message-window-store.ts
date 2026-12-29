@@ -83,6 +83,7 @@ export const OLDER_LOAD_WINDOW_SIZE = 800
 const PAGE_SIZE = 200
 // Pages read per load as long as they hold nothing but rows of subagents.
 const MAX_PAGES_PER_LOAD = 5
+const MAX_RESULTS_WITHOUT_CALL = 100
 const CACHED_REENTRY_PAGE_SIZE = 20
 // ponytail: fixed budget suggested in #2045, not field-measured; tune from load timings.
 const INITIAL_CONTEXT_WAIT_MS = 500
@@ -753,9 +754,9 @@ function getToolCallIds(message: DecryptedMessage): { calls: string[]; results: 
  *  rows. Extra rows have no share.
  *
  *  A call without its result looks as if it was running. So both go together,
- *  and a result stays while its call can still come with an older page. The
- *  call of a nested subagent stays as long as its rows, which only show in its
- *  card. */
+ *  and a result stays while its call can still come with an older page, up to
+ *  a fixed number of them. The call of a nested subagent stays as long as its
+ *  rows, which only show in its card. */
 function dropExcessSubagentRows(
     messages: DecryptedMessage[],
     limit: number,
@@ -794,6 +795,9 @@ function dropExcessSubagentRows(
         const nestedCall = callRow.get(row.subagentId)
         if (nestedCall && !hasRows(nestedCall)) drop(nestedCall)
     }
+
+    const withoutCall = rows.filter(({ results }) => results.length > 0 && !results.some((id) => callRow.has(id)))
+    for (const row of withoutCall.slice(MAX_RESULTS_WITHOUT_CALL)) drop(row)
 
     const share = Math.floor(limit / 2 / rowsLeft.size)
     for (const row of rows) {
