@@ -497,16 +497,11 @@ type ClaudeWindow = Pick<LiveClaudeBucketRecord, 'rateLimitType' | 'resetsAt'>
  */
 function matchClaudeWindows(windows: ClaudeWindow[], known: ClaudeWindow[]): boolean | null {
     const now = Date.now()
-    let matches: boolean | null = null
-    for (const { rateLimitType, resetsAt } of windows) {
-        for (const other of known) {
-            if (other.rateLimitType !== rateLimitType || !resetsAt || !other.resetsAt) continue
-            if (Math.min(resetsAt, other.resetsAt) <= now) continue
-            if (Math.abs(resetsAt - other.resetsAt) >= 60_000) return false
-            matches = true
-        }
-    }
-    return matches
+    const matches = windows.flatMap(({ rateLimitType, resetsAt }) => {
+        const knownReset = known.find((entry) => entry.rateLimitType === rateLimitType)?.resetsAt
+        return resetsAt && resetsAt > now && knownReset ? [Math.abs(resetsAt - knownReset) < 60_000] : []
+    })
+    return matches.length > 0 ? matches.every(Boolean) : null
 }
 
 /** Whether a response with these windows can be for a request sent with an earlier login. */
@@ -515,10 +510,8 @@ function canBeEarlierLogin(env: NodeJS.ProcessEnv, loginKey: string, windows: Cl
     const earlierKeys = [...earlierClaudeLogins]
         .filter(([, leftAt]) => now - leftAt < CLAUDE_LATE_RESPONSE_MAX_AGE_MS)
         .map(([accountKey]) => accountKey)
-    if (earlierKeys.length === 0) return false
-    const records = listClaudeRecords(env, new Set([loginKey, ...earlierKeys]))
     const matches = (accountKey: string) => (
-        matchClaudeWindows(windows, records.filter((entry) => entry.accountKey === accountKey))
+        matchClaudeWindows(windows, pickActiveClaudeRecords(listClaudeRecords(env, new Set([accountKey]))))
     )
     return earlierKeys.some((accountKey) => matches(accountKey) ?? matches(loginKey) !== true)
 }
@@ -1314,22 +1307,34 @@ function toClaudeBuckets(records: LiveClaudeBucketRecord[]): AgentQuotaBucket[] 
  * When Claude stored the values it answered with, null for new ones. It uses its last answer
  * again for a minute, and for an hour when the endpoint refuses, and reports success each time.
  */
-function readClaudeStoredUsageTime(env: NodeJS.ProcessEnv, buckets: AgentQuotaBucket[], askedAt: number): number | null {
+function readClaudeStoredUsageTime(env: NodeJS.ProcessEnv, rateLimits: unknown, askedAt: number): number | null {
     const stored = asRecord(readClaudeConfig(env)?.cachedUsageUtilization)
     const storedAt = asFiniteNumber(stored?.fetchedAtMs)
     const isStored = storedAt !== null && storedAt < askedAt
-        && isDeepStrictEqual(extractClaudeUsageBuckets(stored?.utilization), buckets)
+        && isDeepStrictEqual(extractClaudeUsageBuckets(stored?.utilization), extractClaudeUsageBuckets(rateLimits))
     return isStored ? storedAt : null
 }
 
 /** Remember a read. Two can overlap, such as a refresh and a poll; the later one counts. */
-function storeClaudeUsageRead(accountKey: string, askedAt: number, windows: LiveClaudeBucketRecord[] = []): void {
+function storeClaudeUsageRead(
+    env: NodeJS.ProcessEnv,
+    accountKey: string,
+    askedAt: number,
+    windows: LiveClaudeBucketRecord[] = []
+): void {
     const last = claudeUsageReads.get(accountKey)
-    const isLatestAnswer = windows.length > 0 && !last?.windows.some((entry) => entry.updatedAt > windows[0].updatedAt)
+    const isLatestAnswer = windows.length > 0 && !last?.windows.some((entry) => entry.updatedAt > askedAt)
     claudeUsageReads.set(accountKey, {
         askedAt: Math.max(askedAt, last?.askedAt ?? 0),
         windows: isLatestAnswer ? windows : last?.windows ?? []
     })
+    const dirPath = resolveLiveQuotaStateDir(env)
+    if (!isLatestAnswer || !dirPath) return
+    // Sessions tell accounts apart by these reset times.
+    for (const entry of windows) {
+        const fileName = claudeBucketFileName(accountKey, `usage-${entry.rateLimitType}`)
+        writeAtomicJsonFile(join(dirPath, fileName), entry)
+    }
 }
 
 function needsClaudeUsageRead(env: NodeJS.ProcessEnv, accountKey: string): boolean {
@@ -1396,10 +1401,11 @@ export async function probeClaudeQuota(
             // The login changed meanwhile, so the answer can be for either account.
             return await probeClaudeQuota(env, options)
         }
-        const usageBuckets = extractClaudeUsageBuckets(probe.rateLimits)
-        const storedAt = usageBuckets.length > 0 ? readClaudeStoredUsageTime(env, usageBuckets, updatedAt) : null
+        // Stored values can be from another organization of the login, and Claude doesn't tell.
+        const storedAt = readClaudeStoredUsageTime(env, probe.rateLimits, updatedAt)
+        const usageBuckets = storedAt === null ? extractClaudeUsageBuckets(probe.rateLimits) : []
         const isReused = storedAt !== null && updatedAt - storedAt < CLAUDE_USAGE_REUSE_MS
-        if (readUsage && !isReused) storeClaudeUsageRead(sessionAccountKey, updatedAt)
+        if (readUsage && !isReused) storeClaudeUsageRead(env, sessionAccountKey, updatedAt)
 
         const rows = probe.statusRows
         const account = probe.account
@@ -1465,15 +1471,12 @@ export async function probeClaudeQuota(
 
         if (usageBuckets.length > 0) {
             const accountKey = allowedKeys.has(sessionAccountKey) ? sessionAccountKey : [...allowedKeys][0]
-            const windows = usageBuckets.map((bucket) => ({
+            storeClaudeUsageRead(env, accountKey, updatedAt, usageBuckets.map((bucket) => ({
                 ...bucket,
                 rateLimitType: bucket.id.replace(/^claude-/, ''),
                 accountKey,
-                updatedAt: storedAt ?? updatedAt
-            }))
-            // Claude stores no organization with its values, so they can be from another one.
-            const isOwn = storedAt === null || matchClaudeWindows(windows, listClaudeRecords(env, new Set([accountKey])))
-            if (isOwn) storeClaudeUsageRead(accountKey, updatedAt, windows)
+                updatedAt
+            })))
         }
         const records = pickActiveClaudeRecords(listClaudeRecords(env, allowedKeys))
         const buckets = toClaudeBuckets(records)
@@ -1513,7 +1516,7 @@ export async function probeClaudeQuota(
             updatedAt
         }
     } catch (error) {
-        if (readUsage) storeClaudeUsageRead(sessionAccountKey, updatedAt)
+        if (readUsage) storeClaudeUsageRead(env, sessionAccountKey, updatedAt)
         return {
             agent: 'claude',
             available: true,
@@ -1549,14 +1552,16 @@ export async function getAgentQuotasResponse(options?: {
         return await inflightPromise
     }
 
-    const startedAt = Date.now()
     const promise = (async (): Promise<AgentQuotasResponse> => {
-        const accounts = await Promise.all([
+        const probes = Promise.all([
             probeCodexQuota(env, probeTimeoutMs),
             probeAgyQuota(env, { refresh }),
             probeClaudeQuota(env, { refresh }),
             probeCursorQuota(env, probeTimeoutMs)
         ])
+        // Taken after the calls, so that the answer the Claude probe stores is no later update.
+        const startedAt = Date.now()
+        const accounts = await probes
         const agyReadAt = accounts[1].updatedAt
         const fetchedAt = Date.now()
         const response: AgentQuotasResponse = {
