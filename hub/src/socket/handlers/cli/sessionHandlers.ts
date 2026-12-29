@@ -46,6 +46,7 @@ type SessionAlivePayload = {
 }
 
 type SessionEndPayload = {
+    holdUndelivered?: boolean
     sid: string
     time: number
     reason?: SessionEndReason
@@ -133,7 +134,7 @@ export type SessionHandlersDeps = {
     /** tiann/hapi#1820: any message is agent progress, either direction. */
     onAgentProgress?: (sessionId: string, at: number) => void
     /** Delegates session-end immediate-queue sweep to the MessageService layer. */
-    onSweepImmediateQueued?: (sessionId: string, now: number) => void
+    onSweepImmediateQueued?: (sessionId: string, now: number, holdUndelivered?: boolean) => void
     /** Drops the queued-thinking grace so synchronous CLI handlers (e.g. slash
      *  commands) don't leave the spinner stuck for the full grace window. */
     onMessagesConsumed?: (sessionId: string) => void
@@ -543,6 +544,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 // transcript position, so a send-time stamp cannot backdate it.
                 {
                     agentDelivered: data.clearQueuedThinkingGrace !== true && data.maintenance !== true,
+                    joinedTurn: data.steered === true,
                     activityAt: confirmedAt
                 }
             )
@@ -611,8 +613,8 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         }
         // Emit only after the DB transaction succeeds. This is an ACK-level
         // batch contract, so preserve its original timestamp even when IDs are
-        // heterogeneous, replayed, or unknown. `steered` is a live-only signal
-        // (never persisted) that marks mid-turn delivery for the web badge.
+        // heterogeneous, replayed, or unknown. `steered` marks mid-turn delivery
+        // for the web badge; clients get it live only.
         onWebappEvent?.({ type: 'messages-consumed', sessionId: data.sid, localIds, invokedAt, ...(data.steered === true ? { steered: true } : {}) })
     })
 
@@ -620,7 +622,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         if (!data || typeof data.sid !== 'string' || !Array.isArray(data.localIds)) {
             return
         }
-        const localIds = data.localIds.filter((id): id is string => typeof id === 'string')
+        let localIds = data.localIds.filter((id): id is string => typeof id === 'string')
         if (localIds.length === 0) return
         const sessionAccess = resolveSessionAccess(data.sid)
         if (!sessionAccess.ok) {
@@ -628,6 +630,14 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         try {
+            if ((sessionAccess.value.metadata as Metadata | null)?.flavor === 'opencode') {
+                // An unwritten prompt can include due scheduled rows. Keep those queued for the scheduler.
+                localIds = localIds.filter(id => {
+                    const row = store.messages.lookupQueuedMessage(data.sid, id)
+                    return row.status !== 'queued' || row.scheduledAt == null
+                })
+                if (!localIds.length) return
+            }
             store.recordMessagesIndeterminate(data.sid, localIds, sessionAccess.value.namespace)
         } catch (err) {
             console.error('recordMessagesIndeterminate failed', err)
@@ -713,7 +723,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
         const sharedCodex = (sessionAccess.value.metadata as Metadata | null)?.capabilities?.concurrentClients
         if (data.reason !== 'cleared' && !sharedCodex) {
             try {
-                onSweepImmediateQueued?.(data.sid, Date.now())
+                onSweepImmediateQueued?.(data.sid, Date.now(), data.holdUndelivered === true)
             } catch (err) {
                 console.error('session-end sweep failed', err)
             }

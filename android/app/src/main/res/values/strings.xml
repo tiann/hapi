@@ -842,6 +842,18 @@
     <string name="chat_translated_label">Translated</string>
     <string name="chat_translated_show_sent">Show English sent to agent</string>
     <string name="chat_translated_show_original">Show original</string>
+    <string name="chat_receipt_label">Reply from %1$s</string>
+    <plurals name="chat_receipt_covers">
+        <item quantity="one">answers %1$d message</item>
+        <item quantity="other">answers %1$d messages</item>
+    </plurals>
+    <string name="chat_receipt_earlier">Earlier replies (%1$d)</string>
+    <string name="chat_receipt_no_reply">A message got no reply.</string>
+    <string name="chat_receipt_canceled">A message was canceled before it ran.</string>
+    <string name="chat_receipt_died">The session ended before finishing (%1$s).</string>
+    <string name="chat_receipt_truncated">The rest of the reply was too long to quote.</string>
+    <string name="chat_receipt_show_more">Show more</string>
+    <string name="chat_receipt_show_less">Show less</string>
     <string name="chat_full_message">Full message</string>
     <string name="chat_previous_part">Previous part</string>
     <string name="chat_next_part">Next part</string>

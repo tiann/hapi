@@ -898,7 +898,8 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
                 // reads this session's own merged transcript and needs its
                 // real hub-arrival time, not a copy-time restamp (#1717).
                 receivedAt: message.receivedAt,
-                agentDelivered: message.agentDelivered
+                agentDelivered: message.agentDelivered,
+                joinedTurn: message.joinedTurn
             })
             knownKeys.add(comparableKey)
             appendedMessages.push(copied)

@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import type { ApiSessionClient } from '@/api/apiSession';
 import type { AgentState } from '@/api/types';
+import {
+    AgentStateDisplayWriter,
+    MAX_DISPLAY_KEYS,
+    sanitizeDisplayKey,
+    sanitizeDisplayLine,
+    withStatusLine,
+} from '@/agent/agentStateDisplay';
 import { applySessionDisplayRename } from '@/agent/sessionDisplayRename';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { logger } from '@/ui/logger';
@@ -29,7 +36,7 @@ type PendingEntry = {
 };
 
 type PiExtensionUiHandlerOptions = {
-    session: Pick<ApiSessionClient, 'rpcHandlerManager' | 'updateAgentState' | 'sendAgentMessage' | 'sendSessionEvent' | 'getMetadata' | 'updateMetadata'>;
+    session: Pick<ApiSessionClient, 'rpcHandlerManager' | 'updateAgentState' | 'sendAgentMessage' | 'sendSessionEvent' | 'getMetadata' | 'updateMetadata' | 'getAgentStateSnapshot'>;
     sendResponse: (response: PiExtensionUiResponse) => void;
 };
 
@@ -59,6 +66,12 @@ export function getExtensionUiCleanupTimeout(timeout: number | undefined): numbe
     )));
     return timeout - margin;
 }
+
+type PiWidgetPlacement = 'aboveEditor' | 'belowEditor';
+type PiExtensionUiState = NonNullable<AgentState['piExtensionUi']>;
+
+const EXT_UI_MAX_LINE = 200;
+const EXT_UI_MAX_WIDGET_LINES = 10;
 
 function requestToolName(request: PendingExtensionRequest): string {
     return request.method === 'confirm' ? 'PiExtensionConfirm' : 'request_user_input';
@@ -136,8 +149,14 @@ function normalizeAnswers(answers: PiPermissionResponse['answers']): Record<stri
 export class PiExtensionUiHandler {
     private readonly pending = new Map<string, PendingEntry>();
     private readonly tombstonedIds = new Set<string>();
+    private ui: PiExtensionUiState = {};
+    private readonly display: AgentStateDisplayWriter<'piExtensionUi'>;
 
     constructor(private readonly options: PiExtensionUiHandlerOptions) {
+        this.display = new AgentStateDisplayWriter(options.session, 'piExtensionUi');
+        // A new handler means a new Pi process: drop status/widgets the previous
+        // one left in the persisted state. Only touches state when stale data exists.
+        if (options.session.getAgentStateSnapshot?.()?.piExtensionUi) this.publish({});
         options.session.rpcHandlerManager.registerHandler<unknown, void>(RPC_METHODS.Permission, async (rawResponse) => {
             const parsed = PiPermissionResponseSchema.safeParse(rawResponse);
             if (!parsed.success) {
@@ -164,7 +183,11 @@ export class PiExtensionUiHandler {
                 applySessionDisplayRename(this.options.session, request.title);
                 return;
             case 'setStatus':
+                this.setStatus(request.statusKey, request.statusText);
+                return;
             case 'setWidget':
+                this.setWidget(request.widgetKey, request.widgetLines, request.widgetPlacement);
+                return;
             case 'set_editor_text':
                 logger.debug(`[pi] Extension UI ${request.method} is not exposed by the HAPI transport`);
                 return;
@@ -175,6 +198,36 @@ export class PiExtensionUiHandler {
                 this.registerPending(request);
                 return;
         }
+    }
+
+    private setStatus(rawKey: string, rawText: string | undefined): void {
+        const status = withStatusLine(this.ui.status ?? {}, rawKey, rawText, EXT_UI_MAX_LINE);
+        if (status) this.publish({ ...this.ui, status });
+    }
+
+    private setWidget(rawKey: string, rawLines: string[] | undefined, placement: PiWidgetPlacement = 'aboveEditor'): void {
+        const key = sanitizeDisplayKey(rawKey);
+        if (!key) return;
+        const lines = (rawLines ?? []).slice(0, EXT_UI_MAX_WIDGET_LINES).map((line) => sanitizeDisplayLine(line, EXT_UI_MAX_LINE, true));
+        const widgets = { ...this.ui.widgets };
+        const prev = Object.hasOwn(widgets, key) ? widgets[key] : undefined;
+        if (lines.every((line) => !line.trim())) {
+            if (!prev) return;
+            delete widgets[key];
+        } else {
+            if (prev && prev.placement === placement && prev.lines.join('\n') === lines.join('\n')) return;
+            if (!prev && Object.keys(widgets).length >= MAX_DISPLAY_KEYS) return;
+            widgets[key] = { lines, placement };
+        }
+        this.publish({ ...this.ui, widgets });
+    }
+
+    /** Write the full piExtensionUi field; empty removes it from AgentState. */
+    private publish(next: PiExtensionUiState): void {
+        const status = next.status && Object.keys(next.status).length ? next.status : undefined;
+        const widgets = next.widgets && Object.keys(next.widgets).length ? next.widgets : undefined;
+        this.ui = { status, widgets };
+        this.display.write(status || widgets ? this.ui : undefined);
     }
 
     cancelAll(reason: string, options: { sendResponse?: boolean } = {}): void {

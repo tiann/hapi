@@ -18,6 +18,7 @@ type FakeSession = {
     active: boolean
     thinking: boolean
     name: string
+    metadata?: { name?: string; flavor?: string }
     agentState: { requests?: Record<string, { tool: string; arguments: unknown; createdAt?: number }> } | null
 }
 
@@ -159,6 +160,27 @@ describe('SyncEngine: receipts wiring', () => {
         expect(h.receipts('home')[0]!.text).not.toContain('Working.')
         expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
         expect(h.resumes).toEqual([])
+    })
+
+    it('a message steered into the turn of a Codex worker is answered together with the task, by the final reply', async () => {
+        const h = harness()
+        h.addSession('home')
+        h.addSession('worker', { metadata: { flavor: 'codex' } })
+        for (const taskLocalId of ['task-1', 'task-2']) {
+            h.engine.sessionReceipts.register('worker', { parentSessionId: 'home', taskLocalId, kind: 'turn_end' })
+        }
+        workerTakes(h.store, 'worker', 'task-1', ['Working.'])
+        h.engine.handleSessionAlive({ sid: 'worker', time: Date.now(), thinking: true })
+        h.store.messages.addMessage('worker', { role: 'user', content: { type: 'text', text: 'also this' } }, 'task-2', null, 200)
+        h.store.messages.markMessagesInvoked('worker', ['task-2'], 200)
+        h.store.messages.addMessage('worker', { role: 'agent', content: { type: 'text', text: 'Both done.' } }, undefined, null, 201)
+        h.engine.handleSessionAlive({ sid: 'worker', time: Date.now(), thinking: false })
+        await settle()
+
+        expect(h.receipts('home')).toHaveLength(1)
+        expect(h.receipts('home')[0]!.text).toContain('Both done.')
+        expect(h.receipts('home')[0]!.text).not.toContain('Working.')
+        expect(h.store.sessionReceipts.listUnsettled()).toEqual([])
     })
 
     it('a worker session ending settles its receipt from what it wrote', async () => {
@@ -441,4 +463,20 @@ describe('SyncEngine: receipts over the real session cache', () => {
         expect(h.texts('home-new')[0]).toContain('Finished while the parent was away.')
         expect(h.store.sessionReceipts.get(receipt.id)?.state).toBe('delivered')
     })
+})
+
+it('wakes inactive OpenCode before retrying an indeterminate row', async () => {
+    const h = harness()
+    const session = h.addSession('home', { active: false })
+    Object.assign(session, { metadata: { flavor: 'opencode' } })
+    h.store.messages.addMessage('home', { role: 'user' }, 'q')
+    h.store.messages.markMessagesIndeterminate('home', ['q'])
+    Object.assign(h.engine, { io: { of: () => ({ adapter: { rooms: new Set(['session:home']) } }) } })
+    Object.assign(h.engine, { messageService: {
+        retryIndeterminateMessage: async (id: string, localId: string) => ({
+            status: h.sessions.get(id)?.active ? 'retried' : 'retry-unavailable', localId
+        })
+    } })
+    expect(await h.engine.retryIndeterminateMessage('home', 'q')).toEqual({ status: 'retried', localId: 'q' })
+    expect(h.resumes).toEqual(['home'])
 })
