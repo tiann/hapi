@@ -795,14 +795,17 @@ function dropRowsBeforePage(
     page: MessagesResponse['page'],
     replacesWindow: boolean
 ): InternalState {
-    const isFirstPage = state.epoch === null && state.oldestPositionAt === null
+    const isFirstPage = state.epoch === null && !state.requiresLatestReset
     const pageStart = pagePosition(page.nextBeforeAt, page.nextBeforeSeq)
     if (!page.hasMore || !pageStart || !(replacesWindow || isFirstPage)) return state
     return buildState(state, {
         messages: state.messages.filter((message) => {
             const position = messagePosition(message)
             return !position || isQueuedForInvocation(message) || comparePosition(position, pageStart) >= 0
-        })
+        }),
+        // Trimming may have left the cursor at a dropped row.
+        oldestPositionAt: null,
+        oldestPositionSeq: null
     })
 }
 

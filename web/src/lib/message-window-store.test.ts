@@ -1559,6 +1559,24 @@ describe('live rows older than the latest page', () => {
         expect(loadedIds(id)).toEqual(['queued', 'unsent', ...rowIds(81, 100)])
     })
 
+    it('leaves them out when some were trimmed before the first page', async () => {
+        const id = sessionId('trimmed-live-rows-before-first-page')
+        const firstPage = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockImplementationOnce(async () => await firstPage.promise)
+            .mockResolvedValueOnce(beforeResponse(rows(401, 600), { nextBeforeAt: 401, nextBeforeSeq: 401 }))
+        const api = createApi(getMessages)
+        const opening = syncTailMessages(api, id)
+        ingestIncomingMessages(id, rows(1, VISIBLE_WINDOW_SIZE + 1))
+        firstPage.resolve(latestRows(601, 620))
+        await opening
+        expect(loadedIds(id)).toEqual(rowIds(601, 620))
+
+        await fetchOlderMessages(api, id)
+
+        expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeAt: 601, beforeSeq: 601 })
+    })
+
     it('keeps them when the page has nothing older, because older paging would never load them', async () => {
         const id = sessionId('live-row-before-the-only-page')
         const page = deferred<MessagesResponse>()
