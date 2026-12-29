@@ -24,6 +24,7 @@ describe('Claude usage reads', () => {
     /** What the endpoint answers, null when it refuses. */
     let usage: Record<string, { utilization: number; resets_at: string | null } | null> | null
     let storesUsage: boolean
+    let isExpired: boolean
     let usageReads: number
     let beforeAnswer: ((claude: EventEmitter) => unknown) | null
     let fiveHourReset: number
@@ -40,6 +41,7 @@ describe('Claude usage reads', () => {
         weekReset = Date.now() + 72 * HOUR_MS
         usage = { five_hour: answer(12, fiveHourReset), seven_day: answer(40, weekReset) }
         storesUsage = true
+        isExpired = false
         usageReads = 0
         beforeAnswer = null
         vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({ agent, available: true }))
@@ -60,9 +62,10 @@ describe('Claude usage reads', () => {
                 const requests = input.trim().split('\n').map((line) => JSON.parse(line))
                 const isRead = requests.some(({ request }) => request.subtype === 'get_usage')
                 const email = readConfig().oauthAccount.emailAddress
+                const rows = [{ label: 'Email', value: email }, ...(isExpired ? [{ label: 'Login', value: 'Expired' }] : [])]
                 const answers: Record<string, unknown> = {
                     initialize: { account: { email, subscriptionType: 'Claude Max' } },
-                    get_status: { sections: [{ rows: [{ label: 'Email', value: email }] }] },
+                    get_status: { sections: [{ rows }] },
                     get_usage: isRead ? { rate_limits: await readUsage(claude) } : undefined
                 }
                 for (const { request_id, request } of requests) {
@@ -83,10 +86,12 @@ describe('Claude usage reads', () => {
         await beforeAnswer?.(claude)
         const age = stored?.accountUuid === accountUuid ? Date.now() - stored.fetchedAtMs : Infinity
         if (age < (answered ? MINUTE_MS : HOUR_MS)) return stored.utilization
-        if (answered && storesUsage) {
-            writeConfig({ cachedUsageUtilization: { fetchedAtMs: Date.now(), accountUuid, utilization: answered } })
-        }
+        if (answered && storesUsage) storeUsage(answered, accountUuid)
         return answered
+    }
+
+    function storeUsage(utilization: typeof usage, accountUuid = 'user') {
+        writeConfig({ cachedUsageUtilization: { fetchedAtMs: Date.now(), accountUuid, utilization } })
     }
 
     function readConfig() {
@@ -256,7 +261,7 @@ describe('Claude usage reads', () => {
         expect((await probeClaudeQuota(env, { refresh: true })).note).toBeNull()
     })
 
-    it('keeps newer values when Claude answers with stored ones', async () => {
+    it('dates the values Claude stored before the request', async () => {
         await poll()
         pass(10 * MINUTE_MS)
         report({ five_hour: 20, seven_day: 41 })
@@ -264,12 +269,12 @@ describe('Claude usage reads', () => {
         usage = null
         expect(await poll(true)).toEqual({ asked: true, used: { five_hour: 20, seven_day: 41 } })
 
-        _resetAgentQuotasCacheForTests()
-        rmSync(join(home, 'agent-quotas-live'), { recursive: true })
-        pass(3 * MINUTE_MS)
-        expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
-        pass(MINUTE_MS)
-        expect((await probeClaudeQuota(env)).note).toBe('Read about 15 min ago; Claude gave no newer values')
+        // Someone ran /usage. Its reset times can be a moment early.
+        storeUsage({ five_hour: answer(25, fiveHourReset - 200), seven_day: answer(42, weekReset - 200) })
+        pass(10 * MINUTE_MS)
+        const refreshed = await probeClaudeQuota(env, { refresh: true })
+        expect(refreshed.buckets.map((bucket) => bucket.usedPercent)).toEqual([25, 42])
+        expect(refreshed.note).toBe('Read about 10 min ago; Claude gave no newer values')
     })
 
     it('counts an answer as new when Claude did not store it', async () => {
@@ -281,16 +286,34 @@ describe('Claude usage reads', () => {
         expect(await poll(true)).toEqual({ asked: true, used: { five_hour: 25, seven_day: 42 } })
     })
 
-    it('ignores values Claude stored for another organization of the login', async () => {
+    it('ignores stored values that can be from another organization', async () => {
         await poll()
-        pass(MINUTE_MS / 2)
         signIn('org-2')
+        _resetAgentQuotasCacheForTests()
         usage = { five_hour: answer(50, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
+        pass(MINUTE_MS / 2)
         expect(await poll()).toEqual({ asked: true, used: {} })
+        // Claude didn't ask the endpoint, so the next poll does.
+        pass(MINUTE_MS)
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
+
+        signIn('org-3')
+        report({ seven_day: 30 }, { resetShift: 2 * HOUR_MS })
+        usage = null
+        pass(15 * MINUTE_MS)
+        expect(await poll()).toEqual({ asked: true, used: { seven_day: 30 } })
+        pass(14 * MINUTE_MS)
+        expect(await poll()).toEqual({ asked: false, used: { seven_day: 30 } })
+    })
+
+    it('does not keep asking while the login is expired', async () => {
+        isExpired = true
+        usage = null
+        expect((await poll()).asked).toBe(true)
         pass(14 * MINUTE_MS)
         expect((await poll()).asked).toBe(false)
         pass(MINUTE_MS)
-        expect(await poll()).toEqual({ asked: true, used: { five_hour: 50, seven_day: 60 } })
+        expect((await poll()).asked).toBe(true)
     })
 
     it('does not wait for a window the plan lacks', async () => {
@@ -332,27 +355,62 @@ describe('Claude usage reads', () => {
         expect(await poll()).toEqual({ asked: true, used: { five_hour: 12, seven_day: 40 } })
     })
 
-    it.each([
-        { timeout: undefined, minutes: 10, ends: true },
-        { timeout: '1200000', minutes: 20, ends: true },
-        { timeout: '0', minutes: 60, ends: false }
-    ])('ignores a first response that can be from before a login change (API_TIMEOUT_MS $timeout)', async ({ timeout, minutes, ends }) => {
-        env.API_TIMEOUT_MS = timeout
-        vi.stubEnv('API_TIMEOUT_MS', timeout)
+    it('ignores a first response that can be from before a login change', async () => {
+        usage = null
         startTurn()
         signIn('org-2')
         startTurn()
-        pass((minutes - 1) * MINUTE_MS)
-        report({ five_hour: 82, seven_day: 41 })
-        usage = { five_hour: answer(5, fiveHourReset + HOUR_MS), seven_day: answer(60, weekReset + HOUR_MS) }
-        expect(await poll()).toEqual({ asked: true, used: { five_hour: 5, seven_day: 60 } })
+        pass(23 * HOUR_MS)
+        report({ seven_day: 41 })
+        expect((await poll()).used).toEqual({})
+        pass(HOUR_MS)
+        report({ seven_day: 61 }, { resetShift: HOUR_MS })
+        expect((await poll()).used).toEqual({ seven_day: 61 })
+    })
 
-        pass(MINUTE_MS)
-        report({ five_hour: 7, seven_day: 61 }, { resetShift: HOUR_MS })
-        expect(await poll()).toEqual({
-            asked: false,
-            used: ends ? { five_hour: 7, seven_day: 61 } : { five_hour: 5, seven_day: 60 }
-        })
+    it('skips a response whose reset times fit both logins', async () => {
+        const fiveHourOnly = { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.05, resetsAt: fiveHourReset / 1000 }
+        signIn('org-2')
+        recordClaudeRateLimitEvent(fiveHourOnly, env)
+        _resetAgentQuotasCacheForTests()
+        signIn('org-1')
+        report({ five_hour: 82, seven_day: 41 })
+        signIn('org-2')
+        report({ five_hour: 83, seven_day: 41 })
+        usage = null
+        expect((await poll()).used).toEqual({ five_hour: 5 })
+    })
+
+    it('recognizes the current login after the windows of an earlier one have reset', async () => {
+        fiveHourReset = weekReset = Date.now() + HOUR_MS
+        report({ five_hour: 82, seven_day: 41 })
+        signIn('org-2')
+        report({ five_hour: 6, seven_day: 60 }, { resetShift: 3 * HOUR_MS })
+        pass(2 * HOUR_MS)
+        report({ five_hour: 9, seven_day: 61 }, { resetShift: 3 * HOUR_MS })
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 9, seven_day: 61 } })
+    })
+
+    it('knows the reset times of an earlier login from other sessions', async () => {
+        report({ five_hour: 82, seven_day: 41 })
+        _resetAgentQuotasCacheForTests()
+        startTurn()
+        signIn('org-2')
+        report({ five_hour: 83, seven_day: 41 })
+        report({ five_hour: 6, seven_day: 60 }, { resetShift: HOUR_MS })
+        // Older CLIs only report the window that decided the status.
+        const topLevel = { status: 'allowed_warning', rateLimitType: 'five_hour' }
+        recordClaudeRateLimitEvent({ ...topLevel, utilization: 0.84, resetsAt: fiveHourReset / 1000 }, env)
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 6, seven_day: 60 } })
+        recordClaudeRateLimitEvent({ ...topLevel, utilization: 0.8, resetsAt: (fiveHourReset + HOUR_MS) / 1000 }, env)
+        expect(await poll()).toEqual({ asked: false, used: { five_hour: 80, seven_day: 60 } })
+
+        // A new window of the earlier account doesn't make it another one.
+        pass(4 * HOUR_MS)
+        fiveHourReset += 5 * HOUR_MS
+        report({ five_hour: 2, seven_day: 42 })
+        usage = null
+        expect(await poll()).toEqual({ asked: true, used: { five_hour: 80, seven_day: 60 } })
     })
 
     it('tells the responses of several logins apart by their reset times', async () => {
