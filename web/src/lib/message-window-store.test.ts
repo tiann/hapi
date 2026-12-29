@@ -2183,7 +2183,7 @@ describe('subagents whose call is older than the loaded messages', () => {
         expect(shownIds(id).slice(0, 3)).toEqual(['late-call', 'late-result', `answer-${start + 2}`])
     })
 
-    it('shows the card at the result of the call when the page has that', async () => {
+    it('shows the card at the result of the call when that comes before the steps', async () => {
         const id = sessionId('subagent-result-loaded')
         const said = makeClaudeMessage({ id: 'said', seq: 497 })
         const launch = makeClaudeMessage({ id: 'launch', seq: 498, startsToolUseId: 'toolu_agent' })
@@ -2199,6 +2199,22 @@ describe('subagents whose call is older than the loaded messages', () => {
         setMessageViewMode(id, 'history')
         await fetchOlderMessages(api, id)
         expect(shownBlocks(id)).toMatchObject([{ text: 'said' }, card, { text: 'answer' }])
+    })
+
+    it('shows the card at the first step when the result of the call comes later', async () => {
+        const id = sessionId('subagent-result-after-steps')
+        const page = latestPage([
+            steps[0]!,
+            makeClaudeMessage({ id: 'said', seq: 502 }),
+            makeClaudeMessage({ id: 'result', seq: 503, resultOfToolUseId: 'toolu_agent' })
+        ], [call])
+
+        await syncTailMessages(createApi(async () => page), id)
+
+        expect(shownBlocks(id)).toMatchObject([
+            { tool: { state: 'completed' }, children: [{ text: 'step-501' }] },
+            { text: 'said' }
+        ])
     })
 
     it('reads forward from the last loaded message when the card lost its rows', async () => {
