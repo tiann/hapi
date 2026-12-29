@@ -4083,6 +4083,35 @@ describe('gap recovery', () => {
             return held
         }
 
+        it.each([
+            { name: 'drops live messages behind the gap', missed: rows(1_741, 2_000), end: 1_940 },
+            { name: 'keeps live messages without a gap before them', missed: rows(1_741, 1_940), end: 1_950 }
+        ])('$name when the catch-up overflows the window', async ({ name, missed, end }) => {
+            const id = sessionId(`gap-reader-overflow-${name}`)
+            const hub = createHub(rows(1, 1_570))
+            await readBack(hub.api, id, 1)
+            const seen = rows(1_571, 1_740)
+            hub.messages.push(...seen)
+            ingestIncomingMessages(id, seen)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_351, 1_740)))
+
+            hub.messages.push(...missed)
+            const next = missed.at(-1)!.seq! + 1
+            const live = rows(next, next + 19)
+            const answer = hub.getMessages.getMockImplementation()!
+            hub.getMessages.mockImplementationOnce(async (session, query) => {
+                const page = await answer(session, query)
+                hub.messages.push(...live)
+                ingestIncomingMessages(id, live)
+                return page
+            })
+            await reconnect(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(1_351, end)))
+
+            await returnToTail(hub.api, id)
+            expect(shownIds(id)).toEqual(idsOf(rows(next - 180, next + 19)))
+        })
+
         it('shows the tail to a reader who returns to it after the catch-up overflowed the window', async () => {
             const id = sessionId('gap-reader-returns-overflow')
             const hub = createHub(rows(1, 1_400))

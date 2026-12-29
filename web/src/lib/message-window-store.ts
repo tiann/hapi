@@ -906,9 +906,8 @@ function returnedFromTrimmedHistory(state: InternalState): boolean {
     return state.epoch === null
 }
 
-/** Rows newer than a trimmed window would hide the gap before them. That includes a held prompt once it is consumed. */
-function withoutRowsBehindGap(state: InternalState, messages: DecryptedMessage[]): DecryptedMessage[] {
-    const end = derivePosition(state.messages.filter((message) => !isQueuedForInvocation(message)), 'newest')
+/** A held prompt counts as a row once it is consumed. */
+function withoutRowsAfter(end: MessagePosition | null, messages: DecryptedMessage[]): DecryptedMessage[] {
     if (!end) return messages
     return messages.filter((message) => {
         // A prompt sent from here has no seq until the hub returns it.
@@ -916,6 +915,12 @@ function withoutRowsBehindGap(state: InternalState, messages: DecryptedMessage[]
             ?? (message.invokedAt ? { at: message.invokedAt, seq: Infinity } : null)
         return !position || isQueuedForInvocation(message) || comparePosition(position, end) <= 0
     })
+}
+
+/** Rows newer than a trimmed window would hide the gap before them. */
+function withoutRowsBehindGap(state: InternalState, messages: DecryptedMessage[]): DecryptedMessage[] {
+    const end = derivePosition(state.messages.filter((message) => !isQueuedForInvocation(message)), 'newest')
+    return withoutRowsAfter(end, messages)
 }
 
 /** A search result pages forward to its live rows, any other trimmed window waits for the return to the tail. */
@@ -1249,7 +1254,13 @@ async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: Messa
                     advanceTailRevision: true
                 })
                 if (merged.requiresLatestReset) {
-                    return buildState(merged, { warning: null })
+                    return buildState(merged, {
+                        // Live rows would hide the gap between this page and them.
+                        messages: response.page.hasMore
+                            ? withoutRowsAfter(syncedThrough, merged.messages)
+                            : merged.messages,
+                        warning: null
+                    })
                 }
                 const currentNewest = getNewestCursor(merged)
                 const newest = nextAfter && currentNewest
