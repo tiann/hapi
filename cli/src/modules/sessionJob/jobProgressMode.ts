@@ -86,7 +86,16 @@ export function assertCreateProgressMode(
         )
     }
 
-    const progressWhy = typeof fields.progressWhy === 'string' ? fields.progressWhy.trim() : ''
+    const progressWhySupplied = typeof fields.progressWhy === 'string'
+    const progressWhy = progressWhySupplied ? (fields.progressWhy as string).trim() : ''
+    // A flag that was passed but left blank is a mistake, not an omission: say so
+    // instead of silently dropping it in every mode.
+    if (progressWhySupplied && progressWhy === '') {
+        throw new SessionJobError(
+            'bad_args',
+            '--why requires nonblank text (omit the flag when it does not apply)'
+        )
+    }
     if (progressWhy && fields.progress !== 'unknown') {
         throw new SessionJobError(
             'bad_args',
@@ -114,8 +123,9 @@ export function assertCreateProgressMode(
                 '--progress unknown needs a one-line reason: '
                 + '--why "<why the total cannot be known up front>" '
                 + '(e.g. --why "file count only exists after the scan"). '
-                + 'If the total is derivable, use --progress fraction. unknown shows '
-                + 'stripes for the whole run, and a later retrofit misleads whoever watched it.'
+                + 'If the total is derivable, use --progress fraction. unknown stays '
+                + 'striped until counts arrive; if the total becomes derivable mid-run, '
+                + 'hapi job update --done/--total turns the row into a determinate bar.'
             )
         }
         return

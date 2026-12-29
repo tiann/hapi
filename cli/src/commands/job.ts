@@ -355,8 +355,13 @@ export function parseJobArgs(args: string[]): ParsedJobArgs {
         }
         if (arg === '--why') {
             const value = flagArgs[++i]
-            if (value === undefined) {
-                throw new SessionJobError('bad_args', '--why requires a value')
+            // An option-like token is a missing value, not a reason: `--why --detach`
+            // must not swallow the flag and silently change how the job launches.
+            if (value === undefined || value.startsWith('-')) {
+                throw new SessionJobError(
+                    'bad_args',
+                    '--why requires a value (use --why="<reason>" when the text itself starts with a dash)'
+                )
             }
             result.progressWhy = value
             continue

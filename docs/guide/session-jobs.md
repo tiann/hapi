@@ -153,7 +153,7 @@ hapi job run "$HAPI_SESSION_ID" beets \
   -- ./beets-import.sh
 ```
 
-`--why` is required with `--progress unknown`: one line on why the total cannot be known up front. If you can state a total, `--progress fraction` (with a live updater) or `--progress until` is the honest mode. `unknown` shows stripes for the whole run, and bolting a meter on afterwards means whoever watched it was misled.
+`--why` is required with `--progress unknown`: one line on why the total cannot be known up front. If you can state a total, `--progress fraction` (with a live updater) or `--progress until` is the honest mode. `unknown` stays striped until counts arrive. If the total becomes derivable mid-run, `hapi job update --done/--total` turns the same row into a determinate bar, so pick `unknown` only when the total genuinely cannot be derived at the start.
 
 List shows `running · elapsed` plus a **subtle indeterminate** progress bar: a real track with soft diagonal stripes that drift slowly (HTML5 `<progress>` indeterminate vibe, quiet contrast). Means "still moving," claims **zero percent**. Use this when size is **genuinely unknown** — not for a wall-clock deadline (use `--progress until`).
 

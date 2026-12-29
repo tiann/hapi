@@ -90,6 +90,20 @@ describe('assertCreateProgressMode', () => {
         })).not.toThrow()
     })
 
+    it('rejects a supplied but blank --why in every mode', () => {
+        expect(() => assertCreateProgressMode('run', {
+            progress: 'fraction',
+            done: 1,
+            total: 10,
+            progressWhy: ''
+        })).toThrow(/--why requires nonblank text/)
+        expect(() => assertCreateProgressMode('run', {
+            progress: 'until',
+            untilMs: Date.now() + 60_000,
+            progressWhy: '   '
+        })).toThrow(/--why requires nonblank text/)
+    })
+
     it('--why is only valid with --progress unknown', () => {
         expect(() => assertCreateProgressMode('run', {
             progress: 'fraction',

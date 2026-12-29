@@ -118,6 +118,19 @@ describe('parseJobArgs', () => {
         ])).toThrow(/--why is only valid with --progress unknown/)
     })
 
+    it('does not let a missing --why value swallow the next flag', () => {
+        expect(() => parseJobArgs([
+            'run', 'sid', 'k', '--label=scan', '--progress=unknown', '--why', '--detach', '--', './scan.sh'
+        ])).toThrow(/--why requires a value/)
+
+        const parsed = parseJobArgs([
+            'run', 'sid', 'k', '--label=scan', '--progress=unknown',
+            '--why=-50 items still pending', '--detach', '--', './scan.sh'
+        ])
+        expect(parsed.progressWhy).toBe('-50 items still pending')
+        expect(parsed.detach).toBe(true)
+    })
+
     it('parses run --detach and attach --pid', () => {
         const detached = parseJobArgs([
             'run',
