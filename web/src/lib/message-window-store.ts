@@ -961,7 +961,7 @@ function mergeIntoWindow(
         return previous
     }
     const mode = options.mode ?? (previous.viewMode === 'history' ? 'prepend' : 'append')
-    const merged = mergeMessages(previous.messages, retainedIncoming)
+    const merged = withoutLiveRowsBehindGap(previous, mergeMessages(previous.messages, retainedIncoming))
     const regularLimit = options.regularLimit ?? (
         previous.viewMode === 'history'
             ? historyMergeLimit(previous.messages, merged)
@@ -1141,6 +1141,93 @@ function isRewritten(epoch: number | null, page: MessagesResponse['page']): bool
     return epoch !== null && (epoch < (page.rewriteEpoch ?? page.epoch) || epoch > page.epoch)
 }
 
+/** Someone reads older rows, and all loaded ones are still valid, so no sync may take them away. */
+function keepsReadRows(state: InternalState, page: MessagesResponse['page']): boolean {
+    return state.viewMode === 'history' && state.epoch !== null && !isRewritten(state.epoch, page)
+}
+
+/** History that lost its newest rows to trimming. Scrolling down pages them back in; returning to the tail
+ *  clears the epoch and loads them again. */
+function isTrimmedHistory(state: InternalState): boolean {
+    return state.viewMode === 'history' && state.epoch !== null && state.requiresLatestReset
+}
+
+/** The reader returned to the tail during a request. Its answer can lack live rows that the trimmed window left out. */
+function returnedFromTrimmedHistory(state: InternalState): boolean {
+    return state.epoch === null
+}
+
+/** A held prompt counts as a row once it is consumed. */
+function withoutRowsAfter(end: MessagePosition | null, messages: DecryptedMessage[]): DecryptedMessage[] {
+    if (!end) return messages
+    return messages.filter((message) => {
+        // A prompt sent from here has no seq until the hub returns it.
+        const position = messagePosition(message)
+            ?? (message.invokedAt ? { at: message.invokedAt, seq: Infinity } : null)
+        return !position || isQueuedForInvocation(message) || comparePosition(position, end) <= 0
+    })
+}
+
+/** Rows newer than a trimmed window would hide the gap before them. */
+function withoutRowsBehindGap(state: InternalState, messages: DecryptedMessage[]): DecryptedMessage[] {
+    const end = derivePosition(state.messages.filter((message) => !isQueuedForInvocation(message)), 'newest')
+    return withoutRowsAfter(end, messages)
+}
+
+/** A window with a forward cursor pages forward to its live rows, any other waits for the return to the tail. */
+function withoutLiveRowsBehindGap(state: InternalState, messages: DecryptedMessage[]): DecryptedMessage[] {
+    return isTrimmedHistory(state) && state.contextNewestAt === null
+        ? withoutRowsBehindGap(state, messages)
+        : messages
+}
+
+/** Ends a trimmed window at a position, so forward paging goes on from there. */
+function endWindowAt(state: InternalState, end: MessagePosition | null): InternalState {
+    const cursor = readPosition(state.contextNewestAt, state.contextNewestSeq)
+    const next = cursor && end && comparePosition(cursor, end) < 0 ? cursor : end
+    return buildState(state, {
+        messages: withoutRowsAfter(end, state.messages),
+        contextNewestAt: next?.at ?? null,
+        contextNewestSeq: next?.seq ?? null,
+        hasMoreNewer: next !== null
+    })
+}
+
+/** Takes only prompts and rows the window holds, unless they changed during the request. */
+function refreshTrimmedHistory(
+    previous: InternalState,
+    response: MessagesResponse,
+    requestBaseline: Map<string, DecryptedMessage>
+): InternalState {
+    const held = new Map(previous.messages.map((message) => [message.id, message]))
+    const unchanged = (id: string) => held.get(id) === requestBaseline.get(id)
+    const refreshed = response.messages.filter((message) => (
+        (held.has(message.id) || isQueuedForInvocation(message))
+        && unchanged(message.id)
+        // Until the hub returns it, a prompt sent from here has its local id.
+        && (message.localId === null || unchanged(message.localId))
+    ))
+    const cursor = readPosition(previous.contextNewestAt, previous.contextNewestSeq)
+    if (!cursor) {
+        return buildState(previous, {
+            messages: withoutRowsBehindGap(previous, mergeMessages(previous.messages, refreshed)),
+            warning: null
+        })
+    }
+    const merged = mergeRowsUpToForwardGap(previous, refreshed)
+    const head = newerPosition(
+        pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
+            ?? derivePosition(response.messages, 'newest'),
+        readPosition(merged.newestPositionAt, merged.newestPositionSeq)
+    )
+    return buildState(merged, {
+        newestPositionAt: head?.at ?? null,
+        newestPositionSeq: head?.seq ?? null,
+        hasMoreNewer: head !== null && comparePosition(cursor, head) < 0,
+        warning: null
+    })
+}
+
 function applyLatestResponse(
     previous: InternalState,
     response: MessagesResponse,
@@ -1185,7 +1272,8 @@ function applyLatestResponse(
     const knownHead = readPosition(previous.newestPositionAt, previous.newestPositionSeq)
     const windowHead = newerPosition(snapshotHead, newestKept)
     // A live row can arrive after the hub answered and be left out of the window
-    // this response replaces. Keep asking for the latest page until no row was
+    // this response replaces. A reader pages forward to it from the end of the
+    // page; at the tail, the latest page is requested again until no row was
     // left out during the request. Positions cannot tell: a queued prompt that
     // arrived later is kept and hides the missing row.
     const missesLiveRow = options.replaceServerRows
@@ -1203,7 +1291,7 @@ function applyLatestResponse(
             : (responseOldest && previousOldest
                 ? (comparePosition(responseOldest, previousOldest) <= 0 ? responseOldest : previousOldest)
                 : responseOldest ?? previousOldest)
-    return buildState(previous, {
+    const next = buildState(previous, {
         messages: kept,
         readThroughRevision: Math.max(previous.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
             ...kept.map(message => message.contentRevision ?? 0)),
@@ -1226,6 +1314,7 @@ function applyLatestResponse(
             : previous.olderGeneration,
         warning: null
     })
+    return missesLiveRow && previous.viewMode === 'history' ? endWindowAt(next, snapshotHead) : next
 }
 
 function beginTailSync(sessionId: string): number {
@@ -1321,13 +1410,14 @@ async function fetchInitialContextPage(
     }
 }
 
-async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
+async function runTailSync(api: ApiClient, sessionId: string, resumeFrom?: MessagePosition): Promise<void> {
     const generation = beginTailSync(sessionId)
     try {
         const initial = getState(sessionId)
-        const initialCursor = getNewestCursor(initial)
+        const initialCursor = resumeFrom ?? getNewestCursor(initial)
         const preferLatestOnActivation = initial.preferLatestOnActivation
         const pendingGapRecovery = initial.pendingGapRecovery
+        const trimmedHistory = isTrimmedHistory(initial)
         const canIncrement = initialCursor !== null
             && initial.epoch !== null
             && !initial.requiresLatestReset
@@ -1349,7 +1439,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             })
         }
 
-        if (!canIncrement) {
+        if (!canIncrement && !trimmedHistory) {
             // Cold windows and cached re-entry prioritize the newest usable
             // messages for first paint. Structural resets and cursor-backed
             // non-activation synchronization use the full page so their
@@ -1405,11 +1495,14 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             }
             // A row that arrived past the gap meanwhile was not kept and may be
             // missing from this page. The first pass closes the gap, so one
-            // more is enough.
+            // more is enough. A reader pages forward to it instead.
             const beforeFirst = getState(sessionId)
             if (!await fetchLatest()) return
             const afterFirst = getState(sessionId)
-            if (afterFirst.requiresLatestReset || (beforeFirst.hasMoreNewer && afterFirst.newerRowsMissed !== beforeFirst.newerRowsMissed)) {
+            if (!afterFirst.hasMoreNewer && (
+                afterFirst.requiresLatestReset
+                || (beforeFirst.hasMoreNewer && afterFirst.newerRowsMissed !== beforeFirst.newerRowsMissed)
+            )) {
                 if (!await fetchLatest()) return
             }
             finishTailSync(sessionId, generation, null)
@@ -1418,12 +1511,20 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
 
         const readAgainIfRowMissed = () => {
             const controller = tailSyncControllers.get(sessionId)
-            if (controller && getState(sessionId).requiresLatestReset) controller.trailingRequested = true
+            const { viewMode, requiresLatestReset } = getState(sessionId)
+            if (controller && viewMode === 'tail' && requiresLatestReset) controller.trailingRequested = true
         }
-        let after = initialCursor
+        // The rows after a trimmed window load once its reader scrolls down to
+        // them or returns to the tail. One that had caught up with the head can
+        // lack rows from the time without a connection, so page on from its end.
+        if (trimmedHistory) expectNewerRows(sessionId)
+        let after = trimmedHistory ? null : initialCursor
+        let syncedThrough = after
         let until: MessagePosition | null = null
+        let epoch = initial.epoch
+        let needsLatestPage = pendingGapRecovery || trimmedHistory
         let catchUpReset = false
-        while (true) {
+        while (after) {
             const requestBaseline = new Map(getState(sessionId).messages.map((message) => [message.id, message]))
             const newerRowsMissedAtRequestStart = getState(sessionId).newerRowsMissed
             const response = await api.getMessages(sessionId, {
@@ -1431,10 +1532,24 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 afterSeq: after.seq,
                 untilAt: until?.at ?? null,
                 untilSeq: until?.seq ?? null,
-                epoch: initial.epoch,
+                epoch,
                 limit: PAGE_SIZE
             })
             if (!isCurrentTailSync(sessionId, generation)) return
+
+            if (returnedFromTrimmedHistory(getState(sessionId))) return await runTailSync(api, sessionId)
+
+            if (epoch === null) {
+                // Starting over sends the window's epoch, so the hub resets it.
+                if (isRewritten(getState(sessionId).epoch, response.page)) return await runTailSync(api, sessionId)
+            } else if (response.page.epoch !== epoch && keepsReadRows(getState(sessionId), response.page)) {
+                // The hub resets for rows that were only stored late as well.
+                // The cursor still holds, and the latest page has those rows.
+                // Without an epoch, the next late row causes no other reset.
+                epoch = null
+                needsLatestPage = true
+                continue
+            }
 
             if (response.page.reset || response.page.direction === 'latest') {
                 updateState(sessionId, (previous) => {
@@ -1455,14 +1570,18 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             if (until === null) {
                 until = snapshotHead
             }
+            syncedThrough = nextAfter ?? after
 
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
+                // The epoch stays, although a repeated request can have a newer one:
+                // only the older one lets the tail find late rows this window lacks.
                 const merged = mergeIntoWindow(previous, response.messages, {
                     advanceTailRevision: true
                 })
                 if (merged.requiresLatestReset) {
-                    return buildState(merged, { epoch: response.page.epoch, warning: null })
+                    // Live rows would hide the gap between this page and them.
+                    return buildState(response.page.hasMore ? endWindowAt(merged, syncedThrough) : merged, { warning: null })
                 }
                 const currentNewest = getNewestCursor(merged)
                 const newest = nextAfter && currentNewest
@@ -1471,7 +1590,6 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 return buildState(merged, {
                     readThroughRevision: Math.max(merged.readThroughRevision ?? 0, response.page.readThroughRevision ?? 0,
                         ...merged.messages.map(message => message.contentRevision ?? 0)),
-                    epoch: response.page.epoch,
                     newestPositionAt: newest?.at ?? null,
                     newestPositionSeq: newest?.seq ?? null,
                     warning: null
@@ -1493,7 +1611,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
             after = nextAfter
         }
 
-        if (pendingGapRecovery) {
+        if (needsLatestPage) {
             if (catchUpReset) {
                 // A reset verdict already replaced the window authoritatively
                 // under the server's epoch; there is nothing left to refresh.
@@ -1504,15 +1622,6 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                         preferLatestOnActivation: false
                     })
                 })
-            } else if (getState(sessionId).requiresLatestReset) {
-                // The catch-up overflowed the window's history budget:
-                // history-mode trimming dropped the newer caught-up rows and
-                // marked the window for a reset. Reconciling the latest page
-                // on top would strand the rows between the reset-marked
-                // window and the page — unreachable from either cursor — so
-                // leave the reset requirement and the recovery flags intact:
-                // the next sync's authoritative replacement closes the hole
-                // and consumes the flags.
             } else {
                 // The cursor phase caught the window up without error. Only
                 // now may the recovery advance to the latest page: reconciling
@@ -1525,22 +1634,52 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 const newerRowsMissedAtRequestStart = getState(sessionId).newerRowsMissed
                 const response = await api.getMessages(sessionId, { limit: PAGE_SIZE })
                 if (!isCurrentTailSync(sessionId, generation)) return
+                if (returnedFromTrimmedHistory(getState(sessionId))) return await runTailSync(api, sessionId)
+                const pageOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
+                if (
+                    syncedThrough
+                    && pageOldest
+                    && comparePosition(pageOldest, syncedThrough) > 0
+                    && (!resumeFrom || comparePosition(syncedThrough, resumeFrom) > 0)
+                ) {
+                    // So many rows were stored since the catch-up that this
+                    // page no longer reaches it.
+                    return await runTailSync(api, sessionId, syncedThrough)
+                }
                 updateState(sessionId, (previous) => {
                     if (previous.syncGeneration !== generation) return previous
-                    const trimLimit = Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
-                    const next = applyLatestResponse(previous, response, {
-                        replaceServerRows: response.page.reset
-                            || (previous.epoch !== null && response.page.epoch !== previous.epoch),
-                        requestBaseline,
-                        newerRowsMissedAtRequestStart,
-                        trimLimit
-                    })
+                    const keepsRows = !response.page.reset && keepsReadRows(previous, response.page)
+                    const trimLimit = keepsRows
+                        ? previous.messages.length + response.messages.length
+                        : Math.min(OLDER_LOAD_WINDOW_SIZE, Math.max(VISIBLE_WINDOW_SIZE, previous.messages.length))
+                    let next = keepsRows && previous.requiresLatestReset
+                        ? refreshTrimmedHistory(previous, response, requestBaseline)
+                        : applyLatestResponse(previous, response, {
+                            replaceServerRows: !keepsRows && (
+                                previous.requiresLatestReset
+                                || response.page.reset
+                                || response.page.epoch !== previous.epoch
+                            ),
+                            requestBaseline,
+                            newerRowsMissedAtRequestStart,
+                            trimLimit
+                        })
+                    if (keepsRows) {
+                        // A reader's window loses its newest rows, not the oldest.
+                        next = mergeIntoWindow(next, next.messages, {
+                            mode: 'prepend',
+                            regularLimit: OLDER_LOAD_WINDOW_SIZE
+                        })
+                    }
                     // The activation flag is consumed here — the upsert
                     // subsumed its refresh — but the recovery stays pending
                     // until the row sweep below succeeds, so a failed context
                     // request retries on the next sync instead of leaving the
                     // enriched cached call stale with no retry path.
-                    return buildState(next, { preferLatestOnActivation: false })
+                    return buildState(next, {
+                        preferLatestOnActivation: false,
+                        epoch: keepsRows ? previous.epoch : next.epoch
+                    })
                 })
                 readAgainIfRowMissed()
 
@@ -1552,7 +1691,6 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 // through the existing message-context endpoint: bounded,
                 // newest first, best-effort, and skipped for rows the catch-up
                 // already delivered fresh (at or after the recovery cursor).
-                const pageOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
                 if (pageOldest) {
                     const refreshCandidates = getState(sessionId).messages
                         .filter((message) => {
@@ -1573,6 +1711,13 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                         // ordinary or recovery — retries the whole sweep.
                         const context = await api.getMessageContext(sessionId, candidate.id)
                         if (!isCurrentTailSync(sessionId, generation)) return
+                        const held = getState(sessionId)
+                        if (returnedFromTrimmedHistory(held)
+                            // Back at the tail, they also need older late rows,
+                            // which this run doesn't load.
+                            || (held.viewMode === 'tail' && held.epoch !== response.page.epoch)) {
+                            return await runTailSync(api, sessionId)
+                        }
                         const refreshed = context?.messages.find((message) => message.id === candidate.id)
                         if (!refreshed) {
                             // The row is no longer reachable through the
@@ -1582,22 +1727,25 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                             finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
                             return
                         }
-                        if (context!.page.epoch !== getState(sessionId).epoch) {
+                        if (context!.page.epoch !== response.page.epoch) {
                             // The refresh answered under a different epoch:
                             // server rows may have been deleted since the
                             // page was fetched. Mark the window for the
                             // authoritative replacement instead of
                             // reconciling against a stale snapshot, and
-                            // finish the run's bookkeeping.
+                            // finish the run's bookkeeping. A reader's window
+                            // keeps its epoch, so the next sync finds out
+                            // whether any were.
                             updateState(sessionId, (previous) => {
-                                if (previous.syncGeneration !== generation) return previous
+                                if (previous.syncGeneration !== generation || previous.viewMode === 'history') return previous
                                 return buildState(previous, { requiresLatestReset: true })
                             })
                             finishTailSync(sessionId, generation, 'Failed to refresh a merged tool call')
                             return
                         }
                         updateState(sessionId, (previous) => {
-                            if (previous.syncGeneration !== generation) return previous
+                            // Meanwhile it can have been trimmed or completed live.
+                            if (previous.syncGeneration !== generation || !previous.messages.includes(candidate)) return previous
                             return buildState(previous, { messages: mergeMessages(previous.messages, [refreshed]) })
                         })
                     }
@@ -1675,6 +1823,9 @@ function enterTailMode(previous: InternalState): InternalState {
         oldestPositionSeq: oldest?.seq ?? null,
         newestPositionAt: forceLatest ? null : previous.newestPositionAt,
         newestPositionSeq: forceLatest ? null : previous.newestPositionSeq,
+        // The reset covers the recovery. Left pending, it would let the reset
+        // join a recovery that already runs, and get lost if that one fails.
+        pendingGapRecovery: !forceLatest && previous.pendingGapRecovery,
         // The context window is being left behind; its forward cursor must not
         // outlive it, or a later hit that is already inside the latest window
         // would page from the old historical position and splice disconnected
@@ -1737,11 +1888,11 @@ export function activateMessageWindow(sessionId: string): void {
 }
 
 /**
- * A locked window skips the sync that would find rows missed while the client
- * was disconnected. If it had caught up with the head, later live rows would be
- * appended after that hole, so let forward paging check from the last page.
+ * A history window that ends before the head does not catch up with rows missed
+ * while the client was disconnected. If it had reached the head, later live rows
+ * would be appended after that hole, so let forward paging check from the last page.
  */
-function expectNewerRowsPastLockedWindow(sessionId: string): void {
+function expectNewerRows(sessionId: string): void {
     updateState(sessionId, (previous) => buildState(previous, {
         newerRowsMissed: previous.newerRowsMissed + 1,
         ...(previous.contextNewestAt !== null && !previous.hasMoreNewer
@@ -1756,7 +1907,7 @@ export function syncTailMessages(
     options: { ensureAfterCurrent?: boolean } = {}
 ): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
-        expectNewerRowsPastLockedWindow(sessionId)
+        expectNewerRows(sessionId)
         return Promise.resolve()
     }
     let controller = tailSyncControllers.get(sessionId)
@@ -1775,7 +1926,8 @@ export function syncTailMessages(
         return startTailSync(sessionId, controller)
     }
     const state = getState(sessionId)
-    if (state.preferLatestOnActivation || state.pendingGapRecovery) {
+    // Every gap of a trimmed window needs its own check, so none joins a recovery.
+    if (state.preferLatestOnActivation || (state.pendingGapRecovery && !isTrimmedHistory(state))) {
         // A running sync snapshotted its mode at start; a newly requested
         // latest reconciliation (cached re-entry or gap recovery) must not
         // let that older run commit a plain cursor merge or a full
@@ -1822,13 +1974,20 @@ export function syncTailMessages(
  * runs first: a plain cursor sync pulls every row the window missed, then the
  * upsert refreshes in-place merged rows. Cost: one extra round trip on
  * reconnect.
+ *
+ * A history window that lost its newest rows to trimming has no tail to catch
+ * up from; scrolling down loads what comes after it. It keeps its rows unless the latest page shows that some were
+ * removed, and every gap needs its own look at that.
  */
 export function recoverWindowAfterGapResume(api: ApiClient, sessionId: string): Promise<void> {
     if (messageWindowTargetLocks.has(sessionId)) {
-        expectNewerRowsPastLockedWindow(sessionId)
+        expectNewerRows(sessionId)
         return Promise.resolve()
     }
     const previous = states.get(sessionId)
+    if (previous && isTrimmedHistory(previous)) {
+        return syncTailMessages(api, sessionId, { ensureAfterCurrent: true })
+    }
     if (
         !previous
         || previous.requiresLatestReset
@@ -1966,7 +2125,8 @@ export async function fetchOlderMessages(
                 hasMore: response.page.hasMore,
                 // A later epoch can stand for a late row that never arrived
                 // live. The next tail sync only finds it with the old epoch.
-                epoch: previous.epoch ?? response.page.epoch,
+                // A window without one that awaits its reset needs that reset.
+                epoch: previous.epoch ?? (previous.requiresLatestReset ? null : response.page.epoch),
                 oldestPositionAt: response.page.nextBeforeAt,
                 oldestPositionSeq: response.page.nextBeforeSeq,
                 isLoadingMore: false,
@@ -2693,7 +2853,7 @@ export function markMessagesConsumed(
             derivePosition(consumed, 'newest')
         )
         return buildState(previous, {
-            messages: mergeMessages([], messages),
+            messages: withoutLiveRowsBehindGap(previous, mergeMessages([], messages)),
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null,
             ...(pendingPromptAcks !== previous.pendingPromptAcks ? { pendingPromptAcks } : {}),
