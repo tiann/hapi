@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sendsTokenCleartext, warnIfTokenSentCleartext } from './apiUrlInit'
+import { sendsTokenCleartext, setCleartextWarningSink, warnIfTokenSentCleartext } from './apiUrlInit'
 
 describe('sendsTokenCleartext', () => {
     it('keeps loopback http quiet', () => {
@@ -12,6 +12,12 @@ describe('sendsTokenCleartext', () => {
     it('flags plain http to another host', () => {
         expect(sendsTokenCleartext('http://example.com')).toBe(true)
         expect(sendsTokenCleartext('http://192.168.1.20:3006')).toBe(true)
+    })
+
+    it('treats a remote plain WebSocket as cleartext', () => {
+        expect(sendsTokenCleartext('ws://example.com:3006')).toBe(true)
+        expect(sendsTokenCleartext('ws://127.0.0.1:3006')).toBe(false)
+        expect(sendsTokenCleartext('wss://example.com:3006')).toBe(false)
     })
 
     it('stays quiet for https and unparsable values', () => {
@@ -48,5 +54,20 @@ describe('warnIfTokenSentCleartext destinations', () => {
         expect(lines).toHaveLength(2)
         expect(lines[0]).toContain('a.invalid:3006')
         expect(lines[1]).toContain('b.invalid:3006')
+    })
+})
+
+describe('cleartext warning sink', () => {
+    it('routes warnings to the installed sink', () => {
+        const lines: string[] = []
+        setCleartextWarningSink((message) => lines.push(message))
+        try {
+            expect(warnIfTokenSentCleartext('ws://sink-test.invalid:3006', undefined, new Set<string>())).toBe(true)
+            expect(lines).toHaveLength(1)
+            expect(lines[0]).toContain('plain ws')
+            expect(lines[0]).toContain('wss')
+        } finally {
+            setCleartextWarningSink((message) => console.warn(message))
+        }
     })
 })

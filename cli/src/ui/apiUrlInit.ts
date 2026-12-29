@@ -41,9 +41,20 @@ export async function initializeApiUrl(): Promise<ApiUrlSource> {
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1'])
 
+const warnedDestinations = new Set<string>()
+let warningSink: (message: string) => void = (message) => console.warn(message)
+
 /**
- * True when the hub URL is plain http on a host that is not this machine, so
- * the CLI token would cross the network in the clear.
+ * Route the warning somewhere other than stderr. The runner child is spawned
+ * with its stdio ignored, so its only durable channel is the log file.
+ */
+export function setCleartextWarningSink(sink: (message: string) => void): void {
+    warningSink = sink
+}
+
+/**
+ * True when the destination is plain http or a plain WebSocket on a host that
+ * is not this machine, so the CLI token would cross the network in the clear.
  */
 export function sendsTokenCleartext(rawUrl: string): boolean {
     let url: URL
@@ -52,39 +63,43 @@ export function sendsTokenCleartext(rawUrl: string): boolean {
     } catch {
         return false
     }
-    if (url.protocol !== 'http:') return false
+    if (url.protocol !== 'http:' && url.protocol !== 'ws:') return false
     const host = url.hostname.replace(/^\[|\]$/g, '')
     return !(LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost'))
 }
 
-const warnedDestinations = new Set<string>()
-
 /**
- * One-line warning before the token leaves this machine over plain http.
- * A warning rather than a refusal: a self-hosted hub on a trusted LAN is a
- * real setup, it just should not be a silent one.
+ * One-line warning before the token leaves this machine over a cleartext
+ * transport. A warning rather than a refusal: a self-hosted hub on a trusted
+ * LAN is a real setup, it just should not be a silent one.
  *
  * Callers sit on request and reconnect paths, so a destination is announced
- * once per process: a hub that fails over to a second http entry still gets
- * its own line, and the connection that keeps retrying does not.
+ * once per process: a hub that fails over to a second cleartext entry still
+ * gets its own line, and the connection that keeps retrying does not.
  */
 export function warnIfTokenSentCleartext(
     rawUrl: string,
-    log: (message: string) => void = console.warn,
+    log: (message: string) => void = warningSink,
     seen: Set<string> = warnedDestinations
 ): boolean {
     if (!sendsTokenCleartext(rawUrl)) return false
     let host = rawUrl
+    let protocol = 'http'
+    let secure = 'https'
     try {
-        host = new URL(rawUrl).host
+        const url = new URL(rawUrl)
+        host = url.host
+        protocol = url.protocol.slice(0, -1)
+        secure = url.protocol === 'ws:' ? 'wss' : 'https'
     } catch {
         // fall back to the raw value
     }
     if (seen.has(host)) return false
     seen.add(host)
     log(
-        'hapi warning: the CLI token is sent over plain http to ' + host
-        + '. Anyone on the network path can read it. Use https, or reach a remote hub through a tunnel.'
+        'hapi warning: the CLI token is sent over plain ' + protocol + ' to ' + host
+        + '. Anyone on the network path can read it. Use ' + secure
+        + ', or reach a remote hub through a tunnel.'
     )
     return true
 }

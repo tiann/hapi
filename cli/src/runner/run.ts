@@ -8,6 +8,7 @@ import { TrackedSession } from './types';
 import { RunnerState, Metadata } from '@/api/types';
 import { SpawnSessionOptions, SpawnSessionResult } from '@/modules/common/rpcTypes';
 import { logger } from '@/ui/logger';
+import { setCleartextWarningSink } from '@/ui/apiUrlInit';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration } from '@/configuration';
 import packageJson from '../../package.json';
@@ -172,6 +173,9 @@ export function drainChildStdout(child: ChildProcess): void {
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
+    // `hapi runner start` spawns this process with stdio ignored, so a warning
+    // on stderr would never reach anyone: send it to the runner log instead.
+    setCleartextWarningSink((message) => logger.warn(message));
   // We don't have cleanup function at the time of server construction
   // Control flow is:
   // 1. Create promise that will resolve when shutdown is requested
