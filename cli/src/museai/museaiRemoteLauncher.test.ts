@@ -181,6 +181,14 @@ describe('MuseaiRemoteLauncher', () => {
 
         await launcher.launch()
 
+        // RemoteLauncherBase renders messageBuffer locally; a remote (web)
+        // client only ever sees sendSessionEvent. Round 15's fix only did
+        // the former, so the web user it was meant to inform still saw
+        // nothing.
+        expect(session.sendSessionEvent).toHaveBeenCalledWith({
+            type: 'message',
+            message: 'Muse.ai could not switch to Cloud Muse; running in Local coding instead.'
+        })
         expect([...lines]).toContain('Muse.ai could not switch to Cloud Muse; running in Local coding instead.')
     })
 
@@ -201,6 +209,10 @@ describe('MuseaiRemoteLauncher', () => {
 
         await launcher.launch()
 
+        expect(session.sendSessionEvent).not.toHaveBeenCalledWith({
+            type: 'message',
+            message: 'Muse.ai could not switch to Cloud Muse; running in Local coding instead.'
+        })
         expect([...lines]).not.toContain('Muse.ai could not switch to Cloud Muse; running in Local coding instead.')
     })
 

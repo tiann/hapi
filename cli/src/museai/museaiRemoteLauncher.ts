@@ -1121,12 +1121,16 @@ export class MuseaiRemoteLauncher extends RemoteLauncherBase {
                     // above sees it. Only fires for an explicit choice (not
                     // a silently-unapplied stored preference), and only when
                     // the outcome actually differs from what was asked for.
+                    // Remote clients read the session event channel, not the
+                    // local Ink buffer RemoteLauncherBase renders — the same
+                    // dual-publish the max_tokens truncation notice uses, or
+                    // this falls silent in the web/mobile UI exactly like it
+                    // did before this fix.
                     if (explicitMode !== undefined && startingMode !== mode) {
                         const modeLabel = (id: string) => id === 'cloud_muse' ? 'Cloud Muse' : 'Local coding'
-                        this.messageBuffer.addMessage(
-                            `Muse.ai could not switch to ${modeLabel(mode)}; running in ${modeLabel(startingMode)} instead.`,
-                            'status'
-                        )
+                        const notice = `Muse.ai could not switch to ${modeLabel(mode)}; running in ${modeLabel(startingMode)} instead.`
+                        this.session.sendSessionEvent({ type: 'message', message: notice })
+                        this.messageBuffer.addMessage(notice, 'status')
                     }
                 } else {
                     // Prefer the adapter's own report of its current mode —
