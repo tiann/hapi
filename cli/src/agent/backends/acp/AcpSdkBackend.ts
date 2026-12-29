@@ -2114,8 +2114,13 @@ export class AcpSdkBackend implements AgentBackend {
     }
 
     private captureSessionModeState(sessionId: string, response: unknown, isSessionEstablishment: boolean): void {
-        if (!isObject(response)) return;
-        const modes = isObject(response.modes) ? response.modes : null;
+        // A non-object result (including a bare JSON-RPC null) is exactly
+        // as uninformative about mode as an object missing the block — both
+        // must clear the same way on an establishment call. Checking
+        // isObject(response) up front and returning early before reaching
+        // that clear was the gap: a null session/load result bypassed it
+        // entirely and left an earlier establishment's cached mode in place.
+        const modes = isObject(response) && isObject(response.modes) ? response.modes : null;
         if (!modes) {
             // session/new, session/load, and session/resume are the only
             // calls where the agent gets to state its mode authoritatively;

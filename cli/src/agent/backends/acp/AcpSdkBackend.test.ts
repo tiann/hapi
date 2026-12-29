@@ -535,6 +535,40 @@ describe('AcpSdkBackend', () => {
         expect(backend.getSessionModeState('s1')).toBeUndefined();
     });
 
+    it('clears a stale cached mode when a reload result is a bare JSON-RPC null', async () => {
+        // Regression: the fix above checked isObject(response) before even
+        // reaching the clear, so a response that is itself non-object
+        // (loadSession still accepts a null result and keeps the requested
+        // session id) bypassed it entirely — a null-result reload left an
+        // earlier establishment's cached mode in place exactly like the
+        // object-missing-modes case this was meant to close.
+        const backend = new AcpSdkBackend({ command: 'some-acp-agent' });
+        const backendInternal = backend as unknown as {
+            transport: { sendRequest: (method: string, params: unknown) => Promise<unknown>; close: () => Promise<void> } | null;
+        };
+        let loadReturnsNull = false;
+        backendInternal.transport = {
+            sendRequest: async (method) => {
+                if (method === 'session/new') {
+                    return { sessionId: 's1', modes: { currentModeId: 'cloud_muse', availableModes: [] } };
+                }
+                if (method === 'session/load') {
+                    return loadReturnsNull ? null : { sessionId: 's1' };
+                }
+                return null;
+            },
+            close: async () => {}
+        };
+
+        await backend.newSession({ cwd: '/tmp/x', mcpServers: [] });
+        expect(backend.getSessionModeState('s1')?.currentModeId).toBe('cloud_muse');
+
+        loadReturnsNull = true;
+        const sessionId = await backend.loadSession({ sessionId: 's1', cwd: '/tmp/x', mcpServers: [] });
+        expect(sessionId).toBe('s1');
+        expect(backend.getSessionModeState('s1')).toBeUndefined();
+    });
+
     it('does not clear a cached mode for an unrelated model-switch response', async () => {
         // A set_config_option response never carries a modes block either,
         // but it has nothing to do with mode state — clearing on it would
