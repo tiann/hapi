@@ -886,6 +886,11 @@ function pagePosition(at: number | null, seq: number | null): MessagePosition | 
     return at !== null && seq !== null ? { at, seq } : null
 }
 
+/** Rows that were only stored late leave the loaded rows and cursors valid. */
+function isRewritten(epoch: number | null, page: MessagesResponse['page']): boolean {
+    return epoch !== null && (epoch < (page.rewriteEpoch ?? page.epoch) || epoch > page.epoch)
+}
+
 function applyLatestResponse(
     previous: InternalState,
     response: MessagesResponse,
@@ -1610,7 +1615,7 @@ export async function fetchOlderMessages(
             return { kind: 'stopped', reason: 'invalidated' }
         }
 
-        if (initial.epoch !== null && response.page.epoch !== initial.epoch) {
+        if (isRewritten(initial.epoch, response.page)) {
             const current = getState(sessionId)
             if (current.olderGeneration !== generation) {
                 return { kind: 'stopped', reason: 'invalidated' }
@@ -1648,7 +1653,9 @@ export async function fetchOlderMessages(
             // behaves the same.
             return buildState(merged, {
                 hasMore: response.page.hasMore,
-                epoch: response.page.epoch,
+                // A later epoch can stand for a late row that never arrived
+                // live. The next tail sync only finds it with the old epoch.
+                epoch: previous.epoch ?? response.page.epoch,
                 oldestPositionAt: response.page.nextBeforeAt,
                 oldestPositionSeq: response.page.nextBeforeSeq,
                 isLoadingMore: false,
@@ -1870,7 +1877,7 @@ export async function fetchNewerMessages(
         if (getState(sessionId).olderGeneration !== generation) {
             return { kind: 'stopped', reason: 'invalidated' }
         }
-        if (initial.epoch !== null && response.page.epoch !== initial.epoch) {
+        if (isRewritten(initial.epoch, response.page)) {
             // The history changed under us; the same authoritative refresh the
             // older path uses also releases the search lock.
             const current = getState(sessionId)
