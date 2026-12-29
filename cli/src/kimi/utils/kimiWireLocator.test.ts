@@ -181,7 +181,7 @@ describe('kimiWireLocator', () => {
         }
     });
 
-    it('rejects unowned or foreign-host journals and binds once child presence or lock appears', async () => {
+    it('rejects unowned or foreign-host journals and binds once child presence appears', async () => {
         const startedAt = Date.now();
         const childPid = process.pid;
         const foreignPid = childPid + 99_999;
@@ -214,6 +214,12 @@ describe('kimiWireLocator', () => {
         } finally {
             await freshLocator.cleanup();
         }
+    });
+
+    it('binds a resumed session only once the child holds its lock', async () => {
+        const startedAt = Date.now();
+        const childPid = process.pid;
+        const foreignPid = childPid + 99_999;
 
         const resumedDir = await seedSession('session_owned_lock');
         const locatedResumed: LocatedKimiWire[] = [];
